@@ -106,7 +106,6 @@ const LEFT: Pose = eyes(Eyes::Left);
 const RIGHT: Pose = eyes(Eyes::Right);
 const CONFUSED: Pose = Pose {
     mark: Some("?"),
-    tilted: true,
     ..eyes(Eyes::Puzzled)
 };
 const STRETCH: Pose = Pose {
@@ -200,6 +199,11 @@ const ASLEEP: Habit = Habit {
             (400, SHUT),
         ],
     ],
+};
+/// Something waits for the user: it cocks its head now and then, and comes straight back.
+const LISTENING: Habit = Habit {
+    slot: 2_800,
+    clips: &[&[(900, TILTED)], BLINK, LOOK, EARS],
 };
 const BUSY: Habit = Habit {
     slot: 3_500,
@@ -376,7 +380,6 @@ impl Pet {
             let eyes = pose.map_or(CONFUSED.eyes, |p| p.eyes);
             return (Pose { eyes, ..CONFUSED }, Some(wait));
         }
-        let rest = if facts.listening { TILTED } else { OPEN };
         if let Some((act, at)) = self.act
             && !self.frozen()
             && let Some((pose, wait)) = playing(reaction(act), since(self.now, at))
@@ -387,7 +390,7 @@ impl Pet {
             let pose = match (facts.working, facts.slow) {
                 (true, true) => DOZING,
                 (true, false) => CURIOUS,
-                (false, _) => rest,
+                (false, _) => OPEN,
             };
             return (pose, None);
         }
@@ -398,16 +401,15 @@ impl Pet {
             (false, _) if idle >= SLEEP_AFTER => (&ASLEEP, idle - SLEEP_AFTER, DOZING, u64::MAX),
             (false, _) if idle >= SLEEP_AFTER - DROWSY => {
                 let at = idle - (SLEEP_AFTER - DROWSY);
-                (&SLEEPY, at, rest, SLEEP_AFTER - idle)
+                (&SLEEPY, at, OPEN, SLEEP_AFTER - idle)
             }
-            (false, _) => (&IDLE, idle, rest, SLEEP_AFTER - DROWSY - idle),
+            (false, _) => {
+                let habit = if facts.listening { &LISTENING } else { &IDLE };
+                (habit, idle, OPEN, SLEEP_AFTER - DROWSY - idle)
+            }
         };
         let (pose, wait) = self.habit(habit, at);
-        let pose = pose.map_or(rest, |p| Pose {
-            tilted: p.tilted || rest.tilted,
-            ..p
-        });
-        (pose, Some(wait.min(until)))
+        (pose.unwrap_or(rest), Some(wait.min(until)))
     }
 
     /// The habit's pose at `at`, if it is doing something, and the time to its next frame.
@@ -482,9 +484,9 @@ pub(super) fn pixels(pose: Pose) -> [String; 5] {
     };
     let mut canvas = [[false; WIDTH]; 10];
     for (y, row) in rows.iter().enumerate() {
-        let shift = usize::from(pose.tilted && y < 3);
+        let left = usize::from(!(pose.tilted && y < 3));
         for (x, on) in row.iter().enumerate() {
-            canvas[top + y][1 + shift + x] |= *on;
+            canvas[top + y][left + x] |= *on;
         }
     }
     let tail: &[(usize, usize)] = match pose.tail {
@@ -527,7 +529,7 @@ pub(super) fn ascii(pose: Pose) -> [String; 5] {
         Eyes::Right => ("(  ", ")"),
         _ => ("( ", " )"),
     };
-    let lean = if pose.tilted { " " } else { "" };
+    let lean = usize::from(pose.tilted);
     let ears = if pose.ear_down { "_/\\" } else { "/\\_/\\" };
     let indent = if pose.ear_down { "     " } else { "   " };
     let paws = if pose.stretched {
@@ -541,8 +543,8 @@ pub(super) fn ascii(pose: Pose) -> [String; 5] {
         _ => "",
     };
     let cat = [
-        format!("{indent}{lean}{ears}"),
-        format!("  {lean}{before}{face}{after}"),
+        format!("{}{ears}", &indent[lean..]),
+        format!("{}{before}{face}{after}", &"  "[lean..]),
         format!(" {paws}{tail}"),
         "   \"   \"".to_owned(),
     ];
@@ -642,6 +644,37 @@ mod tests {
     }
 
     #[test]
+    fn a_tilt_goes_left_and_always_comes_back_to_the_middle() {
+        let onboarding = Facts {
+            listening: true,
+            ..Facts::default()
+        };
+        for facts in [
+            onboarding,
+            Facts {
+                lost: true,
+                ..onboarding
+            },
+        ] {
+            let mut pet = Pet::seeded(false, 7);
+            let seen = watch(&mut pet, facts, Duration::from_secs(60));
+            for pair in seen.windows(2) {
+                let held = pair[1].0 - pair[0].0;
+                assert!(
+                    !pair[0].1.tilted || held <= 1_000,
+                    "{facts:?} stuck {held} ms"
+                );
+            }
+            assert_eq!(seen.iter().any(|(_, pose)| pose.tilted), !facts.lost);
+        }
+        // The top of the head moves left; the feet stay where they are.
+        let (upright, tilted) = (pixels(OPEN), pixels(TILTED));
+        let edge = |row: &String| row.chars().position(|c| c != ' ');
+        assert!(edge(&tilted[1]) < edge(&upright[1]), "{tilted:?}");
+        assert_eq!(tilted[4], upright[4]);
+    }
+
+    #[test]
     fn idle_pauses_vary_and_follow_the_seed() {
         let times = |seed| {
             let mut pet = Pet::seeded(false, seed);
@@ -655,7 +688,7 @@ mod tests {
         gaps.sort_unstable();
         gaps.dedup();
         assert!(gaps.len() > 3, "{gaps:?}");
-        for habit in [&IDLE, &SLEEPY, &ASLEEP, &BUSY, &PUZZLING] {
+        for habit in [&IDLE, &LISTENING, &SLEEPY, &ASLEEP, &BUSY, &PUZZLING] {
             for clip in habit.clips {
                 assert!(length(clip) < habit.slot - habit.slot / 5);
             }
@@ -767,7 +800,7 @@ mod tests {
         }
         let habits = [&IDLE, &SLEEPY, &ASLEEP, &BUSY, &PUZZLING];
         let fidgets = habits.iter().flat_map(|h| h.clips).flat_map(|c| c.iter());
-        let rests = [CONFUSED, DOZING, TILTED, OPEN];
+        let rests = [CONFUSED, DOZING, OPEN];
         for pose in fidgets.map(|(_, pose)| *pose).chain(rests) {
             for row in pixels(pose).iter().chain(ascii(pose).iter()) {
                 assert_eq!(row.chars().count(), WIDTH, "{pose:?} {row:?}");
