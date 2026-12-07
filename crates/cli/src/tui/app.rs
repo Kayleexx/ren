@@ -314,15 +314,10 @@ impl App {
     }
 
     /// When the screen next changes by itself, if ever.
-    pub(super) fn next_frame(&self) -> Option<Duration> {
+    pub(super) fn next_frame(&self, mascot_drawn: bool) -> Option<Duration> {
         let work = self.overlay.is_none() && self.view == View::Work;
-        // Every screen that draws the cat keeps it moving.
-        let drawn = match &self.overlay {
-            None => self.view != View::Team,
-            Some(Overlay::Setup(_) | Overlay::NewAgent(_) | Overlay::Settings { .. }) => true,
-            Some(_) => false,
-        };
-        let shown = self.prefs.mascot && drawn;
+        // A speech line expires even where there is no room for the cat.
+        let shown = mascot_drawn || self.pet.says().is_some();
         let pet = shown.then(|| self.pet.frame(self.pet_facts()).1).flatten();
         // Elapsed time of running work counts up once a second.
         let clock = (work && self.active_run().is_some()).then_some(Duration::from_secs(1));

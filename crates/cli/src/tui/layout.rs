@@ -10,6 +10,8 @@ use ratatui::{Frame, layout::Rect, style::Style, text::Line, widgets::Paragraph}
 pub(super) const READABLE: u16 = 110;
 const SPLIT_WIDTH: u16 = 100;
 const SPLIT_HEIGHT: u16 = 14;
+/// At least the longest introduction line, so a new line never nudges the cat sideways.
+const WORDS: u16 = 34;
 
 /// The whole terminal, less a side margin that grows with it.
 pub(super) fn inset(area: Rect) -> Rect {
@@ -91,7 +93,7 @@ pub(super) fn introduction(
         );
     }
     // One left edge for cat and words, with the block in the middle of the column.
-    let widest = lines.iter().map(Line::width).max().unwrap_or(0) as u16;
+    let widest = (lines.iter().map(Line::width).max().unwrap_or(0) as u16).max(WORDS);
     let left = area.width.saturating_sub(widest) / 2;
     let area = Rect::new(area.x + left, area.y, area.width - left, area.height);
     centered(frame, area, lines);

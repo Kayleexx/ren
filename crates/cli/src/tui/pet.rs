@@ -1,11 +1,13 @@
 //! Ren's moods and sprites. Poses follow real events; time only plays them out.
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const SLEEP_AFTER: u64 = 90_000;
-/// The z's drift this long, then the picture holds still until something happens.
-const DOZE: u64 = 12_000;
+/// Yawns and slow blinks start this long before sleep.
+const DROWSY: u64 = 20_000;
 const SAID_FOR: u64 = 4_000;
+/// How often a cat frozen by low memory asks to be looked at again.
+const STRAINED_RECHECK: u64 = 30_000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Eyes {
@@ -44,6 +46,7 @@ pub(super) enum Act {
     Feed,
     Boop,
     Dance,
+    Nap,
     /// Lasts until the user does something.
     Confused,
 }
@@ -70,6 +73,9 @@ pub(super) struct Pet {
     pats: usize,
     act: Option<(Act, Instant)>,
     active: Instant,
+    seed: u64,
+    /// Counts interruptions, so each quiet spell fidgets differently.
+    stir: u64,
 }
 
 const fn eyes(eyes: Eyes) -> Pose {
@@ -137,74 +143,118 @@ const fn asleep(mark: &'static str) -> Pose {
     }
 }
 
-/// Idle fidgets as `(start, length, pose)` within a repeating stretch of time.
-const IDLE_PERIOD: u64 = 20_000;
-const IDLE: [(u64, u64, Pose); 5] = [
-    (4_000, 160, SHUT),
-    (9_000, 900, eyes(Eyes::Left)),
-    (9_900, 900, eyes(Eyes::Right)),
-    (
-        14_000,
-        300,
-        Pose {
-            ear_down: true,
-            ..OPEN
-        },
-    ),
-    (18_000, 160, SHUT),
-];
-/// Happens once in a long idle spell.
-const WAG: [(u64, u64, Pose); 4] = [
-    (47_000, 220, WAG_OUT),
-    (47_220, 220, WAG_IN),
-    (47_440, 220, WAG_OUT),
-    (47_660, 220, WAG_IN),
-];
+const EAR: Pose = Pose {
+    ear_down: true,
+    ..OPEN
+};
+const PEEK: Pose = eyes(Eyes::Puzzled);
+const YAWN: Pose = Pose {
+    mark: Some("o"),
+    ..STRETCH
+};
+const DOZING: Pose = asleep("z");
+const DREAMING: Pose = asleep("zz");
 
-/// The pose at `at` and how long until another one, for a list of `(start, length, pose)`.
-fn scheduled(parts: &[(u64, u64, Pose)], at: u64, rest: Pose) -> (Pose, Option<u64>) {
-    for &(start, length, pose) in parts {
-        if at < start {
-            return (rest, Some(start - at));
-        }
-        if at < start + length {
-            return (pose, Some(start + length - at));
-        }
-    }
-    (rest, None)
+/// Frames as `(milliseconds, pose)`, played back to back.
+type Clip = &'static [(u64, Pose)];
+
+/// Something done now and then: one clip in each slot of time, at a random point in it.
+struct Habit {
+    slot: u64,
+    clips: &'static [Clip],
 }
 
-fn reaction(act: Act) -> &'static [(u64, u64, Pose)] {
+const BLINK: Clip = &[(160, SHUT)];
+const DOUBLE_BLINK: Clip = &[(140, SHUT), (180, OPEN), (140, SHUT)];
+const LOOK: Clip = &[(800, LEFT), (250, OPEN), (800, RIGHT)];
+const EARS: Clip = &[(180, EAR), (160, OPEN), (180, EAR)];
+const HOP: Clip = &[(180, UP), (160, OPEN), (160, UP)];
+const STRETCHING: Clip = &[(300, SHUT), (900, STRETCH), (200, SHUT)];
+const WAG: Clip = &[(220, WAG_OUT), (220, WAG_IN), (220, WAG_OUT), (220, WAG_IN)];
+
+const IDLE: Habit = Habit {
+    slot: 7_000,
+    clips: &[BLINK, LOOK, EARS, DOUBLE_BLINK, HOP, BLINK, STRETCHING, WAG],
+};
+const SLEEPY: Habit = Habit {
+    slot: 5_000,
+    clips: &[
+        &[(900, SHUT)],
+        &[(1_200, YAWN), (500, SHUT)],
+        &[(600, SHUT), (700, OPEN), (900, SHUT)],
+    ],
+};
+/// Rare on purpose: a sleeping cat should cost next to nothing.
+const ASLEEP: Habit = Habit {
+    slot: 20_000,
+    clips: &[
+        &[(1_500, DREAMING), (1_500, DOZING), (1_500, DREAMING)],
+        &[(250, PEEK), (900, DOZING), (400, PEEK)],
+        &[(1_500, DREAMING)],
+        &[
+            (700, STRETCH),
+            (600, OPEN),
+            (700, LEFT),
+            (700, RIGHT),
+            (400, SHUT),
+        ],
+    ],
+};
+const BUSY: Habit = Habit {
+    slot: 3_500,
+    clips: &[BLINK, LOOK, BLINK, HOP, EARS],
+};
+const PUZZLING: Habit = Habit {
+    slot: 6_000,
+    clips: &[BLINK, LOOK, DOUBLE_BLINK],
+};
+
+/// The frame showing `at` milliseconds into a clip, and how long it has left.
+fn playing(clip: Clip, at: u64) -> Option<(Pose, u64)> {
+    let mut end = 0;
+    clip.iter().find_map(|&(length, pose)| {
+        end += length;
+        (at < end).then(|| (pose, end - at))
+    })
+}
+
+fn length(clip: Clip) -> u64 {
+    clip.iter().map(|(length, _)| length).sum()
+}
+
+/// SplitMix64: enough variety for a cat, and repeatable from its seed.
+fn mix(value: u64) -> u64 {
+    let mut z = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+fn reaction(act: Act) -> Clip {
     match act {
-        Act::Wake => &[
-            (0, 70, BUILDING),
-            (70, 70, BUILT),
-            (140, 600, STRETCH),
-            (740, 200, SHUT),
-        ],
-        Act::Bounce => &[(0, 180, UP), (180, 140, OPEN), (320, 180, UP)],
-        Act::Curious => &[(0, 500, CURIOUS), (500, 500, LEFT), (1_000, 500, RIGHT)],
-        Act::Pat => &[(0, 900, HEART)],
-        Act::Feed => &[
-            (0, 220, MUNCH),
-            (220, 220, SHUT),
-            (440, 220, MUNCH),
-            (660, 400, HEART),
-        ],
-        Act::Boop => &[(0, 600, CURIOUS)],
+        Act::Wake => &[(70, BUILDING), (70, BUILT), (600, STRETCH), (200, SHUT)],
+        Act::Bounce => &[(180, UP), (140, OPEN), (180, UP)],
+        Act::Curious => &[(500, CURIOUS), (500, LEFT), (500, RIGHT)],
+        Act::Pat => &[(500, HEART), (250, SHUT), (600, HEART)],
+        Act::Feed => &[(220, MUNCH), (220, SHUT), (220, MUNCH), (400, HEART)],
+        Act::Boop => &[(300, CURIOUS), (200, SHUT), (400, CURIOUS)],
         Act::Dance => &[
-            (0, 220, WAG_OUT),
-            (220, 220, TILTED),
-            (440, 220, UP),
-            (660, 220, WAG_IN),
-            (880, 220, TILTED),
-            (1_100, 220, UP),
+            (220, WAG_OUT),
+            (220, TILTED),
+            (220, UP),
+            (220, WAG_IN),
+            (220, TILTED),
+            (220, UP),
+            (220, WAG_OUT),
+            (220, UP),
         ],
-        Act::Happy => &[
-            (0, 220, SPARKLE),
-            (220, 160, OPEN),
-            (380, 220, SPARKLE),
-            (600, 600, SHUT),
+        Act::Happy => &[(220, SPARKLE), (160, OPEN), (220, SPARKLE), (600, SHUT)],
+        Act::Nap => &[
+            (900, YAWN),
+            (500, OPEN),
+            (500, SHUT),
+            (400, OPEN),
+            (700, SHUT),
         ],
         Act::Confused => &[],
     }
@@ -216,6 +266,13 @@ fn since(now: Instant, then: Instant) -> u64 {
 
 impl Pet {
     pub(super) fn new(still: bool) -> Self {
+        // A clock before 1970 only costs the cat its variety.
+        let clock = SystemTime::now().duration_since(UNIX_EPOCH);
+        let seed = clock.map_or(0, |t| t.as_secs() ^ u64::from(t.subsec_nanos()));
+        Self::seeded(still, seed)
+    }
+
+    fn seeded(still: bool, seed: u64) -> Self {
         let now = Instant::now();
         Self {
             now,
@@ -226,6 +283,8 @@ impl Pet {
             // Arriving counts as the user coming back.
             act: Some((Act::Wake, now)),
             active: now,
+            seed,
+            stir: 0,
         }
     }
 
@@ -254,7 +313,7 @@ impl Pet {
             Act::Feed => "nom nom.",
             Act::Boop => "boop.",
             Act::Dance => "wiggle wiggle.",
-            Act::Wake | Act::Bounce | Act::Curious | Act::Happy | Act::Confused => "",
+            Act::Wake | Act::Bounce | Act::Curious | Act::Happy | Act::Nap | Act::Confused => "",
         };
         self.react(act);
         if !line.is_empty() {
@@ -262,9 +321,9 @@ impl Pet {
         }
     }
 
-    /// Asleep until the next key.
+    /// Yawn, then sleep until something happens.
     pub(super) fn nap(&mut self) {
-        self.act = None;
+        self.react(Act::Nap);
         let asleep = Duration::from_millis(SLEEP_AFTER);
         self.active = self.now.checked_sub(asleep).unwrap_or(self.now);
         self.say("five more minutes.");
@@ -273,6 +332,7 @@ impl Pet {
     pub(super) fn react(&mut self, act: Act) {
         self.act = Some((act, self.now));
         self.active = self.now;
+        self.stir += 1;
     }
 
     /// The user pressed something: wake if asleep and stop being puzzled.
@@ -283,13 +343,17 @@ impl Pet {
             self.act = None;
         }
         self.active = self.now;
+        self.stir += 1;
     }
 
     /// The pose to draw and when it next changes by itself.
     pub(super) fn frame(&self, facts: Facts) -> (Pose, Option<Duration>) {
         let (pose, wait) = self.timed(facts);
-        if self.frozen() {
+        if self.still {
             return (pose, None);
+        }
+        if self.strained {
+            return (pose, Some(Duration::from_millis(STRAINED_RECHECK)));
         }
         let bubble = self
             .said
@@ -301,57 +365,75 @@ impl Pet {
     }
 
     fn timed(&self, facts: Facts) -> (Pose, Option<u64>) {
+        let idle = since(self.now, self.active);
         if facts.lost || matches!(self.act, Some((Act::Confused, _))) {
-            return (CONFUSED, None);
+            if self.frozen() {
+                return (CONFUSED, None);
+            }
+            // Only the eyes move: the question mark never leaves.
+            let (pose, wait) = self.habit(&PUZZLING, idle);
+            let eyes = pose.map_or(CONFUSED.eyes, |p| p.eyes);
+            return (Pose { eyes, ..CONFUSED }, Some(wait));
         }
         let rest = if facts.listening { TILTED } else { OPEN };
         if let Some((act, at)) = self.act
             && !self.frozen()
-            && let (pose, Some(wait)) = scheduled(reaction(act), since(self.now, at), rest)
+            && let Some((pose, wait)) = playing(reaction(act), since(self.now, at))
         {
             return (pose, Some(wait));
-        }
-        if facts.working {
-            if facts.slow {
-                return (asleep("z"), None);
-            }
-            if self.frozen() {
-                return (CURIOUS, None);
-            }
-            let at = since(self.now, self.active) % 3_000;
-            let (pose, wait) = scheduled(&[(2_840, 160, SHUT)], at, OPEN);
-            return (pose, wait);
         }
         if self.frozen() {
-            return (rest, None);
+            let pose = match (facts.working, facts.slow) {
+                (true, true) => DOZING,
+                (true, false) => CURIOUS,
+                (false, _) => rest,
+            };
+            return (pose, None);
         }
-        let idle = since(self.now, self.active);
-        if idle >= SLEEP_AFTER {
-            let dozing = idle - SLEEP_AFTER;
-            if dozing >= DOZE {
-                return (asleep("z"), None);
+        // What to do, how far into it, how to rest between, and when that changes.
+        let (habit, at, rest, until) = match (facts.working, facts.slow) {
+            (true, true) => (&ASLEEP, idle, DOZING, u64::MAX),
+            (true, false) => (&BUSY, idle, OPEN, u64::MAX),
+            (false, _) if idle >= SLEEP_AFTER => (&ASLEEP, idle - SLEEP_AFTER, DOZING, u64::MAX),
+            (false, _) if idle >= SLEEP_AFTER - DROWSY => {
+                let at = idle - (SLEEP_AFTER - DROWSY);
+                (&SLEEPY, at, rest, SLEEP_AFTER - idle)
             }
-            let mark = ["z", "zz", "z "][(dozing / 1_500 % 3) as usize];
-            return (asleep(mark), Some(1_500 - dozing % 1_500));
+            (false, _) => (&IDLE, idle, rest, SLEEP_AFTER - DROWSY - idle),
+        };
+        let (pose, wait) = self.habit(habit, at);
+        let pose = pose.map_or(rest, |p| Pose {
+            tilted: p.tilted || rest.tilted,
+            ..p
+        });
+        (pose, Some(wait.min(until)))
+    }
+
+    /// The habit's pose at `at`, if it is doing something, and the time to its next frame.
+    fn habit(&self, habit: &Habit, at: u64) -> (Option<Pose>, u64) {
+        let seed = mix(self.seed ^ mix(self.stir));
+        let count = habit.clips.len() as u64;
+        let draw = |slot: u64| mix(seed.wrapping_add(slot));
+        // The clip for a slot and when it starts; the first fifth is always a pause.
+        let plan = |slot: u64| {
+            let mut pick = draw(slot) % count;
+            if slot > 0 && pick == draw(slot - 1) % count {
+                pick = (pick + 1) % count;
+            }
+            let clip = habit.clips[pick as usize];
+            let lead = habit.slot / 5;
+            let room = habit.slot.saturating_sub(lead + length(clip)).max(1);
+            (clip, lead + mix(draw(slot)) % room)
+        };
+        let (slot, into) = (at / habit.slot, at % habit.slot);
+        let (clip, start) = plan(slot);
+        if into < start {
+            return (None, start - into);
         }
-        let until_sleep = SLEEP_AFTER - idle;
-        // Someone typing is not interrupted by fidgets.
-        if facts.listening {
-            return (TILTED, Some(until_sleep));
+        if let Some((pose, left)) = playing(clip, into - start) {
+            return (Some(pose), left);
         }
-        if let (pose, Some(wait)) = scheduled(&WAG, idle, OPEN)
-            && idle >= WAG[0].0
-        {
-            return (pose, Some(wait));
-        }
-        let at = idle % IDLE_PERIOD;
-        let (pose, wait) = scheduled(&IDLE, at, OPEN);
-        let wait = wait.unwrap_or(IDLE_PERIOD - at + IDLE[0].0);
-        let wag = WAG[0].0.checked_sub(idle).filter(|w| *w > 0);
-        (
-            pose,
-            Some(wait.min(until_sleep).min(wag.unwrap_or(u64::MAX))),
-        )
+        (None, habit.slot - into + plan(slot + 1).1)
     }
 }
 
@@ -496,25 +578,121 @@ mod tests {
         pet.frame(facts)
     }
 
+    /// Follows the timers for `span` as the event loop does, collecting each change.
+    fn watch(pet: &mut Pet, facts: Facts, span: Duration) -> Vec<(u64, Pose)> {
+        let start = pet.now;
+        let mut seen: Vec<(u64, Pose)> = Vec::new();
+        while pet.now < start + span {
+            let (pose, wait) = pet.frame(facts);
+            if seen.last().is_none_or(|(_, last)| *last != pose) {
+                seen.push((since(pet.now, start), pose));
+            }
+            let Some(wait) = wait else { break };
+            assert!(!wait.is_zero(), "busy loop");
+            pet.now += wait;
+        }
+        seen
+    }
+
     #[test]
-    fn moods_follow_events_and_an_idle_cat_stops_waking_the_program() {
-        let mut pet = Pet::new(false);
+    fn it_never_stops_moving_and_sleep_wakes_it_only_rarely() {
+        let idle = Facts::default();
+        let onboarding = Facts {
+            listening: true,
+            ..idle
+        };
+        let working = Facts {
+            working: true,
+            ..idle
+        };
+        let slow = Facts {
+            slow: true,
+            ..working
+        };
+        let lost = Facts { lost: true, ..idle };
+        for facts in [idle, onboarding, working, slow, lost] {
+            let mut pet = Pet::seeded(false, 7);
+            pet.now += Duration::from_secs(3_600);
+            let seen = watch(&mut pet, facts, Duration::from_secs(600));
+            assert!(seen.len() > 40, "{facts:?} froze: {}", seen.len());
+            let longest = seen.windows(2).map(|w| w[1].0 - w[0].0).max();
+            assert!(longest < Some(45_000), "{facts:?} {longest:?}");
+        }
+        let mut pet = Pet::seeded(false, 7);
+        pet.now += Duration::from_secs(3_600);
+        let asleep = watch(&mut pet, idle, Duration::from_secs(600));
+        assert!(asleep.len() < 150, "{} frames in 10 minutes", asleep.len());
+    }
+
+    #[test]
+    fn idle_pauses_vary_and_follow_the_seed() {
+        let times = |seed| {
+            let mut pet = Pet::seeded(false, seed);
+            let seen = watch(&mut pet, Facts::default(), Duration::from_secs(70));
+            seen.iter().map(|(at, _)| *at).collect::<Vec<_>>()
+        };
+        assert_eq!(times(1), times(1));
+        assert_ne!(times(1), times(2));
+        let mut gaps: Vec<u64> = times(1).windows(2).map(|w| w[1] - w[0]).collect();
+        gaps.retain(|gap| *gap > 1_000);
+        gaps.sort_unstable();
+        gaps.dedup();
+        assert!(gaps.len() > 3, "{gaps:?}");
+        for habit in [&IDLE, &SLEEPY, &ASLEEP, &BUSY, &PUZZLING] {
+            for clip in habit.clips {
+                assert!(length(clip) < habit.slot - habit.slot / 5);
+            }
+        }
+    }
+
+    #[test]
+    fn interactions_play_in_full_and_return_to_what_is_true() {
+        let working = Facts {
+            working: true,
+            ..Facts::default()
+        };
+        let acts = [Act::Pat, Act::Feed, Act::Boop, Act::Dance, Act::Nap];
+        for facts in [Facts::default(), working] {
+            let mut pet = Pet::seeded(false, 3);
+            for act in acts.into_iter().chain(acts) {
+                pet.now += Duration::from_secs(5);
+                pet.touch();
+                match act {
+                    Act::Nap => pet.nap(),
+                    act => pet.play(act),
+                }
+                let start = pet.now;
+                let mut offset = 0;
+                for &(length, pose) in reaction(act) {
+                    assert_eq!(at(&mut pet, start, offset, facts).0, pose, "{act:?}");
+                    offset += length;
+                }
+                let after = at(&mut pet, start, offset, facts).0;
+                if act == Act::Nap && !facts.working {
+                    assert_eq!(after, DOZING);
+                }
+                // Exactly what it would show had nobody played with it.
+                pet.act = None;
+                assert_eq!(after, pet.frame(facts).0, "{act:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn moods_follow_events() {
+        let mut pet = Pet::seeded(false, 1);
         let start = pet.now;
         let idle = Facts::default();
         assert!(at(&mut pet, start, 0, idle).0.stretched);
-        assert_eq!(at(&mut pet, start, 2_000, idle).0, OPEN);
-        assert_eq!(at(&mut pet, start, 4_050, idle).0, SHUT);
-        assert_eq!(at(&mut pet, start, 47_100, idle).0.tail, 1);
-        let (dozing, wait) = at(&mut pet, start, SLEEP_AFTER, idle);
-        assert!(dozing.eyes == Eyes::Asleep && wait.is_some());
-        assert_eq!(at(&mut pet, start, SLEEP_AFTER + DOZE, idle).1, None);
+        assert_eq!(at(&mut pet, start, 1_000, idle).0, OPEN);
+        assert_eq!(at(&mut pet, start, SLEEP_AFTER, idle).0, DOZING);
 
         pet.touch();
         assert!(pet.frame(idle).0.stretched);
         pet.react(Act::Happy);
         assert!(pet.frame(idle).0.lifted);
         pet.react(Act::Confused);
-        assert_eq!(pet.frame(idle), (CONFUSED, None));
+        assert_eq!(pet.frame(idle).0, CONFUSED);
         pet.touch();
         assert_ne!(pet.frame(idle).0, CONFUSED);
 
@@ -524,41 +702,31 @@ mod tests {
             ..idle
         };
         pet.react(Act::Bounce);
-        pet.now += Duration::from_secs(30);
-        assert_eq!(pet.frame(waiting).0.eyes, Eyes::Asleep);
+        pet.now += Duration::from_millis(500);
+        assert_eq!(pet.frame(waiting).0, DOZING);
         pet.play(Act::Feed);
         assert_eq!(pet.says(), Some("nom nom."));
         pet.now += Duration::from_millis(SAID_FOR);
         assert_eq!(pet.says(), None);
-        pet.nap();
-        assert_eq!(pet.frame(idle).0.eyes, Eyes::Asleep);
     }
 
     #[test]
-    fn every_timer_moves_forward_and_reduced_motion_has_none() {
-        let mut pet = Pet::new(false);
-        let start = pet.now;
-        let mut millis = 0;
-        let mut frames = 0;
-        // Following the timers reaches stillness in a bounded number of redraws.
-        while let (_, Some(wait)) = at(&mut pet, start, millis, Facts::default()) {
-            assert!(!wait.is_zero(), "busy loop at {millis}");
-            millis += u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
-            frames += 1;
-            assert!(frames < 80);
-        }
-        let mut still = Pet::new(true);
-        for facts in [
-            Facts::default(),
-            Facts {
-                working: true,
-                ..Facts::default()
-            },
-        ] {
+    fn reduced_motion_has_no_timer_and_low_memory_only_a_slow_one() {
+        let mut still = Pet::seeded(true, 1);
+        let working = Facts {
+            working: true,
+            ..Facts::default()
+        };
+        for facts in [Facts::default(), working] {
             assert_eq!(still.frame(facts).1, None);
         }
         still.react(Act::Happy);
         assert_eq!(still.frame(Facts::default()), (OPEN, None));
+
+        let mut strained = Pet::seeded(false, 1);
+        strained.strained = true;
+        let recheck = Duration::from_millis(STRAINED_RECHECK);
+        assert_eq!(strained.frame(Facts::default()), (OPEN, Some(recheck)));
     }
 
     #[test]
@@ -572,14 +740,18 @@ mod tests {
             Act::Feed,
             Act::Boop,
             Act::Dance,
+            Act::Nap,
         ] {
-            for (_, _, pose) in reaction(act) {
+            for (_, pose) in reaction(act) {
                 for row in pixels(*pose).iter().chain(ascii(*pose).iter()) {
                     assert_eq!(row.chars().count(), WIDTH, "{pose:?} {row:?}");
                 }
             }
         }
-        for pose in [CONFUSED, asleep("zz"), WAG_OUT, TILTED] {
+        let habits = [&IDLE, &SLEEPY, &ASLEEP, &BUSY, &PUZZLING];
+        let fidgets = habits.iter().flat_map(|h| h.clips).flat_map(|c| c.iter());
+        let rests = [CONFUSED, DOZING, TILTED, OPEN];
+        for pose in fidgets.map(|(_, pose)| *pose).chain(rests) {
             for row in pixels(pose).iter().chain(ascii(pose).iter()) {
                 assert_eq!(row.chars().count(), WIDTH, "{pose:?} {row:?}");
             }

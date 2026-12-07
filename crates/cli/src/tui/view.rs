@@ -689,7 +689,15 @@ fn draw_team(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
             theme.attention,
         ));
     }
+    // Ren sits under the list only where rows are left over, so nothing moves for it.
+    let below = list.height.saturating_sub(5);
+    let free = app.prefs.mascot && usize::from(below) > lines.len();
     frame.render_widget(Paragraph::new(lines), list);
+    if free {
+        let cat = theme.mascot(app.pet.frame(app.pet_facts()).0);
+        let seat = Rect::new(list.x, list.y + below, list.width, 5);
+        frame.render_widget(Paragraph::new(cat), seat);
+    }
     if let Some(detail) = detail {
         draw_agent(app, theme, frame, readable(detail));
     }

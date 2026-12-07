@@ -13,6 +13,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::Block,
 };
+use std::cell::Cell;
 use std::ops::Range;
 
 #[derive(Debug)]
@@ -89,6 +90,8 @@ pub(super) struct Theme {
     pub glyphs: &'static Glyphs,
     unicode: bool,
     home: Option<String>,
+    /// Set when a draw includes the mascot, so only a visible cat keeps a timer.
+    pub drew: Cell<bool>,
 }
 
 impl Theme {
@@ -122,6 +125,7 @@ impl Theme {
                 glyphs,
                 unicode,
                 home,
+                drew: Cell::new(false),
             };
         }
         let exact = name != ThemeName::Terminal
@@ -179,6 +183,7 @@ impl Theme {
             glyphs,
             unicode,
             home,
+            drew: Cell::new(false),
         }
     }
 
@@ -195,6 +200,7 @@ impl Theme {
     }
 
     pub(super) fn mascot(&self, pose: Pose) -> Vec<Line<'static>> {
+        self.drew.set(true);
         let rows = if self.unicode {
             pet::pixels(pose)
         } else {
@@ -217,13 +223,14 @@ impl Theme {
                 let row = line.to_string();
                 // Each character holds two pixels; give each its own doubled row.
                 [['█', '▀'], ['█', '▄']].map(|lit| {
+                    let top = lit[1] == '▀';
                     let wide: String = row
                         .chars()
                         .flat_map(|c| match c {
                             '█' | '▀' | '▄' => [if lit.contains(&c) { '█' } else { ' ' }; 2],
                             // Marks such as z and ? are text, not pixels.
                             ' ' => [' '; 2],
-                            other => [other, ' '],
+                            other => [if top { other } else { ' ' }, ' '],
                         })
                         .collect();
                     Line::styled(wide, self.accent)

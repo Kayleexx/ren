@@ -163,16 +163,17 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
             theme = theme_for(app.prefs);
         }
         app.pet.now = Instant::now();
-        // Redraws are scheduled only while something on screen is due to change.
-        let nap = app.next_frame();
-        // Memory is checked only while animating, and rarely.
-        if nap.is_some() && sampled.is_none_or(|at| at.elapsed() >= PRESSURE_CHECK) {
+        // Memory is checked only when the loop is awake anyway, and rarely.
+        if !app.pet.still && sampled.is_none_or(|at| at.elapsed() >= PRESSURE_CHECK) {
             sampled = Some(Instant::now());
             app.pet.strained = runtime::resource::sample()
                 .memory_available
                 .is_some_and(|free| free < LOW_MEMORY);
         }
+        theme.drew.set(false);
         screen.0.draw(|frame| view::draw(app, &theme, frame))?;
+        // One deadline: the loop sleeps until something on screen is due to change.
+        let nap = app.next_frame(theme.drew.get());
         let message = tokio::select! {
             event = keys.next() => match event {
                 Some(Ok(Event::Key(key))) if key.kind != KeyEventKind::Release => Msg::Key(key),
