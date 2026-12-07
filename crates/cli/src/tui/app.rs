@@ -162,6 +162,8 @@ pub(super) enum Effect {
 }
 
 /// Palette actions as `(command, description)`.
+const CANCELLING: &str = "cancelling…";
+
 pub(super) const ACTIONS: [(&str, &str); 22] = [
     ("new", "create an agent: new <name> <purpose>"),
     ("switch", "switch agent"),
@@ -718,6 +720,7 @@ impl App {
                     | RunState::Cancelled => {}
                 }
                 self.live.remove(&run);
+                self.notice.take_if(|n| n == CANCELLING);
                 return self.refresh().into_iter().collect();
             }
         }
@@ -731,6 +734,18 @@ impl App {
             KeyCode::Char('z') if control => return vec![Effect::Suspend],
             KeyCode::Char('r') if control && self.offline => return vec![Effect::Reconnect],
             _ => {}
+        }
+        if self.overlay.is_some() && control && key.code == KeyCode::Char('d') {
+            self.quit = true;
+            return vec![];
+        }
+        // A held ctrl or alt is a shortcut, never a typed letter or an answer.
+        let shortcut = key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            && matches!(key.code, KeyCode::Char(c) if c != 'c');
+        if shortcut && self.overlay.is_some() {
+            return vec![];
         }
         if let Some(overlay) = self.overlay.take() {
             return self.overlay_key(overlay, key);
@@ -810,7 +825,7 @@ impl App {
     /// Ctrl+C cancels the visible task, or clears the composer. It never stops other work.
     fn interrupt(&mut self) -> Vec<Effect> {
         if let Some(run) = self.active_run().map(|r| r.id) {
-            self.notice = Some("cancelling…".to_owned());
+            self.notice = Some(CANCELLING.to_owned());
             return vec![Effect::Send(Request::Cancel { run })];
         }
         if self.composer.is_empty() {

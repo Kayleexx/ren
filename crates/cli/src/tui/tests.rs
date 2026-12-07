@@ -721,6 +721,18 @@ fn questions_news_and_delegated_work_come_from_records_and_need_a_deliberate_ans
     // Neither Enter nor a paste approves anything.
     assert!(press(&mut app, KeyCode::Enter).is_empty());
     assert!(app.update(Msg::Paste("a".into())).is_empty());
+    // Nor does a shortcut: pressing ctrl+a again must not mean "always allow".
+    for shortcut in ['a', 'o', 'y', 'n'] {
+        assert!(
+            control(&mut app, shortcut).is_empty(),
+            "ctrl+{shortcut} answered"
+        );
+    }
+    assert!(matches!(app.overlay, Some(Overlay::Question)));
+    // And ctrl+d detaches without answering, as the footer says.
+    assert!(control(&mut app, 'd').is_empty() && app.quit);
+    app.quit = false;
+    control(&mut app, 'a');
     let effects = press(&mut app, KeyCode::Char('o'));
     assert!(matches!(
         effects.as_slice(),
