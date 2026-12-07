@@ -11,7 +11,11 @@ use std::{
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
-    sync::mpsc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering::SeqCst},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -112,11 +116,15 @@ impl Ren {
 
     /// Stored conversation of `main`; the daemon must be stopped.
     fn history(&self) -> TestResult<Vec<(Role, String, Vec<String>)>> {
+        self.history_of("main")
+    }
+
+    fn history_of(&self, agent: &str) -> TestResult<Vec<(Role, String, Vec<String>)>> {
         let lock = DataDir::resolve(Some(self.data()), |_| None)?.lock()?;
         let (database, _) = Database::open(&lock)?;
         let workspace = database.resolve(&fs::canonicalize(self.work())?, true)?;
         Ok(database
-            .conversation(workspace.id, &AgentName::main())?
+            .conversation(workspace.id, &AgentName::try_from(agent.to_owned())?)?
             .into_iter()
             .map(|m| (m.role, m.content, m.tools))
             .collect())
@@ -470,6 +478,152 @@ fn detached_work_is_blocked_answered_resumed_and_stopped_from_the_command_line()
             .contains("read_file      deny")
     );
     assert_eq!(ren.code(&["permissions", "main", "rm", "allow"])?, Some(2));
+    Ok(())
+}
+
+#[test]
+fn repeated_kills_lose_nothing_and_accept_each_result_once() -> TestResult {
+    let ren = Ren::new()?;
+    let script = ren.temp.path().join("script.json");
+    let reply =
+        |content: &str| json!({ "response": { "content": content, "finish_reason": "stop" } });
+    fs::write(
+        &script,
+        json!([
+            { "role": "user", "contains": "split", "delay_ms": 40, "reply": { "response": {
+                "finish_reason": "tool_calls", "tool_calls": [{ "id": "c1", "name": "delegate",
+                    "arguments": { "agent": "helper", "task": "the part" } }] } } },
+            { "role": "user", "delay_ms": 120, "reply": reply("did it") },
+            { "role": "tool", "delay_ms": 40, "reply": reply("combined") }
+        ])
+        .to_string(),
+    )?;
+    ren.ok(&[
+        "settings",
+        "--script",
+        &script.to_string_lossy(),
+        "--no-verify",
+    ])?;
+    let agents = ["main", "a", "b", "c"];
+    for name in ["a", "b", "c", "helper"] {
+        ren.ok(&["new", name, "works"])?;
+    }
+    let mut runs = Vec::new();
+    for name in agents {
+        ren.ok(&["permissions", name, "delegate", "allow"])?;
+        for task in ["split it", "plain one", "plain two"] {
+            let run = ren.ok(&["run", name, "--detach", task])?;
+            runs.push((task, run.trim().to_owned()));
+        }
+    }
+    // Fewer kills than the limit of interrupted attempts, at different points.
+    for pause in [0, 90, 40, 150] {
+        thread::sleep(Duration::from_millis(pause));
+        let seen = Instant::now() + DEADLINE;
+        while !ren.ok(&["work"])?.lines().any(|l| l.starts_with("running")) {
+            assert!(Instant::now() < seen, "nothing ran");
+        }
+        ren.kill_daemon()?;
+        ren.ok(&["work"])?;
+    }
+    let deadline = Instant::now() + DEADLINE;
+    let mut recoveries = 0;
+    for (task, run) in &runs {
+        let report = loop {
+            let report = ren.json(&["--json", "inspect", run])?["report"].clone();
+            let status = report["run"]["status"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            if status == "completed" {
+                break report;
+            }
+            assert!(status != "failed" && status != "cancelled", "{report}");
+            assert!(Instant::now() < deadline, "stuck: {report}");
+            thread::sleep(Duration::from_millis(30));
+        };
+        let children = report["children"].as_array().cloned().unwrap_or_default();
+        assert_eq!(
+            children.len(),
+            usize::from(task.starts_with("split")),
+            "{report}"
+        );
+        for child in &children {
+            // Lists leave results out; the helper's own report has it.
+            let id = child["id"].as_str().ok_or("child id")?;
+            let helper = ren.json(&["--json", "inspect", id])?;
+            assert_eq!(helper["report"]["run"]["result"], "did it", "{helper}");
+            recoveries += helper["report"]["recoveries"].as_u64().unwrap_or(0);
+        }
+        recoveries += report["recoveries"].as_u64().unwrap_or(0);
+    }
+    assert!(recoveries > 0, "no kill landed on running work");
+    ren.kill_daemon()?;
+    // Each task has exactly one question and one final answer in its conversation.
+    for name in agents {
+        let history = ren.history_of(name)?;
+        let asked = history
+            .iter()
+            .filter(|(role, ..)| *role == Role::User)
+            .count();
+        let answered = history
+            .iter()
+            .filter(|(role, content, _)| *role == Role::Assistant && !content.is_empty())
+            .count();
+        assert_eq!((asked, answered), (3, 3), "@{name}: {history:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_local_model_gets_one_request_at_a_time_however_many_agents_ask() -> TestResult {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let endpoint = format!("http://{}/v1", listener.local_addr()?);
+    let busy = Arc::new(AtomicUsize::new(0));
+    let most = Arc::new(AtomicUsize::new(0));
+    let (seen_busy, seen_most) = (Arc::clone(&busy), Arc::clone(&most));
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let (busy, most) = (Arc::clone(&seen_busy), Arc::clone(&seen_most));
+            thread::spawn(move || {
+                let Ok((_, mut stream)) = read_request(stream) else {
+                    return;
+                };
+                most.fetch_max(busy.fetch_add(1, SeqCst) + 1, SeqCst);
+                thread::sleep(Duration::from_millis(150));
+                busy.fetch_sub(1, SeqCst);
+                let chunk =
+                    json!({"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]});
+                let sse = format!("data: {chunk}\n\ndata: [DONE]\n\n");
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                    sse.len()
+                );
+            });
+        }
+    });
+    let ren = Ren::new()?;
+    ren.ok(&[
+        "settings",
+        "--model",
+        "fake",
+        "--endpoint",
+        &endpoint,
+        "--context-tokens",
+        "8192",
+        "--no-verify",
+    ])?;
+    let mut runs = Vec::new();
+    for name in ["a", "b", "c", "d"] {
+        ren.ok(&["new", name, "works"])?;
+        runs.push(ren.ok(&["run", name, "--detach", "go"])?);
+    }
+    for run in runs {
+        assert!(ren.ok(&["resume", run.trim()])?.contains("ok"));
+    }
+    assert_eq!(most.load(SeqCst), 1);
     Ok(())
 }
 

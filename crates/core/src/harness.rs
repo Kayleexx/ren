@@ -234,6 +234,7 @@ impl Harness {
             match authorization {
                 Authorization::Allowed => {}
                 Authorization::Asked => return Ok(()),
+                Authorization::Revoked => return Err(StorageError::Superseded.into()),
                 Authorization::Denied => {
                     let refusal = format!("this agent is not allowed to use {}", tool.name());
                     return self.refuse(execution, record.id, &call, Err(refusal)).await;

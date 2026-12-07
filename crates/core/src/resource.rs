@@ -165,7 +165,8 @@ pub(crate) fn disk_is_low(path: &Path) -> bool {
 struct State {
     reading: Option<(Instant, Sample)>,
     pressure: Pressure,
-    changed: Instant,
+    /// Since when every reading has called for less pressure.
+    calm_since: Option<Instant>,
     active: usize,
 }
 
@@ -212,7 +213,7 @@ impl Governor {
             state: Mutex::new(State {
                 reading: None,
                 pressure: Pressure::Normal,
-                changed: Instant::now(),
+                calm_since: None,
                 active: 0,
             }),
             freed: Notify::new(),
@@ -227,8 +228,8 @@ impl Governor {
         action(&mut self.state.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
-    /// The current reading and pressure. Pressure rises at once and falls only with a margin,
-    /// after a cooldown, so limits do not flap.
+    /// The current reading and pressure. Pressure rises at once and falls only after readings
+    /// have stayed below the threshold, with a margin, for the whole cooldown.
     fn observe(&self, state: &mut State) -> (Sample, Pressure) {
         let now = Instant::now();
         if let Some((at, sample)) = state.reading
@@ -241,9 +242,11 @@ impl Governor {
         let calm = Pressure::of(&sample, sample.memory_available.map(|a| a / 3 * 2));
         let first = state.reading.is_none();
         if first || raw > state.pressure {
-            (state.pressure, state.changed) = (raw, now);
-        } else if calm < state.pressure && now - state.changed >= COOLDOWN {
-            (state.pressure, state.changed) = (calm, now);
+            (state.pressure, state.calm_since) = (raw, None);
+        } else if calm >= state.pressure {
+            state.calm_since = None;
+        } else if now - *state.calm_since.get_or_insert(now) >= COOLDOWN {
+            (state.pressure, state.calm_since) = (calm, None);
         }
         state.reading = Some((now, sample));
         (sample, state.pressure)
@@ -404,6 +407,8 @@ mod tests {
         assert_eq!(governor.pressure(), Pressure::Constrained);
         set(&available, Some(8 * GIB));
         advance(SAMPLE_TTL).await;
+        assert_eq!(governor.pressure(), Pressure::Constrained);
+        advance(COOLDOWN).await;
         assert_eq!(governor.pressure(), Pressure::Normal);
 
         set(&available, Some(100 * MIB));
@@ -415,6 +420,33 @@ mod tests {
         assert_eq!(governor.pressure(), Pressure::Critical);
         advance(COOLDOWN).await;
         assert_eq!(governor.pressure(), Pressure::Normal);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn swinging_memory_does_not_make_limits_flap() {
+        let (governor, available) = governor(8, 16 * GIB);
+        let mut changes = 0;
+        let mut last = governor.pressure();
+        // Tight for a while, then readings that swing between tight and plenty every few seconds.
+        set(&available, Some(GIB));
+        for second in 0..180 {
+            advance(SAMPLE_TTL).await;
+            if second >= 60 {
+                let plenty = (second / 3) % 2 == 0;
+                set(&available, Some(if plenty { 8 * GIB } else { GIB }));
+            }
+            let now = governor.pressure();
+            changes += u32::from(now != last);
+            last = now;
+        }
+        assert_eq!((changes, last), (1, Pressure::Constrained));
+        // Calm that lasts is believed.
+        set(&available, Some(8 * GIB));
+        for _ in 0..=COOLDOWN.as_secs() {
+            advance(SAMPLE_TTL).await;
+            last = governor.pressure();
+        }
+        assert_eq!(last, Pressure::Normal);
     }
 
     #[tokio::test(start_paused = true)]

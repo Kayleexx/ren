@@ -1,4 +1,4 @@
-use super::{migrate, *};
+use super::{migrate, notice, *};
 use crate::{
     clock::{Clock, ManualClock},
     id::SequentialIds,
@@ -791,6 +791,20 @@ fn withdrawing_a_permission_wakes_only_dependents_and_blocks_without_the_notice(
     assert!(view.error.is_some_and(|e| e.contains("read_file")));
     assert!(database.begin_invocation(&bystander, "{}")?.is_some());
 
+    // Another tool is not run for a task whose earlier input was withdrawn.
+    database.set_permission(workspace, &main, "read_file", Permission::Allow)?;
+    let (late, _) = database.submit(workspace, &main, &task("d")?, request(4))?;
+    let sum = call("calculator", serde_json::json!({"expression": "1+1"}));
+    let both = [(&read, Effect::ReadOnly), (&sum, Effect::Pure)];
+    let (execution, operations) = turn(&mut database, late, &both)?;
+    database.authorize(&execution, operations[0], "read_file")?;
+    database.set_permission(workspace, &main, "read_file", Permission::Deny)?;
+    assert_eq!(
+        database.authorize(&execution, operations[1], "calculator")?,
+        Authorization::Revoked
+    );
+    assert_eq!(database.run(late)?.status, RunState::Failed);
+
     // A later call is refused outright, and the tool is no longer offered.
     let (next, _) = database.submit(workspace, &main, &task("c")?, request(3))?;
     let (execution, operations) = turn(&mut database, next, &[(&read, Effect::ReadOnly)])?;
@@ -902,5 +916,66 @@ fn a_full_queue_refuses_new_work_without_dropping_accepted_work() -> TestResult 
     for run in &accepted[1..] {
         assert_eq!(database.run(*run)?.status, RunState::Queued);
     }
+    Ok(())
+}
+
+#[test]
+fn a_change_names_only_the_unfinished_runs_that_used_that_input() -> TestResult {
+    let (_temp, _lock, mut database, workspace) = configured()?;
+    let main = AgentName::main();
+    let (storage, _) = database.submit(workspace, &main, &task("a")?, request(1))?;
+    let (network, _) = database.submit(workspace, &main, &task("b")?, request(2))?;
+    // Keys shaped like later inputs: the mechanism does not care what they name.
+    database.write(|tx| {
+        notice::depend(tx, storage, "topic:storage")?;
+        notice::depend(tx, network, "topic:network")
+    })?;
+    let told = database.write(|tx| notice::advance(tx, "topic:storage"))?;
+    assert_eq!(told, [storage]);
+    // Using it again does not hide that it moved, and several changes stay one pending entry.
+    database.write(|tx| {
+        notice::advance(tx, "topic:storage")?;
+        notice::depend(tx, storage, "topic:storage")
+    })?;
+    let pending = database.write(|tx| notice::changed(tx, storage))?;
+    assert_eq!(pending, [("topic:storage".to_owned(), 2)]);
+    assert!(
+        database
+            .write(|tx| notice::changed(tx, network))?
+            .is_empty()
+    );
+    // Only permissions can be judged today; an input nobody can check blocks the run.
+    assert!(database.enforce(storage).is_err());
+    database.cancel(storage)?;
+    assert!(
+        database
+            .write(|tx| notice::advance(tx, "topic:storage"))?
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[test]
+fn delegation_to_an_agent_with_a_full_queue_is_refused_plainly() -> TestResult {
+    let (_temp, _lock, mut database, workspace) = configured()?;
+    another(&mut database, workspace, "sora", 1000)?;
+    let sora = name("sora")?;
+    let mut n = 0;
+    while database
+        .submit(workspace, &sora, &task("q")?, request(n + 1))
+        .is_ok()
+    {
+        n += 1;
+        assert!(n <= 100, "unbounded");
+    }
+    let (run, _) = database.submit(workspace, &AgentName::main(), &task("a")?, request(2000))?;
+    let ask = call("delegate", serde_json::json!({}));
+    let (execution, operations) = turn(&mut database, run, &[(&ask, Effect::Internal)])?;
+    let refused = database.delegate(&execution, operations[0], "sora", "more")?;
+    assert_eq!(
+        refused,
+        Err("@sora has too much unfinished work".to_owned())
+    );
+    assert!(database.inspect_run(run)?.children.is_empty());
     Ok(())
 }

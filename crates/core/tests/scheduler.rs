@@ -88,8 +88,10 @@ impl Fixture {
     async fn start(&self) -> TestResult<Client> {
         let (database, _) = Database::open(&self.lock)?;
         let store = Store::spawn(database)?;
-        let runtime = Runtime::start_sampled(store, self.data(), self.machine.probe()).await?;
+        let runtime =
+            Runtime::start_sampled(store.clone(), self.data(), self.machine.probe()).await?;
         let mut client = Client {
+            store,
             runtime,
             workspace: WorkspaceId::new(SystemIds.next_uuid()),
         };
@@ -109,6 +111,8 @@ impl Fixture {
 }
 
 struct Client {
+    /// The same storage the runtime uses, to act as a second owner.
+    store: Store,
     runtime: Runtime,
     workspace: WorkspaceId,
 }
@@ -144,6 +148,17 @@ impl Client {
             Response::Accepted(run) => Ok(run),
             other => Err(format!("{other:?}").into()),
         }
+    }
+
+    async fn allow_delegation(&self, agent: &str) -> TestResult {
+        self.call(Request::SetPermission {
+            workspace: self.workspace,
+            agent: AgentName::try_from(agent.to_owned())?,
+            tool: "delegate".to_owned(),
+            permission: Permission::Allow,
+        })
+        .await?;
+        Ok(())
     }
 
     async fn inspect(&self, run: RunId) -> TestResult<RunReport> {
@@ -359,4 +374,159 @@ async fn cancelling_and_restarting_mid_call_lose_nothing() -> TestResult {
         RunState::Cancelled
     );
     Ok(())
+}
+
+#[tokio::test]
+async fn agents_delegating_in_a_ring_with_one_place_all_finish() -> TestResult {
+    let ask = |agent: &str| calls("delegate", json!({ "agent": agent, "task": "leaf work" }));
+    let script = json!([
+        { "role": "user", "contains": "ring main", "delay_ms": 5, "reply": ask("a") },
+        { "role": "user", "contains": "ring a", "delay_ms": 5, "reply": ask("b") },
+        { "role": "user", "contains": "ring b", "delay_ms": 5, "reply": ask("main") },
+        { "role": "user", "contains": "leaf", "reply": reply("leaf done") },
+        { "role": "tool", "contains": "leaf done", "reply": reply("collected") }
+    ]);
+    let fixture = Fixture::new(Machine::with(1, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let agents = ["main", "a", "b"];
+    for name in &agents[1..] {
+        client.agent(name).await?;
+    }
+    for name in agents {
+        client.allow_delegation(name).await?;
+    }
+    let mut runs = Vec::new();
+    for round in 0..4 {
+        for name in agents {
+            let task = format!("ring {name} {round}");
+            runs.push(client.submit(name, &task).await?);
+        }
+    }
+    for run in runs {
+        let report = client.finished(run).await?;
+        assert_eq!(report.run.result.as_deref(), Some("collected"));
+        assert_eq!(report.children.len(), 1);
+    }
+    client.all_rest().await
+}
+
+#[tokio::test]
+async fn a_failed_helper_is_reported_to_the_task_that_asked() -> TestResult {
+    let script = json!([
+        { "role": "user", "contains": "split",
+          "reply": calls("delegate", json!({ "agent": "sora", "task": "doomed part" })) },
+        { "role": "user", "contains": "doomed", "reply": { "terminal_error": "no such luck" } },
+        { "role": "tool", "contains": "did not finish: no such luck",
+          "reply": reply("sora could not do it") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    client.agent("sora").await?;
+    client.allow_delegation("main").await?;
+    let run = client.submit("main", "split this").await?;
+    let report = client.finished(run).await?;
+    assert_eq!(report.run.result.as_deref(), Some("sora could not do it"));
+    assert_eq!(report.children[0].status, RunState::Failed);
+    client.all_rest().await
+}
+
+#[tokio::test]
+async fn concurrent_claims_have_exactly_one_winner() -> TestResult {
+    let script = json!([{ "reply": reply("ok") }]);
+    // Below the memory floor the runtime itself claims nothing.
+    let fixture = Fixture::new(Machine::with(4, 64 << 20), script)?;
+    let client = fixture.start().await?;
+    let run = client.submit("main", "contested").await?;
+    let claims: Vec<_> = (0..64)
+        .map(|_| {
+            let store = client.store.clone();
+            tokio::spawn(async move { store.call(move |db| db.claim(run)).await })
+        })
+        .collect();
+    let mut won = 0;
+    for claim in claims {
+        won += u32::from(claim.await??.is_some());
+    }
+    assert_eq!(won, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_expired_worker_is_refused_and_the_task_runs_again_once() -> TestResult {
+    let script = json!([{ "delay_ms": 300, "reply": reply("accepted once") }]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client.submit("main", "slow").await?;
+    client.until(run, |r| r.steps.len() == 1).await?;
+    // The claim runs out under the worker while the model is still answering.
+    client.store.call(Database::recover).await?;
+    let report = client.finished(run).await?;
+    assert_eq!(report.run.result.as_deref(), Some("accepted once"));
+    assert_eq!((report.attempts, report.recoveries), (2, 1));
+    let answers = client.call(Request::Conversation {
+        workspace: client.workspace,
+        agent: AgentName::main(),
+    });
+    let Response::Conversation(messages) = answers.await? else {
+        return Err("no conversation".into());
+    };
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    client.all_rest().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn work_arriving_as_an_agent_falls_asleep_is_never_lost() -> TestResult {
+    let script = json!([{ "reply": reply("ok") }]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let mut previous = client.submit("main", "first").await?;
+    for n in 0..300u64 {
+        // Land at every point around the previous task finishing and the actor unloading.
+        sleep(Duration::from_micros(n % 23 * 300)).await;
+        let run = client.submit("main", &format!("task {n}")).await?;
+        if n % 3 == 0 {
+            client.finished(previous).await?;
+        }
+        previous = run;
+        if n % 20 == 19 {
+            client.finished(previous).await?;
+        }
+    }
+    client.finished(previous).await?;
+    client.all_rest().await
+}
+
+#[tokio::test]
+async fn a_denied_action_never_happens_and_a_late_cancel_changes_nothing() -> TestResult {
+    let script = json!([
+        { "role": "user", "contains": "split",
+          "reply": calls("delegate", json!({ "agent": "sora", "task": "the part" })) },
+        { "role": "tool", "contains": "the user denied", "reply": reply("did it myself") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    client.agent("sora").await?;
+    let run = client.submit("main", "split this").await?;
+    client
+        .until(run, |r| r.run.status == RunState::Waiting)
+        .await?;
+    let question = client
+        .activity()
+        .await?
+        .approvals
+        .pop()
+        .ok_or("not asked")?;
+    client
+        .call(Request::Decide {
+            operation: question.operation,
+            decision: Decision::Deny,
+        })
+        .await?;
+    let report = client.finished(run).await?;
+    assert_eq!(report.run.result.as_deref(), Some("did it myself"));
+    assert!(report.children.is_empty());
+    // Completion was committed first, so it stands.
+    client.call(Request::Cancel { run }).await?;
+    assert_eq!(client.inspect(run).await?.run.status, RunState::Completed);
+    client.all_rest().await
 }

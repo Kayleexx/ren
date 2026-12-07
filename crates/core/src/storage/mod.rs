@@ -9,6 +9,7 @@ mod events;
 mod execution;
 mod finish;
 mod migrate;
+mod notice;
 mod policy;
 mod runs;
 mod store;

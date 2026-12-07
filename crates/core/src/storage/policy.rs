@@ -8,7 +8,7 @@ use super::{
     Database, Execution, StorageError, Tx,
     execution::{owned, run_status},
     finish::{answer_call, finish, unblock},
-    parse_id,
+    notice, parse_id,
 };
 use crate::tool::Tool;
 use protocol::{
@@ -24,6 +24,8 @@ pub enum Authorization {
     Denied,
     /// The user has been asked.
     Asked,
+    /// Something the run already relied on was withdrawn; it has ended.
+    Revoked,
 }
 
 fn key(agent: &str, tool: &str) -> String {
@@ -62,21 +64,19 @@ pub(super) fn enforce_in(tx: &Tx<'_>, run: RunId) -> Result<bool, StorageError> 
     if super::is_terminal(run_status(tx, run)?) {
         return Ok(true);
     }
-    let mut statement = tx.prepare_cached(
-        "SELECT d.key, v.revision FROM run_dependencies d JOIN revisions v ON v.key = d.key
-         WHERE d.run_id = ?1 AND v.revision != d.revision",
-    )?;
-    let changed = statement
-        .query_map([run.to_string()], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
+    let changed = notice::changed(tx, run)?;
     if changed.is_empty() {
         return Ok(false);
     }
     let agent = agent_of(tx, run)?;
     for (changed_key, revision) in changed {
-        let tool = changed_key.rsplit(':').next().unwrap_or_default();
+        // Permissions are the only inputs recorded so far; anything else is refused, not guessed.
+        let Some((_, tool)) = changed_key
+            .strip_prefix("grant:")
+            .and_then(|rest| rest.split_once(':'))
+        else {
+            return Err(StorageError::Value(changed_key));
+        };
         if permission_of(tx, &agent, tool)? == Permission::Deny {
             let reason = format!(
                 "permission to use {tool} was withdrawn while this task ran, \
@@ -85,10 +85,7 @@ pub(super) fn enforce_in(tx: &Tx<'_>, run: RunId) -> Result<bool, StorageError> 
             finish(tx, run, RunState::Failed, None, Some(&reason))?;
             return Ok(true);
         }
-        tx.execute(
-            "UPDATE run_dependencies SET revision = ?3 WHERE run_id = ?1 AND key = ?2",
-            params![run.to_string(), changed_key, revision],
-        )?;
+        notice::accept(tx, run, &changed_key, revision)?;
     }
     Ok(false)
 }
@@ -108,6 +105,10 @@ impl Database {
     ) -> Result<Authorization, StorageError> {
         self.write(|tx| {
             owned(tx, execution)?;
+            // Before any tool: whatever the run relied on earlier must still hold.
+            if enforce_in(tx, execution.run)? {
+                return Ok(Authorization::Revoked);
+            }
             let agent = agent_of(tx, execution.run)?;
             let permission = permission_of(tx, &agent, tool)?;
             if permission == Permission::Deny {
@@ -127,14 +128,7 @@ impl Database {
                     return Ok(Authorization::Asked);
                 }
             }
-            let key = key(&agent, tool);
-            tx.execute(
-                "INSERT OR IGNORE INTO run_dependencies VALUES
-                 (?1, ?2, coalesce((SELECT revision FROM revisions WHERE key = ?2), 0))",
-                params![execution.run.to_string(), key],
-            )?;
-            // A key without a revision row could not be compared later.
-            tx.execute("INSERT OR IGNORE INTO revisions VALUES (?1, 0)", [key])?;
+            notice::depend(tx, execution.run, &key(&agent, tool))?;
             Ok(Authorization::Allowed)
         })
     }
@@ -305,19 +299,6 @@ fn grant(
          ON CONFLICT (agent_id, tool) DO UPDATE SET permission = excluded.permission",
         params![agent.to_string(), tool, permission.as_str()],
     )?;
-    let key = key(&agent.to_string(), tool);
-    tx.execute(
-        "INSERT INTO revisions VALUES (?1, 1)
-         ON CONFLICT (key) DO UPDATE SET revision = revision + 1",
-        [&key],
-    )?;
     tx.event(EventKind::PermissionChanged { agent })?;
-    let mut statement = tx.prepare_cached(
-        "SELECT r.id FROM run_dependencies d JOIN runs r ON r.id = d.run_id
-         WHERE d.key = ?1 AND r.status IN ('queued', 'running', 'waiting')",
-    )?;
-    let runs = statement
-        .query_map([key], |row| row.get::<_, String>(0))?
-        .collect::<Result<Vec<_>, _>>()?;
-    runs.into_iter().map(parse_id).collect()
+    notice::advance(tx, &key(&agent.to_string(), tool))
 }
