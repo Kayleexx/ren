@@ -202,6 +202,7 @@ fn perform(
                     Err(error) => Err(error),
                 })
             }
+            Effect::Shutdown => Msg::Stopped(client.shutdown().await.map(|_| ())),
             Effect::Suspend => return,
         };
         // The receiver is gone only when the UI has closed.

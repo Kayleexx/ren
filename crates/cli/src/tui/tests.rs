@@ -236,6 +236,27 @@ fn history_opens_a_finished_task_and_status_is_a_screen() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn shutdown_needs_an_explicit_confirmation() -> TestResult {
+    let mut app = app()?;
+    press(&mut app, KeyCode::Char('/'));
+    type_text(&mut app, "shutdown");
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
+    assert!(screen(&app, 80, 24)?.contains("Stop the background daemon?"));
+    assert!(app.update(Msg::Paste("\n".into())).is_empty());
+    press(&mut app, KeyCode::Esc);
+    assert!(app.overlay.is_none() && !app.quit);
+
+    press(&mut app, KeyCode::Char('/'));
+    type_text(&mut app, "shutdown");
+    press(&mut app, KeyCode::Enter);
+    let effects = press(&mut app, KeyCode::Enter);
+    assert!(matches!(effects.as_slice(), [Effect::Shutdown]));
+    app.update(Msg::Stopped(Ok(())));
+    assert!(app.quit);
+    Ok(())
+}
+
 /// `cargo test --release -p cli redraw_cost -- --ignored --nocapture`
 #[test]
 #[ignore = "benchmark"]

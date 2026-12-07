@@ -20,7 +20,7 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{UnixListener, UnixStream, unix::OwnedWriteHalf},
     signal::unix::{SignalKind, signal},
-    sync::Semaphore,
+    sync::{Notify, Semaphore},
     task::JoinSet,
     time::{sleep, timeout},
 };
@@ -98,6 +98,7 @@ pub(crate) async fn serve(
     let status = Arc::new(status);
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let mut connections = JoinSet::new();
+    let stop = Arc::new(Notify::new());
     tracing::info!(pid = status.pid, "ready");
 
     loop {
@@ -109,6 +110,7 @@ pub(crate) async fn serve(
         tokio::select! {
             _ = interrupt.recv() => break,
             _ = terminate.recv() => break,
+            () = stop.notified() => break,
             Some(joined) = connections.join_next() => {
                 if let Err(error) = joined {
                     tracing::error!(%error, "connection task failed");
@@ -118,9 +120,10 @@ pub(crate) async fn serve(
                 (Ok(slot), Ok((stream, _))) => {
                     let status = Arc::clone(&status);
                     let runtime = runtime.clone();
+                    let stop = Arc::clone(&stop);
                     connections.spawn(async move {
                         let _slot = slot;
-                        if let Err(error) = connection(stream, &status, &runtime).await {
+                        if let Err(error) = connection(stream, &status, &runtime, &stop).await {
                             tracing::warn!(%error, "connection failed");
                         }
                     });
@@ -149,6 +152,7 @@ async fn connection(
     stream: UnixStream,
     status: &DaemonStatus,
     runtime: &Runtime,
+    stop: &Notify,
 ) -> Result<(), ExchangeError> {
     let (read, mut write) = stream.into_split();
     let mut reader = BufReader::new(read.take(MAX_FRAME_BYTES as u64 + 1));
@@ -197,6 +201,20 @@ async fn connection(
                 outcome = runtime.handle(envelope.request_id, request) => outcome,
                 _ = reader.read(&mut ignored) => return Ok(()),
             }
+        }
+        Request::Shutdown => {
+            let outcome = runtime.handle(envelope.request_id, Request::Shutdown).await;
+            let accepted = outcome.is_ok();
+            let sent = reply(
+                &mut write,
+                id,
+                outcome.map_or_else(Outcome::Error, Outcome::Ok),
+            )
+            .await;
+            if accepted {
+                stop.notify_one();
+            }
+            return sent;
         }
         request => runtime.handle(envelope.request_id, request).await,
     };

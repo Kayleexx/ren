@@ -32,6 +32,7 @@ pub(super) enum Overlay {
     },
     Help,
     Status(Vec<String>),
+    ConfirmShutdown,
     /// Recent tasks of every agent.
     History {
         index: usize,
@@ -100,6 +101,7 @@ pub(super) enum Msg {
     Probed(Result<ModelReport, ClientError>),
     Status(Vec<String>),
     Opened(Result<RunView, ClientError>),
+    Stopped(Result<(), ClientError>),
 }
 
 #[derive(Debug)]
@@ -117,11 +119,12 @@ pub(super) enum Effect {
     Setup(ModelSettings),
     Status,
     Open(RunId),
+    Shutdown,
     Suspend,
 }
 
 /// Palette actions as `(command, description)`.
-pub(super) const ACTIONS: [(&str, &str); 12] = [
+pub(super) const ACTIONS: [(&str, &str); 13] = [
     ("new", "create an agent: new <name> <purpose>"),
     ("switch", "switch agent"),
     ("conversation", "start a new conversation"),
@@ -134,6 +137,7 @@ pub(super) const ACTIONS: [(&str, &str); 12] = [
     ("status", "daemon, model and this machine"),
     ("help", "keys and commands"),
     ("detach", "leave; work keeps running"),
+    ("shutdown", "stop the background daemon and leave"),
 ];
 
 pub(super) fn matching_actions(input: &str) -> Vec<(&'static str, &'static str)> {
@@ -424,6 +428,14 @@ impl App {
                 self.failed(&error);
                 vec![]
             }
+            Msg::Stopped(Ok(())) => {
+                self.quit = true;
+                vec![]
+            }
+            Msg::Stopped(Err(error)) => {
+                self.failed(&error);
+                vec![]
+            }
             Msg::Discovered(result) => {
                 if let Some(Overlay::Setup(setup)) = &mut self.overlay {
                     setup.discovered(result.unwrap_or_default());
@@ -684,6 +696,14 @@ impl App {
             }
             _ if cancel => vec![],
             Overlay::Help | Overlay::Status(_) => vec![],
+            Overlay::ConfirmShutdown => {
+                if key.code == KeyCode::Enter {
+                    self.notice = Some("stopping…".to_owned());
+                    return vec![Effect::Shutdown];
+                }
+                self.overlay = Some(Overlay::ConfirmShutdown);
+                vec![]
+            }
             Overlay::History { mut index } => {
                 match key.code {
                     KeyCode::Up => index = index.saturating_sub(1),
@@ -862,6 +882,7 @@ impl App {
             }
             "help" => self.overlay = Some(Overlay::Help),
             "detach" => self.quit = true,
+            "shutdown" => self.overlay = Some(Overlay::ConfirmShutdown),
             _ => {}
         }
         vec![]

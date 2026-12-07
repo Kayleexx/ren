@@ -129,6 +129,13 @@ impl Runtime {
             Request::Status | Request::Follow { .. } => {
                 return Err(refuse(ErrorKind::Protocol, "not a service request"));
             }
+            // The connection that asked stops the process once it has replied.
+            Request::Shutdown => Response::Stopping(
+                store
+                    .call(|db| db.unfinished_runs())
+                    .await
+                    .map_err(storage_error)?,
+            ),
             Request::Watch { after } => {
                 let mut changes = store.changes();
                 tokio::select! {

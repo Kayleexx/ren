@@ -87,7 +87,6 @@ async fn run(cli: Cli) -> Result<u8, ClientError> {
         | Command::Stop { .. }
         | Command::Inspect { .. }
         | Command::Serve { .. }
-        | Command::Shutdown { .. }
         | Command::Pet { .. }
         | Command::Run { detach: true, .. },
     ) = cli.command
@@ -106,6 +105,21 @@ async fn run(cli: Cli) -> Result<u8, ClientError> {
     let client = Client::new(directory, location.explicit.then_some(location.path));
     let mut context = Context { client, cli };
     let command = context.cli.command.take();
+
+    // Handled before anything would start a daemon.
+    if matches!(command, Some(Command::Shutdown)) {
+        let stopped = context.client.shutdown().await?;
+        if context.cli.json {
+            output::json("unfinished", &stopped);
+        } else {
+            match stopped {
+                None => println!("the daemon is not running"),
+                Some(0) => println!("daemon stopped"),
+                Some(n) => println!("daemon stopped; {n} unfinished task(s) resume next time"),
+            }
+        }
+        return Ok(0);
+    }
 
     // Commands that only make sense with a person fail before starting anything.
     let needs_terminal = match &command {
@@ -154,7 +168,7 @@ async fn run(cli: Cli) -> Result<u8, ClientError> {
             | Command::Stop { .. }
             | Command::Inspect { .. }
             | Command::Serve { .. }
-            | Command::Shutdown { .. }
+            | Command::Shutdown
             | Command::Pet { .. },
         ) => return Err(usage("this command is not available yet")),
     }

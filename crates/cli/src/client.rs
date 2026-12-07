@@ -180,6 +180,23 @@ impl Client {
             .map_err(|_| ClientError::Timeout)?
     }
 
+    /// Stops the daemon and waits until it is gone. `None` if it was not running.
+    pub(crate) async fn shutdown(&self) -> Result<Option<u32>, ClientError> {
+        let unfinished = match expect_reply!(self.call(Request::Shutdown).await, Stopping) {
+            Err(ClientError::NotRunning) => return Ok(None),
+            other => other?,
+        };
+        let deadline = Instant::now() + START_TIMEOUT;
+        // The lock is free only once the process has let go of its data.
+        while self.directory.clone().lock().is_err() {
+            if Instant::now() > deadline {
+                return Err(ClientError::Timeout);
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+        Ok(Some(unfinished))
+    }
+
     pub(crate) async fn follow(&self, run: RunId) -> Result<Connection, ClientError> {
         self.open(new_request_id(), Request::Follow { run }).await
     }

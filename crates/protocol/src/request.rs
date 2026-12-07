@@ -42,6 +42,8 @@ pub enum Request {
         text: TaskText,
     },
     /// Streams [`Update`]s until the run finishes. Disconnecting does not cancel it.
+    /// Stops the daemon. Unfinished runs stay recorded and resume when it next starts.
+    Shutdown,
     /// Answered once an event newer than `after` exists, so clients need not poll.
     Watch {
         after: EventCursor,
@@ -78,6 +80,8 @@ pub enum Response {
     /// The run is durably queued; it has not necessarily started.
     Accepted(RunId),
     Changed(EventCursor),
+    /// The daemon is stopping with this many runs unfinished.
+    Stopping(u32),
     Update(Update),
     Run(RunView),
     Runs(Vec<RunView>),

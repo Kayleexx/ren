@@ -220,7 +220,7 @@ fn agents_routing_and_reserved_words() -> TestResult {
     ren.ok(&["@sora", "hello"])?;
     ren.ok(&["--", "memory"])?;
     ren.ok(&["run", "main", "--", "--help"])?;
-    for command in [&["memory"][..], &["stop", "x"], &["shutdown"], &["--bogus"]] {
+    for command in [&["memory"][..], &["stop", "x"], &["--bogus"]] {
         assert_eq!(ren.code(command)?, Some(2), "{command:?}");
     }
     let work = ren.json(&["work", "--json"])?;
@@ -408,6 +408,34 @@ fn a_killed_daemon_resumes_without_repeating_recorded_steps() -> TestResult {
     let history = ren.history()?;
     assert_eq!(history.len(), 3);
     assert_eq!(history[2].1, "all done");
+    Ok(())
+}
+
+#[test]
+fn shutdown_pauses_unfinished_work_and_it_resumes() -> TestResult {
+    let (endpoint, requests) = fake_model(vec![None, Some(json!({"content": "resumed"}))])?;
+    let ren = Ren::new()?;
+    // Stopping nothing neither fails nor starts a daemon.
+    assert_eq!(ren.ok(&["shutdown"])?, "the daemon is not running\n");
+    assert!(ren.pid()?.is_none());
+    use_endpoint(&ren, &endpoint)?;
+    let mut client = ren
+        .command(&["finish later"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    requests.recv_timeout(DEADLINE)?;
+    assert!(ren.ok(&["shutdown"])?.contains("1 unfinished"));
+    assert!(ren.pid()?.is_none());
+    client.wait()?;
+
+    ren.ok(&["work"])?;
+    requests.recv_timeout(DEADLINE)?;
+    let deadline = Instant::now() + DEADLINE;
+    while ren.json(&["work", "--json"])?["runs"][0]["status"] != "completed" {
+        assert!(Instant::now() < deadline, "did not resume");
+        thread::sleep(Duration::from_millis(20));
+    }
     Ok(())
 }
 

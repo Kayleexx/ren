@@ -82,8 +82,8 @@ pub(crate) enum Command {
     Inspect { rest: Vec<String> },
     #[command(hide = true)]
     Serve { rest: Vec<String> },
-    #[command(hide = true)]
-    Shutdown { rest: Vec<String> },
+    /// Stop the background daemon; unfinished tasks resume next time
+    Shutdown,
     #[command(hide = true)]
     Pet { rest: Vec<String> },
 }

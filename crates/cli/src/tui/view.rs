@@ -416,6 +416,18 @@ fn draw_overlay(app: &App, theme: &Theme, frame: &mut Frame<'_>, overlay: &Overl
             .map(Line::from)
             .collect(),
         ),
+        Overlay::ConfirmShutdown => {
+            let working = app.runs.iter().filter(|r| unfinished(r.status)).count();
+            let text = format!(
+                "Stop the background daemon?\n\nUnfinished tasks in this workspace: {working}\n\
+                 Unfinished work pauses and resumes the next time you open ren.\n\n\
+                 [enter] stop    [esc] back"
+            );
+            (
+                "shutdown",
+                wrap(&text, inner).into_iter().map(Line::from).collect(),
+            )
+        }
         Overlay::Status(lines) => (
             "status",
             lines

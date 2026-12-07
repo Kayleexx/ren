@@ -56,7 +56,7 @@ ren settings --script ../mock/read-document.json
 ren "which database does the design use?"
 ```
 
-There is no shutdown command yet; stop the daemon with `kill` and the pid shown by `ren doctor`.
+`ren shutdown` (or `/shutdown` in the workspace) stops the daemon. Unfinished tasks resume when it next starts.
 
 Data lives in `~/.local/share/ren` (override with `--data-dir` or `REN_DATA_DIR`). An optional `~/.config/ren/config.toml` can hold a `[model]` section, applied with `ren settings --from-config`:
 

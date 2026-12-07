@@ -146,6 +146,15 @@ impl Database {
     }
 
     /// Newest first, with long inputs shortened and results omitted.
+    /// Queued and running work across every workspace.
+    pub fn unfinished_runs(&self) -> Result<u32, StorageError> {
+        Ok(self.connection.query_row(
+            "SELECT count(*) FROM runs WHERE status IN ('queued', 'running')",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
     pub fn list_runs(
         &self,
         workspace: WorkspaceId,
