@@ -172,9 +172,10 @@ const HOP: Clip = &[(180, UP), (160, OPEN), (160, UP)];
 const STRETCHING: Clip = &[(300, SHUT), (900, STRETCH), (200, SHUT)];
 const WAG: Clip = &[(220, WAG_OUT), (220, WAG_IN), (220, WAG_OUT), (220, WAG_IN)];
 
+/// Short slots and mostly whole-body moves: long pauses between blinks read as frozen.
 const IDLE: Habit = Habit {
-    slot: 7_000,
-    clips: &[BLINK, LOOK, EARS, DOUBLE_BLINK, HOP, BLINK, STRETCHING, WAG],
+    slot: 2_800,
+    clips: &[HOP, LOOK, EARS, BLINK, WAG, STRETCHING, DOUBLE_BLINK],
 };
 const SLEEPY: Habit = Habit {
     slot: 5_000,
@@ -622,6 +623,22 @@ mod tests {
         pet.now += Duration::from_secs(3_600);
         let asleep = watch(&mut pet, idle, Duration::from_secs(600));
         assert!(asleep.len() < 150, "{} frames in 10 minutes", asleep.len());
+    }
+
+    #[test]
+    fn an_awake_cat_is_never_still_long_enough_to_look_frozen() {
+        for seed in 0..50 {
+            for listening in [false, true] {
+                let facts = Facts {
+                    listening,
+                    ..Facts::default()
+                };
+                let mut pet = Pet::seeded(false, seed);
+                let seen = watch(&mut pet, facts, Duration::from_secs(60));
+                let longest = seen.windows(2).map(|w| w[1].0 - w[0].0).max();
+                assert!(longest < Some(5_000), "seed {seed}: {longest:?}");
+            }
+        }
     }
 
     #[test]
