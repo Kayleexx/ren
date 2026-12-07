@@ -7,7 +7,7 @@ use crate::{
     config::resolve_secret,
     harness::{Harness, RunError},
     live::Hub,
-    model::{MockModel, OpenAiModel, Provider, local},
+    model::{MockModel, OpenAiModel, Provider, catalog, local},
     resource::{self, Governor},
     secret::Secret,
     storage::{Database, Execution, StorageError, Store},
@@ -24,7 +24,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::{Notify, Semaphore, broadcast},
+    sync::{Notify, Semaphore, broadcast, mpsc},
     time,
 };
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -126,7 +126,7 @@ impl Runtime {
     ) -> Result<Response, ErrorBody> {
         let store = &self.inner.store;
         let response = match request {
-            Request::Status | Request::Follow { .. } => {
+            Request::Status | Request::Follow { .. } | Request::Pull { .. } => {
                 return Err(refuse(ErrorKind::Protocol, "not a service request"));
             }
             // The connection that asked stops the process once it has replied.
@@ -148,7 +148,15 @@ impl Runtime {
                     },
                 }
             }
-            Request::Discover => Response::Discovered(local::discover(&self.inner.client).await),
+            Request::Discover { refresh } => {
+                if refresh {
+                    catalog::refresh(&self.inner.client, &self.inner.data_dir)
+                        .await
+                        .map_err(|e| refuse(ErrorKind::ModelUnavailable, e))?;
+                }
+                let offers = local::offers(&self.inner.client, &self.inner.data_dir).await;
+                Response::Discovered(offers)
+            }
             Request::Probe { model } => {
                 model
                     .validate()
@@ -245,6 +253,35 @@ impl Runtime {
             }
         };
         Ok(response)
+    }
+
+    /// Downloads a model, reporting progress. Dropping the receiver cancels it.
+    pub fn pull(&self, model: String) -> mpsc::Receiver<Result<Response, ErrorBody>> {
+        let (updates, receiver) = mpsc::channel(8);
+        let inner = Arc::clone(&self.inner);
+        self.inner.tasks.spawn(async move {
+            let progress = updates.clone();
+            let mut last = 0;
+            let download = local::pull(&inner.client, &inner.data_dir, &model, |p| {
+                // Whole percents only, and a slow client just misses some.
+                let percent = p.completed.saturating_mul(100) / p.total.max(1);
+                if percent != last {
+                    last = percent;
+                    let _ = progress.try_send(Ok(Response::Pulling(p)));
+                }
+            });
+            let outcome = tokio::select! {
+                outcome = download => outcome,
+                () = updates.closed() => return,
+                () = inner.shutdown.cancelled() => return,
+            };
+            let last = outcome
+                .map(|()| Response::Done)
+                .map_err(|e| refuse(ErrorKind::ModelUnavailable, e));
+            // A client that left needs no answer.
+            let _ = updates.send(last).await;
+        });
+        receiver
     }
 
     /// Live updates of a run, ending with `Finished`.

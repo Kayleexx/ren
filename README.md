@@ -27,7 +27,7 @@ cd ~/some/project
 ren                      # pick a model, then talk to @main
 ```
 
-Ren never downloads models or installs servers: start Ollama or LM Studio first, or enter a remote endpoint. With a remote endpoint, your prompts and any file the agent reads are sent to it.
+Ren never installs servers, and downloads a model only when you confirm it: start Ollama or LM Studio first, or enter a remote endpoint. With a remote endpoint, your prompts and any file the agent reads are sent to it.
 
 ```sh
 ren "which database does this project use?"
@@ -57,6 +57,8 @@ ren "which database does the design use?"
 ```
 
 `ren shutdown` (or `/shutdown` in the workspace) stops the daemon. Unfinished tasks resume when it next starts.
+
+Setup lists installed models and, when Ollama is running, optional downloads that fit your machine. Nothing is downloaded without confirmation, and Ren never installs software. `/settings` changes the theme, mascot, animations and keys; `/model` changes the model.
 
 The workspace respects `NO_COLOR` and falls back to ASCII outside UTF-8 locales. `/quiet`, or `REN_REDUCED_MOTION=1`, keeps the mascot still.
 

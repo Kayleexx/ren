@@ -194,8 +194,28 @@ async fn connection(
             }
             Err(error) => Err(error),
         },
+        Request::Pull { model } => {
+            let mut updates = runtime.pull(model);
+            let mut ignored = [0];
+            loop {
+                let update = tokio::select! {
+                    update = updates.recv() => update,
+                    // Leaving cancels the download.
+                    _ = reader.read(&mut ignored) => return Ok(()),
+                };
+                let Some(update) = update else {
+                    return Ok(());
+                };
+                let finished = !matches!(update, Ok(Response::Pulling(_)));
+                let outcome = update.map_or_else(Outcome::Error, Outcome::Ok);
+                reply(&mut write, id, outcome).await?;
+                if finished {
+                    return Ok(());
+                }
+            }
+        }
         // These only read or wait, so they are abandoned when the client leaves.
-        request @ (Request::Watch { .. } | Request::Probe { .. } | Request::Discover) => {
+        request @ (Request::Watch { .. } | Request::Probe { .. } | Request::Discover { .. }) => {
             let mut ignored = [0];
             tokio::select! {
                 outcome = runtime.handle(envelope.request_id, request) => outcome,

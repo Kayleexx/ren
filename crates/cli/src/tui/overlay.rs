@@ -14,7 +14,7 @@ use ratatui::{
 };
 
 const WIDTH: u16 = 68;
-const KEYS: [(&str, &str); 10] = [
+const KEYS: [(&str, &str); 11] = [
     ("enter", "send or open"),
     ("alt+enter", "new line"),
     ("@", "pick an agent"),
@@ -22,6 +22,7 @@ const KEYS: [(&str, &str); 10] = [
     ("\\@  \\/", "send a literal @ or /"),
     ("tab", "next view"),
     ("pgup pgdn", "scroll"),
+    ("ctrl+o", "show or fold tool steps"),
     ("esc", "close"),
     ("ctrl+c", "cancel the shown task"),
     ("ctrl+d", "detach; work keeps running"),
@@ -111,6 +112,40 @@ pub(super) fn draw(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
                 );
             }
             ("new agent", lines)
+        }
+        Overlay::Settings { index } => {
+            let on = |value: bool| if value { "on" } else { "off" };
+            let prefs = app.prefs;
+            let model = app
+                .workspace
+                .as_ref()
+                .map_or_else(|| "not set up".to_owned(), |w| w.model.describe());
+            let rows = [
+                ("theme", prefs.theme.label().to_owned()),
+                ("mascot", on(prefs.mascot).to_owned()),
+                ("animations", on(prefs.motion).to_owned()),
+                ("vim j/k", on(prefs.vim).to_owned()),
+                ("keys", "show all shortcuts".to_owned()),
+                ("provider", model),
+            ];
+            let mut lines: Vec<Line<'static>> = rows
+                .into_iter()
+                .enumerate()
+                .map(|(i, (name, value))| row(i == *index, format!("{name:<13}{value}")))
+                .collect();
+            lines.push(Line::default());
+            if let Some(workspace) = &app.workspace {
+                let folder = format!("workspace    {} (read-only)", theme.path(&workspace.root));
+                lines.push(muted(&folder));
+                let privacy = if workspace.model.is_local() {
+                    "privacy      prompts stay on this machine"
+                } else {
+                    "privacy      prompts and files read go to the provider"
+                };
+                lines.push(muted(privacy));
+            }
+            lines.push(muted("enter change    esc close"));
+            ("settings", lines)
         }
         Overlay::Status(status) => ("status", status.iter().flat_map(|l| prose(l)).collect()),
         Overlay::ConfirmShutdown => {

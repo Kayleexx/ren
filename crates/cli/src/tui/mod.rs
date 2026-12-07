@@ -3,6 +3,7 @@
 mod app;
 mod overlay;
 mod pet;
+mod prefs;
 mod setup;
 mod setup_view;
 #[cfg(test)]
@@ -30,10 +31,13 @@ use std::{
 use tokio::{
     signal::unix::{SignalKind, signal},
     sync::mpsc,
+    task::AbortHandle,
 };
 
 const OFFLINE_RETRY: Duration = Duration::from_secs(3);
 const RUN_LIMIT: u32 = 30;
+const PRESSURE_CHECK: Duration = Duration::from_secs(10);
+const LOW_MEMORY: u64 = 512 << 20;
 
 /// Where the workspace opens.
 #[derive(Debug)]
@@ -75,9 +79,22 @@ pub(crate) async fn run(context: &Context, start: Start) -> Result<(), ClientErr
         .into());
     }
     let (directory, explicit) = context.directory()?;
-    let theme = theme::Theme::detect(context.cli.no_color, |name| std::env::var(name).ok());
+    let data = context.client.data_dir().to_path_buf();
+    let theme_for = |prefs: prefs::Prefs| {
+        theme::Theme::detect(prefs.theme, context.cli.no_color, |name| {
+            std::env::var(name).ok()
+        })
+    };
     let mut app = App::new(start, directory.clone());
-    app.pet.still = std::env::var_os("REN_REDUCED_MOTION").is_some_and(|v| !v.is_empty());
+    app.prefs = prefs::Prefs::load(&data);
+    if std::env::var_os("REN_REDUCED_MOTION").is_some_and(|v| !v.is_empty()) {
+        app.prefs.motion = false;
+    }
+    app.pet.still = !app.prefs.motion;
+    let mut theme = theme_for(app.prefs);
+    let mut shown = app.prefs.theme;
+    let mut download: Option<AbortHandle> = None;
+    let mut sampled: Option<Instant> = None;
     let (messages, mut inbox) = mpsc::channel(256);
 
     match context.resolve().await {
@@ -101,15 +118,48 @@ pub(crate) async fn run(context: &Context, start: Start) -> Result<(), ClientErr
                     screen = Screen::enter()?;
                     screen.0.clear()?;
                 }
-                effect => perform(effect, &app, context, explicit, &messages),
+                // Aborting closes the connection, which cancels the download.
+                Effect::CancelPull => {
+                    if let Some(task) = download.take() {
+                        task.abort();
+                    }
+                }
+                Effect::SavePrefs => {
+                    if let Err(error) = app.prefs.save(&data) {
+                        app.notice = Some(format!("preferences not saved: {error}"));
+                    }
+                }
+                Effect::Later => {}
+                effect => {
+                    let pulling = matches!(effect, Effect::Pull(_));
+                    let task = perform(effect, &app, context, explicit, &messages);
+                    if pulling {
+                        download = Some(task);
+                    }
+                }
             }
         }
         if app.quit {
+            drop(screen);
+            if let Some(farewell) = app.farewell {
+                println!("{farewell}");
+            }
             return Ok(());
         }
+        if app.prefs.theme != shown {
+            shown = app.prefs.theme;
+            theme = theme_for(app.prefs);
+        }
         app.pet.now = Instant::now();
-        // The mascot asks for a redraw only while it has something left to do.
-        let nap = app.pet_wait();
+        // Redraws are scheduled only while something on screen is due to change.
+        let nap = app.next_frame();
+        // Memory is checked only while animating, and rarely.
+        if nap.is_some() && sampled.is_none_or(|at| at.elapsed() >= PRESSURE_CHECK) {
+            sampled = Some(Instant::now());
+            app.pet.strained = runtime::resource::sample()
+                .memory_available
+                .is_some_and(|free| free < LOW_MEMORY);
+        }
         screen.0.draw(|frame| view::draw(&app, &theme, frame))?;
         let message = tokio::select! {
             event = keys.next() => match event {
@@ -140,7 +190,7 @@ fn perform(
     context: &Context,
     explicit: bool,
     messages: &mpsc::Sender<Msg>,
-) {
+) -> AbortHandle {
     let client = context.client.clone();
     let messages = messages.clone();
     let workspace = app.workspace.as_ref().map(|w| w.id);
@@ -177,10 +227,11 @@ fn perform(
             }
             Effect::Follow(run) => return follow(&client, run, &messages).await,
             Effect::Send(request) => Msg::Sent(client.call(request).await.map(|_| ())),
-            Effect::Discover => Msg::Discovered(expect_reply!(
-                client.call(Request::Discover).await,
+            Effect::Discover { refresh } => Msg::Discovered(expect_reply!(
+                client.call(Request::Discover { refresh }).await,
                 Discovered
             )),
+            Effect::Pull(model) => Msg::Pulled(pull(&client, model, &messages).await),
             Effect::Probe(model) => Msg::Probed(expect_reply!(
                 client.call(Request::Probe { model }).await,
                 Probed
@@ -216,11 +267,25 @@ fn perform(
                 })
             }
             Effect::Shutdown => Msg::Stopped(client.shutdown().await.map(|_| ())),
-            Effect::Suspend => return,
+            Effect::Suspend | Effect::CancelPull | Effect::Later | Effect::SavePrefs => return,
         };
         // The receiver is gone only when the UI has closed.
         let _ = messages.send(message).await;
-    });
+    })
+    .abort_handle()
+}
+
+async fn pull(
+    client: &Client,
+    model: String,
+    messages: &mpsc::Sender<Msg>,
+) -> Result<(), ClientError> {
+    let mut connection = client.pull(model).await?;
+    while let Some(progress) = connection.next_progress().await? {
+        // The receiver is gone only when the UI has closed.
+        let _ = messages.send(Msg::Progress(progress)).await;
+    }
+    Ok(())
 }
 
 async fn snapshot(

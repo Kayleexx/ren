@@ -9,9 +9,9 @@ use super::{
 use crate::client::ClientError;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use protocol::{
-    AgentId, AgentName, AgentView, LocalModel, LocalServer, MessageView, ModelSettings, Request,
-    Role, RunId, ServerKind, Update, WorkspaceId, WorkspaceView, state::AgentState,
-    state::RunState,
+    AgentId, AgentName, AgentView, Discovery, Download, Fit, LocalModel, LocalServer, MessageView,
+    ModelSettings, PullProgress, Request, Role, RunId, ServerKind, Update, WorkspaceId,
+    WorkspaceView, state::AgentState, state::RunState,
 };
 use ratatui::{Terminal, backend::TestBackend};
 use uuid::Uuid;
@@ -59,7 +59,7 @@ fn type_text(app: &mut App, text: &str) {
 }
 
 fn screen(app: &App, width: u16, height: u16) -> Result<String, Box<dyn std::error::Error>> {
-    let theme = Theme::detect(true, |_| None);
+    let theme = Theme::detect(app.prefs.theme, true, |_| None);
     let mut terminal = Terminal::new(TestBackend::new(width, height))?;
     terminal.draw(|frame| draw(app, &theme, frame))?;
     let buffer = terminal.backend().buffer();
@@ -259,8 +259,8 @@ fn shutdown_needs_an_explicit_confirmation() -> TestResult {
     Ok(())
 }
 
-fn found(note: Option<&str>) -> Vec<LocalServer> {
-    vec![LocalServer {
+fn found(note: Option<&str>) -> Discovery {
+    let servers = vec![LocalServer {
         server: ServerKind::Ollama,
         endpoint: "http://127.0.0.1:11434/v1".into(),
         models: vec![LocalModel {
@@ -272,7 +272,26 @@ fn found(note: Option<&str>) -> Vec<LocalServer> {
             recommended: note.is_none(),
             note: note.map(str::to_owned),
         }],
-    }]
+    }];
+    Discovery {
+        servers,
+        downloads: vec![
+            download("small:3b", Fit::Comfortable, true),
+            download("huge:70b", Fit::TooLarge, false),
+        ],
+    }
+}
+
+fn download(name: &str, fit: Fit, recommended: bool) -> Download {
+    Download {
+        name: name.into(),
+        size_bytes: 2_000_000_000,
+        license: "Apache 2.0".into(),
+        about: "test model".into(),
+        fit,
+        note: "needs about 3 GB".into(),
+        recommended,
+    }
 }
 
 #[test]
@@ -290,11 +309,14 @@ fn onboarding_is_its_own_screen_with_one_step_per_choice() -> TestResult {
         assert!(first.contains(expected), "{expected}\n{first}");
     }
     assert!(first.contains("may be too large"));
+    assert!(first.contains("Set up later"), "{first}");
     // Nothing of the workspace shows behind it.
     assert!(!first.contains("memory") && !first.contains("read-only"));
 
     press(&mut app, KeyCode::Enter);
     assert!(screen(&app, 90, 30)?.contains("which local model?"));
+    // The installed model is too large, so a download that fits is listed above it.
+    press(&mut app, KeyCode::Down);
     let effects = press(&mut app, KeyCode::Enter);
     assert!(matches!(effects.as_slice(), [Effect::Probe(_)]));
     app.update(Msg::Probed(Err(ClientError::Timeout)));
@@ -340,6 +362,83 @@ fn essential_controls_stay_visible_at_every_size() -> TestResult {
         small.contains("Custom endpoint") && small.contains("enter"),
         "{small}"
     );
+    Ok(())
+}
+
+#[test]
+fn downloads_ask_first_can_be_cancelled_and_never_offer_what_cannot_run() -> TestResult {
+    let mut app = App::new(Start::Work(None), "/work".into());
+    app.onboard();
+    app.update(Msg::Discovered(Ok(found(None))));
+    press(&mut app, KeyCode::Enter);
+    app.update(Msg::Discovered(Err(ClientError::Timeout)));
+    let list = screen(&app, 100, 32)?;
+    assert!(
+        list.contains("did not answer") || list.contains("time"),
+        "{list}"
+    );
+    for expected in ["installed", "small:3b", "download 2.0 GB", "won't run here"] {
+        assert!(list.contains(expected), "{expected}\n{list}");
+    }
+    press(&mut app, KeyCode::End);
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
+    assert!(screen(&app, 100, 32)?.contains("Pick one marked recommended"));
+
+    press(&mut app, KeyCode::Home);
+    press(&mut app, KeyCode::Down);
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
+    assert!(screen(&app, 100, 32)?.contains("download small:3b?"));
+    let started = press(&mut app, KeyCode::Enter);
+    assert!(matches!(started.as_slice(), [Effect::Pull(name)] if name == "small:3b"));
+    app.update(Msg::Progress(PullProgress {
+        completed: 1_000_000_000,
+        total: 2_000_000_000,
+    }));
+    assert!(screen(&app, 100, 32)?.contains("50%"));
+    let cancelled = press(&mut app, KeyCode::Esc);
+    assert!(matches!(cancelled.as_slice(), [Effect::CancelPull]));
+    // A late result of the cancelled download changes nothing.
+    assert!(app.update(Msg::Pulled(Ok(()))).is_empty());
+
+    press(&mut app, KeyCode::Enter);
+    let checked = app.update(Msg::Pulled(Ok(())));
+    assert!(matches!(checked.first(), Some(Effect::Probe(_))));
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Esc);
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Down);
+    }
+    press(&mut app, KeyCode::Enter);
+    assert!(app.quit && app.farewell.is_some());
+    Ok(())
+}
+
+#[test]
+fn settings_change_appearance_and_play_never_reaches_the_daemon() -> TestResult {
+    let mut app = app()?;
+    press(&mut app, KeyCode::Char('/'));
+    type_text(&mut app, "settings");
+    press(&mut app, KeyCode::Enter);
+    let shown = screen(&app, 90, 30)?;
+    for expected in ["theme", "mascot", "animations", "provider", "privacy"] {
+        assert!(shown.contains(expected), "{expected}\n{shown}");
+    }
+    assert!(matches!(
+        press(&mut app, KeyCode::Enter).as_slice(),
+        [Effect::SavePrefs]
+    ));
+    assert_eq!(app.prefs.theme.label(), "light");
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Esc);
+    assert!(!app.prefs.mascot && !screen(&app, 90, 30)?.contains("/\\_/\\"));
+
+    for action in ["pat", "feed", "boop", "dance", "sleep"] {
+        press(&mut app, KeyCode::Char('/'));
+        type_text(&mut app, action);
+        assert!(press(&mut app, KeyCode::Enter).is_empty(), "{action}");
+        assert!(app.overlay.is_none() && app.composer.is_empty());
+    }
     Ok(())
 }
 

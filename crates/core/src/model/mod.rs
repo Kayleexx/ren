@@ -1,5 +1,6 @@
 //! Provider-neutral model types and the two providers.
 
+pub(crate) mod catalog;
 pub mod local;
 mod mock;
 mod openai;

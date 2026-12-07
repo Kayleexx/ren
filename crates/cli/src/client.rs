@@ -1,8 +1,9 @@
 //! The typed daemon client shared by commands and the terminal UI.
 
 use protocol::{
-    ErrorBody, ErrorCategory, MAX_FRAME_BYTES, Outcome, PROTOCOL_VERSION, ProtocolError, Request,
-    RequestEnvelope, RequestId, Response, RunId, Update, decode_response, encode,
+    ErrorBody, ErrorCategory, MAX_FRAME_BYTES, Outcome, PROTOCOL_VERSION, ProtocolError,
+    PullProgress, Request, RequestEnvelope, RequestId, Response, RunId, Update, decode_response,
+    encode,
 };
 use runtime::{
     id::{IdSource, SystemIds},
@@ -11,7 +12,7 @@ use runtime::{
 use std::{
     io,
     os::unix::process::CommandExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     time::Duration,
 };
@@ -78,6 +79,10 @@ pub(crate) struct Connection {
 impl Client {
     pub(crate) fn new(directory: DataDir, config: Option<PathBuf>) -> Self {
         Self { directory, config }
+    }
+
+    pub(crate) fn data_dir(&self) -> &Path {
+        self.directory.path()
     }
 
     async fn connect(&self) -> Result<UnixStream, ClientError> {
@@ -166,7 +171,8 @@ impl Client {
         request: Request,
     ) -> Result<Response, ClientError> {
         let limit = match request {
-            Request::Probe { .. } => PROBE_TIMEOUT,
+            // A refresh asks the registry about each listed model.
+            Request::Probe { .. } | Request::Discover { refresh: true } => PROBE_TIMEOUT,
             Request::Status => Duration::from_secs(3),
             _ => CALL_TIMEOUT,
         };
@@ -197,6 +203,11 @@ impl Client {
         Ok(Some(unfinished))
     }
 
+    /// A download in progress; dropping the connection cancels it.
+    pub(crate) async fn pull(&self, model: String) -> Result<Connection, ClientError> {
+        self.open(new_request_id(), Request::Pull { model }).await
+    }
+
     pub(crate) async fn follow(&self, run: RunId) -> Result<Connection, ClientError> {
         self.open(new_request_id(), Request::Follow { run }).await
     }
@@ -221,6 +232,15 @@ impl Connection {
             Outcome::Error(error) => Err(ClientError::Refused(error)),
             Outcome::Ok(response) if reply.request_id == Some(self.request_id) => Ok(response),
             Outcome::Ok(_) => Err(ClientError::Unexpected),
+        }
+    }
+
+    /// The next download progress, or `None` once it is complete.
+    pub(crate) async fn next_progress(&mut self) -> Result<Option<PullProgress>, ClientError> {
+        match self.receive().await? {
+            Response::Pulling(progress) => Ok(Some(progress)),
+            Response::Done => Ok(None),
+            _ => Err(ClientError::Unexpected),
         }
     }
 

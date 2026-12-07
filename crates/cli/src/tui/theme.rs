@@ -1,6 +1,9 @@
 //! The midnight palette, glyphs with ASCII fallbacks, the mascot and shared drawing pieces.
 
-use super::pet::{self, Pose};
+use super::{
+    pet::{self, Pose},
+    prefs::ThemeName,
+};
 use crate::output::clean;
 use ratatui::{
     Frame,
@@ -89,7 +92,11 @@ pub(super) struct Theme {
 }
 
 impl Theme {
-    pub(super) fn detect(no_color: bool, env: impl Fn(&str) -> Option<String>) -> Self {
+    pub(super) fn detect(
+        name: ThemeName,
+        no_color: bool,
+        env: impl Fn(&str) -> Option<String>,
+    ) -> Self {
         let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
             .iter()
             .find_map(|name| env(name).filter(|v| !v.is_empty()))
@@ -100,7 +107,7 @@ impl Theme {
         let home = env("HOME").filter(|h| h.len() > 1);
         let plain = Style::new();
         let bold = plain.add_modifier(Modifier::BOLD);
-        if no_color || env("NO_COLOR").is_some_and(|v| !v.is_empty()) {
+        if no_color || name == ThemeName::Mono || env("NO_COLOR").is_some_and(|v| !v.is_empty()) {
             // Weight and glyphs carry the distinctions that color would.
             return Self {
                 base: plain,
@@ -117,28 +124,58 @@ impl Theme {
                 home,
             };
         }
-        let exact =
-            env("COLORTERM").is_some_and(|v| v.contains("truecolor") || v.contains("24bit"));
+        let exact = name != ThemeName::Terminal
+            && env("COLORTERM").is_some_and(|v| v.contains("truecolor") || v.contains("24bit"));
         let rgb = |value: u32| {
             let [_, r, g, b] = value.to_be_bytes();
             Color::Rgb(r, g, b)
         };
-        let color = |value: u32, named: Color| if exact { rgb(value) } else { named };
-        let fg = |value: u32, named: Color| plain.fg(color(value, named));
+        // Text, canvas, accent, muted, attention, error, surface, selected, border.
+        let hex: [u32; 9] = if name == ThemeName::Light {
+            [
+                0x001B_1E20,
+                0x00F6_F7F4,
+                0x003F_6B1F,
+                0x005F_676A,
+                0x008A_5A00,
+                0x00A3_3A3A,
+                0x00EC_EEE9,
+                0x00E0_EBD3,
+                0x00CD_D2CC,
+            ]
+        } else {
+            [
+                0x00E4_E7E5,
+                0x0010_1112,
+                0x00C9_F49B,
+                0x0085_8D90,
+                0x00E4_BD77,
+                0x00D9_8A8A,
+                0x001B_1E20,
+                0x0021_2920,
+                0x0033_383B,
+            ]
+        };
+        let fg = |index: usize, named: Color| plain.fg(if exact { rgb(hex[index]) } else { named });
         // Backgrounds are only drawn with exact colors; 16-color approximations clash.
-        let bg = |value: u32| if exact { plain.bg(rgb(value)) } else { plain };
-        let base = fg(0x00E4_E7E5, Color::Reset).patch(bg(0x0010_1112));
-        let accent = fg(0x00C9_F49B, Color::Green);
+        let bg = |index: usize| {
+            if exact {
+                plain.bg(rgb(hex[index]))
+            } else {
+                plain
+            }
+        };
+        let base = fg(0, Color::Reset).patch(bg(1));
         Self {
             base,
             strong: base.add_modifier(Modifier::BOLD),
-            accent,
-            muted: fg(0x0085_8D90, Color::DarkGray),
-            attention: fg(0x00E4_BD77, Color::Yellow),
-            error: fg(0x00D9_8A8A, Color::Red),
-            surface: bg(0x001B_1E20),
-            selected: bg(0x0021_2920),
-            border: fg(0x0033_383B, Color::DarkGray),
+            accent: fg(2, Color::Green),
+            muted: fg(3, Color::DarkGray),
+            attention: fg(4, Color::Yellow),
+            error: fg(5, Color::Red),
+            surface: bg(6),
+            selected: bg(7),
+            border: fg(8, Color::DarkGray),
             glyphs,
             unicode,
             home,
@@ -165,6 +202,33 @@ impl Theme {
         };
         rows.into_iter()
             .map(|row| Line::from(Span::styled(row, self.accent)))
+            .collect()
+    }
+
+    /// The mascot at twice the size, for large screens.
+    pub(super) fn mascot_large(&self, pose: Pose) -> Vec<Line<'static>> {
+        let small = self.mascot(pose);
+        if !self.unicode {
+            return small;
+        }
+        small
+            .iter()
+            .flat_map(|line| {
+                let row = line.to_string();
+                // Each character holds two pixels; give each its own doubled row.
+                [['█', '▀'], ['█', '▄']].map(|lit| {
+                    let wide: String = row
+                        .chars()
+                        .flat_map(|c| match c {
+                            '█' | '▀' | '▄' => [if lit.contains(&c) { '█' } else { ' ' }; 2],
+                            // Marks such as z and ? are text, not pixels.
+                            ' ' => [' '; 2],
+                            other => [other, ' '],
+                        })
+                        .collect();
+                    Line::styled(wide, self.accent)
+                })
+            })
             .collect()
     }
 

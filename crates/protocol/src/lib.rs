@@ -22,7 +22,7 @@ pub use id::{
     TaskId, WorkspaceId,
 };
 pub use input::{AgentName, MAX_PURPOSE_CHARS, MAX_TASK_BYTES, Purpose, TaskText};
-pub use local::{LocalModel, LocalServer, ModelReport};
+pub use local::{Discovery, Download, Fit, LocalModel, LocalServer, ModelReport, PullProgress};
 pub use model::{Endpoint, EnvVarName, ModelName, ModelSettings, ServerKind};
 pub use request::{Request, Response};
 pub use view::{

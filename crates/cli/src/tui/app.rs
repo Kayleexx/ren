@@ -3,19 +3,20 @@
 use super::{
     Start,
     pet::{Act, Facts, Pet},
+    prefs::Prefs,
     setup::Setup,
 };
 use crate::client::{ClientError, new_request_id};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use protocol::{
-    AgentName, AgentView, ErrorKind, EventCursor, LocalServer, MessageView, ModelReport,
-    ModelSettings, Purpose, Request, RequestId, RunId, RunView, TaskText, ToolStatus, Update,
-    WorkspaceView, state::RunState,
+    AgentName, AgentView, Discovery, ErrorKind, EventCursor, MessageView, ModelReport,
+    ModelSettings, PullProgress, Purpose, Request, RequestId, RunId, RunView, TaskText, Timestamp,
+    ToolStatus, Update, WorkspaceView, state::RunState,
 };
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
-    time::Duration,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +38,9 @@ pub(super) enum Overlay {
     },
     Help,
     Status(Vec<String>),
+    Settings {
+        index: usize,
+    },
     ConfirmShutdown,
     /// Recent tasks of every agent.
     History {
@@ -75,6 +79,8 @@ impl NewAgent {
 
 #[derive(Debug, Default)]
 pub(super) struct Live {
+    /// Whether the model has sent anything yet.
+    pub answered: bool,
     pub draft: String,
     pub activity: Vec<String>,
     pub waiting: Option<String>,
@@ -102,7 +108,9 @@ pub(super) enum Msg {
     Sent(Result<(), ClientError>),
     Update(RunId, Update),
     FollowEnded(RunId),
-    Discovered(Result<Vec<LocalServer>, ClientError>),
+    Discovered(Result<Discovery, ClientError>),
+    Progress(PullProgress),
+    Pulled(Result<(), ClientError>),
     Probed(Result<ModelReport, ClientError>),
     Status(Vec<String>),
     Opened(Result<RunView, ClientError>),
@@ -115,11 +123,24 @@ pub(super) enum Effect {
     Watch(EventCursor),
     Reconnect,
     Resolve,
-    Submit { id: RequestId, request: Request },
-    Create { id: RequestId, request: Request },
+    Submit {
+        id: RequestId,
+        request: Request,
+    },
+    Create {
+        id: RequestId,
+        request: Request,
+    },
     Follow(RunId),
     Send(Request),
-    Discover,
+    Discover {
+        refresh: bool,
+    },
+    Pull(String),
+    CancelPull,
+    /// Leave setup for another day.
+    Later,
+    SavePrefs,
     Probe(ModelSettings),
     Setup(ModelSettings),
     Status,
@@ -129,7 +150,7 @@ pub(super) enum Effect {
 }
 
 /// Palette actions as `(command, description)`.
-pub(super) const ACTIONS: [(&str, &str); 14] = [
+pub(super) const ACTIONS: [(&str, &str); 20] = [
     ("new", "create an agent: new <name> <purpose>"),
     ("switch", "switch agent"),
     ("conversation", "start a new conversation"),
@@ -137,11 +158,17 @@ pub(super) const ACTIONS: [(&str, &str); 14] = [
     ("work", "open Work"),
     ("team", "open Team"),
     ("memory", "open Memory"),
-    ("settings", "change the model for this workspace"),
+    ("settings", "theme, mascot, keys, provider and privacy"),
+    ("model", "change the model for this workspace"),
     ("history", "recent tasks and their answers"),
     ("status", "daemon, model and this machine"),
     ("help", "keys and commands"),
     ("quiet", "stop or resume mascot motion"),
+    ("pat", "pat ren"),
+    ("feed", "give ren a snack"),
+    ("boop", "boop"),
+    ("dance", "a little dance"),
+    ("sleep", "tuck ren in"),
     ("detach", "leave; work keeps running"),
     ("shutdown", "stop the background daemon and leave"),
 ];
@@ -189,6 +216,15 @@ pub(super) struct App {
     setup_only: bool,
     pub quit: bool,
     pub pet: Pet,
+    pub prefs: Prefs,
+    /// Show every tool step instead of a summary.
+    pub expanded: bool,
+    /// The view the tab marker is sliding from.
+    pub slid: Option<(View, Instant)>,
+    /// A task that finished while watched, and when.
+    pub finished: Option<(RunId, Duration, Instant)>,
+    /// Said on the way out.
+    pub farewell: Option<&'static str>,
 }
 
 impl App {
@@ -219,6 +255,11 @@ impl App {
             setup_only: false,
             quit: false,
             pet: Pet::new(false),
+            prefs: Prefs::default(),
+            expanded: false,
+            slid: None,
+            finished: None,
+            farewell: None,
         };
         match start {
             Start::Work(agent) => app.selected = agent.unwrap_or_else(AgentName::main),
@@ -236,21 +277,33 @@ impl App {
             Some(Overlay::Setup(setup)) => Some(setup),
             _ => None,
         };
+        let active = self.active_run();
+        let silent = active.is_some_and(|run| {
+            !self.live.get(&run.id).is_some_and(|l| l.answered)
+                && elapsed(run.created_at) >= SLOW_AFTER
+        });
         Facts {
             lost: self.offline || setup.is_some_and(|s| s.error.is_some()),
-            working: self.active_run().is_some(),
+            working: active.is_some(),
             listening: setup.is_some() || !self.composer.is_empty(),
+            slow: silent,
         }
     }
 
-    /// When the mascot next changes, if it is on screen at all.
-    pub(super) fn pet_wait(&self) -> Option<Duration> {
-        let shown = match &self.overlay {
-            Some(Overlay::Setup(_)) => true,
-            Some(_) => false,
-            None => self.view == View::Work,
-        };
-        shown.then(|| self.pet.frame(self.pet_facts()).1).flatten()
+    /// When the screen next changes by itself, if ever.
+    pub(super) fn next_frame(&self) -> Option<Duration> {
+        let work = self.overlay.is_none() && self.view == View::Work;
+        let shown = self.prefs.mascot && (work || matches!(self.overlay, Some(Overlay::Setup(_))));
+        let pet = shown.then(|| self.pet.frame(self.pet_facts()).1).flatten();
+        // Elapsed time of running work counts up once a second.
+        let clock = (work && self.active_run().is_some()).then_some(Duration::from_secs(1));
+        let now = self.pet.now;
+        let slide = self
+            .slid
+            .and_then(|(_, at)| SLIDE.checked_sub(now.saturating_duration_since(at)))
+            .filter(|left| !left.is_zero())
+            .map(|left| left.min(SLIDE / 3));
+        [pet, clock, slide].into_iter().flatten().min()
     }
 
     pub(super) fn opened(&mut self, workspace: WorkspaceView) {
@@ -264,7 +317,7 @@ impl App {
     pub(super) fn initial_effects(&mut self) -> Vec<Effect> {
         let mut effects = vec![];
         if matches!(self.overlay, Some(Overlay::Setup(_))) {
-            effects.push(Effect::Discover);
+            effects.push(Effect::Discover { refresh: false });
         }
         effects.extend(self.refresh());
         effects.extend(self.watch());
@@ -420,6 +473,8 @@ impl App {
             }
             Msg::Created(Ok(agent)) => {
                 self.overlay = None;
+                self.pet.react(Act::Bounce);
+                self.pet.say(format!("hi, i'm {}.", agent.name));
                 self.notice = Some(format!("created @{}", agent.name));
                 self.select(agent.name)
             }
@@ -474,9 +529,22 @@ impl App {
                 self.failed(&error);
                 vec![]
             }
+            Msg::Progress(progress) => {
+                if let Some(Overlay::Setup(setup)) = &mut self.overlay {
+                    setup.progressed(progress);
+                }
+                vec![]
+            }
+            Msg::Pulled(result) => match &mut self.overlay {
+                Some(Overlay::Setup(setup)) => setup.downloaded(result.map_err(|e| e.to_string())),
+                _ => vec![],
+            },
             Msg::Discovered(result) => {
                 if let Some(Overlay::Setup(setup)) = &mut self.overlay {
-                    setup.discovered(result.unwrap_or_default());
+                    match result {
+                        Ok(found) => setup.discovered(found),
+                        Err(error) => setup.discovery_failed(error.to_string()),
+                    }
                 }
                 vec![]
             }
@@ -542,7 +610,14 @@ impl App {
     fn live_update(&mut self, run: RunId, update: Update) -> Vec<Effect> {
         let live = self.live.entry(run).or_default();
         match update {
-            Update::Draft { text } => live.draft.push_str(&text),
+            Update::Draft { text } => {
+                // The first words wake a cat that dozed off waiting.
+                let first = !std::mem::replace(&mut live.answered, true);
+                live.draft.push_str(&text);
+                if first {
+                    self.pet.react(Act::Wake);
+                }
+            }
             Update::Waiting { reason } => live.waiting = reason,
             Update::DraftDiscarded { reason } => {
                 live.draft.clear();
@@ -552,6 +627,7 @@ impl App {
                 live.draft.clear();
                 match status {
                     ToolStatus::Started => {
+                        live.answered = true;
                         if ["read", "list", "search"]
                             .iter()
                             .any(|t| call.starts_with(t))
@@ -565,7 +641,11 @@ impl App {
             }
             Update::Finished { run: finished } => {
                 match finished.status {
-                    RunState::Completed => self.pet.react(Act::Happy),
+                    RunState::Completed => {
+                        self.pet.react(Act::Happy);
+                        let took = Duration::from_secs(elapsed(finished.created_at));
+                        self.finished = Some((run, took, self.pet.now));
+                    }
                     RunState::Failed => self.pet.react(Act::Confused),
                     RunState::Queued
                     | RunState::Running
@@ -581,6 +661,7 @@ impl App {
 
     fn key(&mut self, key: KeyEvent) -> Vec<Effect> {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        let key = self.translated(key);
         match key.code {
             KeyCode::Char('z') if control => return vec![Effect::Suspend],
             KeyCode::Char('r') if control && self.offline => return vec![Effect::Reconnect],
@@ -588,6 +669,10 @@ impl App {
         }
         if let Some(overlay) = self.overlay.take() {
             return self.overlay_key(overlay, key);
+        }
+        if control && key.code == KeyCode::Char('o') {
+            self.expanded = !self.expanded;
+            return vec![];
         }
         match key.code {
             KeyCode::Char('c') if control => return self.interrupt(),
@@ -622,10 +707,35 @@ impl App {
         vec![]
     }
 
+    /// With vim keys on, `j` and `k` move in lists that take no typing.
+    fn translated(&self, mut key: KeyEvent) -> KeyEvent {
+        let listing = match &self.overlay {
+            None => self.view == View::Team,
+            Some(Overlay::History { .. } | Overlay::Settings { .. } | Overlay::Task { .. }) => true,
+            Some(Overlay::Setup(setup)) => setup.listing(),
+            Some(_) => false,
+        };
+        if self.prefs.vim && listing && key.modifiers.is_empty() {
+            match key.code {
+                KeyCode::Char('j') => key.code = KeyCode::Down,
+                KeyCode::Char('k') => key.code = KeyCode::Up,
+                _ => {}
+            }
+        }
+        key
+    }
+
+    pub(super) fn show(&mut self, view: View) {
+        if view != self.view && self.prefs.motion {
+            self.slid = Some((self.view, self.pet.now));
+        }
+        self.view = view;
+    }
+
     fn cycle(&mut self, steps: usize) {
         let views = [View::Work, View::Memory, View::Team];
         let current = views.iter().position(|v| *v == self.view).unwrap_or(0);
-        self.view = views[(current + steps) % views.len()];
+        self.show(views[(current + steps) % views.len()]);
         self.notice = None;
     }
 
@@ -739,17 +849,36 @@ impl App {
             || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL));
         match overlay {
             Overlay::Setup(mut setup) => {
+                let downloading = setup.downloading();
                 if cancel && !setup.back() {
                     // Without a workspace there is nothing to go back to.
                     self.quit = self.workspace.is_none() || self.setup_only;
                     return vec![];
                 }
-                let effects = if cancel { vec![] } else { setup.key(key.code) };
+                let effects = match (cancel, downloading) {
+                    (true, true) => vec![Effect::CancelPull],
+                    (true, false) => vec![],
+                    (false, _) => setup.key(key.code),
+                };
                 self.overlay = Some(Overlay::Setup(setup));
+                if matches!(effects.as_slice(), [Effect::Later]) {
+                    self.farewell = Some("Nothing was saved. Run ren when you're ready.");
+                    self.quit = true;
+                }
                 effects
             }
             _ if cancel => vec![],
             Overlay::Help | Overlay::Status(_) => vec![],
+            Overlay::Settings { mut index } => {
+                match key.code {
+                    KeyCode::Up => index = index.saturating_sub(1),
+                    KeyCode::Down => index = (index + 1).min(SETTINGS - 1),
+                    KeyCode::Enter | KeyCode::Char(' ') => return self.change_setting(index),
+                    _ => {}
+                }
+                self.overlay = Some(Overlay::Settings { index });
+                vec![]
+            }
             Overlay::ConfirmShutdown => {
                 if key.code == KeyCode::Enter {
                     self.notice = Some("stopping…".to_owned());
@@ -869,6 +998,30 @@ impl App {
         }
     }
 
+    fn change_setting(&mut self, index: usize) -> Vec<Effect> {
+        self.overlay = Some(Overlay::Settings { index });
+        match index {
+            0 => self.prefs.theme = self.prefs.theme.next(),
+            1 => self.prefs.mascot = !self.prefs.mascot,
+            2 => self.set_motion(!self.prefs.motion),
+            3 => self.prefs.vim = !self.prefs.vim,
+            4 => {
+                self.overlay = Some(Overlay::Help);
+                return vec![];
+            }
+            _ => {
+                self.onboard();
+                return vec![Effect::Discover { refresh: false }];
+            }
+        }
+        vec![Effect::SavePrefs]
+    }
+
+    fn set_motion(&mut self, motion: bool) {
+        self.prefs.motion = motion;
+        self.pet.still = !motion;
+    }
+
     fn create(&mut self, form: &mut NewAgent) -> Vec<Effect> {
         let Some(workspace) = self.workspace.as_ref().map(|w| w.id) else {
             return vec![];
@@ -922,12 +1075,13 @@ impl App {
                 }
             }
             "cancel" => return self.interrupt(),
-            "work" => self.view = View::Work,
-            "team" => self.view = View::Team,
-            "memory" => self.view = View::Memory,
-            "settings" => {
+            "work" => self.show(View::Work),
+            "team" => self.show(View::Team),
+            "memory" => self.show(View::Memory),
+            "settings" => self.overlay = Some(Overlay::Settings { index: 0 }),
+            "model" => {
                 self.onboard();
-                return vec![Effect::Discover];
+                return vec![Effect::Discover { refresh: false }];
             }
             "history" => self.overlay = Some(Overlay::History { index: 0 }),
             "status" => {
@@ -936,16 +1090,38 @@ impl App {
             }
             "help" => self.overlay = Some(Overlay::Help),
             "quiet" => {
-                self.pet.still = !self.pet.still;
-                let state = if self.pet.still { "off" } else { "on" };
+                self.set_motion(!self.prefs.motion);
+                let state = if self.prefs.motion { "on" } else { "off" };
                 self.notice = Some(format!("mascot motion {state}"));
+                return vec![Effect::SavePrefs];
             }
+            // Cosmetic only: nothing here reaches the daemon.
+            "pat" => self.pet.play(Act::Pat),
+            "feed" => self.pet.play(Act::Feed),
+            "boop" => self.pet.play(Act::Boop),
+            "dance" => self.pet.play(Act::Dance),
+            "sleep" => self.pet.nap(),
             "detach" => self.quit = true,
             "shutdown" => self.overlay = Some(Overlay::ConfirmShutdown),
             _ => {}
         }
         vec![]
     }
+}
+
+/// Rows of the settings panel that can be changed or opened.
+pub(super) const SETTINGS: usize = 6;
+/// Silence from the model before Ren gets drowsy.
+const SLOW_AFTER: u64 = 20;
+pub(super) const SLIDE: Duration = Duration::from_millis(120);
+
+/// Whole seconds since the daemon recorded `then`.
+pub(super) fn elapsed(then: Timestamp) -> u64 {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let then = Duration::from_millis(u64::try_from(then.0).unwrap_or(0));
+    now.saturating_sub(then).as_secs()
 }
 
 pub(super) const fn unfinished(status: RunState) -> bool {

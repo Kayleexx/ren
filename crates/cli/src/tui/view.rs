@@ -1,7 +1,7 @@
 //! The workspace shell and its three views. Every daemon or model string is cleaned first.
 
 use super::{
-    app::{App, Overlay, View, unfinished},
+    app::{App, Overlay, SLIDE, View, elapsed, unfinished},
     overlay, setup_view,
     theme::{Theme, ends, fit, wrap},
 };
@@ -14,7 +14,7 @@ use ratatui::{
     widgets::{Block, Paragraph},
 };
 
-const MAX_WIDTH: u16 = 100;
+const MAX_WIDTH: u16 = 140;
 const EXAMPLES: [&str; 3] = [
     "help me understand this codebase",
     "explain how this project works",
@@ -48,14 +48,7 @@ pub(super) fn column(area: Rect, width: u16) -> Rect {
 }
 
 fn draw_workspace(app: &App, theme: &Theme, frame: &mut Frame<'_>) {
-    let mut area = column(frame.area(), MAX_WIDTH);
-    // Without a conversation the card hugs its content instead of stretching down the screen.
-    if app.conversation.is_empty() {
-        let content = (2 * app.agents.len() as u16 + 3).max(10);
-        let height = area.height.min(content + 17);
-        area.y += (area.height - height) / 2;
-        area.height = height;
-    }
+    let area = column(frame.area(), MAX_WIDTH);
     let roomy = area.width >= 44 && area.height >= 18;
     let inner = if roomy {
         theme.panel(frame, area, Style::new())
@@ -170,36 +163,58 @@ fn tail(path: &str, width: usize, ellipsis: &str) -> String {
 }
 
 fn draw_tabs(app: &App, theme: &Theme, frame: &mut Frame<'_>, tabs: Rect, underline: Rect) {
-    let mut names = Vec::new();
-    let mut line = Vec::new();
-    for (view, name) in [
+    const TABS: [(View, &str); 3] = [
         (View::Work, "work"),
         (View::Memory, "memory"),
         (View::Team, "team"),
-    ] {
-        let active = view == app.view;
-        let style = if active { theme.accent } else { theme.muted };
+    ];
+    // Where a view's marker starts and how long it is.
+    let place = |wanted: View| {
+        let mut x = 0;
+        for (view, name) in TABS {
+            if view == wanted {
+                return (x, name.len());
+            }
+            x += name.len() + 3;
+        }
+        (0, 4)
+    };
+    let mut names = Vec::new();
+    for (view, name) in TABS {
+        let style = if view == app.view {
+            theme.accent
+        } else {
+            theme.muted
+        };
         names.push(Span::styled(name, style));
         names.push(Span::raw("   "));
-        let mark = if active {
-            Span::styled(theme.glyphs.underline.repeat(name.len()), theme.accent)
-        } else {
-            Span::styled(theme.glyphs.rule.repeat(name.len()), theme.border)
-        };
-        line.push(mark);
-        line.push(Span::styled(theme.glyphs.rule.repeat(3), theme.border));
     }
-    let used: usize = line.iter().map(Span::width).sum();
-    line.push(Span::styled(
-        theme
-            .glyphs
-            .rule
-            .repeat(usize::from(underline.width).saturating_sub(used)),
-        theme.border,
-    ));
+    let (mut start, mut length) = place(app.view);
+    if let Some((from, at)) = app.slid {
+        let gone = app.pet.now.saturating_duration_since(at);
+        if gone < SLIDE {
+            let (old, old_length) = place(from);
+            let part = gone.as_millis() as usize;
+            let all = SLIDE.as_millis() as usize;
+            start = (old * (all - part) + start * part) / all;
+            length = (old_length * (all - part) + length * part) / all;
+        }
+    }
+    let width = usize::from(underline.width);
+    let line = Line::from(vec![
+        Span::styled(theme.glyphs.rule.repeat(start), theme.border),
+        Span::styled(theme.glyphs.underline.repeat(length), theme.accent),
+        Span::styled(
+            theme
+                .glyphs
+                .rule
+                .repeat(width.saturating_sub(start + length)),
+            theme.border,
+        ),
+    ]);
     let hint = vec![Span::styled("ctrl+k", theme.muted)];
     frame.render_widget(Paragraph::new(ends(names, hint, tabs.width)), tabs);
-    frame.render_widget(Paragraph::new(Line::from(line)), underline);
+    frame.render_widget(Paragraph::new(line), underline);
 }
 
 fn notice(app: &App, theme: &Theme, width: u16) -> Option<Line<'static>> {
@@ -372,9 +387,22 @@ fn welcome(app: &App, theme: &Theme, area: Rect) -> Vec<Line<'static>> {
         ("hey, you're back.", subtitle)
     };
     // The mascot is the first thing to give way when space is short.
-    let width = if area.height >= 10 { area.width } else { 0 };
+    let width = if area.height >= 10 && app.prefs.mascot {
+        area.width
+    } else {
+        0
+    };
     let pose = app.pet.frame(app.pet_facts()).0;
-    let mut lines = theme.hero(pose, title, &subtitle, width);
+    let subtitle = app.pet.says().map_or(subtitle, str::to_owned);
+    let mut lines = if area.height >= 24 && area.width >= 80 && app.prefs.mascot {
+        let mut large = theme.mascot_large(pose);
+        large.push(Line::default());
+        large.push(Line::styled(title.to_owned(), theme.strong));
+        large.push(Line::styled(subtitle, theme.muted));
+        large
+    } else {
+        theme.hero(pose, title, &subtitle, width)
+    };
     lines.push(Line::default());
     let width = usize::from(area.width);
     if app.runs.is_empty() {
@@ -408,21 +436,43 @@ fn welcome(app: &App, theme: &Theme, area: Rect) -> Vec<Line<'static>> {
     lines
 }
 
+fn duration(seconds: u64) -> String {
+    match seconds {
+        0..60 => format!("{seconds}s"),
+        60..3_600 => format!("{}m {}s", seconds / 60, seconds % 60),
+        _ => format!("{}h {}m", seconds / 3_600, seconds % 3_600 / 60),
+    }
+}
+
 fn draw_work(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
     if app.conversation.is_empty() {
-        frame.render_widget(Paragraph::new(welcome(app, theme, area)), area);
+        let lines = welcome(app, theme, area);
+        let spare = area.height.saturating_sub(lines.len() as u16) / 2;
+        let middle = Rect::new(area.x, area.y + spare, area.width, area.height - spare);
+        frame.render_widget(Paragraph::new(lines), middle);
         return;
     }
     let width = usize::from(area.width);
     let g = theme.glyphs;
     // Ren keeps the conversation company when there is room to spare.
-    let area = if area.height >= 14 {
+    let area = if area.height >= 14 && app.prefs.mascot {
         let [talk, company] =
             Layout::vertical([Constraint::Min(0), Constraint::Length(5)]).areas(area);
-        frame.render_widget(
-            Paragraph::new(theme.mascot(app.pet.frame(app.pet_facts()).0)),
-            company,
-        );
+        let mut cat = theme.mascot(app.pet.frame(app.pet_facts()).0);
+        let slow = app.pet_facts().slow.then(|| {
+            if app.workspace.as_ref().is_some_and(|w| w.model.is_local()) {
+                "the gpu is having a moment."
+            } else {
+                "still thinking out there."
+            }
+        });
+        if let Some(said) = app.pet.says().or(slow) {
+            cat[2].spans.push(Span::raw("   "));
+            cat[2]
+                .spans
+                .push(Span::styled(said.to_owned(), theme.muted));
+        }
+        frame.render_widget(Paragraph::new(cat), company);
         talk
     } else {
         area
@@ -455,9 +505,19 @@ fn draw_work(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
                 push(&message.content, &ask, theme.accent);
             }
             Role::Assistant => {
-                for tool in &message.tools {
-                    let tool = fit(tool, width.saturating_sub(4), g.ellipsis);
-                    push(&tool, &format!("  {} ", g.sep), theme.muted);
+                if app.expanded {
+                    for tool in &message.tools {
+                        let tool = fit(tool, width.saturating_sub(4), g.ellipsis);
+                        push(&tool, &format!("  {} ", g.sep), theme.muted);
+                    }
+                } else if let Some(first) = message.tools.first() {
+                    let more = match message.tools.len() - 1 {
+                        0 => String::new(),
+                        n => format!(" +{n} more"),
+                    };
+                    let summary = fit(first, width.saturating_sub(24), g.ellipsis);
+                    let summary = format!("{summary}{more} {} ctrl+o", g.sep);
+                    push(&summary, &format!("  {} ", g.sep), theme.muted);
                 }
                 if !message.content.is_empty() {
                     push(&message.content, "  ", Style::new());
@@ -471,6 +531,12 @@ fn draw_work(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
         }
         let live = app.live.get(&message.run);
         let waiting = live.and_then(|l| l.waiting.as_deref());
+        let took = app
+            .runs
+            .iter()
+            .find(|r| r.id == message.run)
+            .map(|r| duration(elapsed(r.created_at)));
+        let clock = took.map_or_else(String::new, |t| format!(" {} {t}", g.sep));
         match message.run_status {
             RunState::Failed => {
                 let reason = app
@@ -482,7 +548,10 @@ fn draw_work(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
                 push(reason, "  ! ", theme.error);
             }
             RunState::Cancelled => push("cancelled", "  ! ", theme.attention),
-            RunState::Queued => push(waiting.unwrap_or("queued"), "  ", theme.muted),
+            RunState::Queued => {
+                let status = format!("{}{clock}", waiting.unwrap_or("queued"));
+                push(&status, "  ", theme.muted);
+            }
             RunState::Running | RunState::Waiting => {
                 for activity in live.map(|l| l.activity.as_slice()).unwrap_or_default() {
                     push(activity, "  ", theme.muted);
@@ -491,9 +560,25 @@ fn draw_work(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
                     push("draft, not yet accepted", "  ", theme.attention);
                     push(draft, "  ", theme.muted);
                 }
-                push(waiting.unwrap_or("working"), "  ", theme.muted);
+                let doing = match live {
+                    Some(l) if !l.draft.is_empty() => "writing",
+                    Some(l) if l.answered => "working",
+                    _ => "waiting for the model",
+                };
+                let status = format!("{}{clock}", waiting.unwrap_or(doing));
+                push(&status, "  ", theme.muted);
             }
-            RunState::Completed => {}
+            RunState::Completed => {
+                if let Some((run, took, at)) = app.finished
+                    && run == message.run
+                {
+                    // Bright for a moment, then it settles.
+                    let fresh = app.pet.now.saturating_duration_since(at).as_secs() < 2;
+                    let style = if fresh { theme.accent } else { theme.muted };
+                    let done = format!("done {} {}", g.sep, duration(took.as_secs()));
+                    push(&done, &format!("  {} ", g.done), style);
+                }
+            }
         }
     }
 

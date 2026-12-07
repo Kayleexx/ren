@@ -179,7 +179,9 @@ pub(crate) fn kind_of(endpoint: &str) -> ServerKind {
 }
 
 async fn servers(context: &Context) -> Result<Vec<LocalServer>, ClientError> {
-    expect_reply!(context.client.call(Request::Discover).await, Discovered)
+    let request = Request::Discover { refresh: false };
+    let found = expect_reply!(context.client.call(request).await, Discovered)?;
+    Ok(found.servers)
 }
 
 /// The one local server that has `model`.

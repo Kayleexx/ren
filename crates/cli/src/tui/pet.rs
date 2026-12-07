@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 const SLEEP_AFTER: u64 = 90_000;
 /// The z's drift this long, then the picture holds still until something happens.
 const DOZE: u64 = 12_000;
+const SAID_FOR: u64 = 4_000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Eyes {
@@ -28,6 +29,8 @@ pub(super) struct Pose {
     /// 0 is hidden; 1 and 2 are the two ends of a wag.
     pub tail: u8,
     pub mark: Option<&'static str>,
+    /// Rows not yet assembled, from the top.
+    pub unbuilt: u8,
 }
 
 /// A short reaction to something that just happened.
@@ -37,6 +40,10 @@ pub(super) enum Act {
     Bounce,
     Curious,
     Happy,
+    Pat,
+    Feed,
+    Boop,
+    Dance,
     /// Lasts until the user does something.
     Confused,
 }
@@ -47,6 +54,8 @@ pub(super) struct Facts {
     pub lost: bool,
     pub working: bool,
     pub listening: bool,
+    /// Working for a while with nothing back from the model yet.
+    pub slow: bool,
 }
 
 #[derive(Debug)]
@@ -55,6 +64,10 @@ pub(super) struct Pet {
     pub now: Instant,
     /// Reduced motion: moods show as still pictures and no timer runs.
     pub still: bool,
+    /// The machine is short of memory, so nothing decorative moves.
+    pub strained: bool,
+    said: Option<(String, Instant)>,
+    pats: usize,
     act: Option<(Act, Instant)>,
     active: Instant,
 }
@@ -68,6 +81,7 @@ const fn eyes(eyes: Eyes) -> Pose {
         stretched: false,
         tail: 0,
         mark: None,
+        unbuilt: 0,
     }
 }
 
@@ -95,6 +109,26 @@ const STRETCH: Pose = Pose {
 };
 const WAG_OUT: Pose = Pose { tail: 1, ..OPEN };
 const WAG_IN: Pose = Pose { tail: 2, ..OPEN };
+const SPARKLE: Pose = Pose {
+    mark: Some("✦"),
+    ..UP
+};
+const MUNCH: Pose = Pose {
+    lifted: false,
+    ..eyes(Eyes::Asleep)
+};
+const BUILDING: Pose = Pose {
+    unbuilt: 3,
+    ..STRETCH
+};
+const BUILT: Pose = Pose {
+    unbuilt: 2,
+    ..STRETCH
+};
+const HEART: Pose = Pose {
+    mark: Some("<3"),
+    ..SHUT
+};
 
 const fn asleep(mark: &'static str) -> Pose {
     Pose {
@@ -142,13 +176,34 @@ fn scheduled(parts: &[(u64, u64, Pose)], at: u64, rest: Pose) -> (Pose, Option<u
 
 fn reaction(act: Act) -> &'static [(u64, u64, Pose)] {
     match act {
-        Act::Wake => &[(0, 600, STRETCH), (600, 200, SHUT)],
+        Act::Wake => &[
+            (0, 70, BUILDING),
+            (70, 70, BUILT),
+            (140, 600, STRETCH),
+            (740, 200, SHUT),
+        ],
         Act::Bounce => &[(0, 180, UP), (180, 140, OPEN), (320, 180, UP)],
         Act::Curious => &[(0, 500, CURIOUS), (500, 500, LEFT), (1_000, 500, RIGHT)],
+        Act::Pat => &[(0, 900, HEART)],
+        Act::Feed => &[
+            (0, 220, MUNCH),
+            (220, 220, SHUT),
+            (440, 220, MUNCH),
+            (660, 400, HEART),
+        ],
+        Act::Boop => &[(0, 600, CURIOUS)],
+        Act::Dance => &[
+            (0, 220, WAG_OUT),
+            (220, 220, TILTED),
+            (440, 220, UP),
+            (660, 220, WAG_IN),
+            (880, 220, TILTED),
+            (1_100, 220, UP),
+        ],
         Act::Happy => &[
-            (0, 220, UP),
+            (0, 220, SPARKLE),
             (220, 160, OPEN),
-            (380, 220, UP),
+            (380, 220, SPARKLE),
             (600, 600, SHUT),
         ],
         Act::Confused => &[],
@@ -165,10 +220,54 @@ impl Pet {
         Self {
             now,
             still,
+            strained: false,
+            said: None,
+            pats: 0,
             // Arriving counts as the user coming back.
             act: Some((Act::Wake, now)),
             active: now,
         }
+    }
+
+    fn frozen(&self) -> bool {
+        self.still || self.strained
+    }
+
+    pub(super) fn say(&mut self, line: impl Into<String>) {
+        self.said = Some((line.into(), self.now));
+    }
+
+    /// The speech bubble, while it lasts.
+    pub(super) fn says(&self) -> Option<&str> {
+        let (line, at) = self.said.as_ref()?;
+        (since(self.now, *at) < SAID_FOR).then_some(line.as_str())
+    }
+
+    /// A cosmetic interaction: a reaction and a line, nothing else.
+    pub(super) fn play(&mut self, act: Act) {
+        const PATS: [&str; 3] = ["purr.", "no thoughts. just bytes.", "again, please."];
+        let line = match act {
+            Act::Pat => {
+                self.pats += 1;
+                PATS[(self.pats - 1) % PATS.len()]
+            }
+            Act::Feed => "nom nom.",
+            Act::Boop => "boop.",
+            Act::Dance => "wiggle wiggle.",
+            Act::Wake | Act::Bounce | Act::Curious | Act::Happy | Act::Confused => "",
+        };
+        self.react(act);
+        if !line.is_empty() {
+            self.say(line);
+        }
+    }
+
+    /// Asleep until the next key.
+    pub(super) fn nap(&mut self) {
+        self.act = None;
+        let asleep = Duration::from_millis(SLEEP_AFTER);
+        self.active = self.now.checked_sub(asleep).unwrap_or(self.now);
+        self.say("five more minutes.");
     }
 
     pub(super) fn react(&mut self, act: Act) {
@@ -189,9 +288,15 @@ impl Pet {
     /// The pose to draw and when it next changes by itself.
     pub(super) fn frame(&self, facts: Facts) -> (Pose, Option<Duration>) {
         let (pose, wait) = self.timed(facts);
-        if self.still {
+        if self.frozen() {
             return (pose, None);
         }
+        let bubble = self
+            .said
+            .as_ref()
+            .and_then(|(_, at)| SAID_FOR.checked_sub(since(self.now, *at)))
+            .filter(|left| *left > 0);
+        let wait = [wait, bubble].into_iter().flatten().min();
         (pose, wait.map(Duration::from_millis))
     }
 
@@ -201,20 +306,23 @@ impl Pet {
         }
         let rest = if facts.listening { TILTED } else { OPEN };
         if let Some((act, at)) = self.act
-            && !self.still
+            && !self.frozen()
             && let (pose, Some(wait)) = scheduled(reaction(act), since(self.now, at), rest)
         {
             return (pose, Some(wait));
         }
         if facts.working {
-            if self.still {
+            if facts.slow {
+                return (asleep("z"), None);
+            }
+            if self.frozen() {
                 return (CURIOUS, None);
             }
             let at = since(self.now, self.active) % 3_000;
             let (pose, wait) = scheduled(&[(2_840, 160, SHUT)], at, OPEN);
             return (pose, wait);
         }
-        if self.still {
+        if self.frozen() {
             return (rest, None);
         }
         let idle = since(self.now, self.active);
@@ -314,6 +422,9 @@ pub(super) fn pixels(pose: Pose) -> [String; 5] {
             })
             .collect()
     });
+    for row in out.iter_mut().take(usize::from(pose.unbuilt)) {
+        *row = " ".repeat(WIDTH);
+    }
     if let Some(mark) = pose.mark {
         mark_corner(&mut out[0], mark);
     }
@@ -360,7 +471,11 @@ pub(super) fn ascii(pose: Pose) -> [String; 5] {
     for line in &mut out {
         *line = format!("{line:<WIDTH$}");
     }
+    for row in out.iter_mut().take(usize::from(pose.unbuilt)) {
+        *row = " ".repeat(WIDTH);
+    }
     if let Some(mark) = pose.mark {
+        let mark = if mark == "✦" { "*" } else { mark };
         mark_corner(&mut out[0], mark);
     }
     out
@@ -402,6 +517,21 @@ mod tests {
         assert_eq!(pet.frame(idle), (CONFUSED, None));
         pet.touch();
         assert_ne!(pet.frame(idle).0, CONFUSED);
+
+        let waiting = Facts {
+            working: true,
+            slow: true,
+            ..idle
+        };
+        pet.react(Act::Bounce);
+        pet.now += Duration::from_secs(30);
+        assert_eq!(pet.frame(waiting).0.eyes, Eyes::Asleep);
+        pet.play(Act::Feed);
+        assert_eq!(pet.says(), Some("nom nom."));
+        pet.now += Duration::from_millis(SAID_FOR);
+        assert_eq!(pet.says(), None);
+        pet.nap();
+        assert_eq!(pet.frame(idle).0.eyes, Eyes::Asleep);
     }
 
     #[test]
@@ -433,7 +563,16 @@ mod tests {
 
     #[test]
     fn sprites_keep_one_size_in_every_pose() {
-        for act in [Act::Wake, Act::Bounce, Act::Curious, Act::Happy] {
+        for act in [
+            Act::Wake,
+            Act::Bounce,
+            Act::Curious,
+            Act::Happy,
+            Act::Pat,
+            Act::Feed,
+            Act::Boop,
+            Act::Dance,
+        ] {
             for (_, _, pose) in reaction(act) {
                 for row in pixels(*pose).iter().chain(ascii(*pose).iter()) {
                     assert_eq!(row.chars().count(), WIDTH, "{pose:?} {row:?}");

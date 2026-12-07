@@ -1,8 +1,10 @@
-//! Discovery and verification of local inference servers. Nothing is installed or downloaded.
+//! Discovery and verification of local inference servers. Nothing is installed here.
 
 use super::{Message, ModelError, ModelProvider, ModelRequest, OpenAiModel, Role};
 use crate::secret::Secret;
-use protocol::{Endpoint, LocalModel, LocalServer, ModelReport, ModelSettings, ServerKind};
+use protocol::{
+    Discovery, Endpoint, LocalModel, LocalServer, ModelReport, ModelSettings, ServerKind,
+};
 use reqwest::{Client, header};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -106,6 +108,46 @@ pub(super) async fn ollama_load(
     json_call(client, url, Some(body), None, LOAD_TIMEOUT)
         .await
         .map(|_| ())
+}
+
+/// Running servers and their models, plus what could be downloaded. Works offline.
+pub(crate) async fn offers(client: &Client, data_dir: &std::path::Path) -> Discovery {
+    let servers = discover(client).await;
+    let ollama = servers.iter().find(|s| s.server == ServerKind::Ollama);
+    let installed: Vec<String> = ollama
+        .into_iter()
+        .flat_map(|s| s.models.iter().map(|m| m.name.clone()))
+        .collect();
+    let version = match ollama {
+        Some(_) => ollama_version(client).await,
+        None => None,
+    };
+    let downloads = super::catalog::downloads(data_dir, &installed, version.as_deref());
+    Discovery { servers, downloads }
+}
+
+/// Downloads a listed model through the local Ollama.
+pub(crate) async fn pull(
+    client: &Client,
+    data_dir: &std::path::Path,
+    model: &str,
+    report: impl FnMut(protocol::PullProgress),
+) -> Result<(), ModelError> {
+    let version = ollama_version(client)
+        .await
+        .ok_or_else(|| ModelError::transient("Ollama is not running"))?;
+    let base = ollama_base();
+    super::catalog::pull(client, &base, model, Some(&version), data_dir, report).await
+}
+
+fn ollama_base() -> String {
+    DEFAULT_ENDPOINTS[0].1.trim_end_matches("/v1").to_owned()
+}
+
+async fn ollama_version(client: &Client) -> Option<String> {
+    let url = format!("{}/api/version", ollama_base());
+    let reply = json_call(client, url, None, None, DISCOVERY_TIMEOUT).await;
+    reply.ok()?["version"].as_str().map(str::to_owned)
 }
 
 /// Running servers on their default ports, each with the models it reports.
@@ -378,7 +420,7 @@ pub async fn verify(
 fn missing(wanted: &str, models: &[LocalModel]) -> ModelError {
     let installed: Vec<&str> = models.iter().map(|m| m.name.as_str()).take(10).collect();
     ModelError::Terminal(format!(
-        "`{wanted}` is not installed. Installed: {}. Ren does not download models.",
+        "`{wanted}` is not installed. Installed: {}. Pick one under settings, or download it there.",
         if installed.is_empty() {
             "none".to_owned()
         } else {

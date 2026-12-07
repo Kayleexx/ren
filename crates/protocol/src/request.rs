@@ -1,7 +1,7 @@
 use crate::EventCursor;
 use crate::{
-    AgentName, AgentView, DaemonStatus, LocalServer, MessageView, ModelReport, ModelSettings,
-    Purpose, RunId, RunView, TaskText, Update, WorkspaceId, WorkspaceView,
+    AgentName, AgentView, DaemonStatus, Discovery, MessageView, ModelReport, ModelSettings,
+    PullProgress, Purpose, RunId, RunView, TaskText, Update, WorkspaceId, WorkspaceView,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -11,8 +11,16 @@ use std::path::PathBuf;
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request {
     Status,
-    /// Lists running local inference servers and their models. Downloads nothing.
-    Discover,
+    /// Lists running local inference servers, their models and possible downloads.
+    Discover {
+        /// Also re-read download sizes from the public model registry.
+        refresh: bool,
+    },
+    /// Downloads a listed model through Ollama, streaming `Pulling` then `Done`.
+    /// Closing the connection cancels it.
+    Pull {
+        model: String,
+    },
     /// Verifies a model. Only local servers are asked to generate, so nothing is billed.
     Probe {
         model: ModelSettings,
@@ -72,7 +80,8 @@ pub enum Request {
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum Response {
     Status(DaemonStatus),
-    Discovered(Vec<LocalServer>),
+    Discovered(Discovery),
+    Pulling(PullProgress),
     Probed(ModelReport),
     Workspace(WorkspaceView),
     Agent(AgentView),
