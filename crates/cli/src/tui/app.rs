@@ -225,8 +225,8 @@ pub(super) struct App {
     pub slid: Option<(View, Instant)>,
     /// A task that finished while watched, and when.
     pub finished: Option<(RunId, Duration, Instant)>,
-    /// Said on the way out.
-    pub farewell: Option<&'static str>,
+    /// In the workspace without a model, by choice.
+    pub exploring: bool,
 }
 
 impl App {
@@ -262,7 +262,7 @@ impl App {
             expanded: false,
             slid: None,
             finished: None,
-            farewell: None,
+            exploring: false,
         };
         match start {
             Start::Work(agent) => app.selected = agent.unwrap_or_else(AgentName::main),
@@ -296,7 +296,13 @@ impl App {
     /// When the screen next changes by itself, if ever.
     pub(super) fn next_frame(&self) -> Option<Duration> {
         let work = self.overlay.is_none() && self.view == View::Work;
-        let shown = self.prefs.mascot && (work || matches!(self.overlay, Some(Overlay::Setup(_))));
+        // Every screen that draws the cat keeps it moving.
+        let drawn = match &self.overlay {
+            None => self.view != View::Team,
+            Some(Overlay::Setup(_) | Overlay::NewAgent(_) | Overlay::Settings { .. }) => true,
+            Some(_) => false,
+        };
+        let shown = self.prefs.mascot && drawn;
         let pet = shown.then(|| self.pet.frame(self.pet_facts()).1).flatten();
         // Elapsed time of running work counts up once a second.
         let clock = (work && self.active_run().is_some()).then_some(Duration::from_secs(1));
@@ -315,6 +321,22 @@ impl App {
 
     pub(super) fn onboard(&mut self) {
         self.overlay = Some(Overlay::Setup(Box::new(Setup::new())));
+    }
+
+    /// Something needs a model that is not set up yet.
+    fn need_model(&mut self, why: &'static str) -> Vec<Effect> {
+        let mut setup = Setup::new();
+        setup.why = Some(why);
+        self.overlay = Some(Overlay::Setup(Box::new(setup)));
+        vec![Effect::Discover { refresh: false }]
+    }
+
+    fn new_agent(&mut self, form: NewAgent) -> Vec<Effect> {
+        if self.exploring {
+            return self.need_model("Choose a model before creating agents.");
+        }
+        self.overlay = Some(Overlay::NewAgent(form));
+        vec![]
     }
 
     pub(super) fn initial_effects(&mut self) -> Vec<Effect> {
@@ -437,6 +459,7 @@ impl App {
             }
             Msg::Resolved(Ok(workspace)) => {
                 self.workspace = Some(workspace);
+                self.exploring = false;
                 self.overlay = None;
                 self.quit = self.setup_only;
                 self.refresh().into_iter().chain(self.watch()).collect()
@@ -784,6 +807,9 @@ impl App {
     }
 
     fn submit(&mut self) -> Vec<Effect> {
+        if self.exploring && !self.composer.trim().is_empty() {
+            return self.need_model("Choose a model to send this. Your draft is kept.");
+        }
         let Some(workspace) = self.workspace.as_ref().map(|w| w.id) else {
             return vec![];
         };
@@ -825,9 +851,9 @@ impl App {
             KeyCode::Down => self.team_index = (self.team_index + 1).min(self.agents.len()),
             KeyCode::Enter => match self.agents.get(self.team_index) {
                 Some(agent) => return self.select(agent.name.clone()),
-                None => self.overlay = Some(Overlay::NewAgent(NewAgent::new())),
+                None => return self.new_agent(NewAgent::new()),
             },
-            KeyCode::Char('+') => self.overlay = Some(Overlay::NewAgent(NewAgent::new())),
+            KeyCode::Char('+') => return self.new_agent(NewAgent::new()),
             KeyCode::Char('?') => self.overlay = Some(Overlay::Help),
             _ => {}
         }
@@ -855,7 +881,7 @@ impl App {
                 let downloading = setup.downloading();
                 if cancel && !setup.back() {
                     // Without a workspace there is nothing to go back to.
-                    self.quit = self.workspace.is_none() || self.setup_only;
+                    self.quit = self.setup_only || (self.workspace.is_none() && !self.exploring);
                     return vec![];
                 }
                 let effects = match (cancel, downloading) {
@@ -865,8 +891,11 @@ impl App {
                 };
                 self.overlay = Some(Overlay::Setup(setup));
                 if matches!(effects.as_slice(), [Effect::Later]) {
-                    self.farewell = Some("Nothing was saved. Run ren when you're ready.");
-                    self.quit = true;
+                    // On behalf of a command there is no workspace to look around in.
+                    self.quit = self.setup_only;
+                    self.exploring = self.workspace.is_none();
+                    self.overlay = None;
+                    return vec![];
                 }
                 effects
             }
@@ -1065,7 +1094,7 @@ impl App {
                 form.name = arguments.next().unwrap_or_default().to_owned();
                 form.purpose = arguments.collect::<Vec<_>>().join(" ");
                 form.on_purpose = !form.name.is_empty();
-                self.overlay = Some(Overlay::NewAgent(form));
+                return self.new_agent(form);
             }
             "switch" => {
                 self.overlay = Some(Overlay::AgentPicker {

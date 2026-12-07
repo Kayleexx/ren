@@ -1,6 +1,7 @@
 //! The terminal workspace: one loop owns the terminal; daemon calls run as tasks.
 
 mod app;
+mod layout;
 mod overlay;
 mod pet;
 mod prefs;
@@ -137,10 +138,6 @@ pub(crate) async fn run(context: &Context, start: Start) -> Result<(), ClientErr
             }
         }
         if app.quit {
-            drop(screen);
-            if let Some(farewell) = app.farewell {
-                println!("{farewell}");
-            }
             return Ok(());
         }
         if app.prefs.theme != shown {

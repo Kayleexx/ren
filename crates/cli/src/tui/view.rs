@@ -2,6 +2,7 @@
 
 use super::{
     app::{App, Overlay, SLIDE, View, elapsed, unfinished},
+    layout::{centered, inset, introduction, readable, split},
     overlay, setup_view,
     theme::{Theme, ends, fit, wrap},
 };
@@ -14,7 +15,8 @@ use ratatui::{
     widgets::{Block, Paragraph},
 };
 
-const MAX_WIDTH: u16 = 140;
+/// From this width a conversation gets a side column.
+const SIDEBAR_AT: u16 = 120;
 const EXAMPLES: [&str; 3] = [
     "help me understand this codebase",
     "explain how this project works",
@@ -31,37 +33,18 @@ pub(super) fn draw(app: &App, theme: &Theme, frame: &mut Frame<'_>) {
         return;
     }
     draw_workspace(app, theme, frame);
-    if let Some(open) = &app.overlay {
-        overlay::draw(app, open, theme, frame);
-    }
-}
-
-/// A column no wider than is comfortable to read.
-pub(super) fn column(area: Rect, width: u16) -> Rect {
-    let width = area.width.min(width);
-    Rect::new(
-        area.x + (area.width - width) / 2,
-        area.y,
-        width,
-        area.height,
-    )
 }
 
 fn draw_workspace(app: &App, theme: &Theme, frame: &mut Frame<'_>) {
-    let area = column(frame.area(), MAX_WIDTH);
-    let roomy = area.width >= 44 && area.height >= 18;
-    let inner = if roomy {
-        theme.panel(frame, area, Style::new())
-    } else {
-        column(area, area.width.saturating_sub(2))
-    };
+    let inner = inset(frame.area());
     let width = inner.width;
+    let page = app.overlay.as_ref().filter(|o| !overlay::is_menu(o));
 
     let input = input_lines(app, width);
-    let composing = app.view == View::Work;
+    let composing = app.view == View::Work && page.is_none();
     // The composer gives up its frame, then its hints, before the input itself.
-    let boxed = roomy;
-    let airy = boxed && inner.height >= 24;
+    let boxed = width >= 44 && inner.height >= 18;
+    let airy = boxed && inner.height >= 28;
     let composer_height = match (composing, boxed, inner.height >= 9) {
         (false, ..) => 0,
         (true, true, _) => input.len() as u16 + if airy { 6 } else { 4 },
@@ -71,6 +54,7 @@ fn draw_workspace(app: &App, theme: &Theme, frame: &mut Frame<'_>) {
     let notice = notice(app, theme, width);
     let spaced = u16::from(inner.height >= 14);
     let [
+        _,
         header,
         _,
         tabs,
@@ -81,6 +65,7 @@ fn draw_workspace(app: &App, theme: &Theme, frame: &mut Frame<'_>) {
         rule,
         footer,
     ] = Layout::vertical([
+        Constraint::Length(u16::from(inner.height >= 22)),
         Constraint::Length(1),
         Constraint::Length(spaced),
         Constraint::Length(1),
@@ -101,16 +86,28 @@ fn draw_workspace(app: &App, theme: &Theme, frame: &mut Frame<'_>) {
         body.width,
         body.height.saturating_sub(spaced),
     );
-    match app.view {
-        View::Work => draw_work(app, theme, frame, body),
-        View::Team => draw_team(app, theme, frame, body),
-        View::Memory => draw_memory(theme, frame, body),
+    match page {
+        Some(open) => overlay::page(app, open, theme, frame, body),
+        None => match app.view {
+            View::Work => draw_work(app, theme, frame, body),
+            View::Team => draw_team(app, theme, frame, body),
+            View::Memory => draw_memory(app, theme, frame, body),
+        },
     }
     if let Some(notice) = notice {
         frame.render_widget(Paragraph::new(notice), status);
     }
     if composing {
         draw_composer(app, theme, frame, composer, &input, boxed);
+    }
+    if let Some(open) = app.overlay.as_ref().filter(|o| overlay::is_menu(o)) {
+        // On a short terminal the menu needs the composer's rows too.
+        let area = if body.height < 8 {
+            Rect::new(body.x, body.y, body.width, composer.bottom() - body.y)
+        } else {
+            body
+        };
+        overlay::menu(app, open, theme, frame, area);
     }
     frame.render_widget(Paragraph::new(theme.rule(width)), rule);
     frame.render_widget(Paragraph::new(footer_line(app, theme, width)), footer);
@@ -120,6 +117,7 @@ fn draw_header(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
     let g = theme.glyphs;
     let (dot, label, style) = match &app.workspace {
         _ if app.offline => (g.offline, "offline", theme.error),
+        None if app.exploring => (g.offline, "no model yet", theme.attention),
         None => (g.offline, "connecting", theme.muted),
         Some(w) => match &w.model {
             ModelSettings::Mock { .. } => (g.online, "mock (not a live model)", theme.attention),
@@ -258,9 +256,11 @@ fn footer_line(app: &App, theme: &Theme, width: u16) -> Line<'static> {
     let plural = if count == 1 { "" } else { "s" };
     let left = match &app.workspace {
         Some(w) if count > 0 => format!("{count} agent{plural} {sep} {}", provider(&w.model)),
+        None if app.exploring => format!("no model {sep} /model sets one up"),
         _ => String::new(),
     };
     let keys = match app.view {
+        _ if app.overlay.is_some() => format!("esc back {sep} ctrl+d detach"),
         View::Work if app.active_run().is_some() => {
             format!("ctrl+c cancel {sep} ctrl+d detach")
         }
@@ -369,11 +369,15 @@ fn label(status: RunState) -> &'static str {
     }
 }
 
-/// The empty Work view: a greeting, then recent work or things to try.
-fn welcome(app: &App, theme: &Theme, area: Rect) -> Vec<Line<'static>> {
-    let g = theme.glyphs;
+/// What the empty Work view says first.
+fn greeting(app: &App, theme: &Theme) -> (&'static str, String) {
     let working = app.runs.iter().filter(|r| unfinished(r.status)).count();
-    let (title, subtitle) = if app.runs.is_empty() {
+    let (title, subtitle) = if app.exploring {
+        (
+            "have a look around.",
+            "No model yet. /model sets one up.".to_owned(),
+        )
+    } else if app.runs.is_empty() {
         let ready = if app.agents.len() > 1 {
             "Your agents are ready."
         } else {
@@ -383,57 +387,67 @@ fn welcome(app: &App, theme: &Theme, area: Rect) -> Vec<Line<'static>> {
     } else if working == 0 {
         ("hey, you're back.", "Nothing is running.".to_owned())
     } else {
-        let subtitle = format!("{working} working {} progress saved", g.sep);
+        let subtitle = format!("{working} working {} progress saved", theme.glyphs.sep);
         ("hey, you're back.", subtitle)
     };
-    // The mascot is the first thing to give way when space is short.
-    let width = if area.height >= 10 && app.prefs.mascot {
-        area.width
-    } else {
-        0
-    };
-    let pose = app.pet.frame(app.pet_facts()).0;
-    let subtitle = app.pet.says().map_or(subtitle, str::to_owned);
-    let mut lines = if area.height >= 24 && area.width >= 80 && app.prefs.mascot {
-        let mut large = theme.mascot_large(pose);
-        large.push(Line::default());
-        large.push(Line::styled(title.to_owned(), theme.strong));
-        large.push(Line::styled(subtitle, theme.muted));
-        large
-    } else {
-        theme.hero(pose, title, &subtitle, width)
-    };
-    lines.push(Line::default());
-    let width = usize::from(area.width);
+    (title, app.pet.says().map_or(subtitle, str::to_owned))
+}
+
+/// Recent work, or things to try when there is none.
+fn suggestions(app: &App, theme: &Theme, width: u16, limit: usize) -> Vec<Line<'static>> {
+    let g = theme.glyphs;
+    let room = usize::from(width);
     if app.runs.is_empty() {
-        lines.push(Line::styled("A FEW THINGS TO TRY", theme.muted));
+        let mut lines = vec![Line::styled("A FEW THINGS TO TRY", theme.muted)];
         lines.extend(EXAMPLES.iter().map(|example| {
             Line::from(vec![
                 Span::styled(format!("{} ", g.bullet), theme.accent),
-                Span::raw(fit(example, width.saturating_sub(2), g.ellipsis)),
+                Span::raw(fit(example, room.saturating_sub(2), g.ellipsis)),
             ])
         }));
         return lines;
     }
-    lines.push(Line::styled("RECENT", theme.muted));
-    lines.extend(app.runs.iter().take(6).map(|run| {
+    let mut lines = vec![Line::styled("RECENT", theme.muted)];
+    lines.extend(app.runs.iter().take(limit).map(|run| {
         let (mark, style) = match run.status {
             RunState::Completed => (g.done, theme.accent),
             RunState::Failed | RunState::Cancelled => ("!", theme.attention),
             RunState::Queued | RunState::Running | RunState::Waiting => (g.online, theme.accent),
         };
         let who = format!("@{} {} {}", run.agent, g.sep, label(run.status));
-        let room = width.saturating_sub(who.chars().count() + 4);
+        let space = room.saturating_sub(who.chars().count() + 4);
         ends(
             vec![
                 Span::styled(format!("{mark} "), style),
-                Span::raw(fit(&run.input, room, g.ellipsis)),
+                Span::raw(fit(&run.input, space, g.ellipsis)),
             ],
             vec![Span::styled(who, theme.muted)],
-            area.width,
+            width,
         )
     }));
     lines
+}
+
+fn draw_welcome(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
+    let (title, subtitle) = greeting(app, theme);
+    let pose = app.prefs.mascot.then(|| app.pet.frame(app.pet_facts()).0);
+    let limit = usize::from(area.height).saturating_sub(2).clamp(3, 12);
+    if let Some((side, main)) = split(area) {
+        introduction(theme, frame, side, pose, title, &subtitle);
+        let main = readable(main);
+        centered(frame, main, suggestions(app, theme, main.width, limit));
+        return;
+    }
+    // The mascot is the first thing to give way when space is short.
+    let width = if area.height >= 10 && pose.is_some() {
+        area.width
+    } else {
+        0
+    };
+    let mut lines = theme.hero(pose.unwrap_or_default(), title, &subtitle, width);
+    lines.push(Line::default());
+    lines.extend(suggestions(app, theme, area.width, limit.min(6)));
+    centered(frame, area, lines);
 }
 
 fn duration(seconds: u64) -> String {
@@ -444,39 +458,61 @@ fn duration(seconds: u64) -> String {
     }
 }
 
+/// Ren during a conversation, with whatever it has to say.
+fn company_lines(app: &App, theme: &Theme) -> Vec<Line<'static>> {
+    let facts = app.pet_facts();
+    let mut cat = theme.mascot(app.pet.frame(facts).0);
+    let slow = facts.slow.then(|| {
+        if app.workspace.as_ref().is_some_and(|w| w.model.is_local()) {
+            "the gpu is having a moment."
+        } else {
+            "still thinking out there."
+        }
+    });
+    if let Some(said) = app.pet.says().or(slow) {
+        cat[2].spans.push(Span::raw("   "));
+        cat[2]
+            .spans
+            .push(Span::styled(said.to_owned(), theme.muted));
+    }
+    cat
+}
+
 fn draw_work(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
     if app.conversation.is_empty() {
-        let lines = welcome(app, theme, area);
-        let spare = area.height.saturating_sub(lines.len() as u16) / 2;
-        let middle = Rect::new(area.x, area.y + spare, area.width, area.height - spare);
-        frame.render_widget(Paragraph::new(lines), middle);
+        draw_welcome(app, theme, frame, area);
         return;
     }
-    let width = usize::from(area.width);
     let g = theme.glyphs;
-    // Ren keeps the conversation company when there is room to spare.
-    let area = if area.height >= 14 && app.prefs.mascot {
+    // Wide screens put Ren and recent work beside the conversation; narrow ones put Ren under it.
+    let area = if area.width >= SIDEBAR_AT {
+        let side = (area.width / 4).max(40);
+        let [talk, _, company] = Layout::horizontal([
+            Constraint::Min(0),
+            Constraint::Length(4),
+            Constraint::Length(side),
+        ])
+        .areas(area);
+        let mut lines = if app.prefs.mascot {
+            company_lines(app, theme)
+        } else {
+            Vec::new()
+        };
+        lines.push(Line::default());
+        let limit = usize::from(talk.height).saturating_sub(lines.len() + 1);
+        lines.extend(suggestions(app, theme, company.width, limit.min(12)));
+        frame.render_widget(Paragraph::new(lines), company);
+        talk
+    } else if area.height >= 14 && app.prefs.mascot {
         let [talk, company] =
             Layout::vertical([Constraint::Min(0), Constraint::Length(5)]).areas(area);
-        let mut cat = theme.mascot(app.pet.frame(app.pet_facts()).0);
-        let slow = app.pet_facts().slow.then(|| {
-            if app.workspace.as_ref().is_some_and(|w| w.model.is_local()) {
-                "the gpu is having a moment."
-            } else {
-                "still thinking out there."
-            }
-        });
-        if let Some(said) = app.pet.says().or(slow) {
-            cat[2].spans.push(Span::raw("   "));
-            cat[2]
-                .spans
-                .push(Span::styled(said.to_owned(), theme.muted));
-        }
-        frame.render_widget(Paragraph::new(cat), company);
+        frame.render_widget(Paragraph::new(company_lines(app, theme)), company);
         talk
     } else {
         area
     };
+    let area = readable(area);
+    let width = usize::from(area.width);
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut push = |text: &str, prefix: &str, style: Style| {
         let indent = prefix.chars().count();
@@ -590,48 +626,123 @@ fn draw_work(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
 }
 
 fn draw_team(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
+    let status = |state: AgentState| match state {
+        AgentState::Active => "working",
+        AgentState::Disabled => "disabled",
+        AgentState::Created | AgentState::Ready | AgentState::Resting => "ready",
+    };
     let mut entries: Vec<(String, String)> = app
         .agents
         .iter()
         .map(|agent| {
-            let status = match agent.status {
-                AgentState::Active => "working",
-                AgentState::Disabled => "disabled",
-                AgentState::Created | AgentState::Ready | AgentState::Resting => "ready",
-            };
             (
-                format!("@{}  {} {status}", agent.name, theme.glyphs.sep),
+                format!(
+                    "@{}  {} {}",
+                    agent.name,
+                    theme.glyphs.sep,
+                    status(agent.status)
+                ),
                 agent.purpose.clone(),
             )
         })
         .collect();
     entries.push(("+ new agent".to_owned(), "A name and a purpose.".to_owned()));
+    let parts = split(area);
+    let (list, detail) = match parts {
+        Some((side, main)) => (side, Some(main)),
+        None => (area, None),
+    };
     let mut lines = vec![Line::styled("YOUR AGENTS", theme.muted)];
     // Two rows each, so keep the chosen one on screen.
     let range = super::theme::window(
         app.team_index,
         entries.len(),
-        usize::from(area.height.saturating_sub(1)) / 2,
+        usize::from(list.height.saturating_sub(2)) / 2,
     );
     for (index, (title, description)) in entries.iter().enumerate() {
         if range.contains(&index) {
             let selected = index == app.team_index;
-            lines.extend(theme.choice(selected, title, description, area.width));
+            lines.extend(theme.choice(selected, title, description, list.width));
         }
+    }
+    if app.exploring {
+        lines.push(Line::styled(
+            fit(
+                "main is created when you choose a model.",
+                usize::from(list.width),
+                theme.glyphs.ellipsis,
+            ),
+            theme.attention,
+        ));
+    }
+    frame.render_widget(Paragraph::new(lines), list);
+    if let Some(detail) = detail {
+        draw_agent(app, theme, frame, readable(detail));
+    }
+}
+
+/// The chosen agent in full, with what it has done lately.
+fn draw_agent(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
+    let Some(agent) = app.agents.get(app.team_index) else {
+        return;
+    };
+    let width = usize::from(area.width);
+    let mut lines = vec![
+        Line::styled(format!("@{}", agent.name), theme.accent),
+        Line::default(),
+    ];
+    lines.extend(wrap(&agent.purpose, width).into_iter().map(Line::from));
+    lines.push(Line::default());
+    lines.push(Line::styled("own conversation, read-only", theme.muted));
+    lines.push(Line::default());
+    lines.push(Line::styled("RECENT", theme.muted));
+    let own = app.runs.iter().filter(|r| r.agent == agent.name);
+    let mut any = false;
+    for run in own.take(usize::from(area.height).saturating_sub(lines.len())) {
+        any = true;
+        let state = label(run.status);
+        let room = width.saturating_sub(state.len() + 2);
+        lines.push(ends(
+            vec![Span::raw(fit(&run.input, room, theme.glyphs.ellipsis))],
+            vec![Span::styled(state, theme.muted)],
+            area.width,
+        ));
+    }
+    if !any {
+        lines.push(Line::styled("nothing yet", theme.muted));
     }
     frame.render_widget(Paragraph::new(lines), area);
 }
 
-fn draw_memory(theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
+fn draw_memory(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
+    let pose = app.prefs.mascot.then(|| app.pet.frame(app.pet_facts()).0);
+    let main = match split(area) {
+        Some((side, main)) => {
+            introduction(
+                theme,
+                frame,
+                side,
+                pose,
+                "memory",
+                "What agents will remember.",
+            );
+            readable(main)
+        }
+        None => area,
+    };
     let mut lines = vec![Line::styled("Memory is not available yet.", theme.strong)];
     lines.extend(
         wrap(
             "Each agent keeps its own conversation. Remembering facts across conversations \
              comes later.",
-            usize::from(area.width),
+            usize::from(main.width),
         )
         .into_iter()
         .map(|line| Line::styled(line, theme.muted)),
     );
-    frame.render_widget(Paragraph::new(lines), area);
+    if split(area).is_some() {
+        centered(frame, main, lines);
+    } else {
+        frame.render_widget(Paragraph::new(lines), main);
+    }
 }

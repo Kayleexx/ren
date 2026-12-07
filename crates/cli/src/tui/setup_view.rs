@@ -1,124 +1,83 @@
-//! The onboarding screen. It grows with the terminal: two columns when wide, compact when small.
+//! The onboarding screen: header on top, footer at the bottom, columns when there is room.
 
 use super::{
     app::App,
+    layout::{centered, inset, introduction, readable, split},
     setup::{FIELDS, Item, PLACES, PROVIDERS, Setup, Step, server_name},
     theme::{Theme, ends, fit, window, wrap},
-    view::column,
 };
 use ratatui::{
     Frame,
-    layout::Rect,
+    layout::{Constraint, Layout},
     style::Style,
     text::{Line, Span},
     widgets::Paragraph,
 };
 
-const NARROW: u16 = 76;
-const WIDEST: u16 = 132;
-const SIDE: u16 = 36;
-
 pub(super) fn draw(app: &App, setup: &Setup, theme: &Theme, frame: &mut Frame<'_>) {
-    let screen = frame.area();
-    // Two thirds of a large terminal, never a small box in the middle of it.
-    let wanted = (screen.width / 4 * 3).clamp(NARROW, WIDEST);
-    let area = column(screen, wanted);
-    let framed = area.width >= 40 && area.height >= 16;
-    let width = area.width.saturating_sub(if framed { 4 } else { 2 });
-    let available = usize::from(area.height.saturating_sub(if framed { 2 } else { 0 }));
-    let columns = width >= 100 && available >= 24 && app.prefs.mascot;
-    let step_width = if columns { width - SIDE - 3 } else { width };
+    let inner = inset(frame.area());
+    let width = inner.width;
+    let spaced = u16::from(inner.height >= 18);
+    let [_, header, top_rule, body, bottom_rule, foot] = Layout::vertical([
+        Constraint::Length(spaced),
+        Constraint::Length(1),
+        Constraint::Length(spaced),
+        Constraint::Min(0),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .areas(inner);
 
     let title = if app.workspace.is_none() {
         "first launch"
     } else {
         "model setup"
     };
-    let header = ends(
+    let heading = ends(
         vec![Span::styled("ren.", theme.accent)],
         vec![Span::styled(title, theme.muted)],
         width,
     );
+    frame.render_widget(Paragraph::new(heading), header);
+    frame.render_widget(Paragraph::new(theme.rule(width)), top_rule);
+    frame.render_widget(Paragraph::new(theme.rule(width)), bottom_rule);
+    let first = app.workspace.is_none() && !app.exploring;
+    frame.render_widget(Paragraph::new(footer(setup, theme, width, first)), foot);
 
-    // Header, rule and footer are fixed; the step gets what remains.
-    let room = available.saturating_sub(3);
-    let pose = app.pet.frame(app.pet_facts()).0;
+    let pose = app.prefs.mascot.then(|| app.pet.frame(app.pet_facts()).0);
     let greeting = "a little home for your agents.";
-    let mut body = Vec::new();
-    if !columns && matches!(setup.step, Step::Place { .. }) && room >= 20 && app.prefs.mascot {
-        body.extend(theme.hero(pose, "hey, i'm ren.", greeting, width));
-        body.push(theme.rule(width));
+    let parts = split(body);
+    let main = match parts {
+        Some((side, main)) => {
+            introduction(theme, frame, side, pose, "hey, i'm ren.", greeting);
+            readable(main)
+        }
+        None => readable(body),
+    };
+    let room = usize::from(main.height);
+    let mut lines = Vec::new();
+    if parts.is_none()
+        && matches!(setup.step, Step::Place { .. })
+        && room >= 20
+        && let Some(pose) = pose
+    {
+        lines.extend(theme.hero(pose, "hey, i'm ren.", greeting, main.width));
+        lines.push(theme.rule(main.width));
+    }
+    if let Some(why) = setup.why {
+        lines.extend(text(why, theme.attention, main.width));
     }
     if let Some(error) = &setup.error {
-        body.extend(text(error, theme.error, step_width));
+        lines.extend(text(error, theme.error, main.width));
     }
-    let left = room.saturating_sub(body.len() + 2);
-    let step = step_lines(app, setup, theme, step_width, left);
-    // Breathing room around a step, when the terminal has it to spare.
-    if step.len() + body.len() + 2 <= room {
-        body.push(Line::default());
-        body.extend(step);
-        body.push(Line::default());
-    } else {
-        body.extend(step);
-    }
-    body.truncate(room);
-    let tallest = if columns { room.min(28) } else { 0 };
-    body.resize(body.len().max(tallest), Line::default());
-
-    let height = (body.len() as u16 + 3 + if framed { 2 } else { 0 }).min(area.height);
-    let card = Rect::new(
-        area.x,
-        area.y + (area.height - height) / 2,
-        area.width,
-        height,
-    );
-    let inner = if framed {
-        theme.panel(frame, card, Style::new())
-    } else {
-        column(card, width)
-    };
-    let rows = inner.height.saturating_sub(3);
-    frame.render_widget(
-        Paragraph::new(header),
-        Rect::new(inner.x, inner.y, inner.width, 1),
-    );
-    let mut content = Rect::new(inner.x, inner.y + 1, inner.width, rows);
-    if columns {
-        let mut side = theme.mascot_large(pose);
-        side.push(Line::default());
-        side.push(Line::styled("hey, i'm ren.", theme.strong));
-        side.push(Line::styled(greeting, theme.muted));
-        let top = rows.saturating_sub(side.len() as u16) / 2;
-        frame.render_widget(
-            Paragraph::new(side),
-            Rect::new(content.x + 4, content.y + top, SIDE - 4, rows - top),
-        );
-        content.x += SIDE + 3;
-        content.width -= SIDE + 3;
-        let top = rows.saturating_sub(trimmed(&body)) / 2;
-        content.y += top;
-        content.height -= top;
-    }
-    frame.render_widget(Paragraph::new(body), content);
-    let bottom = Rect::new(inner.x, inner.y + 1 + rows, inner.width, 2);
-    frame.render_widget(
-        Paragraph::new(vec![
-            theme.rule(inner.width),
-            footer(setup, theme, inner.width),
-        ]),
-        bottom,
-    );
-}
-
-/// Rows up to the last one with something on it.
-fn trimmed(lines: &[Line<'_>]) -> u16 {
-    let used = lines.iter().rposition(|l| l.width() > 0);
-    used.map_or(0, |last| last as u16 + 1)
+    let left = room.saturating_sub(lines.len());
+    lines.extend(step_lines(app, setup, theme, main.width, left));
+    lines.truncate(room);
+    centered(frame, main, lines);
 }
 
 /// The main action stays on the right; hints shrink first.
-fn footer(setup: &Setup, theme: &Theme, width: u16) -> Line<'static> {
+fn footer(setup: &Setup, theme: &Theme, width: u16, first: bool) -> Line<'static> {
     let g = theme.glyphs;
     let sep = g.sep;
     let (hint, action) = match &setup.step {
@@ -130,6 +89,10 @@ fn footer(setup: &Setup, theme: &Theme, width: u16) -> Line<'static> {
         Step::Downloading { .. } => ("esc cancel download".to_owned(), ""),
         Step::Verifying | Step::Saving => ("esc back".to_owned(), ""),
         Step::Confirm(_) => ("esc back".to_owned(), "enter confirm"),
+        Step::Place { .. } if first => (
+            format!("{} select {sep} esc quit", g.arrows),
+            "enter continue",
+        ),
         Step::Place { .. } | Step::Providers { .. } | Step::Form { .. } => (
             format!("{} select {sep} esc back", g.arrows),
             "enter continue",
@@ -142,7 +105,12 @@ fn footer(setup: &Setup, theme: &Theme, width: u16) -> Line<'static> {
     };
     let room = usize::from(width).saturating_sub(action.chars().count() + 2);
     let hint = if hint.chars().count() > room {
-        "esc back".to_owned()
+        let short = if first && matches!(setup.step, Step::Place { .. }) {
+            "esc quit"
+        } else {
+            "esc back"
+        };
+        short.to_owned()
     } else {
         hint
     };

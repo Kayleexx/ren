@@ -408,8 +408,8 @@ fn downloads_ask_first_can_be_cancelled_and_never_offer_what_cannot_run() -> Tes
     for _ in 0..3 {
         press(&mut app, KeyCode::Down);
     }
-    press(&mut app, KeyCode::Enter);
-    assert!(app.quit && app.farewell.is_some());
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
+    assert!(!app.quit && app.exploring && app.overlay.is_none());
     Ok(())
 }
 
@@ -456,6 +456,79 @@ fn reduced_motion_from_the_environment_is_never_saved() -> TestResult {
         assert!(app.pet.still);
     }
     assert!(app.prefs.motion);
+    Ok(())
+}
+
+#[test]
+fn setting_up_later_opens_the_workspace_and_asks_for_a_model_when_needed() -> TestResult {
+    let mut app = App::new(Start::Work(None), "/work".into());
+    app.onboard();
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Down);
+    }
+    press(&mut app, KeyCode::Enter);
+    let home = screen(&app, 120, 40)?;
+    assert!(
+        home.contains("have a look around.") && home.contains("no model yet"),
+        "{home}"
+    );
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+    assert!(screen(&app, 80, 24)?.contains("main is created when you choose a model"));
+    let asked = press(&mut app, KeyCode::Char('+'));
+    assert!(matches!(asked.as_slice(), [Effect::Discover { .. }]));
+    assert!(screen(&app, 80, 24)?.contains("before creating agents"));
+    // Leaving setup returns to the workspace instead of quitting.
+    press(&mut app, KeyCode::Esc);
+    assert!(!app.quit && app.overlay.is_none());
+
+    press(&mut app, KeyCode::Tab);
+    type_text(&mut app, "hello");
+    press(&mut app, KeyCode::Enter);
+    assert!(screen(&app, 80, 24)?.contains("Your draft is kept"));
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.composer, "hello");
+    Ok(())
+}
+
+#[test]
+fn screens_use_the_whole_terminal() -> TestResult {
+    let mut app = app()?;
+    for (width, height) in [(80, 24), (120, 40), (160, 50), (300, 70)] {
+        for setup in [false, true] {
+            if setup {
+                app.onboard();
+            } else {
+                app.overlay = None;
+            }
+            let shown = screen(&app, width, height)?;
+            let rows: Vec<&str> = shown.lines().collect();
+            // The header reaches the right edge and the footer sits on the last row.
+            let header = rows
+                .iter()
+                .find(|r| r.contains("ren."))
+                .ok_or("no header")?;
+            let used = header.trim_end().chars().count();
+            assert!(used + 5 >= usize::from(width), "{width}x{height}\n{shown}");
+            let last = rows.last().ok_or("no rows")?;
+            assert!(!last.trim().is_empty(), "{width}x{height}\n{shown}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn menus_and_settings_stay_usable_on_a_tiny_terminal() -> TestResult {
+    let mut app = app()?;
+    control(&mut app, 'k');
+    assert!(screen(&app, 30, 9)?.contains("new "));
+    type_text(&mut app, "settings");
+    press(&mut app, KeyCode::Enter);
+    for _ in 0..5 {
+        press(&mut app, KeyCode::Down);
+    }
+    let shown = screen(&app, 30, 9)?;
+    assert!(shown.contains("provider"), "{shown}");
     Ok(())
 }
 

@@ -16,7 +16,7 @@ pub(super) const PLACES: [(&str, &str); 4] = [
         "OpenAI, or OpenRouter, which has some free models.",
     ),
     ("Custom endpoint", "Connect your own model server."),
-    ("Set up later", "Leave now. Nothing is saved."),
+    ("Set up later", "Look around first. Nothing is saved."),
 ];
 /// Provider presets as `(name, endpoint, key variable, note)`. The model is the user's choice.
 pub(super) const PROVIDERS: [(&str, &str, &str, &str); 2] = [
@@ -119,6 +119,8 @@ pub(super) struct Setup {
     pub running: Vec<ServerKind>,
     pub discovering: bool,
     pub error: Option<String>,
+    /// What brought the user here, when they were doing something else.
+    pub why: Option<&'static str>,
 }
 
 impl Setup {
@@ -130,6 +132,7 @@ impl Setup {
             running: Vec::new(),
             discovering: true,
             error: None,
+            why: None,
         }
     }
 
