@@ -6,13 +6,16 @@ use crate::{
     live::Hub,
     model::{
         FinishReason, ModelError, ModelProvider, ModelRequest, ModelResponse, Provider, ToolCall,
+        ToolSpec,
     },
     resource::Governor,
     secret::{Secret, redact},
-    storage::{Entry, Execution, StorageError, Store},
-    tool::{self, Sandbox, Tool},
+    storage::{Authorization, Entry, Execution, StorageError, Store},
+    tool::{self, Effect, Sandbox, Tool},
 };
-use protocol::{InvocationId, Role, RunId, ToolStatus, Update, state::OperationState};
+use protocol::{
+    AgentName, InvocationId, OperationId, Role, RunId, ToolStatus, Update, state::OperationState,
+};
 use std::{collections::HashSet, sync::Arc, time::Duration};
 use tokio::{sync::Semaphore, time};
 
@@ -61,6 +64,10 @@ impl Harness {
                 for call in calls {
                     self.tool(execution, invocation, call).await?;
                 }
+                // Calls left unanswered wait for another agent or for the user.
+                if self.read(execution, |db, e| db.suspend(e)).await? {
+                    return Ok(());
+                }
                 continue;
             }
             let usage = self.read(execution, |db, e| db.usage(e)).await?;
@@ -73,15 +80,24 @@ impl Harness {
             if usage.tool_failures >= MAX_TOOL_FAILURES {
                 return failed("stopped after repeated invalid or failing tool calls".to_owned());
             }
+            // Read every turn, so a changed permission applies from the next call.
             let tools = if self.use_tools {
-                Tool::ALL.map(Tool::spec).to_vec()
+                let (tools, delegates) = self.read(execution, |db, e| db.offered(e)).await?;
+                tools
+                    .into_iter()
+                    .map(|tool| spec(tool, &delegates))
+                    .collect()
             } else {
                 Vec::new()
             };
             let (request, record) =
                 context::build(&execution.config, execution.run, history, tools)
                     .map_err(RunError::Failed)?;
-            let (invocation, mut response) = self.generate(execution, &request, &record).await?;
+            let Some((invocation, mut response)) =
+                self.generate(execution, &request, &record).await?
+            else {
+                return Ok(());
+            };
             let origin = execution.config.model.identity();
             for call in &mut response.tool_calls {
                 call.origin = Some(origin.clone());
@@ -120,13 +136,16 @@ impl Harness {
         execution: &Execution,
         request: &ModelRequest,
         record: &ContextRecord,
-    ) -> Result<(InvocationId, ModelResponse), RunError> {
+    ) -> Result<Option<(InvocationId, ModelResponse)>, RunError> {
         let record_json = serde_json::to_string(record).map_err(StorageError::from)?;
         let mut retries = 0;
         loop {
             let json = record_json.clone();
             let invocation;
             let result = {
+                if self.model_slots.available_permits() == 0 {
+                    self.waiting(execution.run, Some("waiting for the model to be free"));
+                }
                 let _slot = self
                     .model_slots
                     .acquire()
@@ -136,9 +155,14 @@ impl Harness {
                     true => self.governor.local_inference().await,
                     false => None,
                 };
-                invocation = self
+                self.waiting(execution.run, None);
+                let begun = self
                     .read(execution, move |db, e| db.begin_invocation(e, &json))
                     .await?;
+                let Some(begun) = begun else {
+                    return Ok(None);
+                };
+                invocation = begun;
                 let draft = |text: &str| {
                     let text = text.to_owned();
                     self.hub.publish(execution.run, Update::Draft { text });
@@ -149,7 +173,7 @@ impl Harness {
                     .and_then(|response| validate(response, request))
             };
             let error = match result {
-                Ok(response) => return Ok((invocation, response)),
+                Ok(response) => return Ok(Some((invocation, response))),
                 Err(error) => error,
             };
             self.read(execution, move |db, e| db.fail_invocation(e, invocation))
@@ -180,10 +204,13 @@ impl Harness {
         invocation: InvocationId,
         call: ToolCall,
     ) -> Result<(), RunError> {
+        let known = Tool::named(&call.name);
+        // An unregistered name is never run, so replaying it can do nothing.
+        let effect = known.map_or(Effect::Pure, Tool::effect);
         let recorded = call.clone();
         let record = self
             .read(execution, move |db, e| {
-                db.begin_tool(e, invocation, &recorded)
+                db.begin_tool(e, invocation, &recorded, effect)
             })
             .await?;
         if record.status != OperationState::Intent {
@@ -197,9 +224,28 @@ impl Harness {
             return failed(format!("the model kept repeating `{}`", call.summary()));
         }
         let summary = call.summary();
+        if let Some(tool) = known {
+            let operation = record.id;
+            let authorization = self
+                .read(execution, move |db, e| {
+                    db.authorize(e, operation, tool.name())
+                })
+                .await?;
+            match authorization {
+                Authorization::Allowed => {}
+                Authorization::Asked => return Ok(()),
+                Authorization::Denied => {
+                    let refusal = format!("this agent is not allowed to use {}", tool.name());
+                    return self.refuse(execution, record.id, &call, Err(refusal)).await;
+                }
+            }
+        }
         self.publish_tool(execution.run, &summary, ToolStatus::Started);
+        if known == Some(Tool::Delegate) {
+            return self.delegate(execution, record.id, &call).await;
+        }
 
-        // Replaying an unfinished intent is safe: every registered tool is pure or read-only,
+        // Replaying an unfinished intent is safe: every tool run here is pure or read-only,
         // and `execute` never runs anything it does not register.
         let limit = output_limit(execution);
         let sandbox = self.sandbox.clone();
@@ -226,6 +272,51 @@ impl Harness {
         Ok(())
     }
 
+    /// Queues the other agent's task. The call is answered when that run ends.
+    async fn delegate(
+        &self,
+        execution: &Execution,
+        operation: OperationId,
+        call: &ToolCall,
+    ) -> Result<(), RunError> {
+        let delegated = match tool::delegation(call) {
+            Ok(request) => {
+                self.read(execution, move |db, e| {
+                    db.delegate(e, operation, &request.agent, &request.task)
+                })
+                .await?
+            }
+            Err(error) => Err(error),
+        };
+        match delegated {
+            Ok(()) => Ok(()),
+            refused => self.refuse(execution, operation, call, refused).await,
+        }
+    }
+
+    /// Answers a call that will not run.
+    async fn refuse(
+        &self,
+        execution: &Execution,
+        operation: OperationId,
+        call: &ToolCall,
+        reason: Result<(), String>,
+    ) -> Result<(), RunError> {
+        let output = format!("error: {}", reason.err().unwrap_or_default());
+        let call_id = call.id.clone();
+        self.read(execution, move |db, e| {
+            db.finish_tool(e, operation, &call_id, false, &output)
+        })
+        .await?;
+        self.publish_tool(execution.run, &call.summary(), ToolStatus::Failed);
+        Ok(())
+    }
+
+    fn waiting(&self, run: RunId, reason: Option<&str>) {
+        let reason = reason.map(str::to_owned);
+        self.hub.publish(run, Update::Waiting { reason });
+    }
+
     fn publish_tool(&self, run: RunId, call: &str, status: ToolStatus) {
         let call = call.to_owned();
         self.hub.publish(run, Update::Tool { call, status });
@@ -235,6 +326,16 @@ impl Harness {
     fn clean(&self, text: &str) -> String {
         redact(text, self.key.iter().map(Secret::expose))
     }
+}
+
+/// Delegation lists exactly the agents that can be asked.
+fn spec(tool: Tool, delegates: &[AgentName]) -> ToolSpec {
+    let mut spec = tool.spec();
+    if tool == Tool::Delegate {
+        let names: Vec<&str> = delegates.iter().map(AgentName::as_str).collect();
+        spec.parameters["properties"]["agent"]["enum"] = names.into();
+    }
+    spec
 }
 
 fn failed<T>(reason: String) -> Result<T, RunError> {

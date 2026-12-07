@@ -2,6 +2,7 @@
 
 use super::{
     Start,
+    attention::{self, Attention},
     pet::{Act, Facts, Pet},
     prefs::Prefs,
     setup::{Hidden, Setup},
@@ -9,9 +10,9 @@ use super::{
 use crate::client::{ClientError, new_request_id};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use protocol::{
-    AgentName, AgentView, Discovery, ErrorKind, EventCursor, HostedProvider, MessageView,
-    ModelList, ModelReport, ModelSettings, PullProgress, Purpose, Request, RequestId, RunId,
-    RunView, TaskText, Timestamp, ToolStatus, Update, WorkspaceView, state::RunState,
+    ActivityView, AgentName, AgentView, Discovery, ErrorKind, EventCursor, HostedProvider,
+    MessageView, ModelList, ModelReport, ModelSettings, PullProgress, Purpose, Request, RequestId,
+    RunId, RunView, TaskText, Timestamp, ToolStatus, Update, WorkspaceView, state::RunState,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -42,6 +43,9 @@ pub(super) enum Overlay {
         index: usize,
     },
     ConfirmShutdown,
+    /// The oldest open question.
+    Question,
+    Inbox,
     /// Recent tasks of every agent.
     History {
         index: usize,
@@ -92,6 +96,7 @@ pub(super) struct Snapshot {
     pub agents: Vec<AgentView>,
     pub runs: Vec<RunView>,
     pub conversation: Option<Vec<MessageView>>,
+    pub activity: Option<ActivityView>,
 }
 
 #[derive(Debug)]
@@ -157,7 +162,7 @@ pub(super) enum Effect {
 }
 
 /// Palette actions as `(command, description)`.
-pub(super) const ACTIONS: [(&str, &str); 20] = [
+pub(super) const ACTIONS: [(&str, &str); 22] = [
     ("new", "create an agent: new <name> <purpose>"),
     ("switch", "switch agent"),
     ("conversation", "start a new conversation"),
@@ -168,6 +173,8 @@ pub(super) const ACTIONS: [(&str, &str); 20] = [
     ("settings", "theme, mascot, keys, provider and privacy"),
     ("model", "change the model for this workspace"),
     ("history", "recent tasks and their answers"),
+    ("approvals", "answer what agents are asking"),
+    ("inbox", "what happened while you were away"),
     ("status", "daemon, model and this machine"),
     ("help", "keys and commands"),
     ("quiet", "stop or resume mascot motion"),
@@ -203,6 +210,7 @@ pub(super) struct App {
     pub selected: AgentName,
     pub runs: Vec<RunView>,
     pub conversation: Vec<MessageView>,
+    pub attention: Attention,
     pub composer: String,
     drafts: HashMap<String, String>,
     pub live: HashMap<RunId, Live>,
@@ -247,6 +255,7 @@ impl App {
             selected: AgentName::main(),
             runs: Vec::new(),
             conversation: Vec::new(),
+            attention: Attention::default(),
             composer: String::new(),
             drafts: HashMap::new(),
             live: HashMap::new(),
@@ -295,7 +304,9 @@ impl App {
         Facts {
             lost: self.offline || setup.is_some_and(|s| s.error.is_some()),
             working: active.is_some(),
-            listening: setup.is_some() || !self.composer.is_empty(),
+            listening: setup.is_some()
+                || !self.composer.is_empty()
+                || !self.attention.approvals().is_empty(),
             slow: silent,
         }
     }
@@ -620,6 +631,13 @@ impl App {
         }
         self.agents = snapshot.agents;
         self.runs = snapshot.runs;
+        self.attention.apply(snapshot.activity);
+        // The daemon's record replaces any reason heard earlier on a follow stream.
+        for run in &self.runs {
+            if let Some(live) = self.live.get_mut(&run.id) {
+                live.waiting.clone_from(&run.waiting);
+            }
+        }
         match snapshot.conversation {
             Some(conversation) => self.conversation = conversation,
             None => {
@@ -661,6 +679,11 @@ impl App {
                 }
             }
             Update::Waiting { reason } => live.waiting = reason,
+            // The question itself arrives with the next snapshot.
+            Update::Blocked { reason } => {
+                live.waiting = Some(reason);
+                return self.refresh().into_iter().collect();
+            }
             Update::DraftDiscarded { reason } => {
                 live.draft.clear();
                 live.activity.push(format!("retrying: {reason}"));
@@ -724,6 +747,9 @@ impl App {
                     input: String::new(),
                     index: 0,
                 });
+            }
+            KeyCode::Char('a') if control && !self.attention.approvals().is_empty() => {
+                self.overlay = Some(Overlay::Question);
             }
             KeyCode::Tab => self.cycle(1),
             KeyCode::BackTab => self.cycle(2),
@@ -992,6 +1018,33 @@ impl App {
                 self.overlay = Some(Overlay::AgentPicker { filter, index });
                 vec![]
             }
+            Overlay::Question => {
+                let Some(approval) = self.attention.approvals().first() else {
+                    return vec![];
+                };
+                if key.code == KeyCode::Esc {
+                    return vec![];
+                }
+                let operation = approval.operation;
+                let Some(decision) = attention::answer(approval, key.code) else {
+                    self.overlay = Some(Overlay::Question);
+                    return vec![];
+                };
+                // The daemon accepts one answer; another terminal may already have given it.
+                if let Some(activity) = &mut self.attention.activity {
+                    activity.approvals.retain(|a| a.operation != operation);
+                }
+                vec![Effect::Send(Request::Decide {
+                    operation,
+                    decision,
+                })]
+            }
+            Overlay::Inbox => {
+                if key.code != KeyCode::Esc && key.code != KeyCode::Enter {
+                    self.overlay = Some(Overlay::Inbox);
+                }
+                vec![]
+            }
             Overlay::Palette {
                 mut input,
                 mut index,
@@ -1111,6 +1164,11 @@ impl App {
                 form.purpose = arguments.collect::<Vec<_>>().join(" ");
                 form.on_purpose = !form.name.is_empty();
                 return self.new_agent(form);
+            }
+            "approvals" => self.overlay = Some(Overlay::Question),
+            "inbox" => {
+                self.attention.read = true;
+                self.overlay = Some(Overlay::Inbox);
             }
             "switch" => {
                 self.overlay = Some(Overlay::AgentPicker {

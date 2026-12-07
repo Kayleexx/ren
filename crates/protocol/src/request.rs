@@ -1,8 +1,8 @@
 use crate::EventCursor;
 use crate::{
-    AgentName, AgentView, DaemonStatus, Discovery, HostedProvider, MessageView, ModelList,
-    ModelReport, ModelSettings, PullProgress, Purpose, RunId, RunView, TaskText, Update,
-    WorkspaceId, WorkspaceView,
+    ActivityView, AgentName, AgentView, DaemonStatus, Decision, Discovery, HostedProvider,
+    MessageView, ModelList, ModelReport, ModelSettings, OperationId, Permission, PermissionView,
+    PullProgress, Purpose, RunId, RunReport, RunView, TaskText, Update, WorkspaceId, WorkspaceView,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -80,6 +80,29 @@ pub enum Request {
         workspace: WorkspaceId,
         agent: AgentName,
     },
+    /// Open questions, and what happened after `after`.
+    Activity {
+        workspace: WorkspaceId,
+        after: EventCursor,
+    },
+    /// Answers one open question. Only the first answer counts.
+    Decide {
+        operation: OperationId,
+        decision: Decision,
+    },
+    Permissions {
+        workspace: WorkspaceId,
+        agent: AgentName,
+    },
+    SetPermission {
+        workspace: WorkspaceId,
+        agent: AgentName,
+        tool: String,
+        permission: Permission,
+    },
+    Inspect {
+        run: RunId,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,5 +125,8 @@ pub enum Response {
     Run(RunView),
     Runs(Vec<RunView>),
     Conversation(Vec<MessageView>),
+    Activity(ActivityView),
+    Permissions(Vec<PermissionView>),
+    Report(Box<RunReport>),
     Done,
 }

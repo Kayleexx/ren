@@ -2,6 +2,7 @@
 
 use super::{
     app::{App, Overlay, SLIDE, View, elapsed, unfinished},
+    attention,
     layout::{centered, inset, introduction, readable, split},
     overlay, setup_view,
     theme::{Theme, ends, fit, wrap},
@@ -222,6 +223,8 @@ fn notice(app: &App, theme: &Theme, width: u16) -> Option<Line<'static>> {
         (text, theme.error)
     } else if app.sending {
         (format!("saving{}", theme.glyphs.ellipsis), theme.muted)
+    } else if let Some(headline) = app.attention.headline(theme.glyphs.sep) {
+        (headline, theme.attention)
     } else {
         (app.notice.clone()?, theme.attention)
     };
@@ -407,8 +410,13 @@ fn suggestions(app: &App, theme: &Theme, width: u16, limit: usize) -> Vec<Line<'
         }));
         return lines;
     }
-    let mut lines = vec![Line::styled("RECENT", theme.muted)];
-    lines.extend(app.runs.iter().take(limit).map(|run| {
+    let mut lines = attention::away(app, theme, room, limit.min(5));
+    if !lines.is_empty() {
+        lines.push(Line::default());
+    }
+    lines.push(Line::styled("RECENT", theme.muted));
+    let recent = app.runs.iter().filter(|r| r.parent.is_none());
+    lines.extend(recent.take(limit).map(|run| {
         let (mark, style) = match run.status {
             RunState::Completed => (g.done, theme.accent),
             RunState::Failed | RunState::Cancelled => ("!", theme.attention),
@@ -514,7 +522,7 @@ fn draw_work(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
     let area = readable(area);
     let width = usize::from(area.width);
     let mut lines: Vec<Line<'static>> = Vec::new();
-    let mut push = |text: &str, prefix: &str, style: Style| {
+    let push = |lines: &mut Vec<Line<'static>>, text: &str, prefix: &str, style: Style| {
         let indent = prefix.chars().count();
         for (number, part) in wrap(text, width.saturating_sub(indent))
             .into_iter()
@@ -536,15 +544,15 @@ fn draw_work(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
         match message.role {
             Role::User => {
                 if position > 0 {
-                    push("", "", Style::new());
+                    push(&mut lines, "", "", Style::new());
                 }
-                push(&message.content, &ask, theme.accent);
+                push(&mut lines, &message.content, &ask, theme.accent);
             }
             Role::Assistant => {
                 if app.expanded {
                     for tool in &message.tools {
                         let tool = fit(tool, width.saturating_sub(4), g.ellipsis);
-                        push(&tool, &format!("  {} ", g.sep), theme.muted);
+                        push(&mut lines, &tool, &format!("  {} ", g.sep), theme.muted);
                     }
                 } else if let Some(first) = message.tools.first() {
                     let more = match message.tools.len() - 1 {
@@ -553,10 +561,10 @@ fn draw_work(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
                     };
                     let summary = fit(first, width.saturating_sub(24), g.ellipsis);
                     let summary = format!("{summary}{more} {} ctrl+o", g.sep);
-                    push(&summary, &format!("  {} ", g.sep), theme.muted);
+                    push(&mut lines, &summary, &format!("  {} ", g.sep), theme.muted);
                 }
                 if !message.content.is_empty() {
-                    push(&message.content, "  ", Style::new());
+                    push(&mut lines, &message.content, "  ", Style::new());
                 }
             }
             Role::System | Role::Tool => {}
@@ -566,7 +574,11 @@ fn draw_work(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
             continue;
         }
         let live = app.live.get(&message.run);
-        let waiting = live.and_then(|l| l.waiting.as_deref());
+        let run = app.runs.iter().find(|r| r.id == message.run);
+        // What the daemon recorded, unless this client has heard something newer.
+        let waiting = live
+            .and_then(|l| l.waiting.as_deref())
+            .or_else(|| run.and_then(|r| r.waiting.as_deref()));
         let took = app
             .runs
             .iter()
@@ -581,20 +593,20 @@ fn draw_work(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
                     .find(|r| r.id == message.run)
                     .and_then(|r| r.error.as_deref())
                     .unwrap_or("task failed");
-                push(reason, "  ! ", theme.error);
+                push(&mut lines, reason, "  ! ", theme.error);
             }
-            RunState::Cancelled => push("cancelled", "  ! ", theme.attention),
+            RunState::Cancelled => push(&mut lines, "cancelled", "  ! ", theme.attention),
             RunState::Queued => {
                 let status = format!("{}{clock}", waiting.unwrap_or("queued"));
-                push(&status, "  ", theme.muted);
+                push(&mut lines, &status, "  ", theme.muted);
             }
             RunState::Running | RunState::Waiting => {
                 for activity in live.map(|l| l.activity.as_slice()).unwrap_or_default() {
-                    push(activity, "  ", theme.muted);
+                    push(&mut lines, activity, "  ", theme.muted);
                 }
                 if let Some(draft) = live.map(|l| &l.draft).filter(|d| !d.is_empty()) {
-                    push("draft, not yet accepted", "  ", theme.attention);
-                    push(draft, "  ", theme.muted);
+                    push(&mut lines, "draft, not yet accepted", "  ", theme.attention);
+                    push(&mut lines, draft, "  ", theme.muted);
                 }
                 let doing = match live {
                     Some(l) if !l.draft.is_empty() => "writing",
@@ -602,7 +614,7 @@ fn draw_work(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
                     _ => "waiting for the model",
                 };
                 let status = format!("{}{clock}", waiting.unwrap_or(doing));
-                push(&status, "  ", theme.muted);
+                push(&mut lines, &status, "  ", theme.muted);
             }
             RunState::Completed => {
                 if let Some((run, took, at)) = app.finished
@@ -612,10 +624,12 @@ fn draw_work(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
                     let fresh = app.pet.now.saturating_duration_since(at).as_secs() < 2;
                     let style = if fresh { theme.accent } else { theme.muted };
                     let done = format!("done {} {}", g.sep, duration(took.as_secs()));
-                    push(&done, &format!("  {} ", g.done), style);
+                    push(&mut lines, &done, &format!("  {} ", g.done), style);
                 }
             }
         }
+        let delegated = attention::tree(app, theme, message.run, width);
+        lines.extend(delegated);
     }
 
     let height = usize::from(area.height);

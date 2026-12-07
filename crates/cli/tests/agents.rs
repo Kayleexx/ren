@@ -220,7 +220,12 @@ fn agents_routing_and_reserved_words() -> TestResult {
     ren.ok(&["@sora", "hello"])?;
     ren.ok(&["--", "memory"])?;
     ren.ok(&["run", "main", "--", "--help"])?;
-    for command in [&["memory"][..], &["stop", "x"], &["--bogus"]] {
+    for command in [
+        &["memory"][..],
+        &["stop", "x"],
+        &["approve", "x"],
+        &["--bogus"],
+    ] {
         assert_eq!(ren.code(command)?, Some(2), "{command:?}");
     }
     let work = ren.json(&["work", "--json"])?;
@@ -412,6 +417,63 @@ fn a_killed_daemon_resumes_without_repeating_recorded_steps() -> TestResult {
 }
 
 #[test]
+fn detached_work_is_blocked_answered_resumed_and_stopped_from_the_command_line() -> TestResult {
+    let ren = Ren::new()?;
+    let script = ren.temp.path().join("script.json");
+    fs::write(
+        &script,
+        json!([
+            { "role": "user", "contains": "split", "reply": { "response": {
+                "finish_reason": "tool_calls", "tool_calls": [{ "id": "c1", "name": "delegate",
+                    "arguments": { "agent": "sora", "task": "the part" } }] } } },
+            { "role": "user", "contains": "the part",
+              "reply": { "response": { "content": "42", "finish_reason": "stop" } } },
+            { "role": "tool", "reply": { "response": {
+                "content": "total is 42", "finish_reason": "stop" } } },
+            { "delay_ms": 60000, "reply": { "response": {
+                "content": "never", "finish_reason": "stop" } } }
+        ])
+        .to_string(),
+    )?;
+    let script = script.to_str().ok_or("path")?.to_owned();
+    ren.ok(&["settings", "--script", &script, "--no-verify"])?;
+    ren.ok(&["new", "sora", "helps"])?;
+
+    // A script is never asked a hidden question: it gets the blocked status and the id.
+    let blocked = ren.run(&["--json", "run", "main", "split this"])?;
+    assert_eq!(blocked.status.code(), Some(3));
+    let questions: Value = serde_json::from_slice(&blocked.stdout)?;
+    let question = questions["blocked"][0]["operation"]
+        .as_str()
+        .ok_or("no question")?;
+    assert_eq!(questions["blocked"][0]["tool"], "delegate");
+    let run = questions["blocked"][0]["run"].as_str().ok_or("no run")?;
+    assert!(ren.ok(&["inspect", run])?.contains("ren approve"));
+    ren.ok(&["approve", question])?;
+    assert_eq!(ren.code(&["deny", question])?, Some(2), "answered twice");
+    assert!(ren.ok(&["resume", run])?.contains("total is 42"));
+    assert!(ren.ok(&["inspect", run])?.contains("delegated"));
+
+    // Killed right after completion: the result stays, once, and nothing runs again.
+    let completed = ren.ok(&["--json", "inspect", run])?;
+    ren.kill_daemon()?;
+    assert_eq!(ren.ok(&["--json", "inspect", run])?, completed);
+
+    let detached = ren.ok(&["run", "main", "take forever", "--detach"])?;
+    let detached = detached.trim();
+    assert!(ren.ok(&["work"])?.contains(detached));
+    assert!(ren.ok(&["stop", detached])?.contains("cancelled"));
+
+    ren.ok(&["permissions", "main", "read_file", "deny"])?;
+    assert!(
+        ren.ok(&["permissions", "main"])?
+            .contains("read_file      deny")
+    );
+    assert_eq!(ren.code(&["permissions", "main", "rm", "allow"])?, Some(2));
+    Ok(())
+}
+
+#[test]
 fn shutdown_pauses_unfinished_work_and_it_resumes() -> TestResult {
     let (endpoint, requests) = fake_model(vec![None, Some(json!({"content": "resumed"}))])?;
     let ren = Ren::new()?;
@@ -545,6 +607,56 @@ fn performance_budgets() -> TestResult {
         .filter_map(|name| fs::metadata(ren.data().join(name)).ok())
         .map(|m| m.len())
         .sum();
+
+    // Many agents: scheduling cost with a model that takes no time, then the cost of rest.
+    const AGENTS: usize = 100;
+    for n in 0..AGENTS {
+        ren.ok(&["new", &format!("agent{n}"), "waits"])?;
+    }
+    let rss_before = field("VmRSS:")?;
+    let start = Instant::now();
+    let mut last = String::new();
+    for round in 0..3 {
+        for n in 0..AGENTS {
+            let agent = format!("agent{n}");
+            last = ren.ok(&["run", &agent, "--detach", &format!("round {round}")])?;
+        }
+    }
+    let submitted = start.elapsed();
+    while ren.json(&["inspect", last.trim(), "--json"])?["report"]["run"]["status"] != "completed" {
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "scheduler stalled"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    let drained = start.elapsed();
+    thread::sleep(Duration::from_secs(1));
+    let wakeups = || -> TestResult<u64> {
+        let mut total = 0;
+        for task in fs::read_dir(format!("/proc/{pid}/task"))? {
+            let status = fs::read_to_string(task?.path().join("status"))?;
+            total += status
+                .lines()
+                .find_map(|l| l.strip_prefix("voluntary_ctxt_switches:"))
+                .and_then(|rest| rest.trim().parse::<u64>().ok())
+                .unwrap_or(0);
+        }
+        Ok(total)
+    };
+    let (ticks_before, wakes_before) = (ticks()?, wakeups()?);
+    thread::sleep(Duration::from_secs(5));
+    let (rest_ticks, rest_wakes) = (ticks()? - ticks_before, wakeups()? - wakes_before);
+    println!(
+        "{} tasks, {AGENTS} agents  submitted {submitted:?}, done {drained:?}",
+        3 * AGENTS
+    );
+    println!(
+        "rss before / at rest  {rss_before} / {} KiB",
+        field("VmRSS:")?
+    );
+    println!("rest 5 s: ticks / wakeups  {rest_ticks} / {rest_wakes}");
+    assert!(rest_ticks <= 1);
 
     println!("cold start            {cold:?}");
     println!("warm command          {warm:?}");

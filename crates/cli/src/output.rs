@@ -59,9 +59,15 @@ pub(crate) fn error(machine: bool, error: &ClientError) -> u8 {
 }
 
 pub(crate) fn run_line(run: &RunView) -> String {
+    let note = run
+        .waiting
+        .as_deref()
+        .map_or_else(String::new, |reason| format!("  ({})", line(reason, 60)));
     format!(
-        "{:<10} @{:<12} {}",
+        "{:<10} {} {}@{:<12} {}{note}",
         run.status.as_str(),
+        run.id,
+        if run.parent.is_some() { "└ " } else { "" },
         run.agent,
         line(&run.input, 60)
     )

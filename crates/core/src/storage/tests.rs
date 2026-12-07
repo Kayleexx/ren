@@ -4,10 +4,11 @@ use crate::{
     id::SequentialIds,
     model::{FinishReason, ModelResponse, ToolCall, Usage as TokenUsage},
     paths::DataDir,
+    tool::{Effect, Tool},
 };
 use protocol::{
-    AgentName, EventCursor, EventKind, ModelSettings, Purpose, RequestId, Role, TaskText,
-    Timestamp, WorkspaceId,
+    ActivityKind, AgentName, ApprovalKind, Decision, EventCursor, EventKind, ModelSettings,
+    OperationId, Permission, Purpose, RequestId, Role, RunId, TaskText, Timestamp, WorkspaceId,
     state::{
         AgentState, AttemptState, InvocationState, OperationState, RunState, TaskState, WaitReason,
     },
@@ -148,7 +149,7 @@ fn schema_constraints_match_the_state_machines() -> TestResult {
             "INSERT INTO workspaces (id, root, created_at) VALUES ('w', '/w', 0);
              INSERT INTO agents (id, workspace_id, name, status, created_at)
                  VALUES ('a', 'w', 'main', 'created', 0);
-             INSERT INTO sessions VALUES ('s', 'a', 0);
+             INSERT INTO sessions (id, agent_id, created_at) VALUES ('s', 'a', 0);
              INSERT INTO runs (id, session_id, request_id, status, created_at)
                  VALUES ('r', 's', 'q', 'queued', 0);
              INSERT INTO tasks (id, run_id, status, created_at) VALUES ('t', 'r', 'ready', 0);
@@ -327,7 +328,7 @@ fn duplicate_submission_is_one_run_and_the_queue_is_bounded() -> TestResult {
 fn recovery_keeps_recorded_steps_and_rejects_the_old_attempt() -> TestResult {
     let (_temp, _lock, mut database, workspace) = configured()?;
     let (run, agent) = database.submit(workspace, &AgentName::main(), &task("q")?, request(1))?;
-    let old = database.start(run)?.ok_or("not started")?;
+    let old = database.claim(run)?.ok_or("not started")?;
     let call = ToolCall {
         id: "c".into(),
         name: "read_file".into(),
@@ -335,15 +336,15 @@ fn recovery_keeps_recorded_steps_and_rejects_the_old_attempt() -> TestResult {
         origin: None,
         extra: None,
     };
-    let invocation = database.begin_invocation(&old, "{}")?;
+    let invocation = database.begin_invocation(&old, "{}")?.ok_or("revoked")?;
     database.record_tool_turn(&old, invocation, &answer("", vec![call.clone()]))?;
-    let operation = database.begin_tool(&old, invocation, &call)?;
+    let operation = database.begin_tool(&old, invocation, &call, Effect::ReadOnly)?;
     database.finish_tool(&old, operation.id, "c", true, "contents")?;
-    let interrupted = database.begin_invocation(&old, "{}")?;
+    let interrupted = database.begin_invocation(&old, "{}")?.ok_or("revoked")?;
 
     // The daemon dies here; a new one takes over.
-    assert_eq!(database.agents_with_work()?, [agent]);
-    let new = database.start(run)?.ok_or("not recovered")?;
+    assert_eq!(database.recover()?, [agent]);
+    let new = database.claim(run)?.ok_or("not recovered")?;
     assert!(matches!(
         database.complete(&old, interrupted, &answer("late", Vec::new())),
         Err(StorageError::Superseded)
@@ -355,7 +356,7 @@ fn recovery_keeps_recorded_steps_and_rejects_the_old_attempt() -> TestResult {
         .collect();
     assert_eq!(roles, [Role::User, Role::Assistant, Role::Tool]);
 
-    let second = database.begin_invocation(&new, "{}")?;
+    let second = database.begin_invocation(&new, "{}")?.ok_or("revoked")?;
     database.complete(&new, second, &answer("done", Vec::new()))?;
     let view = database.run(run)?;
     assert_eq!(
@@ -363,7 +364,7 @@ fn recovery_keeps_recorded_steps_and_rejects_the_old_attempt() -> TestResult {
         (RunState::Completed, Some("done"))
     );
     assert_eq!(count(&database, "SELECT count(*) FROM tool_operations")?, 1);
-    assert!(database.start(run)?.is_none());
+    assert!(database.claim(run)?.is_none());
     Ok(())
 }
 
@@ -372,8 +373,10 @@ fn cancellation_wins_over_a_later_completion_and_history_excludes_it() -> TestRe
     let (_temp, _lock, mut database, workspace) = configured()?;
     let main = AgentName::main();
     let (run, _) = database.submit(workspace, &main, &task("first")?, request(1))?;
-    let execution = database.start(run)?.ok_or("not started")?;
-    let invocation = database.begin_invocation(&execution, "{}")?;
+    let execution = database.claim(run)?.ok_or("not started")?;
+    let invocation = database
+        .begin_invocation(&execution, "{}")?
+        .ok_or("revoked")?;
     assert_eq!(database.cancel(run)?.status, RunState::Cancelled);
     assert!(matches!(
         database.complete(&execution, invocation, &answer("late", Vec::new())),
@@ -382,7 +385,7 @@ fn cancellation_wins_over_a_later_completion_and_history_excludes_it() -> TestRe
     assert_eq!(database.cancel(run)?.status, RunState::Cancelled);
 
     let (next, _) = database.submit(workspace, &main, &task("second")?, request(2))?;
-    let execution = database.start(next)?.ok_or("not started")?;
+    let execution = database.claim(next)?.ok_or("not started")?;
     let texts: Vec<String> = database
         .transcript(&execution, usize::MAX)?
         .into_iter()
@@ -401,7 +404,8 @@ fn repeated_crashes_eventually_fail_the_run() -> TestResult {
     let (_temp, _lock, mut database, workspace) = configured()?;
     let (run, _) = database.submit(workspace, &AgentName::main(), &task("q")?, request(1))?;
     let mut starts = 0;
-    while database.start(run)?.is_some() {
+    while database.claim(run)?.is_some() {
+        database.recover()?;
         starts += 1;
         assert!(starts < 20, "unbounded recovery");
     }
@@ -415,8 +419,10 @@ fn history_loading_is_bounded_and_unfinished_work_is_indexed() -> TestResult {
     let main = AgentName::main();
     for n in 1..=20 {
         let (run, _) = database.submit(workspace, &main, &task(&"q".repeat(100))?, request(n))?;
-        let execution = database.start(run)?.ok_or("not started")?;
-        let invocation = database.begin_invocation(&execution, "{}")?;
+        let execution = database.claim(run)?.ok_or("not started")?;
+        let invocation = database
+            .begin_invocation(&execution, "{}")?
+            .ok_or("revoked")?;
         database.complete(
             &execution,
             invocation,
@@ -424,7 +430,7 @@ fn history_loading_is_bounded_and_unfinished_work_is_indexed() -> TestResult {
         )?;
     }
     let (run, agent) = database.submit(workspace, &main, &task("now")?, request(99))?;
-    let execution = database.start(run)?.ok_or("not started")?;
+    let execution = database.claim(run)?.ok_or("not started")?;
     let loaded = database.transcript(&execution, 500)?;
     // Whole runs only, newest last, and far fewer than the session holds.
     assert_eq!(loaded.len(), 7, "{loaded:?}");
@@ -469,5 +475,432 @@ fn watchers_hear_only_committed_events() -> TestResult {
     assert!(rolled_back.is_err() && !changes.has_changed()?);
     let cursor = database.write(|tx| tx.event(EventKind::DaemonStarted))?;
     assert_eq!(*changes.borrow(), cursor);
+    Ok(())
+}
+
+type Timed = (
+    TempDir,
+    DataDirLock,
+    Database,
+    WorkspaceId,
+    Arc<ManualClock>,
+);
+
+/// A configured database whose clock the test moves.
+fn timed() -> Result<Timed, Box<dyn std::error::Error>> {
+    let (temp, lock) = data()?;
+    let clock = Arc::new(ManualClock::new(Timestamp(1_000)));
+    let (mut database, _) = Database::open_with(
+        &lock,
+        Box::new(SequentialIds::default()),
+        Box::new(Shared(Arc::clone(&clock))),
+    )?;
+    let script = ModelSettings::Mock {
+        script: temp.path().join("mock.json"),
+    };
+    let workspace = database.setup(temp.path(), &script, true)?.id;
+    Ok((temp, lock, database, workspace, clock))
+}
+
+fn call(name: &str, arguments: serde_json::Value) -> ToolCall {
+    ToolCall {
+        id: format!("call-{name}"),
+        name: name.into(),
+        arguments,
+        origin: None,
+        extra: None,
+    }
+}
+
+/// Claims the run and records a model turn asking for `calls`.
+fn turn(
+    database: &mut Database,
+    run: RunId,
+    calls: &[(&ToolCall, Effect)],
+) -> Result<(Execution, Vec<OperationId>), Box<dyn std::error::Error>> {
+    let execution = database.claim(run)?.ok_or("not claimed")?;
+    let invocation = database
+        .begin_invocation(&execution, "{}")?
+        .ok_or("revoked")?;
+    let asked = calls.iter().map(|(c, _)| (*c).clone()).collect();
+    database.record_tool_turn(&execution, invocation, &answer("", asked))?;
+    let mut operations = Vec::new();
+    for (call, effect) in calls {
+        operations.push(
+            database
+                .begin_tool(&execution, invocation, call, *effect)?
+                .id,
+        );
+    }
+    Ok((execution, operations))
+}
+
+fn finish_run(database: &mut Database, run: RunId, text: &str) -> TestResult {
+    let execution = database.claim(run)?.ok_or("not claimed")?;
+    let invocation = database
+        .begin_invocation(&execution, "{}")?
+        .ok_or("revoked")?;
+    database.complete(&execution, invocation, &answer(text, Vec::new()))?;
+    Ok(())
+}
+
+fn another(database: &mut Database, workspace: WorkspaceId, who: &str, id: u128) -> TestResult {
+    let purpose = Purpose::try_from("helps".to_owned())?;
+    database.create_agent(workspace, &name(who)?, &purpose, request(id))?;
+    Ok(())
+}
+
+#[test]
+fn one_claim_wins_and_an_expired_worker_cannot_write_or_revive() -> TestResult {
+    let (_temp, _lock, mut database, workspace, clock) = timed()?;
+    let (run, agent) = database.submit(workspace, &AgentName::main(), &task("q")?, request(1))?;
+    let first = database.claim(run)?.ok_or("not claimed")?;
+    assert!(database.claim(run)?.is_none(), "two owners");
+    assert!(matches!(database.next_run(agent)?, Next::Leased(_)));
+    assert!(database.heartbeat(&first)?);
+    let invocation = database.begin_invocation(&first, "{}")?.ok_or("revoked")?;
+
+    // A paused worker, or a clock that jumped forward.
+    clock.set(Timestamp(10_000_000));
+    assert!(!database.heartbeat(&first)?, "an expired lease was revived");
+    assert!(matches!(
+        database.complete(&first, invocation, &answer("late", Vec::new())),
+        Err(StorageError::Superseded)
+    ));
+    let second = database.claim(run)?.ok_or("not reclaimed")?;
+    assert!(second.fence > first.fence);
+    // Even a clock that jumps back cannot give the old owner its rights again.
+    clock.set(Timestamp(1_001));
+    assert!(!database.heartbeat(&first)?);
+    assert!(matches!(
+        database.complete(&first, invocation, &answer("late", Vec::new())),
+        Err(StorageError::Superseded)
+    ));
+    assert!(matches!(
+        database.fail(&first, "mine"),
+        Err(StorageError::Superseded)
+    ));
+    assert_eq!(database.run(run)?.status, RunState::Running);
+    Ok(())
+}
+
+#[test]
+fn a_clean_stop_is_not_counted_as_a_crash() -> TestResult {
+    let (_temp, _lock, mut database, workspace) = configured()?;
+    let (run, _) = database.submit(workspace, &AgentName::main(), &task("q")?, request(1))?;
+    for _ in 0..12 {
+        assert!(database.claim(run)?.is_some());
+        database.release_claims()?;
+    }
+    assert_eq!(database.inspect_run(run)?.recoveries, 0);
+    finish_run(&mut database, run, "done")?;
+    assert_eq!(database.run(run)?.status, RunState::Completed);
+    Ok(())
+}
+
+#[test]
+fn delegation_waits_releases_the_claim_and_returns_the_answer_once() -> TestResult {
+    let (_temp, _lock, mut database, workspace) = configured()?;
+    another(&mut database, workspace, "sora", 100)?;
+    let main = AgentName::main();
+    let (parent, parent_agent) = database.submit(workspace, &main, &task("big")?, request(1))?;
+    let ask = call(
+        "delegate",
+        serde_json::json!({"agent": "sora", "task": "part"}),
+    );
+    let (execution, operations) = turn(&mut database, parent, &[(&ask, Effect::Internal)])?;
+    assert_eq!(
+        database.authorize(&execution, operations[0], "delegate")?,
+        Authorization::Asked
+    );
+    assert!(database.suspend(&execution)?);
+    assert!(database.needs_user(parent)?);
+    database.decide(operations[0], Decision::AllowOnce)?;
+    // A second answer, as from another terminal, changes nothing.
+    assert!(database.decide(operations[0], Decision::Deny).is_err());
+
+    let execution = database.claim(parent)?.ok_or("not resumed")?;
+    assert_eq!(
+        database.authorize(&execution, operations[0], "delegate")?,
+        Authorization::Allowed
+    );
+    assert_eq!(
+        database.delegate(&execution, operations[0], "sora", "part")?,
+        Ok(())
+    );
+    // A retry after a crash finds the same child instead of making another.
+    assert_eq!(
+        database.delegate(&execution, operations[0], "sora", "part")?,
+        Ok(())
+    );
+    assert!(database.suspend(&execution)?);
+    let report = database.inspect_run(parent)?;
+    assert_eq!(report.children.len(), 1);
+    let child = report.children[0].id;
+    assert_eq!(
+        database.run(parent)?.waiting.as_deref(),
+        Some("waiting on other agents")
+    );
+    assert_eq!(database.next_run(parent_agent)?, Next::Idle);
+    // Delegated work never becomes the agent's conversation.
+    assert!(database.conversation(workspace, &name("sora")?)?.is_empty());
+
+    finish_run(&mut database, child, "42")?;
+    let execution = database.claim(parent)?.ok_or("not resumed")?;
+    let last = database
+        .transcript(&execution, usize::MAX)?
+        .pop()
+        .ok_or("empty")?;
+    assert_eq!(last.message.content, "@sora answered:\n42");
+    assert!(!database.suspend(&execution)?);
+    Ok(())
+}
+
+#[test]
+fn delegation_is_bounded_acyclic_and_cancelled_with_its_parent() -> TestResult {
+    let (_temp, _lock, mut database, workspace) = configured()?;
+    for (n, who) in ["a", "b", "c"].into_iter().enumerate() {
+        another(&mut database, workspace, who, 100 + n as u128)?;
+    }
+    let main = AgentName::main();
+    let (root, _) = database.submit(workspace, &main, &task("big")?, request(1))?;
+    let calls: Vec<ToolCall> = (0..6)
+        .map(|n| ToolCall {
+            id: format!("d{n}"),
+            ..call("delegate", serde_json::json!({}))
+        })
+        .collect();
+    let asked: Vec<(&ToolCall, Effect)> = calls.iter().map(|c| (c, Effect::Internal)).collect();
+    let (execution, operations) = turn(&mut database, root, &asked)?;
+    // Itself, and an unknown name.
+    assert!(
+        database
+            .delegate(&execution, operations[0], "main", "x")?
+            .is_err()
+    );
+    assert!(
+        database
+            .delegate(&execution, operations[0], "nobody", "x")?
+            .is_err()
+    );
+    for operation in &operations[..4] {
+        assert_eq!(database.delegate(&execution, *operation, "a", "x")?, Ok(()));
+    }
+    assert!(
+        database
+            .delegate(&execution, operations[4], "b", "x")?
+            .is_err(),
+        "fan-out"
+    );
+    assert!(database.suspend(&execution)?);
+
+    let child = database.inspect_run(root)?.children[0].id;
+    let (execution, operations) = turn(&mut database, child, &asked[..2])?;
+    // Waiting agents upstream would never answer.
+    assert!(
+        database
+            .delegate(&execution, operations[0], "main", "x")?
+            .is_err()
+    );
+    assert_eq!(
+        database.delegate(&execution, operations[0], "b", "y")?,
+        Ok(())
+    );
+    assert!(database.suspend(&execution)?);
+    let grandchild = database.inspect_run(child)?.children[0].id;
+    let deepest = database.claim(grandchild)?.ok_or("not claimed")?;
+    assert!(database.delegates(&deepest)?.is_empty(), "depth");
+
+    database.cancel(root)?;
+    for run in [root, child, grandchild] {
+        assert_eq!(database.run(run)?.status, RunState::Cancelled);
+    }
+    assert!(matches!(database.heartbeat(&deepest), Ok(false)));
+    assert_eq!(
+        count(
+            &database,
+            "SELECT count(*) FROM runs WHERE status != 'cancelled'"
+        )?,
+        0
+    );
+    Ok(())
+}
+
+#[test]
+fn agents_waiting_on_each_other_still_take_delegated_work() -> TestResult {
+    let (_temp, _lock, mut database, workspace) = configured()?;
+    another(&mut database, workspace, "sora", 100)?;
+    let (main_run, main) =
+        database.submit(workspace, &AgentName::main(), &task("a")?, request(1))?;
+    let (sora_run, sora) = database.submit(workspace, &name("sora")?, &task("b")?, request(2))?;
+    for (run, other) in [(main_run, "sora"), (sora_run, "main")] {
+        let ask = call("delegate", serde_json::json!({}));
+        let (execution, operations) = turn(&mut database, run, &[(&ask, Effect::Internal)])?;
+        assert_eq!(
+            database.delegate(&execution, operations[0], other, "help")?,
+            Ok(())
+        );
+        assert!(database.suspend(&execution)?);
+    }
+    // Later user tasks queue behind the waiting one; delegated ones do not.
+    database.submit(workspace, &AgentName::main(), &task("later")?, request(3))?;
+    let Next::Run(for_main) = database.next_run(main)? else {
+        return Err("deadlock".into());
+    };
+    assert!(database.run(for_main)?.parent.is_some());
+    finish_run(&mut database, for_main, "helped")?;
+    // That resumes sora's own task, which goes first; then the work delegated to sora.
+    assert!(matches!(database.next_run(sora)?, Next::Run(run) if run == sora_run));
+    finish_run(&mut database, sora_run, "done")?;
+    let Next::Run(for_sora) = database.next_run(sora)? else {
+        return Err("deadlock".into());
+    };
+    finish_run(&mut database, for_sora, "helped")?;
+    assert!(matches!(database.next_run(main)?, Next::Run(run) if run == main_run));
+    Ok(())
+}
+
+#[test]
+fn withdrawing_a_permission_wakes_only_dependents_and_blocks_without_the_notice() -> TestResult {
+    let (_temp, lock, mut database, workspace) = configured()?;
+    let main = AgentName::main();
+    another(&mut database, workspace, "sora", 100)?;
+    let (reader, _) = database.submit(workspace, &main, &task("a")?, request(1))?;
+    let (other, _) = database.submit(workspace, &name("sora")?, &task("b")?, request(2))?;
+    let read = call("read_file", serde_json::json!({"path": "x"}));
+    let (execution, operations) = turn(&mut database, reader, &[(&read, Effect::ReadOnly)])?;
+    assert_eq!(
+        database.authorize(&execution, operations[0], "read_file")?,
+        Authorization::Allowed
+    );
+    database.finish_tool(&execution, operations[0], &read.id, true, "contents")?;
+    let invocation = database
+        .begin_invocation(&execution, "{}")?
+        .ok_or("revoked")?;
+    let bystander = database.claim(other)?.ok_or("not claimed")?;
+
+    let affected = database.set_permission(workspace, &main, "read_file", Permission::Deny)?;
+    assert_eq!(affected, [reader], "only runs that used it are named");
+    // The notice is dropped and the daemon restarts: the commit still refuses.
+    drop(database);
+    let (mut database, _) = Database::open(&lock)?;
+    database.complete(&execution, invocation, &answer("secret", Vec::new()))?;
+    let view = database.run(reader)?;
+    assert_eq!(view.status, RunState::Failed);
+    assert!(view.result.is_none());
+    assert!(view.error.is_some_and(|e| e.contains("read_file")));
+    assert!(database.begin_invocation(&bystander, "{}")?.is_some());
+
+    // A later call is refused outright, and the tool is no longer offered.
+    let (next, _) = database.submit(workspace, &main, &task("c")?, request(3))?;
+    let (execution, operations) = turn(&mut database, next, &[(&read, Effect::ReadOnly)])?;
+    assert_eq!(
+        database.authorize(&execution, operations[0], "read_file")?,
+        Authorization::Denied
+    );
+    assert!(!database.offered(&execution)?.0.contains(&Tool::ReadFile));
+    Ok(())
+}
+
+#[test]
+fn an_unknown_external_outcome_is_never_replayed() -> TestResult {
+    let (_temp, _lock, mut database, workspace) = configured()?;
+    let (run, agent) =
+        database.submit(workspace, &AgentName::main(), &task("send")?, request(1))?;
+    // No shipped tool is external; this stands in for one.
+    let send = call("send_message", serde_json::json!({"to": "someone"}));
+    let (execution, operations) = turn(&mut database, run, &[(&send, Effect::External)])?;
+
+    // The daemon dies after the intent and before the outcome.
+    database.recover()?;
+    assert!(database.claim(run)?.is_none());
+    assert_eq!(database.run(run)?.status, RunState::Waiting);
+    assert_eq!(database.next_run(agent)?, Next::Idle);
+    assert!(matches!(
+        database.finish_tool(&execution, operations[0], &send.id, true, "x"),
+        Err(StorageError::Superseded)
+    ));
+    let question = database
+        .inspect_run(run)?
+        .approvals
+        .pop()
+        .ok_or("not asked")?;
+    assert_eq!(question.kind, ApprovalKind::Outcome);
+    assert!(database.decide(operations[0], Decision::AllowOnce).is_err());
+    database.decide(operations[0], Decision::Happened)?;
+    let execution = database.claim(run)?.ok_or("not resumed")?;
+    let last = database
+        .transcript(&execution, usize::MAX)?
+        .pop()
+        .ok_or("empty")?;
+    assert!(last.message.content.contains("did happen"));
+    assert_eq!(count(&database, "SELECT count(*) FROM tool_operations")?, 1);
+
+    // Cancelling keeps saying the action may have happened.
+    let (run, _) = database.submit(workspace, &AgentName::main(), &task("again")?, request(2))?;
+    database.cancel(execution.run)?;
+    turn(&mut database, run, &[(&send, Effect::External)])?;
+    database.cancel(run)?;
+    assert_eq!(
+        count(
+            &database,
+            "SELECT count(*) FROM tool_operations WHERE status = 'needs_resolution'"
+        )?,
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn activity_reports_only_what_happened_since_the_cursor() -> TestResult {
+    let (_temp, _lock, mut database, workspace) = configured()?;
+    let main = AgentName::main();
+    let (old, _) = database.submit(workspace, &main, &task("old")?, request(1))?;
+    finish_run(&mut database, old, "x")?;
+    let seen = database.activity(workspace, EventCursor::START)?;
+    assert!(seen.items.is_empty());
+    assert!(database.activity(workspace, seen.cursor)?.items.is_empty());
+    let (done, _) = database.submit(workspace, &main, &task("new")?, request(2))?;
+    finish_run(&mut database, done, "y")?;
+    let (asking, _) = database.submit(workspace, &main, &task("ask")?, request(3))?;
+    let ask = call("delegate", serde_json::json!({}));
+    let (execution, operations) = turn(&mut database, asking, &[(&ask, Effect::Internal)])?;
+    database.authorize(&execution, operations[0], "delegate")?;
+    database.suspend(&execution)?;
+    let news = database.activity(workspace, seen.cursor)?;
+    let told: Vec<(ActivityKind, RunId)> = news.items.iter().map(|i| (i.kind, i.run.id)).collect();
+    assert_eq!(
+        told,
+        [
+            (ActivityKind::Waiting, asking),
+            (ActivityKind::Completed, done)
+        ]
+    );
+    assert_eq!(news.approvals.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_full_queue_refuses_new_work_without_dropping_accepted_work() -> TestResult {
+    let (_temp, _lock, mut database, workspace) = configured()?;
+    let main = AgentName::main();
+    let mut accepted = Vec::new();
+    let refused = loop {
+        let n = accepted.len() as u128 + 1;
+        match database.submit(workspace, &main, &task("q")?, request(n)) {
+            Ok((run, _)) => accepted.push(run),
+            Err(error) => break error,
+        }
+        assert!(accepted.len() <= 100, "unbounded");
+    };
+    assert!(refused.to_string().contains("32 unfinished"), "{refused}");
+    // Resubmitting an accepted request still finds it, and finishing one makes room.
+    let (again, _) = database.submit(workspace, &main, &task("q")?, request(1))?;
+    assert_eq!(again, accepted[0]);
+    finish_run(&mut database, accepted[0], "done")?;
+    database.submit(workspace, &main, &task("q")?, request(500))?;
+    for run in &accepted[1..] {
+        assert_eq!(database.run(*run)?.status, RunState::Queued);
+    }
     Ok(())
 }

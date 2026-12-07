@@ -1,0 +1,230 @@
+//! What needs the user and what happened while they were away, from the daemon's records.
+
+use super::{
+    app::{App, unfinished},
+    theme::{Theme, fit, wrap},
+};
+use protocol::{
+    ActivityKind, ActivityView, ApprovalKind, ApprovalView, Decision, EventCursor, RunId, RunView,
+    WorkspaceId, state::RunState,
+};
+use ratatui::{
+    crossterm::event::KeyCode,
+    style::Style,
+    text::{Line, Span},
+};
+use std::{collections::BTreeMap, io, path::Path};
+
+const FILE: &str = "seen.json";
+
+#[derive(Debug, Default)]
+pub(super) struct Attention {
+    /// Where this client stopped reading last time.
+    pub since: Option<EventCursor>,
+    pub activity: Option<ActivityView>,
+    /// The news has been looked at.
+    pub read: bool,
+}
+
+impl Attention {
+    pub(super) fn since(&self) -> EventCursor {
+        self.since.unwrap_or(EventCursor::START)
+    }
+
+    /// News is what happened before this client opened; later events were watched live.
+    pub(super) fn apply(&mut self, mut latest: Option<ActivityView>) {
+        if let (Some(old), Some(new)) = (self.activity.take(), &mut latest) {
+            new.items = old.items;
+        }
+        self.activity = latest;
+    }
+
+    pub(super) fn approvals(&self) -> &[ApprovalView] {
+        self.activity.as_ref().map_or(&[], |a| &a.approvals)
+    }
+
+    fn items(&self) -> &[protocol::ActivityItem] {
+        self.activity.as_ref().map_or(&[], |a| &a.items)
+    }
+
+    pub(super) fn load(&mut self, data: &Path, workspace: WorkspaceId) {
+        self.since = read(data)
+            .get(&workspace.to_string())
+            .copied()
+            .map(EventCursor);
+    }
+
+    /// Remembers that everything shown so far has been seen.
+    pub(super) fn save(&self, data: &Path, workspace: WorkspaceId) -> io::Result<()> {
+        let Some(activity) = &self.activity else {
+            return Ok(());
+        };
+        let mut seen = read(data);
+        seen.insert(workspace.to_string(), activity.cursor.0);
+        std::fs::write(data.join(FILE), serde_json::to_vec(&seen)?)
+    }
+
+    /// One line for the status row, most urgent first.
+    pub(super) fn headline(&self, sep: &str) -> Option<String> {
+        match self.approvals() {
+            [] if self.read || self.items().is_empty() => None,
+            [] => Some(format!(
+                "{} while you were away {sep} /inbox",
+                match self.items().len() {
+                    1 => "1 update".to_owned(),
+                    n => format!("{n} updates"),
+                }
+            )),
+            [only] => Some(format!("@{} needs your answer {sep} ctrl+a", only.agent)),
+            many => Some(format!("{} questions need you {sep} ctrl+a", many.len())),
+        }
+    }
+}
+
+/// A missing or damaged file only means nothing is reported as new.
+fn read(data: &Path) -> BTreeMap<String, i64> {
+    std::fs::read(data.join(FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+/// Only these keys answer; Enter and pasted text never approve anything.
+pub(super) fn answer(approval: &ApprovalView, code: KeyCode) -> Option<Decision> {
+    match (approval.kind, code) {
+        (ApprovalKind::Permission, KeyCode::Char('o')) => Some(Decision::AllowOnce),
+        (ApprovalKind::Permission, KeyCode::Char('a')) => Some(Decision::AllowAlways),
+        (ApprovalKind::Permission, KeyCode::Char('d')) => Some(Decision::Deny),
+        (ApprovalKind::Outcome, KeyCode::Char('y')) => Some(Decision::Happened),
+        (ApprovalKind::Outcome, KeyCode::Char('n')) => Some(Decision::DidNotHappen),
+        _ => None,
+    }
+}
+
+pub(super) fn question(app: &App, theme: &Theme, width: usize) -> Vec<Line<'static>> {
+    let Some(approval) = app.attention.approvals().first() else {
+        return vec![Line::styled("nothing is waiting for you", theme.muted)];
+    };
+    let (what, keys) = match approval.kind {
+        ApprovalKind::Permission => (
+            format!("@{} wants to use {}", approval.agent, approval.tool),
+            "o allow once    a always allow for this agent    d deny    esc later",
+        ),
+        ApprovalKind::Outcome => (
+            format!(
+                "This action may already have happened: @{} {}\nCheck before answering.",
+                approval.agent, approval.tool
+            ),
+            "y it happened    n it did not    esc later",
+        ),
+    };
+    let task = app
+        .runs
+        .iter()
+        .find(|r| r.id == approval.run)
+        .map_or_else(String::new, |r| format!("\nfor: {}", r.input));
+    let mut lines: Vec<Line<'static>> = wrap(&format!("{what}{task}"), width)
+        .into_iter()
+        .map(Line::from)
+        .collect();
+    lines.push(Line::default());
+    // Shown whole: nobody should approve arguments they cannot read.
+    lines.extend(
+        wrap(&approval.arguments, width)
+            .into_iter()
+            .map(|l| Line::styled(l, theme.attention)),
+    );
+    lines.push(Line::default());
+    lines.extend(
+        wrap(keys, width)
+            .into_iter()
+            .map(|l| Line::styled(l, theme.muted)),
+    );
+    lines
+}
+
+fn described(kind: ActivityKind) -> &'static str {
+    match kind {
+        ActivityKind::Completed => "finished",
+        ActivityKind::Failed => "failed",
+        ActivityKind::Recovered => "recovered after an interruption",
+        ActivityKind::Waiting => "needs you",
+    }
+}
+
+/// What happened since the last visit, attention first.
+pub(super) fn away(app: &App, theme: &Theme, width: usize, limit: usize) -> Vec<Line<'static>> {
+    let items = app.attention.items();
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let mut lines = vec![Line::styled("WHILE YOU WERE AWAY", theme.muted)];
+    lines.extend(items.iter().take(limit).map(|item| {
+        let style = match item.kind {
+            ActivityKind::Completed => theme.accent,
+            ActivityKind::Failed | ActivityKind::Waiting => theme.attention,
+            ActivityKind::Recovered => theme.muted,
+        };
+        let text = format!(
+            "@{} {} {} {}",
+            item.run.agent,
+            described(item.kind),
+            theme.glyphs.sep,
+            item.run.input
+        );
+        Line::styled(fit(&text, width, theme.glyphs.ellipsis), style)
+    }));
+    if let Some(more) = items.len().checked_sub(limit).filter(|n| *n > 0) {
+        lines.push(Line::styled(format!("and {more} more"), theme.muted));
+    }
+    lines
+}
+
+/// Who is doing what under one task: the runs it delegated, and theirs.
+pub(super) fn tree(app: &App, theme: &Theme, root: RunId, width: usize) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    branch(app, theme, root, 1, width, &mut lines);
+    lines
+}
+
+fn branch(
+    app: &App,
+    theme: &Theme,
+    parent: RunId,
+    depth: usize,
+    width: usize,
+    lines: &mut Vec<Line<'static>>,
+) {
+    let mut children: Vec<&RunView> = app
+        .runs
+        .iter()
+        .filter(|r| r.parent == Some(parent))
+        .collect();
+    children.sort_by_key(|r| r.created_at);
+    let ascii = theme.glyphs.sep == "-";
+    for (position, child) in children.iter().enumerate() {
+        let last = position + 1 == children.len();
+        let elbow = match (ascii, last) {
+            (true, _) => "|- ",
+            (false, true) => "└─ ",
+            (false, false) => "├─ ",
+        };
+        let state = match (child.status, child.waiting.as_deref()) {
+            (status, Some(reason)) if unfinished(status) => reason,
+            (RunState::Queued, _) => "queued",
+            (RunState::Running, _) => "working",
+            (RunState::Waiting, _) => "waiting",
+            (RunState::Completed, _) => "done",
+            (RunState::Failed, _) => "failed",
+            (RunState::Cancelled, _) => "cancelled",
+        };
+        let lead = format!("{}{elbow}@{} ", "  ".repeat(depth), child.agent);
+        let text = format!("{} {} {state}", child.input, theme.glyphs.sep);
+        let room = width.saturating_sub(lead.chars().count());
+        lines.push(Line::from(vec![
+            Span::styled(lead, theme.muted),
+            Span::styled(fit(&text, room, theme.glyphs.ellipsis), Style::new()),
+        ]));
+        branch(app, theme, child.id, depth + 1, width, lines);
+    }
+}

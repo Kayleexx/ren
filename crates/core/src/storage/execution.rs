@@ -1,19 +1,19 @@
 //! Authoritative writes made while a run executes. Each records one step atomically and is
 //! refused once the attempt no longer owns the run.
 
-use super::{Database, StorageError, Tx, parse_id};
-use crate::model::{Message, ModelResponse, ToolCall};
+use super::{Database, StorageError, Tx, finish::finish, parse_id, policy::enforce_in};
+use crate::{
+    model::{Message, ModelResponse, ToolCall},
+    tool::Effect,
+};
 use protocol::{
-    AgentId, AgentName, AttemptId, EventKind, InvocationId, ModelSettings, OperationId, Role,
-    RunId, SessionId, TaskId,
-    state::{AgentState, AttemptState, InvocationState, OperationState, RunState, TaskState},
+    AgentName, AttemptId, EventKind, InvocationId, ModelSettings, OperationId, Role, RunId,
+    SessionId, TaskId,
+    state::{AgentState, InvocationState, OperationState, RunState, TaskState, WaitReason},
 };
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-
-/// Executions of one run, counting restarts after a crash, before it is failed.
-const MAX_ATTEMPTS: i64 = 5;
 
 /// Everything resolved when a run first starts; later changes do not affect it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -33,6 +33,8 @@ pub struct Execution {
     pub session: SessionId,
     pub task: TaskId,
     pub attempt: AttemptId,
+    /// Only the newest claim of a task has the current token.
+    pub fence: i64,
     pub config: RunConfig,
 }
 
@@ -61,97 +63,6 @@ pub struct Usage {
 }
 
 impl Database {
-    /// Agents with queued or interrupted work, for startup recovery.
-    pub fn agents_with_work(&mut self) -> Result<Vec<AgentId>, StorageError> {
-        // Holding the data directory lock proves no earlier owner is still active.
-        self.write(|tx| {
-            tx.execute(
-                "UPDATE agents SET status = 'ready' WHERE status = 'active'",
-                [],
-            )?;
-            Ok(())
-        })?;
-        let mut statement = self.connection.prepare(
-            "SELECT DISTINCT s.agent_id FROM runs r JOIN sessions s ON s.id = r.session_id
-             WHERE r.status IN ('queued', 'running')",
-        )?;
-        let ids = statement
-            .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        ids.into_iter().map(parse_id).collect()
-    }
-
-    /// Interrupted work first, then the oldest queued run.
-    pub fn next_run(&self, agent: AgentId) -> Result<Option<RunId>, StorageError> {
-        let next: Option<String> = self
-            .connection
-            .query_row(
-                "SELECT r.id FROM runs r JOIN sessions s ON s.id = r.session_id
-                 WHERE s.agent_id = ?1 AND r.status IN ('queued', 'running')
-                 ORDER BY r.status = 'running' DESC, r.rowid LIMIT 1",
-                [agent.to_string()],
-                |row| row.get(0),
-            )
-            .optional()?;
-        next.map(parse_id).transpose()
-    }
-
-    /// Takes ownership of a queued or interrupted run. `None` if there is nothing to do.
-    pub fn start(&mut self, run: RunId) -> Result<Option<Execution>, StorageError> {
-        self.write(|tx| {
-            let status = run_status(tx, run)?;
-            if !matches!(status, RunState::Queued | RunState::Running) {
-                return Ok(None);
-            }
-            let (session, agent, task, fence): (String, String, String, i64) = tx.query_row(
-                "SELECT s.id, s.agent_id, t.id, t.fencing_token FROM runs r
-                 JOIN sessions s ON s.id = r.session_id JOIN tasks t ON t.run_id = r.id
-                 WHERE r.id = ?1",
-                [run.to_string()],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )?;
-            let session: SessionId = parse_id(session)?;
-            let task: TaskId = parse_id(task)?;
-
-            if status == RunState::Queued {
-                begin(tx, run, session, &agent)?;
-            } else {
-                abandon(tx, task)?;
-                if fence >= MAX_ATTEMPTS {
-                    let reason = "interrupted too many times; submit the task again";
-                    finish(tx, run, RunState::Failed, None, Some(reason))?;
-                    return Ok(None);
-                }
-                set_task(tx, task, TaskState::Ready)?;
-                tx.event(EventKind::RunRecovered { run })?;
-            }
-            set_task(tx, task, TaskState::Running)?;
-            set_agent(tx, &agent, AgentState::Active)?;
-
-            let attempt = AttemptId::new(tx.new_id());
-            tx.execute(
-                "UPDATE tasks SET fencing_token = ?2 WHERE id = ?1",
-                params![task.to_string(), fence + 1],
-            )?;
-            tx.execute(
-                "INSERT INTO attempts VALUES (?1, ?2, ?3, 'running', ?4)",
-                params![attempt.to_string(), task.to_string(), fence + 1, tx.now().0],
-            )?;
-            let config: String = tx.query_row(
-                "SELECT config_json FROM runs WHERE id = ?1",
-                [run.to_string()],
-                |row| row.get(0),
-            )?;
-            Ok(Some(Execution {
-                run,
-                session,
-                task,
-                attempt,
-                config: serde_json::from_str(&config)?,
-            }))
-        })
-    }
-
     /// This run preceded by recent completed ones, oldest first. Older runs are not loaded once
     /// `max_bytes` is exceeded, so the cost does not grow with the length of the session.
     pub fn transcript(
@@ -238,13 +149,17 @@ impl Database {
         )?)
     }
 
+    /// `None` if the run just ended because something it relied on is no longer allowed.
     pub fn begin_invocation(
         &mut self,
         execution: &Execution,
         request_json: &str,
-    ) -> Result<InvocationId, StorageError> {
+    ) -> Result<Option<InvocationId>, StorageError> {
         self.write(|tx| {
             owned(tx, execution)?;
+            if enforce_in(tx, execution.run)? {
+                return Ok(None);
+            }
             let id = InvocationId::new(tx.new_id());
             tx.execute(
                 "INSERT INTO model_invocations VALUES (?1, ?2, 'intent', ?3, NULL, ?4)",
@@ -255,7 +170,7 @@ impl Database {
                     tx.now().0
                 ],
             )?;
-            Ok(id)
+            Ok(Some(id))
         })
     }
 
@@ -297,6 +212,9 @@ impl Database {
     ) -> Result<(), StorageError> {
         self.write(|tx| {
             owned(tx, execution)?;
+            if enforce_in(tx, execution.run)? {
+                return Ok(());
+            }
             accept_response(tx, execution, invocation, response)?;
             finish(
                 tx,
@@ -314,6 +232,7 @@ impl Database {
         execution: &Execution,
         invocation: InvocationId,
         call: &ToolCall,
+        effect: Effect,
     ) -> Result<ToolRecord, StorageError> {
         self.write(|tx| {
             owned(tx, execution)?;
@@ -334,8 +253,9 @@ impl Database {
             let id = OperationId::new(tx.new_id());
             tx.execute(
                 "INSERT INTO tool_operations
-                 (id, task_id, tool, arguments_json, status, created_at, invocation_id, call_id)
-                 VALUES (?1, ?2, ?3, ?4, 'intent', ?5, ?6, ?7)",
+                 (id, task_id, tool, arguments_json, status, created_at, invocation_id, call_id,
+                  effect)
+                 VALUES (?1, ?2, ?3, ?4, 'intent', ?5, ?6, ?7, ?8)",
                 params![
                     id.to_string(),
                     execution.task.to_string(),
@@ -343,7 +263,8 @@ impl Database {
                     call.arguments.to_string(),
                     tx.now().0,
                     invocation.to_string(),
-                    call.id
+                    call.id,
+                    effect.as_str()
                 ],
             )?;
             Ok(ToolRecord {
@@ -390,22 +311,27 @@ impl Database {
         })
     }
 
-    /// Fails an unfinished run with a reason the user can act on.
-    pub fn fail(&mut self, run: RunId, reason: &str) -> Result<(), StorageError> {
+    /// Ends the run with a reason the user can act on, if this execution still owns it.
+    pub fn fail(&mut self, execution: &Execution, reason: &str) -> Result<(), StorageError> {
         self.write(|tx| {
-            if super::runs::is_terminal(run_status(tx, run)?) {
-                return Ok(());
-            }
-            finish(tx, run, RunState::Failed, None, Some(reason))
+            owned(tx, execution)?;
+            finish(tx, execution.run, RunState::Failed, None, Some(reason))
         })
     }
 }
 
-fn owned(tx: &Tx<'_>, execution: &Execution) -> Result<(), StorageError> {
+/// Refuses a write unless the run is running under this very claim and its lease is current.
+pub(super) fn owned(tx: &Tx<'_>, execution: &Execution) -> Result<(), StorageError> {
     let owned: bool = tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM runs r, attempts a
-         WHERE r.id = ?1 AND a.id = ?2 AND r.status = 'running' AND a.status = 'running')",
-        params![execution.run.to_string(), execution.attempt.to_string()],
+        "SELECT EXISTS (SELECT 1 FROM runs r JOIN tasks t ON t.run_id = r.id
+         WHERE r.id = ?1 AND r.status = 'running' AND t.status = 'running'
+           AND t.claimed_by = ?2 AND t.fencing_token = ?3 AND t.lease_until > ?4)",
+        params![
+            execution.run.to_string(),
+            execution.attempt.to_string(),
+            execution.fence,
+            tx.now().0
+        ],
         |row| row.get(0),
     )?;
     if owned {
@@ -415,7 +341,7 @@ fn owned(tx: &Tx<'_>, execution: &Execution) -> Result<(), StorageError> {
     }
 }
 
-fn run_status(tx: &Tx<'_>, run: RunId) -> Result<RunState, StorageError> {
+pub(super) fn run_status(tx: &Tx<'_>, run: RunId) -> Result<RunState, StorageError> {
     let status: String = tx.query_row(
         "SELECT status FROM runs WHERE id = ?1",
         [run.to_string()],
@@ -465,7 +391,12 @@ pub(super) fn pin_config(tx: &Tx<'_>, run: RunId) -> Result<(), StorageError> {
 }
 
 /// First start: consumes the mailbox message and records the user turn.
-fn begin(tx: &Tx<'_>, run: RunId, session: SessionId, agent: &str) -> Result<(), StorageError> {
+pub(super) fn begin(
+    tx: &Tx<'_>,
+    run: RunId,
+    session: SessionId,
+    agent: &str,
+) -> Result<(), StorageError> {
     let next = RunState::Queued.transition(RunState::Running)?;
     let (input, pinned): (String, bool) = tx.query_row(
         "SELECT input, config_json IS NOT NULL FROM runs WHERE id = ?1",
@@ -491,47 +422,44 @@ fn begin(tx: &Tx<'_>, run: RunId, session: SessionId, agent: &str) -> Result<(),
     Ok(())
 }
 
-/// Closes the records of an attempt that died. Tool intents stay open for effect-aware replay.
-fn abandon(tx: &Tx<'_>, task: TaskId) -> Result<(), StorageError> {
-    let abandoned = AttemptState::Running.transition(AttemptState::Abandoned)?;
-    let interrupted = InvocationState::Intent.transition(InvocationState::Interrupted)?;
-    tx.execute(
-        "UPDATE model_invocations SET status = ?2 WHERE status = 'intent'
-         AND attempt_id IN (SELECT id FROM attempts WHERE task_id = ?1)",
-        params![task.to_string(), interrupted.as_str()],
-    )?;
-    tx.execute(
-        "UPDATE attempts SET status = ?2 WHERE task_id = ?1 AND status = 'running'",
-        params![task.to_string(), abandoned.as_str()],
-    )?;
-    Ok(())
-}
-
-fn set_task(tx: &Tx<'_>, task: TaskId, next: TaskState) -> Result<(), StorageError> {
-    let current: String = tx.query_row(
-        "SELECT status FROM tasks WHERE id = ?1",
+pub(super) fn set_task(tx: &Tx<'_>, task: TaskId, next: TaskState) -> Result<(), StorageError> {
+    let (status, reason): (String, Option<String>) = tx.query_row(
+        "SELECT status, wait_reason FROM tasks WHERE id = ?1",
         [task.to_string()],
-        |row| row.get(0),
+        |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    let current = match current.as_str() {
-        "pending" => TaskState::Pending,
-        "ready" => TaskState::Ready,
-        "running" => TaskState::Running,
-        "completed" => TaskState::Completed,
-        "failed" => TaskState::Failed,
-        "cancelled" => TaskState::Cancelled,
-        "superseded" => TaskState::Superseded,
-        _ => return Err(StorageError::Value(current)),
+    let waiting = || {
+        let reason = WaitReason::ALL
+            .iter()
+            .find(|r| Some(r.as_str()) == reason.as_deref());
+        reason.map(|r| TaskState::Waiting(*r))
     };
-    let next = current.transition(next)?;
+    let current = match status.as_str() {
+        "pending" => Some(TaskState::Pending),
+        "ready" => Some(TaskState::Ready),
+        "running" => Some(TaskState::Running),
+        "waiting" => waiting(),
+        "completed" => Some(TaskState::Completed),
+        "failed" => Some(TaskState::Failed),
+        "cancelled" => Some(TaskState::Cancelled),
+        "superseded" => Some(TaskState::Superseded),
+        _ => None,
+    };
+    let next = current
+        .ok_or(StorageError::Value(status))?
+        .transition(next)?;
     tx.execute(
-        "UPDATE tasks SET status = ?2 WHERE id = ?1",
-        params![task.to_string(), next.as_str()],
+        "UPDATE tasks SET status = ?2, wait_reason = ?3 WHERE id = ?1",
+        params![
+            task.to_string(),
+            next.as_str(),
+            next.wait_reason().map(WaitReason::as_str)
+        ],
     )?;
     Ok(())
 }
 
-fn set_agent(tx: &Tx<'_>, agent: &str, next: AgentState) -> Result<(), StorageError> {
+pub(super) fn set_agent(tx: &Tx<'_>, agent: &str, next: AgentState) -> Result<(), StorageError> {
     tx.execute(
         "UPDATE agents SET status = ?2 WHERE id = ?1 AND status != 'disabled'",
         params![agent, next.as_str()],
@@ -539,7 +467,7 @@ fn set_agent(tx: &Tx<'_>, agent: &str, next: AgentState) -> Result<(), StorageEr
     Ok(())
 }
 
-fn append(
+pub(super) fn append(
     tx: &Tx<'_>,
     session: SessionId,
     run: RunId,
@@ -599,77 +527,4 @@ fn accept_response(
         &message,
         Some(invocation),
     )
-}
-
-/// Moves an unfinished run and everything under it to a terminal state.
-pub(super) fn finish(
-    tx: &Tx<'_>,
-    run: RunId,
-    outcome: RunState,
-    result: Option<&str>,
-    error: Option<&str>,
-) -> Result<(), StorageError> {
-    let outcome = run_status(tx, run)?.transition(outcome)?;
-    let (task, agent): (String, String) = tx.query_row(
-        "SELECT t.id, s.agent_id FROM runs r JOIN sessions s ON s.id = r.session_id
-         JOIN tasks t ON t.run_id = r.id WHERE r.id = ?1",
-        [run.to_string()],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
-    let (task_state, attempt_state, event) = match outcome {
-        RunState::Completed => (
-            TaskState::Completed,
-            AttemptState::Succeeded,
-            EventKind::RunCompleted { run },
-        ),
-        RunState::Cancelled => (
-            TaskState::Cancelled,
-            AttemptState::Cancelled,
-            EventKind::RunCancelled { run },
-        ),
-        RunState::Failed => (
-            TaskState::Failed,
-            AttemptState::Failed,
-            EventKind::RunFailed { run },
-        ),
-        RunState::Queued | RunState::Running | RunState::Waiting => {
-            return Err(StorageError::Value(outcome.as_str().to_owned()));
-        }
-    };
-    tx.execute(
-        "UPDATE runs SET status = ?2, result = ?3, error = ?4 WHERE id = ?1",
-        params![run.to_string(), outcome.as_str(), result, error],
-    )?;
-    set_task(tx, parse_id(task.clone())?, task_state)?;
-    tx.execute(
-        "UPDATE model_invocations SET status = 'interrupted' WHERE status = 'intent'
-         AND attempt_id IN (SELECT id FROM attempts WHERE task_id = ?1)",
-        [&task],
-    )?;
-    // Only pure and read-only tools exist, so an unfinished operation had no effect to reconcile.
-    tx.execute(
-        "UPDATE tool_operations SET status = 'failed' WHERE task_id = ?1 AND status = 'intent'",
-        [&task],
-    )?;
-    tx.execute(
-        "UPDATE attempts SET status = ?2 WHERE task_id = ?1 AND status = 'running'",
-        params![task, attempt_state.as_str()],
-    )?;
-    tx.execute(
-        "UPDATE mailbox_messages SET consumed_at = ?3
-         WHERE agent_id = ?1 AND consumed_at IS NULL
-         AND json_extract(body_json, '$.run_requested') = ?2",
-        params![agent, run.to_string(), tx.now().0],
-    )?;
-    let busy: bool = tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM runs r JOIN sessions s ON s.id = r.session_id
-         WHERE s.agent_id = ?1 AND r.status = 'running')",
-        [&agent],
-        |row| row.get(0),
-    )?;
-    if !busy {
-        set_agent(tx, &agent, AgentState::Ready)?;
-    }
-    tx.event(event)?;
-    Ok(())
 }

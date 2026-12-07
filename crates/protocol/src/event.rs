@@ -32,6 +32,8 @@ pub enum EventKind {
     RunCompleted { run: RunId },
     RunFailed { run: RunId },
     RunCancelled { run: RunId },
+    RunWaiting { run: RunId },
+    PermissionChanged { agent: AgentId },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

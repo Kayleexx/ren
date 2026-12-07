@@ -1,0 +1,162 @@
+//! What happened while a client was away, and the detail of one run.
+
+use super::{Database, StorageError, parse_id, runs::SELECT_RUN};
+use protocol::{
+    ActivityItem, ActivityKind, ActivityView, AgentName, ApprovalKind, ApprovalView, EventCursor,
+    EventKind, RunId, RunReport, RunStep, WorkspaceId,
+};
+use rusqlite::params;
+
+/// A client away longer than this sees only the latest.
+const MAX_ITEMS: usize = 30;
+
+impl Database {
+    /// Open questions, and what changed after `after`. `START` asks for the questions only.
+    pub fn activity(
+        &self,
+        workspace: WorkspaceId,
+        after: EventCursor,
+    ) -> Result<ActivityView, StorageError> {
+        let cursor = EventCursor(self.connection.query_row(
+            "SELECT coalesce(max(cursor), 0) FROM events",
+            [],
+            |row| row.get(0),
+        )?);
+        let approvals = self.approvals("a.workspace_id = ?1", &workspace.to_string())?;
+        let mut items: Vec<ActivityItem> = Vec::new();
+        if after > EventCursor::START {
+            let mut statement = self.connection.prepare_cached(
+                "SELECT kind_json FROM events WHERE cursor > ?1 ORDER BY cursor DESC LIMIT 500",
+            )?;
+            let mut rows = statement.query([after.0])?;
+            while let Some(row) = rows.next()? {
+                let json: String = row.get(0)?;
+                let (run, kind) = match serde_json::from_str(&json)? {
+                    EventKind::RunCompleted { run } => (run, ActivityKind::Completed),
+                    EventKind::RunFailed { run } => (run, ActivityKind::Failed),
+                    EventKind::RunRecovered { run } => (run, ActivityKind::Recovered),
+                    EventKind::RunWaiting { run } => (run, ActivityKind::Waiting),
+                    _ => continue,
+                };
+                // Only a run's latest news is worth telling.
+                if items.iter().any(|item| item.run.id == run) {
+                    continue;
+                }
+                if let Some(view) = self.run_in(workspace, run)? {
+                    items.push(ActivityItem { kind, run: view });
+                }
+                if items.len() == MAX_ITEMS {
+                    break;
+                }
+            }
+            // What needs the user comes first.
+            items.sort_by_key(|item| {
+                !matches!(item.kind, ActivityKind::Waiting | ActivityKind::Failed)
+            });
+        }
+        Ok(ActivityView {
+            cursor,
+            approvals,
+            items,
+        })
+    }
+
+    fn run_in(
+        &self,
+        workspace: WorkspaceId,
+        run: RunId,
+    ) -> Result<Option<protocol::RunView>, StorageError> {
+        let belongs: bool = self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM runs r JOIN sessions s ON s.id = r.session_id
+             JOIN agents a ON a.id = s.agent_id WHERE r.id = ?1 AND a.workspace_id = ?2)",
+            params![run.to_string(), workspace.to_string()],
+            |row| row.get(0),
+        )?;
+        belongs.then(|| self.listed(run)).transpose()
+    }
+
+    fn listed(&self, run: RunId) -> Result<protocol::RunView, StorageError> {
+        let mut view = self.run(run)?;
+        view.input = view.input.chars().take(200).collect();
+        view.result = None;
+        Ok(view)
+    }
+
+    fn approvals(&self, filter: &str, value: &str) -> Result<Vec<ApprovalView>, StorageError> {
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT p.operation_id, p.run_id, a.name, o.tool, o.arguments_json, p.kind
+             FROM approvals p JOIN tool_operations o ON o.id = p.operation_id
+             JOIN runs r ON r.id = p.run_id JOIN sessions s ON s.id = r.session_id
+             JOIN agents a ON a.id = s.agent_id
+             WHERE p.status = 'pending' AND {filter} ORDER BY p.rowid LIMIT 50"
+        ))?;
+        let mut rows = statement.query([value])?;
+        let mut approvals = Vec::new();
+        while let Some(row) = rows.next()? {
+            let name: String = row.get(2)?;
+            let kind: String = row.get(5)?;
+            approvals.push(ApprovalView {
+                operation: parse_id(row.get(0)?)?,
+                run: parse_id(row.get(1)?)?,
+                agent: AgentName::try_from(name.clone()).map_err(|_| StorageError::Value(name))?,
+                tool: row.get(3)?,
+                arguments: row.get::<_, String>(4)?.chars().take(2000).collect(),
+                kind: ApprovalKind::parse(&kind).ok_or(StorageError::Value(kind))?,
+            });
+        }
+        Ok(approvals)
+    }
+
+    /// Everything recorded about one run, oldest step first.
+    pub fn inspect_run(&self, run: RunId) -> Result<RunReport, StorageError> {
+        let view = self.run(run)?;
+        let count = |sql: &str| -> Result<u32, StorageError> {
+            Ok(self
+                .connection
+                .query_row(sql, [run.to_string()], |row| row.get(0))?)
+        };
+        let attempts = count(
+            "SELECT count(*) FROM attempts a JOIN tasks t ON t.id = a.task_id WHERE t.run_id = ?1",
+        )?;
+        let recoveries = count(
+            "SELECT count(*) FROM attempts a JOIN tasks t ON t.id = a.task_id
+             WHERE t.run_id = ?1 AND a.status = 'abandoned'",
+        )?;
+        let mut statement = self.connection.prepare(
+            "SELECT 'model call' AS label, i.status, i.created_at AS at, i.rowid AS row
+             FROM model_invocations i JOIN attempts a ON a.id = i.attempt_id
+             JOIN tasks t ON t.id = a.task_id WHERE t.run_id = ?1
+             UNION ALL
+             SELECT o.tool || ' ' || substr(o.arguments_json, 1, 120), o.status, o.created_at,
+                    o.rowid
+             FROM tool_operations o JOIN tasks t ON t.id = o.task_id WHERE t.run_id = ?1
+             ORDER BY at, row LIMIT 200",
+        )?;
+        let steps = statement
+            .query_map([run.to_string()], |row| {
+                Ok(RunStep {
+                    label: row.get(0)?,
+                    status: row.get(1)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut statement = self.connection.prepare(&format!(
+            "{SELECT_RUN} WHERE r.parent_run = ?1 ORDER BY r.rowid"
+        ))?;
+        let ids = statement
+            .query_map([run.to_string()], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let children = ids
+            .into_iter()
+            .map(|id| self.listed(parse_id(id)?))
+            .collect::<Result<_, StorageError>>()?;
+        Ok(RunReport {
+            approvals: self.approvals("p.run_id = ?1", &run.to_string())?,
+            run: view,
+            attempts,
+            recoveries,
+            steps,
+            children,
+        })
+    }
+}

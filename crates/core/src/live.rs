@@ -59,7 +59,7 @@ impl Hub {
                 Update::Draft { text } => live.draft.push_str(text),
                 Update::DraftDiscarded { .. } => live.draft.clear(),
                 Update::Tool { .. } => live.draft.clear(),
-                Update::Finished { .. } => {}
+                Update::Blocked { .. } | Update::Finished { .. } => {}
             }
             // An error only means nobody is following.
             let _ = live.updates.send(update);
@@ -89,6 +89,14 @@ impl Hub {
         if let Some(live) = self.lock().get(&run) {
             live.cancel.cancel();
         }
+    }
+
+    pub(crate) fn runs(&self) -> Vec<RunId> {
+        self.lock().keys().copied().collect()
+    }
+
+    pub(crate) fn waiting(&self, run: RunId) -> Option<String> {
+        self.lock().get(&run).and_then(|live| live.waiting.clone())
     }
 
     pub(crate) fn forget(&self, run: RunId) {

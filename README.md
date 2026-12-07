@@ -9,12 +9,14 @@ Early, but you can run agents: ask questions about the files in a folder, using 
 What works today:
 
 - A background daemon (`rend`, started automatically) that keeps agents, conversations and tasks in SQLite. Close the terminal and work continues; if the daemon is killed, unfinished tasks resume without repeating recorded steps.
+- Several agents working at once, and delegation to your other agents: an agent asks first, then waits without holding a slot while they work.
+- Detached tasks, cancellation, per-agent tool permissions that take effect immediately, and an inbox of what happened while you were away.
 - A `main` agent in every workspace, plus your own agents (a name and a purpose).
 - A terminal workspace with Work and Team views; press `/` for actions such as history, status and settings.
 - Read-only tools: list, read and search files inside the workspace, arithmetic and SHA-256. Agents cannot write files, run commands or browse the web.
 - Local inference with Ollama or LM Studio (no API key), or a hosted provider: Anthropic, OpenAI, Google Gemini, DeepSeek, OpenRouter, Groq, Mistral or your own OpenAI-compatible endpoint. Only the wire formats are tested, against a local stand-in; no hosted provider has been exercised with a real key yet.
 
-Not implemented yet: memory, parallel delegation, approvals, detached runs and the HTTP API.
+Not implemented yet: memory and the HTTP API.
 
 ## Quick start
 
@@ -56,7 +58,20 @@ ren settings --script ../mock/read-document.json
 ren "which database does the design use?"
 ```
 
-`ren shutdown` (or `/shutdown` in the workspace) stops the daemon. Unfinished tasks resume when it next starts.
+## Following up
+
+```sh
+ren run sora "survey the docs" --detach   # prints the task id once saved
+ren resume <id>                           # attach to it; nothing is repeated
+ren inspect <id>                          # steps, delegated work, open questions
+ren stop <id>                             # cancels it and what it delegated
+ren approve <question>                    # or: deny, resolve <question> happened
+ren permissions main read_file deny       # allow, ask or deny, per agent and tool
+```
+
+Without a terminal, a task that needs an answer exits with status 3 and says how to answer; nothing is approved by itself. In the workspace, `ctrl+a` answers.
+
+`ren shutdown` (or `/shutdown` in the workspace) stops the daemon. Unfinished tasks resume when it next starts. Upgrading Ren restarts an older daemon automatically and migrates its data; there is no downgrade.
 
 Setup lists installed models and, when Ollama is running, optional downloads that fit your machine. Nothing is downloaded without confirmation, and Ren never installs software. `/settings` changes the theme, mascot, animations and keys; `/model` changes the model.
 
@@ -79,6 +94,7 @@ Ren adapts to the machine by itself: it runs fewer things at once when memory is
 ## Limits
 
 - Hidden files, symlinks and key or credential files are never read.
+- Delegation is at most two levels deep, four tasks per run.
 - Answers are only as good as the model; Ren does not check facts.
 - Process crashes are covered; power loss is untested.
 

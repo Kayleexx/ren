@@ -159,6 +159,7 @@ fn renders_draft_memory_offline_and_sanitizes_output() -> TestResult {
 
     let run = RunId::new(Uuid::from_u128(1));
     app.update(Msg::Snapshot(Ok(Box::new(Snapshot {
+        activity: None,
         agent: AgentName::main(),
         agents: app.agents.clone(),
         runs: vec![protocol::RunView {
@@ -169,6 +170,8 @@ fn renders_draft_memory_offline_and_sanitizes_output() -> TestResult {
             result: None,
             error: None,
             created_at: protocol::Timestamp(0),
+            parent: None,
+            waiting: None,
         }],
         conversation: Some(vec![MessageView {
             run,
@@ -215,6 +218,8 @@ fn history_opens_a_finished_task_and_status_is_a_screen() -> TestResult {
         result: None,
         error: None,
         created_at: protocol::Timestamp(0),
+        parent: None,
+        waiting: None,
     };
     app.runs = vec![finished.clone()];
     press(&mut app, KeyCode::Char('/'));
@@ -654,5 +659,90 @@ fn redraw_cost() -> TestResult {
     let each = start.elapsed() / 20;
     println!("redraw with a full conversation  {each:?}");
     assert!(each < std::time::Duration::from_millis(50));
+    Ok(())
+}
+
+#[test]
+fn questions_news_and_delegated_work_come_from_records_and_need_a_deliberate_answer() -> TestResult
+{
+    let mut app = app()?;
+    let run = |n: u128, agent: &str, parent: Option<u128>, status| -> Result<_, &'static str> {
+        Ok(protocol::RunView {
+            id: RunId::new(Uuid::from_u128(n)),
+            agent: AgentName::try_from(agent.to_owned())?,
+            input: format!("job {n}"),
+            status,
+            result: None,
+            error: None,
+            created_at: protocol::Timestamp(0),
+            parent: parent.map(|p| RunId::new(Uuid::from_u128(p))),
+            waiting: (status == RunState::Waiting).then(|| "waiting on other agents".to_owned()),
+        })
+    };
+    let parent = run(1, "main", None, RunState::Waiting)?;
+    let operation = protocol::OperationId::new(Uuid::from_u128(9));
+    app.update(Msg::Snapshot(Ok(Box::new(Snapshot {
+        agent: AgentName::main(),
+        agents: app.agents.clone(),
+        runs: vec![parent.clone(), run(2, "sora", Some(1), RunState::Running)?],
+        conversation: Some(vec![MessageView {
+            run: parent.id,
+            run_status: RunState::Waiting,
+            role: Role::User,
+            content: "big job".into(),
+            tools: Vec::new(),
+        }]),
+        activity: Some(protocol::ActivityView {
+            cursor: protocol::EventCursor(5),
+            approvals: vec![protocol::ApprovalView {
+                operation,
+                run: parent.id,
+                agent: AgentName::main(),
+                tool: "delegate".into(),
+                arguments: "{\"agent\":\"sora\"}".into(),
+                kind: protocol::ApprovalKind::Permission,
+            }],
+            items: vec![protocol::ActivityItem {
+                kind: protocol::ActivityKind::Completed,
+                run: run(3, "sora", None, RunState::Completed)?,
+            }],
+        }),
+    }))));
+    let shown = screen(&app, 100, 30)?;
+    assert!(shown.contains("@main needs your answer"), "{shown}");
+    assert!(shown.contains("waiting on other agents"), "{shown}");
+    assert!(
+        shown.contains("@sora job 2") && shown.contains("working"),
+        "{shown}"
+    );
+
+    control(&mut app, 'a');
+    assert!(screen(&app, 100, 30)?.contains("{\"agent\":\"sora\"}"));
+    // Neither Enter nor a paste approves anything.
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
+    assert!(app.update(Msg::Paste("a".into())).is_empty());
+    let effects = press(&mut app, KeyCode::Char('o'));
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::Send(Request::Decide { operation: id, decision: protocol::Decision::AllowOnce })]
+            if *id == operation
+    ));
+    assert!(app.overlay.is_none() && app.attention.approvals().is_empty());
+    assert!(screen(&app, 100, 30)?.contains("1 update while you were away"));
+
+    press(&mut app, KeyCode::Char('/'));
+    type_text(&mut app, "inbox");
+    press(&mut app, KeyCode::Enter);
+    assert!(screen(&app, 100, 30)?.contains("@sora finished"));
+
+    let data = tempfile::tempdir()?;
+    let workspace = WorkspaceId::new(Uuid::nil());
+    app.attention.save(data.path(), workspace)?;
+    app.attention.since = None;
+    app.attention.load(data.path(), workspace);
+    assert_eq!(app.attention.since(), protocol::EventCursor(5));
+    // Small terminals must still draw every new page.
+    app.overlay = Some(Overlay::Question);
+    screen(&app, 30, 9)?;
     Ok(())
 }

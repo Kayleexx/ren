@@ -1,10 +1,6 @@
 //! Client-facing run operations: submit, cancel, list and read conversations.
 
-use super::{
-    Database, StorageError,
-    execution::{finish, pin_config},
-    parse_id,
-};
+use super::{Database, StorageError, execution::pin_config, finish::finish, parse_id};
 use protocol::{
     AgentId, AgentName, ErrorKind, EventKind, MessageId, MessageView, RequestId, Role, RunId,
     RunView, SessionId, TaskId, TaskText, Timestamp, WorkspaceId,
@@ -20,7 +16,8 @@ const MESSAGE_BYTES: usize = 32 * 1024;
 
 // CROSS JOIN keeps `runs` outermost, so listing walks newest first and stops at the limit.
 pub(super) const SELECT_RUN: &str =
-    "SELECT r.id, a.name, r.input, r.status, r.result, r.error, r.created_at
+    "SELECT r.id, a.name, r.input, r.status, r.result, r.error, r.created_at, r.parent_run,
+        (SELECT wait_reason FROM tasks WHERE run_id = r.id)
     FROM runs r CROSS JOIN sessions s ON s.id = r.session_id
     CROSS JOIN agents a ON a.id = s.agent_id";
 
@@ -74,7 +71,8 @@ impl Database {
             }
             let current: Option<String> = tx
                 .query_row(
-                    "SELECT id FROM sessions WHERE agent_id = ?1 ORDER BY rowid DESC LIMIT 1",
+                    "SELECT id FROM sessions WHERE agent_id = ?1 AND delegated = 0
+                     ORDER BY rowid DESC LIMIT 1",
                     [agent.id.to_string()],
                     |row| row.get(0),
                 )
@@ -84,7 +82,7 @@ impl Database {
                 None => {
                     let id = SessionId::new(tx.new_id());
                     tx.execute(
-                        "INSERT INTO sessions VALUES (?1, ?2, ?3)",
+                        "INSERT INTO sessions (id, agent_id, created_at) VALUES (?1, ?2, ?3)",
                         params![id.to_string(), agent.id.to_string(), tx.now().0],
                     )?;
                     id
@@ -128,7 +126,7 @@ impl Database {
         })
     }
 
-    /// Cancels unfinished work. A finished run is left as it is.
+    /// Cancels unfinished work, including what it delegated. A finished run is left as it is.
     pub fn cancel(&mut self, run: RunId) -> Result<RunView, StorageError> {
         if !is_terminal(self.run(run)?.status) {
             self.write(|tx| finish(tx, run, RunState::Cancelled, None, None))?;
@@ -151,16 +149,16 @@ impl Database {
         }
     }
 
-    /// Newest first, with long inputs shortened and results omitted.
-    /// Queued and running work across every workspace.
+    /// Unfinished work across every workspace.
     pub fn unfinished_runs(&self) -> Result<u32, StorageError> {
         Ok(self.connection.query_row(
-            "SELECT count(*) FROM runs WHERE status IN ('queued', 'running')",
+            "SELECT count(*) FROM runs WHERE status IN ('queued', 'running', 'waiting')",
             [],
             |row| row.get(0),
         )?)
     }
 
+    /// Newest first, with long inputs shortened and results omitted.
     pub fn list_runs(
         &self,
         workspace: WorkspaceId,
@@ -190,7 +188,7 @@ impl Database {
         let agent = self.agent(workspace, agent)?;
         self.write(|tx| {
             tx.execute(
-                "INSERT INTO sessions VALUES (?1, ?2, ?3)",
+                "INSERT INTO sessions (id, agent_id, created_at) VALUES (?1, ?2, ?3)",
                 params![
                     SessionId::new(tx.new_id()).to_string(),
                     agent.id.to_string(),
@@ -212,7 +210,8 @@ impl Database {
         // Queued runs have no message yet; their input is shown from the run itself.
         let mut statement = self.connection.prepare(
             "WITH current AS
-                (SELECT id FROM sessions WHERE agent_id = ?1 ORDER BY rowid DESC LIMIT 1),
+                (SELECT id FROM sessions WHERE agent_id = ?1 AND delegated = 0
+                 ORDER BY rowid DESC LIMIT 1),
              recent AS
                 (SELECT id FROM runs WHERE session_id IN current ORDER BY rowid DESC LIMIT 50)
              SELECT r.id, r.status, m.role, m.content, m.tool_calls_json, r.rowid, m.seq
@@ -264,7 +263,7 @@ pub(crate) const fn is_terminal(status: RunState) -> bool {
     )
 }
 
-fn truncate(text: &mut String, limit: usize) {
+pub(super) fn truncate(text: &mut String, limit: usize) {
     if text.len() > limit {
         text.truncate(text.floor_char_boundary(limit));
         text.push_str(" […]");
@@ -279,6 +278,8 @@ struct RawRun {
     result: Option<String>,
     error: Option<String>,
     created_at: i64,
+    parent: Option<String>,
+    wait: Option<String>,
 }
 
 fn raw_run(row: &Row<'_>) -> rusqlite::Result<RawRun> {
@@ -290,6 +291,8 @@ fn raw_run(row: &Row<'_>) -> rusqlite::Result<RawRun> {
         result: row.get(4)?,
         error: row.get(5)?,
         created_at: row.get(6)?,
+        parent: row.get(7)?,
+        wait: row.get(8)?,
     })
 }
 
@@ -304,6 +307,16 @@ impl RawRun {
             result: self.result,
             error: self.error,
             created_at: Timestamp(self.created_at),
+            parent: self.parent.map(parse_id).transpose()?,
+            waiting: self.wait.as_deref().map(|reason| {
+                match reason {
+                    "permission" => "waiting for your permission",
+                    "input" => "an action may already have happened; review it",
+                    "dependency" => "waiting on other agents",
+                    _ => "waiting for resources",
+                }
+                .to_owned()
+            }),
         })
     }
 }

@@ -2,6 +2,7 @@
 
 mod client;
 mod commands;
+mod control;
 mod doctor;
 mod grammar;
 mod output;
@@ -48,7 +49,8 @@ pub(crate) enum Command {
         agent: String,
         #[arg(required = true)]
         task: Vec<String>,
-        #[arg(long, hide = true)]
+        /// Return the task id once it is saved, without waiting for it
+        #[arg(long)]
         detach: bool,
     },
     /// Create an agent from a name and a purpose
@@ -74,18 +76,43 @@ pub(crate) enum Command {
         #[arg(hide = true, allow_hyphen_values = true)]
         rest: Vec<String>,
     },
-    #[command(hide = true)]
-    Resume { rest: Vec<String> },
-    #[command(hide = true)]
-    Stop { rest: Vec<String> },
-    #[command(hide = true)]
-    Inspect { rest: Vec<String> },
+    /// Attach to an unfinished task
+    Resume { run: Option<String> },
+    /// Cancel a task and anything it delegated
+    Stop { run: String },
+    /// Show what a task did and what it is waiting for
+    Inspect { run: String },
+    /// Allow an action an agent asked for
+    Approve {
+        question: String,
+        /// Also stop asking about this tool for this agent
+        #[arg(long)]
+        always: bool,
+    },
+    /// Refuse an action an agent asked for
+    Deny { question: String },
+    /// Say what became of an action whose outcome is unknown
+    Resolve { question: String, outcome: Outcome },
+    /// Show or change what an agent may do
+    Permissions {
+        agent: String,
+        #[arg(requires = "permission")]
+        tool: Option<String>,
+        /// allow, ask or deny
+        permission: Option<String>,
+    },
     #[command(hide = true)]
     Serve { rest: Vec<String> },
     /// Stop the background daemon; unfinished tasks resume next time
     Shutdown,
     #[command(hide = true)]
     Pet { rest: Vec<String> },
+}
+
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+pub(crate) enum Outcome {
+    Happened,
+    DidNotHappen,
 }
 
 #[derive(Debug, Subcommand)]

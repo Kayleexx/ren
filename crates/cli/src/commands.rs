@@ -1,13 +1,13 @@
 //! Noninteractive behaviour of each command.
 
 use crate::{
-    Cli, Command, TeamCommand,
+    Cli, Command, Outcome, TeamCommand,
     client::{Client, ClientError, expect_reply, new_request_id},
-    doctor, output, settings, tui,
+    control, doctor, output, settings, tui,
 };
 use protocol::{
-    AgentName, ErrorBody, ErrorKind, Purpose, Request, RunId, TaskText, ToolStatus, Update,
-    WorkspaceView, state::RunState,
+    AgentName, Decision, ErrorBody, ErrorKind, Purpose, Request, RunId, TaskText, ToolStatus,
+    Update, WorkspaceView, state::RunState,
 };
 use runtime::paths::{self, DataDir};
 use std::io::{self, BufRead, IsTerminal, Write};
@@ -43,7 +43,7 @@ impl Context {
     }
 
     /// The workspace, running first-time setup if a person is present to answer it.
-    async fn workspace(&self) -> Result<WorkspaceView, ClientError> {
+    pub(crate) async fn workspace(&self) -> Result<WorkspaceView, ClientError> {
         match self.resolve().await {
             Err(ClientError::Refused(body)) if body.kind == ErrorKind::NotSetUp => {
                 if self.interactive() {
@@ -63,7 +63,7 @@ impl Context {
     }
 }
 
-fn usage(message: impl ToString) -> ClientError {
+pub(crate) fn usage(message: impl ToString) -> ClientError {
     ClientError::Refused(ErrorBody {
         kind: ErrorKind::InvalidInput,
         message: message.to_string(),
@@ -82,15 +82,7 @@ pub(crate) async fn dispatch(cli: Cli) -> u8 {
 }
 
 async fn run(cli: Cli) -> Result<u8, ClientError> {
-    if let Some(
-        Command::Resume { .. }
-        | Command::Stop { .. }
-        | Command::Inspect { .. }
-        | Command::Serve { .. }
-        | Command::Pet { .. }
-        | Command::Run { detach: true, .. },
-    ) = cli.command
-    {
+    if let Some(Command::Serve { .. } | Command::Pet { .. }) = cli.command {
         return Err(usage("this command is not available yet"));
     }
     if let Some(Command::Memory { rest }) = &cli.command
@@ -158,19 +150,43 @@ async fn run(cli: Cli) -> Result<u8, ClientError> {
         }) => team(&context).await?,
         Some(Command::Work) => work(&context).await?,
         Some(Command::Settings(arguments)) => settings::run(&context, arguments).await?,
-        Some(Command::Run { agent, task, .. }) => {
-            return submit(&context, agent, task.join(" ")).await;
+        Some(Command::Run {
+            agent,
+            task,
+            detach,
+        }) => {
+            return submit(&context, agent, task.join(" "), detach).await;
         }
+        Some(Command::Resume { run }) => return control::resume(&context, run).await,
+        Some(Command::Stop { run }) => control::stop(&context, run).await?,
+        Some(Command::Inspect { run }) => control::inspect(&context, run).await?,
+        Some(Command::Approve { question, always }) => {
+            let decision = if always {
+                Decision::AllowAlways
+            } else {
+                Decision::AllowOnce
+            };
+            control::decide(&context, question, decision).await?;
+        }
+        Some(Command::Deny { question }) => {
+            control::decide(&context, question, Decision::Deny).await?;
+        }
+        Some(Command::Resolve { question, outcome }) => {
+            let decision = match outcome {
+                Outcome::Happened => Decision::Happened,
+                Outcome::DidNotHappen => Decision::DidNotHappen,
+            };
+            control::decide(&context, question, decision).await?;
+        }
+        Some(Command::Permissions {
+            agent,
+            tool,
+            permission,
+        }) => control::permissions(&context, agent, tool.zip(permission)).await?,
         // Handled above.
-        Some(
-            Command::Doctor
-            | Command::Resume { .. }
-            | Command::Stop { .. }
-            | Command::Inspect { .. }
-            | Command::Serve { .. }
-            | Command::Shutdown
-            | Command::Pet { .. },
-        ) => return Err(usage("this command is not available yet")),
+        Some(Command::Doctor | Command::Serve { .. } | Command::Shutdown | Command::Pet { .. }) => {
+            return Err(usage("this command is not available yet"));
+        }
     }
     Ok(0)
 }
@@ -269,7 +285,12 @@ async fn offer_agent(
     create(context, name.to_string(), purpose.trim().to_owned()).await
 }
 
-async fn submit(context: &Context, agent: String, task: String) -> Result<u8, ClientError> {
+async fn submit(
+    context: &Context,
+    agent: String,
+    task: String,
+    detach: bool,
+) -> Result<u8, ClientError> {
     let agent = AgentName::try_from(agent).map_err(usage)?;
     let text = TaskText::try_from(task).map_err(usage)?;
     let workspace = context.workspace().await?;
@@ -295,11 +316,21 @@ async fn submit(context: &Context, agent: String, task: String) -> Result<u8, Cl
         }
         other => other,
     };
-    follow(context, expect_reply!(accepted, Accepted)?).await
+    let run = expect_reply!(accepted, Accepted)?;
+    if detach {
+        // Saved, not completed.
+        if context.cli.json {
+            output::json("accepted", &run);
+        } else {
+            println!("{run}");
+        }
+        return Ok(0);
+    }
+    follow(context, run).await
 }
 
-/// Prints a run until it finishes. Ctrl+C cancels it.
-async fn follow(context: &Context, run: RunId) -> Result<u8, ClientError> {
+/// Prints a run until it finishes or needs an answer. Ctrl+C cancels it.
+pub(crate) async fn follow(context: &Context, run: RunId) -> Result<u8, ClientError> {
     // A person sees the draft as it arrives; scripts only ever see the accepted result.
     let live = !context.cli.json && !context.cli.plain && io::stdout().is_terminal();
     let mut connection = context.client.follow(run).await?;
@@ -350,6 +381,19 @@ async fn follow(context: &Context, run: RunId) -> Result<u8, ClientError> {
                     }
                     eprintln!("{mark} {}", output::line(&call, 100));
                 }
+            }
+            Update::Blocked { reason } => {
+                let questions = control::questions(context, run).await?;
+                if context.cli.json {
+                    output::json("blocked", &questions);
+                } else {
+                    eprintln!("\n{reason}; the task is saved");
+                    for question in &questions {
+                        eprintln!("{}", control::question(question));
+                    }
+                }
+                // Nothing is approved by itself; the run waits until someone answers.
+                return Ok(3);
             }
             Update::Finished { run } => {
                 if context.cli.json {

@@ -11,6 +11,7 @@ mod live;
 pub mod model;
 pub mod paths;
 pub mod resource;
+mod scheduler;
 pub mod secret;
 pub mod storage;
 pub mod tool;

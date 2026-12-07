@@ -2,10 +2,11 @@
 
 use super::{
     app::{App, Overlay, matching_actions, unfinished},
+    attention,
     layout::{introduction, readable, split},
     theme::{Theme, fit, window, wrap},
 };
-use crate::output::run_line;
+use crate::output::line;
 use ratatui::{
     Frame,
     layout::Rect,
@@ -14,7 +15,7 @@ use ratatui::{
     widgets::{Clear, Paragraph},
 };
 
-const KEYS: [(&str, &str); 11] = [
+const KEYS: [(&str, &str); 12] = [
     ("enter", "send or open"),
     ("alt+enter", "new line"),
     ("@", "pick an agent"),
@@ -23,6 +24,7 @@ const KEYS: [(&str, &str); 11] = [
     ("tab", "next view"),
     ("pgup pgdn", "scroll"),
     ("ctrl+o", "show or fold tool steps"),
+    ("ctrl+a", "answer what an agent is asking"),
     ("esc", "close"),
     ("ctrl+c", "cancel the shown task"),
     ("ctrl+d", "detach; work keeps running"),
@@ -234,9 +236,27 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
             lines.push(rows.muted("enter stop    esc back"));
             ("shutdown", lines)
         }
+        Overlay::Question => ("a question", attention::question(app, theme, rows.width)),
+        Overlay::Inbox => {
+            let mut lines = attention::away(app, theme, rows.width, room);
+            if lines.is_empty() {
+                lines.push(rows.muted("nothing new since your last visit"));
+            }
+            ("inbox", lines)
+        }
         Overlay::History { index } => {
             let mut lines: Vec<Line<'static>> = window(*index, app.runs.len(), room)
-                .map(|i| rows.row(i == *index, &run_line(&app.runs[i])))
+                .map(|i| {
+                    let run = &app.runs[i];
+                    let nested = if run.parent.is_some() { "  " } else { "" };
+                    let text = format!(
+                        "{:<10} {nested}@{:<12} {}",
+                        run.status.as_str(),
+                        run.agent,
+                        line(&run.input, 60)
+                    );
+                    rows.row(i == *index, &text)
+                })
                 .collect();
             if lines.is_empty() {
                 lines.push(rows.muted("no tasks yet"));

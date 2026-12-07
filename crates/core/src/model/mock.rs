@@ -14,6 +14,9 @@ struct Rule {
     contains: Option<String>,
     /// Stops matching after this many uses.
     times: Option<u32>,
+    /// Takes this long to answer, so concurrency and interruption can be driven.
+    #[serde(default)]
+    delay_ms: u64,
     reply: Reply,
     #[serde(skip)]
     used: AtomicU32,
@@ -68,6 +71,9 @@ impl ModelProvider for MockModel {
             ));
         };
         rule.used.fetch_add(1, Ordering::SeqCst);
+        if rule.delay_ms > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(rule.delay_ms)).await;
+        }
         match &rule.reply {
             Reply::Response(response) => {
                 for word in response.content.split_inclusive(' ') {

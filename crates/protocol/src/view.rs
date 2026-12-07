@@ -1,5 +1,5 @@
 use crate::{
-    AgentId, AgentName, ModelSettings, RunId, Timestamp, WorkspaceId,
+    AgentId, AgentName, EventCursor, ModelSettings, OperationId, RunId, Timestamp, WorkspaceId,
     state::{AgentState, RunState},
 };
 use serde::{Deserialize, Serialize};
@@ -39,6 +39,10 @@ pub struct RunView {
     pub result: Option<String>,
     pub error: Option<String>,
     pub created_at: Timestamp,
+    /// The run that delegated this one.
+    pub parent: Option<RunId>,
+    /// Why an unfinished run is not progressing.
+    pub waiting: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,7 +107,103 @@ pub enum Update {
         call: String,
         status: ToolStatus,
     },
+    /// The run cannot continue until the user answers.
+    Blocked {
+        reason: String,
+    },
     Finished {
         run: RunView,
     },
+}
+
+macro_rules! words {
+    ($(#[$doc:meta])* $name:ident { $($variant:ident => $text:literal),+ }) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        pub enum $name {
+            $($variant),+
+        }
+
+        impl $name {
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $text),+
+                }
+            }
+
+            pub fn parse(text: &str) -> Option<Self> {
+                [$(Self::$variant),+].into_iter().find(|v| v.as_str() == text)
+            }
+        }
+    };
+}
+
+words!(
+    /// Whether an agent may use a tool.
+    Permission { Allow => "allow", Ask => "ask", Deny => "deny" }
+);
+words!(ApprovalKind { Permission => "permission", Outcome => "outcome" });
+words!(
+    /// The user's answer. `Happened` and `DidNotHappen` answer an unknown outcome.
+    Decision {
+        AllowOnce => "allow_once",
+        AllowAlways => "allow_always",
+        Deny => "deny",
+        Happened => "happened",
+        DidNotHappen => "did_not_happen"
+    }
+);
+words!(ActivityKind {
+    Completed => "completed",
+    Failed => "failed",
+    Recovered => "recovered",
+    Waiting => "waiting"
+});
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionView {
+    pub tool: String,
+    pub permission: Permission,
+}
+
+/// One open question, naming exactly what would happen.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalView {
+    pub operation: OperationId,
+    pub run: RunId,
+    pub agent: AgentName,
+    pub tool: String,
+    pub arguments: String,
+    pub kind: ApprovalKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivityItem {
+    pub kind: ActivityKind,
+    pub run: RunView,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivityView {
+    /// Pass back to hear only what is newer.
+    pub cursor: EventCursor,
+    pub approvals: Vec<ApprovalView>,
+    pub items: Vec<ActivityItem>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunStep {
+    pub label: String,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunReport {
+    pub run: RunView,
+    pub attempts: u32,
+    pub recoveries: u32,
+    pub steps: Vec<RunStep>,
+    pub children: Vec<RunView>,
+    pub approvals: Vec<ApprovalView>,
 }

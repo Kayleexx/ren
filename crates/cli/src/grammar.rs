@@ -3,9 +3,25 @@
 use std::ffi::OsString;
 
 /// First words that are always commands, never tasks.
-const RESERVED: [&str; 14] = [
-    "run", "new", "team", "work", "open", "settings", "doctor", "memory", "resume", "stop",
-    "inspect", "serve", "shutdown", "pet",
+const RESERVED: [&str; 18] = [
+    "run",
+    "new",
+    "team",
+    "work",
+    "open",
+    "settings",
+    "doctor",
+    "memory",
+    "resume",
+    "stop",
+    "inspect",
+    "serve",
+    "shutdown",
+    "pet",
+    "approve",
+    "deny",
+    "resolve",
+    "permissions",
 ];
 const VALUE_OPTIONS: [&str; 3] = ["--data-dir", "--config", "--workspace"];
 const FLAGS: [&str; 7] = [

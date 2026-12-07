@@ -1,6 +1,7 @@
 //! The terminal workspace: one loop owns the terminal; daemon calls run as tasks.
 
 mod app;
+mod attention;
 mod layout;
 mod overlay;
 mod pet;
@@ -24,8 +25,8 @@ use crossterm::{
 };
 use futures_util::StreamExt;
 use protocol::{
-    AgentName, Endpoint, EnvVarName, ErrorBody, ErrorKind, HostedProvider, ModelList, Request,
-    RunId, WorkspaceId,
+    AgentName, Endpoint, EnvVarName, ErrorBody, ErrorKind, EventCursor, HostedProvider, ModelList,
+    Request, RunId, WorkspaceId,
 };
 use ratatui::DefaultTerminal;
 use runtime::{credential, secret::Secret};
@@ -77,20 +78,30 @@ impl Drop for Screen {
 }
 
 pub(crate) async fn run(context: &Context, start: Start) -> Result<(), ClientError> {
+    let (directory, _) = context.directory()?;
+    let mut app = App::new(start, directory);
+    let ended = session(context, &mut app).await;
+    if let Some(workspace) = &app.workspace {
+        // Failing to save only repeats the news next time.
+        let _ = app.attention.save(context.client.data_dir(), workspace.id);
+    }
+    ended
+}
+
+async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
     if std::env::var("TERM").is_ok_and(|term| term == "dumb") {
         return Err(io::Error::other(
             "this terminal cannot show the workspace; use `ren run`, `ren work` or `ren team list`",
         )
         .into());
     }
-    let (directory, explicit) = context.directory()?;
+    let (_, explicit) = context.directory()?;
     let data = context.client.data_dir().to_path_buf();
     let theme_for = |prefs: prefs::Prefs| {
         theme::Theme::detect(prefs.theme, context.cli.no_color, |name| {
             std::env::var(name).ok()
         })
     };
-    let mut app = App::new(start, directory.clone());
     let reduced = std::env::var_os("REN_REDUCED_MOTION").is_some_and(|v| !v.is_empty());
     app.load_prefs(prefs::Prefs::load(&data), reduced);
     let mut theme = theme_for(app.prefs);
@@ -100,7 +111,10 @@ pub(crate) async fn run(context: &Context, start: Start) -> Result<(), ClientErr
     let (messages, mut inbox) = mpsc::channel(256);
 
     match context.resolve().await {
-        Ok(workspace) => app.opened(workspace),
+        Ok(workspace) => {
+            app.attention.load(&data, workspace.id);
+            app.opened(workspace);
+        }
         Err(ClientError::Refused(body)) if body.kind == ErrorKind::NotSetUp => app.onboard(),
         Err(error) => return Err(error),
     }
@@ -134,7 +148,7 @@ pub(crate) async fn run(context: &Context, start: Start) -> Result<(), ClientErr
                 Effect::Later => {}
                 effect => {
                     let pulling = matches!(effect, Effect::Pull(_));
-                    let task = perform(effect, &app, context, explicit, &messages);
+                    let task = perform(effect, app, context, explicit, &messages);
                     if pulling {
                         download = Some(task);
                     }
@@ -158,7 +172,7 @@ pub(crate) async fn run(context: &Context, start: Start) -> Result<(), ClientErr
                 .memory_available
                 .is_some_and(|free| free < LOW_MEMORY);
         }
-        screen.0.draw(|frame| view::draw(&app, &theme, frame))?;
+        screen.0.draw(|frame| view::draw(app, &theme, frame))?;
         let message = tokio::select! {
             event = keys.next() => match event {
                 Some(Ok(Event::Key(key))) if key.kind != KeyEventKind::Release => Msg::Key(key),
@@ -194,15 +208,18 @@ fn perform(
     let workspace = app.workspace.as_ref().map(|w| w.id);
     let directory = app.directory.clone();
     let agent = app.selected.clone();
+    let since = app.attention.since();
     let model = app.workspace.as_ref().map_or_else(String::new, |w| {
         format!("model           {}", w.model.describe())
     });
     tokio::spawn(async move {
         let message = match effect {
             Effect::Refresh => match workspace {
-                Some(workspace) => {
-                    Msg::Snapshot(snapshot(&client, workspace, agent).await.map(Box::new))
-                }
+                Some(workspace) => Msg::Snapshot(
+                    snapshot(&client, workspace, agent, since)
+                        .await
+                        .map(Box::new),
+                ),
                 None => return,
             },
             Effect::Watch(after) => Msg::Changed(expect_reply!(
@@ -342,6 +359,7 @@ async fn snapshot(
     client: &Client,
     workspace: WorkspaceId,
     agent: AgentName,
+    since: EventCursor,
 ) -> Result<Snapshot, ClientError> {
     let agents = expect_reply!(client.call(Request::ListAgents { workspace }).await, Agents)?;
     let request = Request::ListRuns {
@@ -358,7 +376,13 @@ async fn snapshot(
         Err(ClientError::Refused(body)) if body.kind == ErrorKind::UnknownAgent => None,
         other => Some(other?),
     };
+    let request = Request::Activity {
+        workspace,
+        after: since,
+    };
+    let activity = expect_reply!(client.call(request).await, Activity)?;
     Ok(Snapshot {
+        activity: Some(activity),
         agent,
         agents,
         runs,

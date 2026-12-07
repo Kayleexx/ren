@@ -1,38 +1,27 @@
-//! Agent actors and the request service the daemon exposes.
-//!
-//! Each agent with work has one actor that executes its runs one at a time. Wake-ups are only an
-//! optimization: an actor always asks storage what to do next.
+//! The request service the daemon exposes. Execution itself belongs to the scheduler.
 
 use crate::{
     config::resolve_secret,
     credential,
-    harness::{Harness, RunError},
     live::Hub,
-    model::{AnthropicModel, MockModel, OpenAiModel, Provider, catalog, local, remote},
-    resource::{self, Governor},
+    model::{MockModel, catalog, local, remote},
+    resource::{self, Governor, Sample},
+    scheduler::Registry,
     secret::Secret,
-    storage::{Database, Execution, StorageError, Store},
-    tool::Sandbox,
+    storage::{Database, StorageError, Store},
 };
 use protocol::{
-    AgentId, Endpoint, EnvVarName, ErrorBody, ErrorKind, ModelSettings, Request, RequestId,
-    Response, RunId, ServerKind, Update,
+    Endpoint, EnvVarName, ErrorBody, ErrorKind, ModelSettings, Request, RequestId, Response, RunId,
+    RunView, Update, state::RunState,
 };
 use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::Duration,
 };
-use tokio::{
-    sync::{Notify, Semaphore, broadcast, mpsc},
-    time,
-};
+use tokio::sync::{Semaphore, broadcast, mpsc};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
-
-const RUN_DEADLINE: Duration = Duration::from_secs(20 * 60);
-const FAILURE_PAUSE: Duration = Duration::from_secs(2);
 
 #[derive(Debug, thiserror::Error)]
 pub enum StartError {
@@ -48,19 +37,19 @@ pub struct Runtime {
 }
 
 #[derive(Debug)]
-struct Inner {
-    store: Store,
-    hub: Arc<Hub>,
-    actors: Mutex<HashMap<AgentId, Arc<Notify>>>,
-    tasks: TaskTracker,
-    shutdown: CancellationToken,
-    governor: Arc<Governor>,
-    model_slots: Mutex<HashMap<String, Arc<Semaphore>>>,
-    client: reqwest::Client,
-    data_dir: PathBuf,
+pub(crate) struct Inner {
+    pub(crate) store: Store,
+    pub(crate) hub: Arc<Hub>,
+    pub(crate) actors: Registry,
+    pub(crate) tasks: TaskTracker,
+    pub(crate) shutdown: CancellationToken,
+    pub(crate) governor: Arc<Governor>,
+    pub(crate) model_slots: Mutex<HashMap<String, Arc<Semaphore>>>,
+    pub(crate) client: reqwest::Client,
+    pub(crate) data_dir: PathBuf,
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -81,22 +70,31 @@ fn storage_error(error: StorageError) -> ErrorBody {
 impl Runtime {
     /// Recovers unfinished work and begins executing it.
     pub async fn start(store: Store, data_dir: PathBuf) -> Result<Self, StartError> {
+        Self::start_sampled(store, data_dir, resource::sample).await
+    }
+
+    /// `start` with the machine described by `probe`, for simulating resource pressure.
+    pub async fn start_sampled(
+        store: Store,
+        data_dir: PathBuf,
+        probe: impl Fn() -> Sample + Send + Sync + 'static,
+    ) -> Result<Self, StartError> {
         let shutdown = CancellationToken::new();
         let runtime = Self {
             inner: Arc::new(Inner {
                 store,
                 hub: Arc::new(Hub::new(shutdown.clone())),
-                actors: Mutex::default(),
+                actors: Registry::default(),
                 tasks: TaskTracker::new(),
                 shutdown,
-                governor: Arc::new(Governor::new(resource::sample)),
+                governor: Arc::new(Governor::new(probe)),
                 model_slots: Mutex::default(),
                 client: local::client()?,
                 data_dir,
             }),
         };
-        for agent in runtime.inner.store.call(Database::agents_with_work).await? {
-            runtime.wake(agent);
+        for agent in runtime.inner.store.call(Database::recover).await? {
+            runtime.inner.wake(agent);
         }
         Ok(runtime)
     }
@@ -106,18 +104,18 @@ impl Runtime {
         self.inner.shutdown.cancel();
         self.inner.tasks.close();
         self.inner.tasks.wait().await;
+        if let Err(error) = self.inner.store.call(Database::release_claims).await {
+            tracing::warn!(%error, "could not hand back claims; they will be recovered");
+        }
     }
 
-    fn wake(&self, agent: AgentId) {
-        let mut actors = lock(&self.inner.actors);
-        let notify = actors.entry(agent).or_insert_with(|| {
-            let notify = Arc::new(Notify::new());
-            let inner = Arc::clone(&self.inner);
-            let wake = Arc::clone(&notify);
-            self.inner.tasks.spawn(inner.actor(agent, wake));
-            notify
-        });
-        notify.notify_one();
+    /// Agents that currently have an actor in memory.
+    pub fn loaded_agents(&self) -> usize {
+        self.inner.actors.len()
+    }
+
+    async fn settle(&self) -> Result<(), ErrorBody> {
+        self.inner.settle().await.map_err(storage_error)
     }
 
     /// Handles every request except `Status` and `Follow`, which belong to the connection.
@@ -244,7 +242,7 @@ impl Runtime {
                     .call(move |db| db.submit(workspace, &agent, &text, request_id))
                     .await
                     .map_err(storage_error)?;
-                self.wake(agent);
+                self.inner.wake(agent);
                 Response::Accepted(run)
             }
             Request::Cancel { run } => {
@@ -252,16 +250,68 @@ impl Runtime {
                     .call(move |db| db.cancel(run))
                     .await
                     .map_err(storage_error)?;
-                self.inner.hub.cancel(run);
+                self.settle().await?;
                 self.inner.hub.finish(view.clone());
                 Response::Run(view)
             }
-            Request::ListRuns { workspace, limit } => Response::Runs(
-                store
+            Request::ListRuns { workspace, limit } => {
+                let mut runs = store
                     .call(move |db| db.list_runs(workspace, limit))
+                    .await
+                    .map_err(storage_error)?;
+                runs.iter_mut().for_each(|run| self.explain_wait(run));
+                Response::Runs(runs)
+            }
+            Request::Activity { workspace, after } => Response::Activity(
+                store
+                    .call(move |db| db.activity(workspace, after))
                     .await
                     .map_err(storage_error)?,
             ),
+            Request::Inspect { run } => {
+                let mut report = store
+                    .call(move |db| db.inspect_run(run))
+                    .await
+                    .map_err(storage_error)?;
+                self.explain_wait(&mut report.run);
+                Response::Report(Box::new(report))
+            }
+            Request::Decide {
+                operation,
+                decision,
+            } => {
+                let run = store
+                    .call(move |db| db.decide(operation, decision))
+                    .await
+                    .map_err(storage_error)?;
+                self.settle().await?;
+                Response::Accepted(run)
+            }
+            Request::Permissions { workspace, agent } => Response::Permissions(
+                store
+                    .call(move |db| db.permissions(workspace, &agent))
+                    .await
+                    .map_err(storage_error)?,
+            ),
+            Request::SetPermission {
+                workspace,
+                agent,
+                tool,
+                permission,
+            } => {
+                store
+                    .call(move |db| {
+                        // Only the runs that used the old rule are looked at.
+                        for run in db.set_permission(workspace, &agent, &tool, permission)? {
+                            db.enforce(run)?;
+                        }
+                        Ok(())
+                    })
+                    .await
+                    .map_err(storage_error)?;
+                self.settle().await?;
+                Response::Done
+            }
             Request::Conversation { workspace, agent } => Response::Conversation(
                 store
                     .call(move |db| db.conversation(workspace, &agent))
@@ -277,6 +327,13 @@ impl Runtime {
             }
         };
         Ok(response)
+    }
+
+    /// Adds the live reason a run has not started, which storage does not keep.
+    fn explain_wait(&self, run: &mut RunView) {
+        if run.waiting.is_none() && matches!(run.status, RunState::Queued | RunState::Running) {
+            run.waiting = self.inner.hub.waiting(run.id);
+        }
     }
 
     /// Downloads a model, reporting progress. Dropping the receiver cancels it.
@@ -315,7 +372,7 @@ impl Runtime {
         let view = self
             .inner
             .store
-            .call(move |db| db.run(run))
+            .call(move |db| Ok((db.run(run)?, db.needs_user(run)?)))
             .await
             .map_err(storage_error);
         let mut follow = Follow {
@@ -326,10 +383,13 @@ impl Runtime {
             done: false,
         };
         match view {
-            Ok(view) if crate::storage::is_terminal(view.status) => {
+            Ok((view, _)) if crate::storage::is_terminal(view.status) => {
                 self.inner.hub.forget(run);
                 follow.queued.push(Update::Finished { run: view });
             }
+            Ok((_, true)) => follow.queued.push(Update::Blocked {
+                reason: "waiting for your answer".to_owned(),
+            }),
             Ok(_) => follow.queued.extend(missed),
             Err(error) => {
                 self.inner.hub.forget(run);
@@ -384,142 +444,7 @@ impl Follow {
     }
 }
 
-impl Inner {
-    async fn actor(self: Arc<Self>, agent: AgentId, wake: Arc<Notify>) {
-        while !self.shutdown.is_cancelled() {
-            let next = self.store.call(move |db| db.next_run(agent)).await;
-            let outcome = match next {
-                Ok(Some(run)) => self.admit_and_execute(run).await,
-                Ok(None) => {
-                    tokio::select! {
-                        () = self.shutdown.cancelled() => return,
-                        () = wake.notified() => continue,
-                    }
-                }
-                Err(error) => Err(error),
-            };
-            if let Err(error) = outcome {
-                tracing::error!(%error, "agent could not make progress");
-                tokio::select! {
-                    () = self.shutdown.cancelled() => return,
-                    () = time::sleep(FAILURE_PAUSE) => {}
-                }
-            }
-        }
-    }
-
-    async fn admit_and_execute(&self, run: RunId) -> Result<(), StorageError> {
-        let cancel = self.hub.token(run);
-        let mut waited = false;
-        let blocked = |reason: &str| {
-            waited = true;
-            let reason = Some(reason.to_owned());
-            self.hub.publish(run, Update::Waiting { reason });
-        };
-        let _admission = tokio::select! {
-            biased;
-            // Shutdown, or the queued run was cancelled while waiting.
-            () = cancel.cancelled() => {
-                self.hub.forget(run);
-                return Ok(());
-            }
-            admission = self.governor.admit(blocked) => admission,
-        };
-        if waited {
-            self.hub.publish(run, Update::Waiting { reason: None });
-        }
-        self.execute(run).await
-    }
-
-    async fn execute(&self, run: RunId) -> Result<(), StorageError> {
-        // Taken before ownership, so a cancel can never slip between the two.
-        let cancel = self.hub.token(run);
-        if let Some(execution) = self.store.call(move |db| db.start(run)).await? {
-            let failure = tokio::select! {
-                biased;
-                // The canceller has recorded the outcome; on shutdown the run stays resumable.
-                () = cancel.cancelled() => {
-                    self.hub.forget(run);
-                    return Ok(());
-                }
-                result = time::timeout(RUN_DEADLINE, self.drive(&execution)) => match result {
-                    Ok(Ok(())) | Ok(Err(RunError::Storage(StorageError::Superseded))) => None,
-                    Ok(Err(error)) => Some(error.to_string()),
-                    Err(_) => Some("stopped: the task exceeded its time limit".to_owned()),
-                },
-            };
-            if let Some(reason) = failure {
-                self.store.call(move |db| db.fail(run, &reason)).await?;
-            }
-        }
-        let view = self.store.call(move |db| db.run(run)).await?;
-        if crate::storage::is_terminal(view.status) {
-            self.hub.finish(view);
-        }
-        Ok(())
-    }
-
-    async fn drive(&self, execution: &Execution) -> Result<(), RunError> {
-        let model = &execution.config.model;
-        let key = key_for(model).await.map_err(RunError::Failed)?;
-        let (provider, use_tools, endpoint) = match model {
-            ModelSettings::Mock { script } => {
-                let mock = load_mock(script).map_err(RunError::Failed)?;
-                (Provider::Mock(mock), true, "mock".to_owned())
-            }
-            ModelSettings::OpenaiCompatible {
-                name,
-                endpoint,
-                tools,
-                streaming,
-                server,
-                keep_alive_secs,
-                ..
-            } => {
-                let provider = if *server == ServerKind::Anthropic {
-                    Provider::Anthropic(AnthropicModel {
-                        client: self.client.clone(),
-                        endpoint: endpoint.clone(),
-                        name: name.as_str().to_owned(),
-                        key: key.clone(),
-                    })
-                } else {
-                    Provider::OpenAi(OpenAiModel {
-                        client: self.client.clone(),
-                        endpoint: endpoint.clone(),
-                        name: name.as_str().to_owned(),
-                        key: key.clone(),
-                        streaming: *streaming,
-                        server: *server,
-                        keep_alive_secs: *keep_alive_secs,
-                    })
-                };
-                let url = endpoint.url().to_string();
-                (provider, *tools, url)
-            }
-        };
-        let model_slots = Arc::clone(
-            lock(&self.model_slots)
-                .entry(endpoint)
-                .or_insert_with(|| Arc::new(Semaphore::new(model.concurrency() as usize))),
-        );
-        let harness = Harness {
-            store: self.store.clone(),
-            hub: Arc::clone(&self.hub),
-            provider,
-            key,
-            sandbox: Sandbox::new(execution.config.root.clone(), self.data_dir.clone()),
-            model_slots,
-            use_tools,
-            governor: Arc::clone(&self.governor),
-            local_model: matches!(model, ModelSettings::OpenaiCompatible { .. })
-                && model.is_local(),
-        };
-        harness.drive(execution).await
-    }
-}
-
-async fn key_for(model: &ModelSettings) -> Result<Option<Secret>, String> {
+pub(crate) async fn key_for(model: &ModelSettings) -> Result<Option<Secret>, String> {
     match model {
         ModelSettings::Mock { .. } => Ok(None),
         ModelSettings::OpenaiCompatible {
@@ -558,7 +483,7 @@ async fn key(
         .transpose()
 }
 
-fn load_mock(script: &Path) -> Result<MockModel, String> {
+pub(crate) fn load_mock(script: &Path) -> Result<MockModel, String> {
     let text = fs::read_to_string(script)
         .map_err(|error| format!("cannot read mock script {}: {error}", script.display()))?;
     MockModel::from_json(&text).map_err(|error| error.to_string())

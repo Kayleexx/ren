@@ -1,18 +1,26 @@
 //! The single authoritative SQLite database: WAL, foreign keys, `synchronous=FULL`.
 //! Acknowledged commits survive process crashes; power loss depends on the disk honoring fsync.
 
+mod activity;
 mod agents;
+mod claim;
+mod delegate;
 mod events;
 mod execution;
+mod finish;
 mod migrate;
+mod policy;
 mod runs;
 mod store;
 #[cfg(test)]
 mod tests;
 mod workspaces;
 
+pub use claim::{LEASE, Next};
+pub use delegate::{MAX_CHILDREN, MAX_DEPTH};
 pub use execution::{Entry, Execution, RunConfig, ToolRecord, Usage};
 pub use migrate::{Migration, SCHEMA_VERSION};
+pub use policy::Authorization;
 pub use runs::MAX_PENDING_RUNS;
 pub(crate) use runs::is_terminal;
 pub use store::Store;

@@ -1,0 +1,322 @@
+//! Agent actors. An agent has one only while it has work; at rest it costs nothing.
+//!
+//! An actor asks storage what to do, waits for a place from the resource governor, claims the
+//! run and keeps the claim alive while it executes. Wake-ups are hints: storage decides.
+
+use crate::{
+    agent::{Inner, key_for, load_mock, lock},
+    harness::{Harness, RunError},
+    model::{AnthropicModel, OpenAiModel, Provider},
+    storage::{Database, Execution, LEASE, Next, StorageError},
+    tool::Sandbox,
+};
+use protocol::{AgentId, ModelSettings, RunId, ServerKind, Update, state::RunState};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tokio::{
+    sync::{Notify, Semaphore},
+    time,
+};
+
+const RUN_DEADLINE: Duration = Duration::from_secs(20 * 60);
+const FAILURE_PAUSE: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Default)]
+pub(crate) struct Actor {
+    wake: Notify,
+    /// Set by every wake-up, so one arriving while the actor decides to rest is not lost.
+    again: AtomicBool,
+}
+
+/// The agents that currently have an actor.
+#[derive(Debug, Default)]
+pub(crate) struct Registry(Mutex<HashMap<AgentId, Arc<Actor>>>);
+
+impl Registry {
+    /// Wakes the agent's actor, returning a new one if the agent had none.
+    fn wake(&self, agent: AgentId) -> Option<Arc<Actor>> {
+        let mut actors = lock(&self.0);
+        let existing = actors.get(&agent).cloned();
+        let actor = existing.clone().unwrap_or_default();
+        actor.again.store(true, Ordering::SeqCst);
+        actor.wake.notify_one();
+        if existing.is_some() {
+            return None;
+        }
+        actors.insert(agent, Arc::clone(&actor));
+        Some(actor)
+    }
+
+    /// Unloads the actor unless it was woken since it last looked for work.
+    fn rest(&self, agent: AgentId, actor: &Actor) -> bool {
+        let mut actors = lock(&self.0);
+        if actor.again.load(Ordering::SeqCst) {
+            return false;
+        }
+        actors.remove(&agent);
+        true
+    }
+
+    fn remove(&self, agent: AgentId) {
+        lock(&self.0).remove(&agent);
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        lock(&self.0).len()
+    }
+}
+
+impl Inner {
+    pub(crate) fn wake(self: &Arc<Self>, agent: AgentId) {
+        let Some(actor) = self.actors.wake(agent) else {
+            return;
+        };
+        let inner = Arc::clone(self);
+        // Supervised: an actor that dies is replaced, and its claim runs out by itself.
+        self.tasks.spawn(async move {
+            let running = tokio::spawn(Arc::clone(&inner).actor(agent, actor));
+            if let Err(error) = running.await {
+                tracing::error!(%error, "an agent stopped unexpectedly; restarting it");
+                inner.actors.remove(agent);
+                tokio::select! {
+                    () = inner.shutdown.cancelled() => {}
+                    () = time::sleep(FAILURE_PAUSE) => inner.wake(agent),
+                }
+            }
+        });
+    }
+
+    async fn actor(self: Arc<Self>, agent: AgentId, actor: Arc<Actor>) {
+        while !self.shutdown.is_cancelled() {
+            actor.again.store(false, Ordering::SeqCst);
+            let outcome = match self.store.call(move |db| db.next_run(agent)).await {
+                Ok(Next::Run(run)) => self.admit_and_execute(run).await,
+                Ok(Next::Leased(left)) => {
+                    tokio::select! {
+                        () = self.shutdown.cancelled() => return,
+                        () = actor.wake.notified() => {}
+                        () = time::sleep(left) => {}
+                    }
+                    Ok(())
+                }
+                Ok(Next::Idle) => {
+                    if !self.actors.rest(agent, &actor) {
+                        continue;
+                    }
+                    if let Err(error) = self.store.call(move |db| db.rest(agent)).await {
+                        tracing::warn!(%error, "could not mark an agent as resting");
+                    }
+                    return;
+                }
+                Err(error) => Err(error),
+            };
+            if let Err(error) = outcome {
+                tracing::error!(%error, "agent could not make progress");
+                tokio::select! {
+                    () = self.shutdown.cancelled() => return,
+                    () = time::sleep(FAILURE_PAUSE) => {}
+                }
+            }
+        }
+    }
+
+    async fn admit_and_execute(self: &Arc<Self>, run: RunId) -> Result<(), StorageError> {
+        // Taken before ownership, so a cancel can never slip between the two.
+        let cancel = self.hub.token(run);
+        let mut waited = false;
+        let blocked = |reason: &str| {
+            waited = true;
+            let reason = Some(reason.to_owned());
+            self.hub.publish(run, Update::Waiting { reason });
+        };
+        let _admission = tokio::select! {
+            biased;
+            // Shutdown, or the queued run was cancelled while waiting.
+            () = cancel.cancelled() => {
+                self.hub.forget(run);
+                return Ok(());
+            }
+            admission = self.governor.admit(blocked) => admission,
+        };
+        if waited {
+            self.hub.publish(run, Update::Waiting { reason: None });
+        }
+        self.execute(run).await
+    }
+
+    async fn execute(self: &Arc<Self>, run: RunId) -> Result<(), StorageError> {
+        let cancel = self.hub.token(run);
+        if let Some(execution) = self.store.call(move |db| db.claim(run)).await? {
+            let failure = tokio::select! {
+                biased;
+                // Whoever cancelled has recorded the outcome; on shutdown the run is resumed.
+                () = cancel.cancelled() => {
+                    self.hub.forget(run);
+                    return Ok(());
+                }
+                // The claim was lost, so nothing more from this execution may be written.
+                () = self.keep_alive(&execution) => None,
+                result = time::timeout(RUN_DEADLINE, self.drive(&execution)) => match result {
+                    Ok(Ok(())) | Ok(Err(RunError::Storage(StorageError::Superseded))) => None,
+                    Ok(Err(error)) => Some(error.to_string()),
+                    Err(_) => Some("stopped: the task exceeded its time limit".to_owned()),
+                },
+            };
+            if let Some(reason) = failure {
+                let failed = self
+                    .store
+                    .call(move |db| db.fail(&execution, &reason))
+                    .await;
+                match failed {
+                    Ok(()) | Err(StorageError::Superseded) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        self.settle().await
+    }
+
+    /// Renews the claim until it can no longer be renewed.
+    async fn keep_alive(&self, execution: &Execution) {
+        loop {
+            time::sleep(LEASE / 3).await;
+            let owned = execution.clone();
+            match self.store.call(move |db| db.heartbeat(&owned)).await {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(error) => {
+                    tracing::warn!(%error, "could not renew a claim");
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Brings memory in line with storage after a change: stops what ended, tells followers what
+    /// needs them, and wakes agents that now have work. Safe to call at any time.
+    pub(crate) async fn settle(self: &Arc<Self>) -> Result<(), StorageError> {
+        let live = self.hub.runs();
+        let changed = self
+            .store
+            .call(move |db: &mut Database| {
+                let mut changed = Vec::new();
+                for run in live {
+                    let view = db.run(run)?;
+                    if crate::storage::is_terminal(view.status) {
+                        changed.push((view, false));
+                    } else if view.status == RunState::Waiting && db.needs_user(run)? {
+                        changed.push((view, true));
+                    }
+                }
+                Ok(changed)
+            })
+            .await?;
+        for (view, blocked) in changed {
+            if blocked {
+                let reason = "waiting for your answer".to_owned();
+                self.hub.publish(view.id, Update::Blocked { reason });
+            } else {
+                self.hub.cancel(view.id);
+                self.hub.finish(view);
+            }
+        }
+        for agent in self.store.call(|db| db.agents_with_work()).await? {
+            self.wake(agent);
+        }
+        Ok(())
+    }
+
+    async fn drive(&self, execution: &Execution) -> Result<(), RunError> {
+        let model = &execution.config.model;
+        let key = key_for(model).await.map_err(RunError::Failed)?;
+        let (provider, use_tools, endpoint) = match model {
+            ModelSettings::Mock { script } => {
+                let mock = load_mock(script).map_err(RunError::Failed)?;
+                (Provider::Mock(mock), true, "mock".to_owned())
+            }
+            ModelSettings::OpenaiCompatible {
+                name,
+                endpoint,
+                tools,
+                streaming,
+                server,
+                keep_alive_secs,
+                ..
+            } => {
+                let provider = if *server == ServerKind::Anthropic {
+                    Provider::Anthropic(AnthropicModel {
+                        client: self.client.clone(),
+                        endpoint: endpoint.clone(),
+                        name: name.as_str().to_owned(),
+                        key: key.clone(),
+                    })
+                } else {
+                    Provider::OpenAi(OpenAiModel {
+                        client: self.client.clone(),
+                        endpoint: endpoint.clone(),
+                        name: name.as_str().to_owned(),
+                        key: key.clone(),
+                        streaming: *streaming,
+                        server: *server,
+                        keep_alive_secs: *keep_alive_secs,
+                    })
+                };
+                // Every server on this machine shares its memory, so they share one limit.
+                let slot = if model.is_local() {
+                    "local".to_owned()
+                } else {
+                    endpoint.url().to_string()
+                };
+                (provider, *tools, slot)
+            }
+        };
+        let model_slots = Arc::clone(
+            lock(&self.model_slots)
+                .entry(endpoint)
+                .or_insert_with(|| Arc::new(Semaphore::new(model.concurrency() as usize))),
+        );
+        let harness = Harness {
+            store: self.store.clone(),
+            hub: Arc::clone(&self.hub),
+            provider,
+            key,
+            sandbox: Sandbox::new(execution.config.root.clone(), self.data_dir.clone()),
+            model_slots,
+            use_tools,
+            governor: Arc::clone(&self.governor),
+            local_model: matches!(model, ModelSettings::OpenaiCompatible { .. })
+                && model.is_local(),
+        };
+        harness.drive(execution).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    #[test]
+    fn a_wake_during_the_decision_to_rest_keeps_the_actor() {
+        let registry = Registry::default();
+        let agent = AgentId::new(Uuid::from_u128(1));
+        let Some(actor) = registry.wake(agent) else {
+            return assert!(registry.len() == 1, "no actor was created");
+        };
+        // The actor looked and found nothing, then a message arrived before it rested.
+        actor.again.store(false, Ordering::SeqCst);
+        assert!(registry.wake(agent).is_none(), "one actor per agent");
+        assert!(!registry.rest(agent, &actor));
+        actor.again.store(false, Ordering::SeqCst);
+        assert!(registry.rest(agent, &actor));
+        assert_eq!(registry.len(), 0);
+        // After resting, the next message gets a fresh actor.
+        assert!(registry.wake(agent).is_some());
+    }
+}
