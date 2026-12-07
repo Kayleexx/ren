@@ -1,0 +1,23 @@
+# Local only
+/CLAUDE.md
+/ren_spec.md
+/.claude/
+
+# Build
+/target/
+
+# Local configuration and secrets
+/config.toml
+.env
+.env.*
+*.pem
+*.key
+
+# Databases and runtime files
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.sock
+rend.lock
+*.log
