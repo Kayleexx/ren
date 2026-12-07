@@ -442,6 +442,23 @@ fn settings_change_appearance_and_play_never_reaches_the_daemon() -> TestResult 
     Ok(())
 }
 
+#[test]
+fn reduced_motion_from_the_environment_is_never_saved() -> TestResult {
+    let mut app = app()?;
+    app.load_prefs(Default::default(), true);
+    press(&mut app, KeyCode::Tab);
+    assert!(app.pet.still && app.prefs.motion && app.slid.is_none());
+    for _ in 0..2 {
+        press(&mut app, KeyCode::Esc);
+        control(&mut app, 'k');
+        type_text(&mut app, "quiet");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.pet.still);
+    }
+    assert!(app.prefs.motion);
+    Ok(())
+}
+
 /// `cargo test --release -p cli redraw_cost -- --ignored --nocapture`
 #[test]
 #[ignore = "benchmark"]

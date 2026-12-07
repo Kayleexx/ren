@@ -86,11 +86,8 @@ pub(crate) async fn run(context: &Context, start: Start) -> Result<(), ClientErr
         })
     };
     let mut app = App::new(start, directory.clone());
-    app.prefs = prefs::Prefs::load(&data);
-    if std::env::var_os("REN_REDUCED_MOTION").is_some_and(|v| !v.is_empty()) {
-        app.prefs.motion = false;
-    }
-    app.pet.still = !app.prefs.motion;
+    let reduced = std::env::var_os("REN_REDUCED_MOTION").is_some_and(|v| !v.is_empty());
+    app.load_prefs(prefs::Prefs::load(&data), reduced);
     let mut theme = theme_for(app.prefs);
     let mut shown = app.prefs.theme;
     let mut download: Option<AbortHandle> = None;

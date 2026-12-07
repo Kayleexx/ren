@@ -217,6 +217,8 @@ pub(super) struct App {
     pub quit: bool,
     pub pet: Pet,
     pub prefs: Prefs,
+    /// Asked for by the environment; never written to the saved preferences.
+    reduced_motion: bool,
     /// Show every tool step instead of a summary.
     pub expanded: bool,
     /// The view the tab marker is sliding from.
@@ -256,6 +258,7 @@ impl App {
             quit: false,
             pet: Pet::new(false),
             prefs: Prefs::default(),
+            reduced_motion: false,
             expanded: false,
             slid: None,
             finished: None,
@@ -726,7 +729,7 @@ impl App {
     }
 
     pub(super) fn show(&mut self, view: View) {
-        if view != self.view && self.prefs.motion {
+        if view != self.view && !self.pet.still {
             self.slid = Some((self.view, self.pet.now));
         }
         self.view = view;
@@ -1019,7 +1022,13 @@ impl App {
 
     fn set_motion(&mut self, motion: bool) {
         self.prefs.motion = motion;
-        self.pet.still = !motion;
+        self.pet.still = self.reduced_motion || !motion;
+    }
+
+    pub(super) fn load_prefs(&mut self, prefs: Prefs, reduced_motion: bool) {
+        self.prefs = prefs;
+        self.reduced_motion = reduced_motion;
+        self.set_motion(prefs.motion);
     }
 
     fn create(&mut self, form: &mut NewAgent) -> Vec<Effect> {
