@@ -155,7 +155,7 @@ impl DataDir {
             .map_err(io_error(&path))?;
         Ok(DataDirLock {
             directory: self,
-            _file: file,
+            file,
         })
     }
 }
@@ -164,7 +164,14 @@ impl DataDir {
 #[derive(Debug)]
 pub struct DataDirLock {
     directory: DataDir,
-    _file: File,
+    file: File,
+}
+
+impl Drop for DataDirLock {
+    fn drop(&mut self) {
+        // A child being spawned briefly shares the file, so closing alone may not unlock it.
+        let _ = self.file.unlock();
+    }
 }
 
 impl DataDirLock {
