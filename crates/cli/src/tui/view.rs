@@ -5,9 +5,10 @@ use super::{
     attention,
     layout::{centered, inset, introduction, readable, split},
     overlay, setup_view,
+    tasks::label,
     theme::{Theme, ends, fit, wrap},
 };
-use protocol::{ModelSettings, Role, ServerKind, state::AgentState, state::RunState};
+use protocol::{AgentView, ModelSettings, Role, ServerKind, state::AgentState, state::RunState};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -271,12 +272,14 @@ fn footer_line(app: &App, theme: &Theme, width: u16) -> Line<'static> {
         _ => String::new(),
     };
     let keys = match app.view {
-        _ if app.overlay.is_some() => format!("esc back {sep} ctrl+d detach"),
+        _ if app.overlay.is_some() => {
+            format!("esc back {sep} ctrl+k actions {sep} ctrl+d detach")
+        }
         View::Work if app.active_run().is_some() => {
             format!("ctrl+c cancel {sep} ctrl+d detach")
         }
         View::Work | View::Memory => format!("? help {sep} ctrl+d detach"),
-        View::Team => format!("{} select {sep} enter open {sep} + new", g.arrows),
+        View::Team => team_keys(app, sep),
     };
     let used = left.chars().count() + keys.chars().count();
     let left = if used < usize::from(width) {
@@ -292,6 +295,43 @@ fn footer_line(app: &App, theme: &Theme, width: u16) -> Line<'static> {
         vec![Span::styled(keys, theme.muted)],
         width,
     )
+}
+
+/// What the keys do for the chosen row.
+fn team_keys(app: &App, sep: &str) -> String {
+    match app.agents.get(app.team_index) {
+        Some(agent) if app.current_run(&agent.name).is_some() => {
+            format!("enter inspect {sep} s stop {sep} t tasks {sep} p permissions")
+        }
+        Some(_) => format!("enter talk {sep} t tasks {sep} p permissions {sep} + new"),
+        None => format!("enter create {sep} ctrl+k actions"),
+    }
+}
+
+/// The chosen agent's unfinished task and who is helping with it.
+fn now(app: &App, theme: &Theme, width: u16) -> Vec<Line<'static>> {
+    let Some(agent) = app.agents.get(app.team_index) else {
+        return Vec::new();
+    };
+    let Some(run) = app.current_run(&agent.name) else {
+        return Vec::new();
+    };
+    let room = usize::from(width);
+    let ellipsis = theme.glyphs.ellipsis;
+    let mut lines = vec![
+        Line::styled("NOW", theme.muted),
+        Line::raw(fit(&run.input, room, ellipsis)),
+        Line::styled(
+            fit(
+                run.waiting.as_deref().unwrap_or(label(run.status)),
+                room,
+                ellipsis,
+            ),
+            theme.attention,
+        ),
+    ];
+    lines.extend(attention::tree(app, theme, run.id, room));
+    lines
 }
 
 fn input_lines(app: &App, width: u16) -> Vec<String> {
@@ -369,17 +409,6 @@ fn draw_composer(
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-fn label(status: RunState) -> &'static str {
-    match status {
-        RunState::Queued => "queued",
-        RunState::Running => "working",
-        RunState::Waiting => "waiting",
-        RunState::Completed => "done",
-        RunState::Failed => "failed",
-        RunState::Cancelled => "cancelled",
-    }
-}
-
 /// What the empty Work view says first.
 fn greeting(app: &App, theme: &Theme) -> (&'static str, String) {
     let working = app.runs.iter().filter(|r| unfinished(r.status)).count();
@@ -418,7 +447,7 @@ fn suggestions(app: &App, theme: &Theme, width: u16, limit: usize) -> Vec<Line<'
         }));
         return lines;
     }
-    let mut lines = attention::away(app, theme, room, limit.min(5));
+    let mut lines = attention::away(app, theme, room, limit.min(5), None);
     if !lines.is_empty() {
         lines.push(Line::default());
     }
@@ -648,22 +677,27 @@ fn draw_work(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
 }
 
 fn draw_team(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
-    let status = |state: AgentState| match state {
-        AgentState::Active => "working",
-        AgentState::Disabled => "disabled",
-        AgentState::Created | AgentState::Ready | AgentState::Resting => "ready",
+    let status = |agent: &AgentView| {
+        if app
+            .attention
+            .approvals()
+            .iter()
+            .any(|a| a.agent == agent.name)
+        {
+            return "needs you";
+        }
+        match (app.current_run(&agent.name), agent.status) {
+            (_, AgentState::Disabled) => "disabled",
+            (Some(run), _) => label(run.status),
+            (None, _) => "ready",
+        }
     };
     let mut entries: Vec<(String, String)> = app
         .agents
         .iter()
         .map(|agent| {
             (
-                format!(
-                    "@{}  {} {}",
-                    agent.name,
-                    theme.glyphs.sep,
-                    status(agent.status)
-                ),
+                format!("@{}  {} {}", agent.name, theme.glyphs.sep, status(agent)),
                 agent.purpose.clone(),
             )
         })
@@ -697,6 +731,14 @@ fn draw_team(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
             theme.attention,
         ));
     }
+    // Without a side column the current task goes under the list.
+    if detail.is_none() {
+        let work = now(app, theme, list.width);
+        if !work.is_empty() {
+            lines.push(Line::default());
+            lines.extend(work);
+        }
+    }
     // Ren sits under the list only where rows are left over, so nothing moves for it.
     let below = list.height.saturating_sub(5);
     let free = app.prefs.mascot && usize::from(below) > lines.len();
@@ -725,6 +767,11 @@ fn draw_agent(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
     lines.push(Line::default());
     lines.push(Line::styled("own conversation, read-only", theme.muted));
     lines.push(Line::default());
+    let work = now(app, theme, area.width);
+    if !work.is_empty() {
+        lines.extend(work);
+        lines.push(Line::default());
+    }
     lines.push(Line::styled("RECENT", theme.muted));
     let own = app.runs.iter().filter(|r| r.agent == agent.name);
     let mut any = false;

@@ -1,0 +1,175 @@
+//! What each agent may do. The daemon holds the rules; this only shows and requests them.
+
+use super::theme::{Theme, ends, fit, window, wrap};
+use crossterm::event::KeyCode;
+use protocol::{AgentName, AgentView, Permission, PermissionView};
+use ratatui::text::{Line, Span};
+
+/// Least to most restrictive, as shown from left to right.
+const CHOICES: [Permission; 3] = [Permission::Allow, Permission::Ask, Permission::Deny];
+
+#[derive(Debug)]
+pub(super) struct Permissions {
+    pub agent: AgentName,
+    /// Absent until the daemon answers.
+    pub rules: Option<Vec<PermissionView>>,
+    /// Row 0 chooses the agent; the rules follow.
+    pub index: usize,
+}
+
+/// What a key asks of the daemon.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Ask {
+    Nothing,
+    Show(AgentName),
+    Change(String, Permission),
+}
+
+impl Permissions {
+    pub(super) fn new(agent: AgentName) -> Self {
+        Self {
+            agent,
+            rules: None,
+            index: 0,
+        }
+    }
+
+    /// Up and down choose a row, left and right change it. Enter and typing grant nothing.
+    pub(super) fn key(&mut self, code: KeyCode, agents: &[AgentView]) -> Ask {
+        let count = self.rules.as_ref().map_or(0, Vec::len);
+        let step: isize = match code {
+            KeyCode::Up => {
+                self.index = self.index.saturating_sub(1);
+                return Ask::Nothing;
+            }
+            KeyCode::Down => {
+                self.index = (self.index + 1).min(count);
+                return Ask::Nothing;
+            }
+            KeyCode::Left => -1,
+            KeyCode::Right => 1,
+            _ => return Ask::Nothing,
+        };
+        if self.index == 0 {
+            let current = agents.iter().position(|a| a.name == self.agent);
+            let next = current.and_then(|at| agents.get(at.checked_add_signed(step)?));
+            return match next {
+                Some(agent) => {
+                    self.agent = agent.name.clone();
+                    self.rules = None;
+                    Ask::Show(self.agent.clone())
+                }
+                None => Ask::Nothing,
+            };
+        }
+        let Some(rule) = self.rules.as_ref().and_then(|r| r.get(self.index - 1)) else {
+            return Ask::Nothing;
+        };
+        let current = CHOICES.iter().position(|c| *c == rule.permission);
+        match current.and_then(|at| CHOICES.get(at.checked_add_signed(step)?)) {
+            Some(choice) => Ask::Change(rule.tool.clone(), *choice),
+            None => Ask::Nothing,
+        }
+    }
+}
+
+/// A tool's name and what allowing it means.
+fn explained(tool: &str) -> (&str, &'static str) {
+    match tool {
+        "list_files" => ("List folders", "See file names inside this project."),
+        "read_file" => (
+            "Read files",
+            "Text files inside this project; never hidden or credential files.",
+        ),
+        "search_files" => ("Search files", "Find text inside this project's files."),
+        "calculate" => ("Calculate", "Arithmetic only; touches no files."),
+        "sha256" => ("Hash text", "Fingerprint a text; touches no files."),
+        "delegate" => (
+            "Ask other agents",
+            "Hand part of a task to another agent in this workspace.",
+        ),
+        other => (other, ""),
+    }
+}
+
+pub(super) fn lines(
+    page: &Permissions,
+    theme: &Theme,
+    width: u16,
+    room: usize,
+) -> Vec<Line<'static>> {
+    let g = theme.glyphs;
+    let mark = |row: usize| if row == page.index { g.pointer } else { " " };
+    let style = |row: usize| {
+        if row == page.index {
+            theme.accent
+        } else {
+            theme.strong
+        }
+    };
+    let mut lines = vec![ends(
+        vec![Span::styled(format!("{} agent", mark(0)), style(0))],
+        vec![Span::styled(format!("< @{} >", page.agent), theme.accent)],
+        width,
+    )];
+    let Some(rules) = &page.rules else {
+        lines.push(Line::styled("asking the daemon", theme.muted));
+        return lines;
+    };
+    // Descriptions for every row when there is room, otherwise only for the chosen one.
+    let roomy = room >= rules.len() * 2 + 7;
+    let shown = if roomy {
+        lines.push(theme.rule(width));
+        rules.len()
+    } else {
+        room.saturating_sub(3).max(1)
+    };
+    for at in window(page.index.saturating_sub(1), rules.len(), shown) {
+        let (rule, row) = (&rules[at], at + 1);
+        let (name, about) = explained(&rule.tool);
+        let choices = CHOICES
+            .iter()
+            .map(|choice| {
+                if *choice == rule.permission {
+                    Span::styled(format!("[{}]", choice.as_str()), theme.accent)
+                } else {
+                    Span::styled(format!(" {} ", choice.as_str()), theme.muted)
+                }
+            })
+            .collect();
+        let name = fit(
+            name,
+            usize::from(width).saturating_sub(20).max(8),
+            g.ellipsis,
+        );
+        lines.push(ends(
+            vec![Span::styled(format!("{} {name}", mark(row)), style(row))],
+            choices,
+            width,
+        ));
+        if roomy || row == page.index {
+            let about = fit(about, usize::from(width).saturating_sub(2), g.ellipsis);
+            lines.push(Line::styled(format!("  {about}"), theme.muted));
+        }
+    }
+    if roomy {
+        lines.push(theme.rule(width));
+    }
+    // A short screen keeps the rules in view and only the warning that matters.
+    let notes = if roomy {
+        format!(
+            "For @{} in this workspace, running tasks included. Deny ends a running task that \
+             already used the tool. Ren cannot write files, run commands or use the web.\n\
+             {} choose {} left/right change",
+            page.agent, g.arrows, g.sep
+        )
+    } else {
+        format!("left/right change {} deny ends tasks using it", g.sep)
+    };
+    lines.extend(
+        wrap(&notes, usize::from(width))
+            .into_iter()
+            .map(|l| Line::styled(l, theme.muted)),
+    );
+    lines
+}

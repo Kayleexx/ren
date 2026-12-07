@@ -3,16 +3,19 @@
 use super::{
     Start,
     attention::{self, Attention},
+    permissions::{Ask, Permissions},
     pet::{Act, Facts, Pet},
     prefs::Prefs,
     setup::{Hidden, Setup},
+    tasks::{self, TaskPage},
 };
 use crate::client::{ClientError, new_request_id};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use protocol::{
     ActivityView, AgentName, AgentView, Discovery, ErrorKind, EventCursor, HostedProvider,
-    MessageView, ModelList, ModelReport, ModelSettings, PullProgress, Purpose, Request, RequestId,
-    RunId, RunView, TaskText, Timestamp, ToolStatus, Update, WorkspaceView, state::RunState,
+    MessageView, ModelList, ModelReport, ModelSettings, Permission, PermissionView, PullProgress,
+    Purpose, Request, RequestId, RunId, RunReport, RunView, TaskText, Timestamp, ToolStatus,
+    Update, WorkspaceView, state::RunState,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -45,16 +48,16 @@ pub(super) enum Overlay {
     ConfirmShutdown,
     /// The oldest open question.
     Question,
-    Inbox,
-    /// Recent tasks of every agent.
-    History {
+    Inbox {
         index: usize,
     },
-    /// One finished task with its answer.
-    Task {
-        run: Box<RunView>,
-        scroll: u16,
+    /// Latest tasks of every agent, narrowed by what is typed.
+    History {
+        query: String,
+        index: usize,
     },
+    Task(TaskPage),
+    Permissions(Permissions),
     NewAgent(NewAgent),
     Setup(Box<Setup>),
 }
@@ -119,7 +122,8 @@ pub(super) enum Msg {
     Pulled(Result<(), ClientError>),
     Probed(Result<ModelReport, ClientError>),
     Status(Vec<String>),
-    Opened(Result<RunView, ClientError>),
+    Opened(Result<Box<RunReport>, ClientError>),
+    Permissions(AgentName, Result<Vec<PermissionView>, ClientError>),
     Stopped(Result<(), ClientError>),
 }
 
@@ -157,6 +161,10 @@ pub(super) enum Effect {
     Setup(ModelSettings),
     Status,
     Open(RunId),
+    Permissions {
+        agent: AgentName,
+        change: Option<(String, Permission)>,
+    },
     Shutdown,
     Suspend,
 }
@@ -164,17 +172,19 @@ pub(super) enum Effect {
 /// Palette actions as `(command, description)`.
 const CANCELLING: &str = "cancelling…";
 
-pub(super) const ACTIONS: [(&str, &str); 22] = [
+pub(super) const ACTIONS: [(&str, &str); 24] = [
     ("new", "create an agent: new <name> <purpose>"),
     ("switch", "switch agent"),
     ("conversation", "start a new conversation"),
-    ("cancel", "cancel the running task"),
+    ("cancel", "stop the running task"),
     ("work", "open Work"),
     ("team", "open Team"),
     ("memory", "open Memory"),
     ("settings", "theme, mascot, keys, provider and privacy"),
     ("model", "change the model for this workspace"),
-    ("history", "recent tasks and their answers"),
+    ("history", "search tasks: inspect, resume or stop"),
+    ("resume", "unfinished tasks: watch or stop"),
+    ("permissions", "what each agent may do"),
     ("approvals", "answer what agents are asking"),
     ("inbox", "what happened while you were away"),
     ("status", "daemon, model and this machine"),
@@ -189,7 +199,19 @@ pub(super) const ACTIONS: [(&str, &str); 22] = [
     ("shutdown", "stop the background daemon and leave"),
 ];
 
-pub(super) fn matching_actions(input: &str) -> Vec<(&'static str, &'static str)> {
+/// The key that does the same as an action.
+pub(super) fn shortcut(action: &str) -> &'static str {
+    match action {
+        "switch" => "@",
+        "cancel" => "ctrl+c",
+        "approvals" => "ctrl+a",
+        "detach" => "ctrl+d",
+        "help" => "?",
+        _ => "",
+    }
+}
+
+fn matching_actions(input: &str) -> Vec<(&'static str, &'static str)> {
     let word = input.split_whitespace().next().unwrap_or("");
     // Names that start with the word come first, then descriptions that mention it.
     let named = ACTIONS
@@ -222,6 +244,8 @@ pub(super) struct App {
     /// Lines scrolled up from the newest.
     pub scroll: u16,
     pub team_index: usize,
+    /// A task the user asked to see, and whether to ask about stopping it.
+    awaiting: Option<(RunId, bool)>,
     /// A submission awaiting acknowledgment, and its text.
     pending: Option<(RequestId, Request, String)>,
     pub sending: bool,
@@ -266,6 +290,7 @@ impl App {
             offline: false,
             scroll: 0,
             team_index: 0,
+            awaiting: None,
             pending: None,
             sending: false,
             refreshing: false,
@@ -405,10 +430,38 @@ impl App {
 
     /// The unfinished run of the selected agent that is executing or next.
     pub(super) fn active_run(&self) -> Option<&RunView> {
+        self.current_run(&self.selected)
+    }
+
+    pub(super) fn current_run(&self, agent: &AgentName) -> Option<&RunView> {
         self.runs
             .iter()
             .rev()
-            .find(|run| run.agent == self.selected && unfinished(run.status))
+            .find(|run| run.agent == *agent && unfinished(run.status))
+    }
+
+    /// Actions that can do something now.
+    pub(super) fn actions(&self, input: &str) -> Vec<(&'static str, &'static str)> {
+        let mut actions = matching_actions(input);
+        actions.retain(|(name, _)| match *name {
+            "cancel" => self.active_run().is_some(),
+            "approvals" => !self.attention.approvals().is_empty(),
+            _ => true,
+        });
+        actions
+    }
+
+    fn open(&mut self, run: RunId, stop: bool) -> Vec<Effect> {
+        self.awaiting = Some((run, stop));
+        vec![Effect::Open(run)]
+    }
+
+    fn permissions(&mut self, agent: AgentName) -> Vec<Effect> {
+        self.overlay = Some(Overlay::Permissions(Permissions::new(agent.clone())));
+        vec![Effect::Permissions {
+            agent,
+            change: None,
+        }]
     }
 
     pub(super) fn select(&mut self, agent: AgentName) -> Vec<Effect> {
@@ -572,11 +625,38 @@ impl App {
                 }
                 vec![]
             }
-            Msg::Opened(Ok(run)) => {
-                self.overlay = Some(Overlay::Task {
-                    run: Box::new(run),
-                    scroll: 0,
-                });
+            Msg::Opened(Ok(report)) => {
+                let id = report.run.id;
+                let wanted = self.awaiting.take_if(|(run, _)| *run == id);
+                match &mut self.overlay {
+                    // A newer record of the task on screen keeps the reader's place.
+                    Some(Overlay::Task(page)) if page.report.run.id == id => {
+                        page.helper = page.helper.min(report.children.len().saturating_sub(1));
+                        page.confirming &= unfinished(report.run.status);
+                        page.report = report;
+                    }
+                    _ => {
+                        // A reply nobody is waiting for any more opens nothing.
+                        if let Some((_, stop)) = wanted {
+                            let mut page = TaskPage::new(report);
+                            page.confirming = stop && unfinished(page.report.run.status);
+                            self.overlay = Some(Overlay::Task(page));
+                        }
+                    }
+                }
+                vec![]
+            }
+            Msg::Permissions(agent, result) => {
+                match result {
+                    Ok(rules) => {
+                        if let Some(Overlay::Permissions(page)) = &mut self.overlay
+                            && page.agent == agent
+                        {
+                            page.rules = Some(rules);
+                        }
+                    }
+                    Err(error) => self.failed(&error),
+                }
                 vec![]
             }
             Msg::Opened(Err(error)) => {
@@ -678,6 +758,17 @@ impl App {
             .into_iter()
             .flat_map(|run| self.follow(run))
             .collect();
+        // An open page follows the records it shows.
+        match &self.overlay {
+            Some(Overlay::Task(page)) if unfinished(page.report.run.status) => {
+                effects.push(Effect::Open(page.report.run.id));
+            }
+            Some(Overlay::Permissions(page)) => effects.push(Effect::Permissions {
+                agent: page.agent.clone(),
+                change: None,
+            }),
+            _ => {}
+        }
         if stale {
             effects.extend(self.refresh());
         }
@@ -746,6 +837,8 @@ impl App {
     fn key(&mut self, key: KeyEvent) -> Vec<Effect> {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let key = self.translated(key);
+        // Moving on means a task asked for earlier must not pop up.
+        self.awaiting = None;
         match key.code {
             KeyCode::Char('z') if control => return vec![Effect::Suspend],
             KeyCode::Char('r') if control && self.offline => return vec![Effect::Reconnect],
@@ -753,6 +846,18 @@ impl App {
         }
         if self.overlay.is_some() && control && key.code == KeyCode::Char('d') {
             self.quit = true;
+            return vec![];
+        }
+        // Actions are reachable from every page that holds nothing typed.
+        let page = !matches!(
+            self.overlay,
+            None | Some(Overlay::Setup(_) | Overlay::NewAgent(_))
+        );
+        if page && control && key.code == KeyCode::Char('k') {
+            self.overlay = Some(Overlay::Palette {
+                input: String::new(),
+                index: 0,
+            });
             return vec![];
         }
         // A held ctrl or alt is a shortcut, never a typed letter or an answer.
@@ -810,7 +915,7 @@ impl App {
     fn translated(&self, mut key: KeyEvent) -> KeyEvent {
         let listing = match &self.overlay {
             None => self.view == View::Team,
-            Some(Overlay::History { .. } | Overlay::Settings { .. } | Overlay::Task { .. }) => true,
+            Some(Overlay::Settings { .. } | Overlay::Task(_) | Overlay::Permissions(_)) => true,
             Some(Overlay::Setup(setup)) => setup.listing(),
             Some(_) => false,
         };
@@ -918,14 +1023,39 @@ impl App {
     }
 
     fn team(&mut self, code: KeyCode) -> Vec<Effect> {
+        let chosen = self.agents.get(self.team_index).map(|a| a.name.clone());
+        let current = chosen
+            .as_ref()
+            .and_then(|a| self.current_run(a))
+            .map(|r| r.id);
         // The row after the last agent is "+ new".
         match code {
             KeyCode::Up => self.team_index = self.team_index.saturating_sub(1),
             KeyCode::Down => self.team_index = (self.team_index + 1).min(self.agents.len()),
-            KeyCode::Enter => match self.agents.get(self.team_index) {
-                Some(agent) => return self.select(agent.name.clone()),
-                None => return self.new_agent(NewAgent::new()),
+            // A working agent shows its task; a free one takes a new one.
+            KeyCode::Enter => match (chosen, current) {
+                (_, Some(run)) => return self.open(run, false),
+                (Some(agent), None) => return self.select(agent),
+                (None, None) => return self.new_agent(NewAgent::new()),
             },
+            KeyCode::Char('s') => {
+                if let Some(run) = current {
+                    return self.open(run, true);
+                }
+            }
+            KeyCode::Char('t') => {
+                if let Some(agent) = chosen {
+                    self.overlay = Some(Overlay::History {
+                        query: format!("@{agent} "),
+                        index: 0,
+                    });
+                }
+            }
+            KeyCode::Char('p') => {
+                if let Some(agent) = chosen {
+                    return self.permissions(agent);
+                }
+            }
             KeyCode::Char('+') => return self.new_agent(NewAgent::new()),
             KeyCode::Char('?') => self.overlay = Some(Overlay::Help),
             _ => {}
@@ -972,6 +1102,30 @@ impl App {
                 }
                 effects
             }
+            Overlay::Task(mut page) => {
+                // Ctrl+C backs out here; it never stops the task being read.
+                let code = if cancel { KeyCode::Esc } else { key.code };
+                let act = page.key(code);
+                let agent = page.report.run.agent.clone();
+                self.overlay = Some(Overlay::Task(page));
+                match act {
+                    tasks::Act::Stay => vec![],
+                    tasks::Act::Close => {
+                        self.overlay = None;
+                        vec![]
+                    }
+                    tasks::Act::Open(run) => self.open(run, false),
+                    tasks::Act::Talk => {
+                        self.overlay = None;
+                        self.select(agent)
+                    }
+                    tasks::Act::Answer => {
+                        self.overlay = Some(Overlay::Question);
+                        vec![]
+                    }
+                    tasks::Act::Stop(run) => vec![Effect::Send(Request::Cancel { run })],
+                }
+            }
             _ if cancel => vec![],
             Overlay::Help | Overlay::Status(_) => vec![],
             Overlay::Settings { mut index } => {
@@ -992,33 +1146,46 @@ impl App {
                 self.overlay = Some(Overlay::ConfirmShutdown);
                 vec![]
             }
-            Overlay::History { mut index } => {
+            Overlay::History {
+                mut query,
+                mut index,
+            } => {
+                let found = tasks::matching(&self.runs, &query);
+                let chosen = found.get(index).map(|run| run.id);
                 match key.code {
                     KeyCode::Up => index = index.saturating_sub(1),
-                    KeyCode::Down => index = (index + 1).min(self.runs.len().saturating_sub(1)),
-                    KeyCode::Enter => {
-                        return match self.runs.get(index) {
-                            // Unfinished work is watched live in its agent's conversation.
-                            Some(run) if unfinished(run.status) => self.select(run.agent.clone()),
-                            Some(run) => vec![Effect::Open(run.id)],
-                            None => vec![],
-                        };
+                    KeyCode::Down => index = (index + 1).min(found.len().saturating_sub(1)),
+                    KeyCode::Char(c) => {
+                        query.push(c);
+                        index = 0;
+                    }
+                    KeyCode::Backspace => {
+                        query.pop();
+                        index = 0;
                     }
                     _ => {}
                 }
-                self.overlay = Some(Overlay::History { index });
-                vec![]
-            }
-            Overlay::Task { run, mut scroll } => {
-                match key.code {
-                    KeyCode::Up => scroll = scroll.saturating_sub(1),
-                    KeyCode::Down => scroll = scroll.saturating_add(1),
-                    KeyCode::PageUp => scroll = scroll.saturating_sub(8),
-                    KeyCode::PageDown => scroll = scroll.saturating_add(8),
-                    _ => {}
+                self.overlay = Some(Overlay::History { query, index });
+                match chosen {
+                    Some(run) if key.code == KeyCode::Enter => self.open(run, false),
+                    _ => vec![],
                 }
-                self.overlay = Some(Overlay::Task { run, scroll });
-                vec![]
+            }
+            Overlay::Permissions(mut page) => {
+                let ask = page.key(key.code, &self.agents);
+                let agent = page.agent.clone();
+                self.overlay = Some(Overlay::Permissions(page));
+                match ask {
+                    Ask::Nothing => vec![],
+                    Ask::Show(agent) => vec![Effect::Permissions {
+                        agent,
+                        change: None,
+                    }],
+                    Ask::Change(tool, permission) => vec![Effect::Permissions {
+                        agent,
+                        change: Some((tool, permission)),
+                    }],
+                }
             }
             Overlay::AgentPicker {
                 mut filter,
@@ -1070,17 +1237,25 @@ impl App {
                     decision,
                 })]
             }
-            Overlay::Inbox => {
-                if key.code != KeyCode::Esc && key.code != KeyCode::Enter {
-                    self.overlay = Some(Overlay::Inbox);
+            Overlay::Inbox { mut index } => {
+                let items = self.attention.items();
+                let chosen = items.get(index).map(|item| item.run.id);
+                match key.code {
+                    KeyCode::Up => index = index.saturating_sub(1),
+                    KeyCode::Down => index = (index + 1).min(items.len().saturating_sub(1)),
+                    _ => {}
                 }
-                vec![]
+                self.overlay = Some(Overlay::Inbox { index });
+                match chosen {
+                    Some(run) if key.code == KeyCode::Enter => self.open(run, false),
+                    _ => vec![],
+                }
             }
             Overlay::Palette {
                 mut input,
                 mut index,
             } => {
-                let matches = matching_actions(&input);
+                let matches = self.actions(&input);
                 match key.code {
                     KeyCode::Enter => {
                         return match matches.get(index) {
@@ -1141,6 +1316,7 @@ impl App {
                 self.overlay = Some(Overlay::Help);
                 return vec![];
             }
+            6 => return self.permissions(self.selected.clone()),
             _ => {
                 self.onboard();
                 return vec![Effect::Discover { refresh: false }];
@@ -1199,7 +1375,7 @@ impl App {
             "approvals" => self.overlay = Some(Overlay::Question),
             "inbox" => {
                 self.attention.read = true;
-                self.overlay = Some(Overlay::Inbox);
+                self.overlay = Some(Overlay::Inbox { index: 0 });
             }
             "switch" => {
                 self.overlay = Some(Overlay::AgentPicker {
@@ -1226,7 +1402,22 @@ impl App {
                 self.onboard();
                 return vec![Effect::Discover { refresh: false }];
             }
-            "history" => self.overlay = Some(Overlay::History { index: 0 }),
+            "history" | "resume" => {
+                let mut query: String = arguments.collect::<Vec<_>>().join(" ");
+                if action == "resume" {
+                    query = format!("unfinished {query}");
+                }
+                self.overlay = Some(Overlay::History { query, index: 0 });
+            }
+            "permissions" => {
+                let named = arguments.next().and_then(|name| {
+                    self.agents
+                        .iter()
+                        .find(|a| a.name.as_str().eq_ignore_ascii_case(name))
+                });
+                let agent = named.map_or_else(|| self.selected.clone(), |a| a.name.clone());
+                return self.permissions(agent);
+            }
             "status" => {
                 self.overlay = Some(Overlay::Status(vec!["checking…".to_owned()]));
                 return vec![Effect::Status];
@@ -1253,7 +1444,7 @@ impl App {
 }
 
 /// Rows of the settings panel that can be changed or opened.
-pub(super) const SETTINGS: usize = 6;
+pub(super) const SETTINGS: usize = 7;
 /// Silence from the model before Ren gets drowsy.
 const SLOW_AFTER: u64 = 20;
 /// Seconds before a local model is reported as not keeping up.

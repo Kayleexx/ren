@@ -228,10 +228,10 @@ fn history_opens_a_finished_task_and_status_is_a_screen() -> TestResult {
     assert!(screen(&app, 80, 24)?.contains("old question"));
     let effects = press(&mut app, KeyCode::Enter);
     assert!(matches!(effects.as_slice(), [Effect::Open(id)] if *id == finished.id));
-    app.update(Msg::Opened(Ok(protocol::RunView {
+    app.update(Msg::Opened(Ok(report(protocol::RunView {
         result: Some("old answer".into()),
         ..finished
-    })));
+    }))));
     assert!(screen(&app, 80, 24)?.contains("old answer"));
     press(&mut app, KeyCode::Esc);
 
@@ -798,5 +798,205 @@ fn a_local_model_that_cannot_keep_up_is_pointed_out_but_never_replaced() -> Test
     // Waiting on the user or another agent is not the model's fault.
     app.runs[0].waiting = Some("waiting for your permission".to_owned());
     assert!(app.struggling().is_none());
+    Ok(())
+}
+
+fn report(run: protocol::RunView) -> Box<protocol::RunReport> {
+    Box::new(protocol::RunReport {
+        run,
+        attempts: 1,
+        recoveries: 0,
+        steps: Vec::new(),
+        children: Vec::new(),
+        approvals: Vec::new(),
+    })
+}
+
+fn task(n: u128, agent: &str, status: RunState) -> Result<protocol::RunView, &'static str> {
+    Ok(protocol::RunView {
+        id: RunId::new(Uuid::from_u128(n)),
+        agent: AgentName::try_from(agent.to_owned())?,
+        input: format!("job {n}"),
+        status,
+        result: None,
+        error: None,
+        created_at: protocol::Timestamp(0),
+        parent: None,
+        waiting: None,
+    })
+}
+
+#[test]
+fn any_task_is_found_read_and_stopped_without_typing_an_id() -> TestResult {
+    let mut app = app()?;
+    app.runs = vec![
+        task(2, "sora", RunState::Running)?,
+        task(1, "main", RunState::Completed)?,
+    ];
+    press(&mut app, KeyCode::Char('/'));
+    type_text(&mut app, "history");
+    press(&mut app, KeyCode::Enter);
+    type_text(&mut app, "sora working");
+    let shown = screen(&app, 80, 24)?;
+    assert!(
+        shown.contains("job 2") && !shown.contains("job 1"),
+        "{shown}"
+    );
+    let effects = press(&mut app, KeyCode::Enter);
+    assert!(matches!(effects.as_slice(), [Effect::Open(id)] if *id == app.runs[0].id));
+
+    let mut record = report(app.runs[0].clone());
+    record.steps = vec![protocol::RunStep {
+        label: "read_file {\"path\":\"Cargo.toml\"}".into(),
+        status: "succeeded".into(),
+    }];
+    app.update(Msg::Opened(Ok(record.clone())));
+    // Plain answer first, then what it did, then the raw record.
+    let summary = screen(&app, 100, 30)?;
+    assert!(summary.contains("No answer yet.") && !summary.contains("Cargo.toml"));
+    press(&mut app, KeyCode::Char('d'));
+    assert!(screen(&app, 100, 30)?.contains("read Cargo.toml"));
+    press(&mut app, KeyCode::Char('d'));
+    assert!(screen(&app, 100, 30)?.contains("attempts 1"));
+
+    // Stopping needs Enter after asking; anything else keeps the task.
+    assert!(press(&mut app, KeyCode::Char('s')).is_empty());
+    assert!(screen(&app, 100, 30)?.contains("enter stop"));
+    assert!(press(&mut app, KeyCode::Char('y')).is_empty());
+    press(&mut app, KeyCode::Char('s'));
+    // A newer record must not lose the question, and ctrl+c backs out of it.
+    app.update(Msg::Opened(Ok(record)));
+    assert!(control(&mut app, 'c').is_empty());
+    press(&mut app, KeyCode::Char('s'));
+    let effects = press(&mut app, KeyCode::Enter);
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::Send(Request::Cancel { run })] if *run == app.runs[0].id
+    ));
+
+    // A reply that arrives after the page was closed opens nothing.
+    press(&mut app, KeyCode::Esc);
+    app.update(Msg::Opened(Ok(report(app.runs[1].clone()))));
+    assert!(app.overlay.is_none());
+    // Reading a small terminal still shows the keys.
+    app.overlay = Some(Overlay::History {
+        query: String::new(),
+        index: 0,
+    });
+    press(&mut app, KeyCode::Enter);
+    app.update(Msg::Opened(Ok(report(app.runs[0].clone()))));
+    assert!(screen(&app, 40, 12)?.contains("s stop"));
+    Ok(())
+}
+
+#[test]
+fn team_acts_on_the_chosen_agent() -> TestResult {
+    let mut app = app()?;
+    app.runs = vec![task(5, "sora", RunState::Running)?];
+    app.view = View::Team;
+    // A free agent is talked to.
+    assert!(screen(&app, 120, 40)?.contains("enter talk"));
+    press(&mut app, KeyCode::Char('s'));
+    assert!(app.overlay.is_none());
+    press(&mut app, KeyCode::Down);
+    for (width, height) in [(120, 40), (80, 24)] {
+        let shown = screen(&app, width, height)?;
+        assert!(
+            shown.contains("job 5") && shown.contains("s stop"),
+            "{shown}"
+        );
+    }
+    let effects = press(&mut app, KeyCode::Char('s'));
+    assert!(matches!(effects.as_slice(), [Effect::Open(_)]));
+    app.update(Msg::Opened(Ok(report(app.runs[0].clone()))));
+    assert!(matches!(&app.overlay, Some(Overlay::Task(page)) if page.confirming));
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Esc);
+    app.view = View::Team;
+    press(&mut app, KeyCode::Char('t'));
+    assert!(screen(&app, 80, 24)?.contains("@sora"));
+    Ok(())
+}
+
+#[test]
+fn permissions_change_only_by_a_deliberate_arrow_and_show_what_the_daemon_says() -> TestResult {
+    let mut app = app()?;
+    press(&mut app, KeyCode::Char('/'));
+    type_text(&mut app, "permissions");
+    let effects = press(&mut app, KeyCode::Enter);
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::Permissions { change: None, .. }]
+    ));
+    let rules = vec![protocol::PermissionView {
+        tool: "delegate".into(),
+        permission: protocol::Permission::Ask,
+    }];
+    app.update(Msg::Permissions(AgentName::main(), Ok(rules)));
+    let shown = screen(&app, 100, 30)?;
+    assert!(
+        shown.contains("Ask other agents") && shown.contains("[ask]"),
+        "{shown}"
+    );
+
+    press(&mut app, KeyCode::Down);
+    for code in [KeyCode::Enter, KeyCode::Char(' '), KeyCode::Char('a')] {
+        assert!(press(&mut app, code).is_empty(), "{code:?} changed a rule");
+    }
+    assert!(app.update(Msg::Paste("a\n".into())).is_empty());
+    let effects = press(&mut app, KeyCode::Right);
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::Permissions { change: Some((tool, protocol::Permission::Deny)), .. }]
+            if tool == "delegate"
+    ));
+    // Nothing is shown as changed until the daemon answers.
+    assert!(screen(&app, 100, 30)?.contains("[ask]"));
+
+    // The first row picks the agent.
+    press(&mut app, KeyCode::Up);
+    let effects = press(&mut app, KeyCode::Right);
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::Permissions { agent, change: None }] if agent.as_str() == "sora"
+    ));
+    screen(&app, 30, 9)?;
+    // Every rule stays on a short screen, with the warning about denying.
+    let all = [
+        "list_files",
+        "read_file",
+        "search_files",
+        "calculate",
+        "sha256",
+        "delegate",
+    ]
+    .map(|tool| protocol::PermissionView {
+        tool: tool.into(),
+        permission: protocol::Permission::Allow,
+    });
+    let sora = AgentName::try_from("sora".to_owned())?;
+    app.update(Msg::Permissions(sora, Ok(all.into())));
+    let small = screen(&app, 50, 18)?;
+    assert!(small.contains("Ask other agents"), "{small}");
+    assert!(small.contains("deny ends tasks"), "{small}");
+    Ok(())
+}
+
+#[test]
+fn actions_offer_only_what_can_be_done_and_open_from_any_page() -> TestResult {
+    let mut app = app()?;
+    assert!(app.actions("").iter().all(|(name, _)| *name != "cancel"));
+    app.runs = vec![task(1, "main", RunState::Running)?];
+    assert!(
+        app.actions("stop")
+            .iter()
+            .any(|(name, _)| *name == "cancel")
+    );
+    press(&mut app, KeyCode::Char('/'));
+    type_text(&mut app, "settings");
+    press(&mut app, KeyCode::Enter);
+    control(&mut app, 'k');
+    assert!(matches!(app.overlay, Some(Overlay::Palette { .. })));
+    assert!(screen(&app, 80, 24)?.contains("what do you want to do?"));
     Ok(())
 }

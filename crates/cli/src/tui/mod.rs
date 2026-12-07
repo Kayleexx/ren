@@ -4,10 +4,12 @@ mod app;
 mod attention;
 mod layout;
 mod overlay;
+mod permissions;
 mod pet;
 mod prefs;
 mod setup;
 mod setup_view;
+mod tasks;
 #[cfg(test)]
 mod tests;
 mod theme;
@@ -26,7 +28,7 @@ use crossterm::{
 use futures_util::StreamExt;
 use protocol::{
     AgentName, Endpoint, EnvVarName, ErrorBody, ErrorKind, EventCursor, HostedProvider, ModelList,
-    Request, RunId, WorkspaceId,
+    Permission, PermissionView, Request, RunId, WorkspaceId,
 };
 use ratatui::DefaultTerminal;
 use runtime::{credential, secret::Secret};
@@ -41,7 +43,7 @@ use tokio::{
 };
 
 const OFFLINE_RETRY: Duration = Duration::from_secs(3);
-const RUN_LIMIT: u32 = 30;
+const RUN_LIMIT: u32 = 100;
 const PRESSURE_CHECK: Duration = Duration::from_secs(10);
 const LOW_MEMORY: u64 = 512 << 20;
 
@@ -275,17 +277,14 @@ fn perform(
                 };
                 Msg::Status([vec![daemon, model], doctor::system_lines()].concat())
             }
-            Effect::Open(run) => {
-                // A finished run answers a follow with its stored result.
-                let opened = match client.follow(run).await {
-                    Ok(mut connection) => connection.next_update().await,
-                    Err(error) => Err(error),
-                };
-                Msg::Opened(match opened {
-                    Ok(protocol::Update::Finished { run }) => Ok(run),
-                    Ok(_) => Err(ClientError::Unexpected),
-                    Err(error) => Err(error),
-                })
+            Effect::Open(run) => Msg::Opened(expect_reply!(
+                client.call(Request::Inspect { run }).await,
+                Report
+            )),
+            Effect::Permissions { agent, change } => {
+                let Some(workspace) = workspace else { return };
+                let result = rules(&client, workspace, agent.clone(), change).await;
+                Msg::Permissions(agent, result)
             }
             Effect::Shutdown => Msg::Stopped(client.shutdown().await.map(|_| ())),
             Effect::Suspend | Effect::CancelPull | Effect::Later | Effect::SavePrefs => return,
@@ -354,6 +353,26 @@ async fn pull(
         let _ = messages.send(Msg::Progress(progress)).await;
     }
     Ok(())
+}
+
+/// An agent's rules, after changing one if asked.
+async fn rules(
+    client: &Client,
+    workspace: WorkspaceId,
+    agent: AgentName,
+    change: Option<(String, Permission)>,
+) -> Result<Vec<PermissionView>, ClientError> {
+    if let Some((tool, permission)) = change {
+        let request = Request::SetPermission {
+            workspace,
+            agent: agent.clone(),
+            tool,
+            permission,
+        };
+        client.call(request).await?;
+    }
+    let request = Request::Permissions { workspace, agent };
+    expect_reply!(client.call(request).await, Permissions)
 }
 
 async fn snapshot(

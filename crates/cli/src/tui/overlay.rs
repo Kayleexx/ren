@@ -1,12 +1,12 @@
 //! Pages that take over the workspace body, and menus that sit above the composer.
 
 use super::{
-    app::{App, Overlay, matching_actions, unfinished},
+    app::{App, Overlay, shortcut, unfinished},
     attention,
     layout::{introduction, readable, split},
+    permissions, tasks,
     theme::{Theme, fit, window, wrap},
 };
-use crate::output::line;
 use ratatui::{
     Frame,
     layout::Rect,
@@ -15,7 +15,7 @@ use ratatui::{
     widgets::{Clear, Paragraph},
 };
 
-const KEYS: [(&str, &str); 12] = [
+const KEYS: [(&str, &str); 13] = [
     ("enter", "send or open"),
     ("alt+enter", "new line"),
     ("@", "pick an agent"),
@@ -25,6 +25,7 @@ const KEYS: [(&str, &str); 12] = [
     ("pgup pgdn", "scroll"),
     ("ctrl+o", "show or fold tool steps"),
     ("ctrl+a", "answer what an agent is asking"),
+    ("t  p  s", "in Team: tasks, permissions, stop"),
     ("esc", "close"),
     ("ctrl+c", "cancel the shown task"),
     ("ctrl+d", "detach; work keeps running"),
@@ -103,14 +104,31 @@ pub(super) fn menu(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
             }));
         }
         Overlay::Palette { input, index } => {
-            let matches = matching_actions(input);
-            lines.push(Line::styled(format!("actions  /{input}"), theme.accent));
+            let matches = app.actions(input);
+            let typed = if input.is_empty() {
+                Span::styled("what do you want to do?", theme.muted)
+            } else {
+                Span::raw(input.clone())
+            };
+            lines.push(Line::from(vec![
+                Span::styled("actions  /", theme.accent),
+                typed,
+            ]));
             if matches.is_empty() {
                 lines.push(rows.muted("no action matches"));
             }
             lines.extend(window(*index, matches.len(), room).map(|i| {
                 let (name, description) = matches[i];
-                rows.row(i == *index, &format!("{name:<14}{description}"))
+                let key = shortcut(name);
+                let text = format!("/{name:<13}{description}");
+                // The key sits at the right edge of the rows that have one.
+                let room = rows.width.saturating_sub(key.len() + 3);
+                let text = if key.is_empty() {
+                    text
+                } else {
+                    format!("{:<room$} {key}", fit(&text, room, theme.glyphs.ellipsis))
+                };
+                rows.row(i == *index, &text)
             }));
         }
         _ => return,
@@ -195,6 +213,7 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
                 ("vim j/k", on(prefs.vim).to_owned()),
                 ("keys", "show all shortcuts".to_owned()),
                 ("provider", model),
+                ("permissions", "what each agent may do".to_owned()),
             ];
             let mut lines: Vec<Line<'static>> = window(*index, settings.len(), room)
                 .map(|i| {
@@ -237,48 +256,35 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
             ("shutdown", lines)
         }
         Overlay::Question => ("a question", attention::question(app, theme, rows.width)),
-        Overlay::Inbox => {
-            let mut lines = attention::away(app, theme, rows.width, room);
+        Overlay::Inbox { index } => {
+            let mut lines = attention::away(app, theme, rows.width, room, Some(*index));
             if lines.is_empty() {
                 lines.push(rows.muted("nothing new since your last visit"));
+            } else {
+                lines.push(Line::default());
+                lines.push(rows.muted("enter inspect    esc back"));
             }
             ("inbox", lines)
         }
-        Overlay::History { index } => {
-            let mut lines: Vec<Line<'static>> = window(*index, app.runs.len(), room)
-                .map(|i| {
-                    let run = &app.runs[i];
-                    let nested = if run.parent.is_some() { "  " } else { "" };
-                    let text = format!(
-                        "{:<10} {nested}@{:<12} {}",
-                        run.status.as_str(),
-                        run.agent,
-                        line(&run.input, 60)
-                    );
-                    rows.row(i == *index, &text)
-                })
-                .collect();
-            if lines.is_empty() {
-                lines.push(rows.muted("no tasks yet"));
-            }
-            ("history", lines)
-        }
-        Overlay::Task { run, scroll } => {
-            let answer = run.result.as_deref().or(run.error.as_deref());
-            let text = format!(
-                "@{} {} {}\n\n{} {}\n\n{}",
-                run.agent,
-                theme.glyphs.sep,
-                run.status.as_str(),
-                theme.glyphs.pointer,
-                run.input,
-                answer.unwrap_or_default()
+        Overlay::History { query, index } => (
+            "tasks",
+            tasks::history(app, theme, query, *index, content.width, room),
+        ),
+        Overlay::Permissions(page) => (
+            "permissions",
+            permissions::lines(page, theme, readable(content).width, room),
+        ),
+        Overlay::Task(task) => {
+            let title = Rect::new(content.x, content.y, content.width, 1);
+            frame.render_widget(Paragraph::new(rows.muted("task")), title);
+            let below = Rect::new(
+                content.x,
+                content.y + 1,
+                content.width,
+                content.height.saturating_sub(1),
             );
-            let width = usize::from(readable(content).width);
-            let lines: Vec<Line<'static>> =
-                wrap(&text, width).into_iter().map(Line::from).collect();
-            let skip = usize::from(*scroll).min(lines.len().saturating_sub(1));
-            ("task", lines.into_iter().skip(skip).collect())
+            tasks::draw_page(task, theme, frame, readable(below));
+            return;
         }
     };
 

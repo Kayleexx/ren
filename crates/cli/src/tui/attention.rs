@@ -2,7 +2,7 @@
 
 use super::{
     app::{App, unfinished},
-    theme::{Theme, fit, wrap},
+    theme::{Theme, fit, window, wrap},
 };
 use protocol::{
     ActivityKind, ActivityView, ApprovalKind, ApprovalView, Decision, EventCursor, RunId, RunView,
@@ -43,7 +43,7 @@ impl Attention {
         self.activity.as_ref().map_or(&[], |a| &a.approvals)
     }
 
-    fn items(&self) -> &[protocol::ActivityItem] {
+    pub(super) fn items(&self) -> &[protocol::ActivityItem] {
         self.activity.as_ref().map_or(&[], |a| &a.items)
     }
 
@@ -153,20 +153,33 @@ fn described(kind: ActivityKind) -> &'static str {
 }
 
 /// What happened since the last visit, attention first.
-pub(super) fn away(app: &App, theme: &Theme, width: usize, limit: usize) -> Vec<Line<'static>> {
+pub(super) fn away(
+    app: &App,
+    theme: &Theme,
+    width: usize,
+    limit: usize,
+    chosen: Option<usize>,
+) -> Vec<Line<'static>> {
     let items = app.attention.items();
     if items.is_empty() {
         return Vec::new();
     }
     let mut lines = vec![Line::styled("WHILE YOU WERE AWAY", theme.muted)];
-    lines.extend(items.iter().take(limit).map(|item| {
+    let range = window(chosen.unwrap_or(0), items.len(), limit.max(1));
+    lines.extend(range.map(|position| {
+        let item = &items[position];
+        let mark = match chosen {
+            Some(at) if at == position => format!("{} ", theme.glyphs.pointer),
+            Some(_) => "  ".to_owned(),
+            None => String::new(),
+        };
         let style = match item.kind {
             ActivityKind::Completed => theme.accent,
             ActivityKind::Failed | ActivityKind::Waiting => theme.attention,
             ActivityKind::Recovered => theme.muted,
         };
         let text = format!(
-            "@{} {} {} {}",
+            "{mark}@{} {} {} {}",
             item.run.agent,
             described(item.kind),
             theme.glyphs.sep,
