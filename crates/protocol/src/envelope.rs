@@ -1,9 +1,10 @@
-//! IPC framing: one newline-terminated JSON envelope per message, one exchange per connection.
+//! IPC framing: newline-terminated JSON envelopes. A connection carries one request; only `Follow`
+//! answers it with more than one response.
 
-use crate::{ErrorCategory, RequestId};
+use crate::{ErrorBody, Request, RequestId, Response};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 /// Largest accepted frame, including the terminating newline.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
 
@@ -12,12 +13,6 @@ pub struct RequestEnvelope {
     pub version: u32,
     pub request_id: RequestId,
     pub request: Request,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum Request {
-    Status,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,25 +28,6 @@ pub struct ResponseEnvelope {
 pub enum Outcome {
     Ok(Response),
     Error(ErrorBody),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum Response {
-    Status(DaemonStatus),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DaemonStatus {
-    pub daemon_version: String,
-    pub pid: u32,
-    pub schema_version: u32,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ErrorBody {
-    pub category: ErrorCategory,
-    pub message: String,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -123,17 +99,17 @@ mod tests {
 
     #[test]
     fn newer_version_is_reported_even_with_an_unknown_body() {
-        let frame = b"{\"version\":2,\"shape\":\"unknown\"}\n";
+        let frame = b"{\"version\":99,\"shape\":\"unknown\"}\n";
         assert!(matches!(
             decode_request(frame),
-            Err(ProtocolError::Version { received: 2 })
+            Err(ProtocolError::Version { received: 99 })
         ));
     }
 
     #[test]
     fn truncated_oversized_and_garbage_frames_are_rejected() {
         assert!(matches!(
-            decode_request(b"{\"version\":1"),
+            decode_request(b"{\"version\":2"),
             Err(ProtocolError::Incomplete)
         ));
         assert!(matches!(

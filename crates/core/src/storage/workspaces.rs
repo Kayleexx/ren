@@ -1,0 +1,206 @@
+use super::{Database, StorageError, Tx, parse_id};
+use protocol::{
+    AgentId, AgentName, ErrorKind, EventKind, ModelSettings, WorkspaceId, WorkspaceView,
+    state::AgentState,
+};
+use rusqlite::{OptionalExtension, params};
+use std::path::{Path, PathBuf};
+
+const MAIN_PURPOSE: &str = "General assistant.";
+
+impl Database {
+    /// Registers `root` or updates its model, and ensures `main` exists, in one transaction.
+    pub fn setup(
+        &mut self,
+        root: &Path,
+        model: &ModelSettings,
+        make_default: bool,
+    ) -> Result<WorkspaceView, StorageError> {
+        let root_text = utf8(root)?;
+        let model_json = serde_json::to_string(model)?;
+        let id = self.write(|tx| {
+            let existing: Option<String> = tx
+                .query_row(
+                    "SELECT id FROM workspaces WHERE root = ?1",
+                    [root_text],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let id = match existing {
+                Some(id) => parse_id(id)?,
+                None => {
+                    let id = WorkspaceId::new(tx.new_id());
+                    tx.execute(
+                        "INSERT INTO workspaces (id, root, created_at) VALUES (?1, ?2, ?3)",
+                        params![id.to_string(), root_text, tx.now().0],
+                    )?;
+                    id
+                }
+            };
+            let mut changed = save_model(tx, id, &model_json)?;
+            changed |= ensure_main(tx, id)?;
+            changed |= set_default(tx, id, make_default)?;
+            if changed {
+                tx.event(EventKind::WorkspaceConfigured { workspace: id })?;
+            }
+            Ok(id)
+        })?;
+        self.workspace(id)
+    }
+
+    /// The nearest registered ancestor of `directory`; otherwise the default unless `explicit`.
+    pub fn resolve(&self, directory: &Path, explicit: bool) -> Result<WorkspaceView, StorageError> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT id, root, is_default FROM workspaces")?;
+        let all = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    PathBuf::from(row.get::<_, String>(1)?),
+                    row.get::<_, bool>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let nearest = all
+            .iter()
+            .filter(|(_, root, _)| directory.starts_with(root))
+            .max_by_key(|(_, root, _)| root.components().count());
+        let chosen = nearest.or_else(|| {
+            all.iter()
+                .find(|(_, _, is_default)| *is_default && !explicit)
+        });
+        match chosen {
+            Some((id, _, _)) => self.workspace(parse_id(id.clone())?),
+            None => Err(StorageError::rejected(
+                ErrorKind::NotSetUp,
+                format!("no workspace is set up for {}", directory.display()),
+            )),
+        }
+    }
+
+    pub fn workspace(&self, id: WorkspaceId) -> Result<WorkspaceView, StorageError> {
+        let found = self
+            .connection
+            .query_row(
+                "SELECT w.root, w.is_default, m.model_json FROM workspaces w
+                 JOIN workspace_models m ON m.workspace_id = w.id
+                 WHERE w.id = ?1 ORDER BY m.version DESC LIMIT 1",
+                [id.to_string()],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, bool>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((root, is_default, model)) = found else {
+            return Err(StorageError::rejected(
+                ErrorKind::NotSetUp,
+                "unknown workspace",
+            ));
+        };
+        Ok(WorkspaceView {
+            id,
+            root: root.into(),
+            model: serde_json::from_str(&model)?,
+            is_default,
+        })
+    }
+}
+
+fn utf8(path: &Path) -> Result<&str, StorageError> {
+    path.to_str().ok_or_else(|| {
+        StorageError::rejected(ErrorKind::InvalidInput, "workspace path is not UTF-8")
+    })
+}
+
+fn save_model(tx: &Tx<'_>, id: WorkspaceId, model_json: &str) -> Result<bool, StorageError> {
+    let latest: Option<(u32, String)> = tx
+        .query_row(
+            "SELECT version, model_json FROM workspace_models
+             WHERE workspace_id = ?1 ORDER BY version DESC LIMIT 1",
+            [id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    if latest.as_ref().is_some_and(|(_, json)| json == model_json) {
+        return Ok(false);
+    }
+    let version = latest.map_or(1, |(version, _)| version + 1);
+    tx.execute(
+        "INSERT INTO workspace_models VALUES (?1, ?2, ?3, ?4)",
+        params![id.to_string(), version, model_json, tx.now().0],
+    )?;
+    Ok(true)
+}
+
+fn ensure_main(tx: &Tx<'_>, workspace: WorkspaceId) -> Result<bool, StorageError> {
+    let exists: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM agents WHERE workspace_id = ?1 AND name = 'main')",
+        [workspace.to_string()],
+        |row| row.get(0),
+    )?;
+    if exists {
+        return Ok(false);
+    }
+    insert_agent(
+        tx,
+        workspace,
+        AgentName::main().as_str(),
+        MAIN_PURPOSE,
+        None,
+    )?;
+    Ok(true)
+}
+
+pub(super) fn insert_agent(
+    tx: &Tx<'_>,
+    workspace: WorkspaceId,
+    name: &str,
+    purpose: &str,
+    request: Option<String>,
+) -> Result<AgentId, StorageError> {
+    let id = AgentId::new(tx.new_id());
+    let ready = AgentState::Created.transition(AgentState::Ready)?;
+    tx.execute(
+        "INSERT INTO agents (id, workspace_id, name, status, created_at, request_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            id.to_string(),
+            workspace.to_string(),
+            name,
+            ready.as_str(),
+            tx.now().0,
+            request
+        ],
+    )?;
+    tx.execute(
+        "INSERT INTO agent_config_versions VALUES (?1, 1, ?2, '{}', ?3)",
+        params![id.to_string(), purpose, tx.now().0],
+    )?;
+    tx.event(EventKind::AgentCreated { agent: id })?;
+    Ok(id)
+}
+
+fn set_default(tx: &Tx<'_>, id: WorkspaceId, requested: bool) -> Result<bool, StorageError> {
+    let current: Option<String> = tx
+        .query_row(
+            "SELECT id FROM workspaces WHERE is_default = 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let id = id.to_string();
+    if current.as_ref() == Some(&id) || (current.is_some() && !requested) {
+        return Ok(false);
+    }
+    tx.execute(
+        "UPDATE workspaces SET is_default = 0 WHERE is_default = 1",
+        [],
+    )?;
+    tx.execute("UPDATE workspaces SET is_default = 1 WHERE id = ?1", [id])?;
+    Ok(true)
+}

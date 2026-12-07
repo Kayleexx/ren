@@ -1,16 +1,25 @@
 [
-  { "reply": { "transient_error": "rate limited" } },
   {
-    "expect": "database",
+    "role": "tool",
+    "contains": "SQLite",
+    "reply": {
+      "response": { "finish_reason": "stop", "content": "Ren keeps its state in a SQLite database." }
+    }
+  },
+  {
+    "role": "user",
+    "contains": "database",
     "reply": {
       "response": {
         "finish_reason": "tool_calls",
-        "tool_calls": [{ "id": "call-1", "name": "read_file", "arguments": { "path": "design.md" } }]
+        "tool_calls": [{ "id": "call-1", "name": "read_file", "arguments": { "path": "storage.toml" } }]
       }
     }
   },
   {
-    "expect": "SQLite",
-    "reply": { "response": { "finish_reason": "stop", "content": "It uses SQLite." } }
+    "role": "user",
+    "reply": {
+      "response": { "finish_reason": "stop", "content": "I am a scripted mock. Ask me which database the design uses." }
+    }
   }
 ]

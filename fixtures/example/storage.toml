@@ -1,0 +1,11 @@
+# Example technical document for the offline demo: ask which database the design uses.
+
+[storage]
+database = "SQLite"
+journal_mode = "WAL"
+synchronous = "FULL"
+reason = "one local file with atomic transactions is enough for a single-user runtime"
+
+[daemon]
+instances_per_data_directory = 1
+transport = "unix socket, readable only by its owner"

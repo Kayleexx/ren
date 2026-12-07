@@ -1,0 +1,383 @@
+//! Drives the real `ren` and `rend` binaries. Run through `cargo test --workspace`,
+//! which builds both.
+
+use protocol::{AgentName, Role};
+use runtime::{paths::DataDir, storage::Database};
+use serde_json::{Value, json};
+use std::{
+    error::Error,
+    fs,
+    io::{BufRead, BufReader, Read, Write},
+    net::{TcpListener, TcpStream},
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+use tempfile::TempDir;
+
+type TestResult<T = ()> = Result<T, Box<dyn Error>>;
+const DEADLINE: Duration = Duration::from_secs(20);
+
+fn fixture(path: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures")
+        .join(path)
+}
+
+/// A private data directory and workspace; its daemon is killed on drop.
+struct Ren {
+    temp: TempDir,
+}
+
+impl Ren {
+    fn new() -> TestResult<Self> {
+        let temp = tempfile::tempdir()?;
+        let ren = Self { temp };
+        fs::create_dir(ren.work())?;
+        fs::copy(
+            fixture("example/storage.toml"),
+            ren.work().join("storage.toml"),
+        )?;
+        Ok(ren)
+    }
+
+    fn work(&self) -> PathBuf {
+        self.temp.path().join("work")
+    }
+
+    fn data(&self) -> PathBuf {
+        self.temp.path().join("data")
+    }
+
+    fn command(&self, arguments: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ren"));
+        command
+            .env_clear()
+            .env("HOME", self.temp.path())
+            .env("REN_DATA_DIR", self.data())
+            .current_dir(self.work())
+            .stdin(Stdio::null())
+            .args(arguments);
+        command
+    }
+
+    fn run(&self, arguments: &[&str]) -> TestResult<Output> {
+        Ok(self.command(arguments).output()?)
+    }
+
+    /// Runs a command that must succeed and returns its stdout.
+    fn ok(&self, arguments: &[&str]) -> TestResult<String> {
+        let output = self.run(arguments)?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("{arguments:?}: {} {stderr}", output.status).into());
+        }
+        Ok(String::from_utf8(output.stdout)?)
+    }
+
+    fn json(&self, arguments: &[&str]) -> TestResult<Value> {
+        Ok(serde_json::from_str(&self.ok(arguments)?)?)
+    }
+
+    fn code(&self, arguments: &[&str]) -> TestResult<Option<i32>> {
+        Ok(self.run(arguments)?.status.code())
+    }
+
+    fn pid(&self) -> TestResult<Option<String>> {
+        let report = String::from_utf8(self.run(&["doctor"])?.stdout)?;
+        Ok(report
+            .split("pid ")
+            .nth(1)
+            .and_then(|rest| rest.split(',').next())
+            .map(str::to_owned))
+    }
+
+    /// SIGKILL, so nothing gets a chance to clean up.
+    fn kill_daemon(&self) -> TestResult {
+        if let Some(pid) = self.pid()? {
+            Command::new("kill").args(["-KILL", &pid]).status()?;
+            let deadline = Instant::now() + DEADLINE;
+            while self.pid()?.is_some() {
+                assert!(Instant::now() < deadline, "daemon survived");
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+        Ok(())
+    }
+
+    /// Stored conversation of `main`; the daemon must be stopped.
+    fn history(&self) -> TestResult<Vec<(Role, String, Vec<String>)>> {
+        let lock = DataDir::resolve(Some(self.data()), |_| None)?.lock()?;
+        let (database, _) = Database::open(&lock)?;
+        let workspace = database.resolve(&fs::canonicalize(self.work())?, true)?;
+        Ok(database
+            .conversation(workspace.id, &AgentName::main())?
+            .into_iter()
+            .map(|m| (m.role, m.content, m.tools))
+            .collect())
+    }
+}
+
+impl Drop for Ren {
+    fn drop(&mut self) {
+        let _ = self.kill_daemon();
+    }
+}
+
+fn use_mock(ren: &Ren) -> TestResult {
+    let script = fixture("mock/read-document.json");
+    ren.ok(&[
+        "settings",
+        "--script",
+        &script.to_string_lossy(),
+        "--no-verify",
+    ])?;
+    Ok(())
+}
+
+#[test]
+fn unconfigured_scripts_get_an_actionable_error() -> TestResult {
+    let ren = Ren::new()?;
+    let output = ren.run(&["--json", "hello"])?;
+    assert_eq!(output.status.code(), Some(2));
+    let error: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(error["error"]["kind"], "not_set_up");
+    // Interactive-only commands do not hang without a terminal.
+    assert_eq!(ren.code(&[])?, Some(2));
+    assert_eq!(ren.code(&["new"])?, Some(2));
+    Ok(())
+}
+
+#[test]
+fn asks_a_document_question_and_continues_after_a_restart() -> TestResult {
+    let ren = Ren::new()?;
+    use_mock(&ren)?;
+    let question = "which database does the design use?";
+    let answer = ren.ok(&[question])?;
+    assert_eq!(answer, "Ren keeps its state in a SQLite database.\n");
+
+    ren.kill_daemon()?;
+    ren.ok(&["run", "main", "thanks"])?;
+    ren.kill_daemon()?;
+    let history = ren.history()?;
+    let roles: Vec<Role> = history.iter().map(|(role, ..)| *role).collect();
+    assert_eq!(
+        roles,
+        [
+            Role::User,
+            Role::Assistant,
+            Role::Assistant,
+            Role::User,
+            Role::Assistant
+        ]
+    );
+    assert_eq!(history[0].1, question);
+    assert!(history[1].2[0].starts_with("read_file"), "{history:?}");
+    Ok(())
+}
+
+#[test]
+fn agents_routing_and_reserved_words() -> TestResult {
+    let ren = Ren::new()?;
+    // Concurrent first launches must yield one daemon, one workspace and one `main`.
+    let script = fixture("mock/read-document.json");
+    let setup = [
+        "settings",
+        "--script",
+        &script.to_string_lossy(),
+        "--no-verify",
+    ];
+    let mut racing = Vec::new();
+    for _ in 0..4 {
+        racing.push(ren.command(&setup).stdout(Stdio::null()).spawn()?);
+    }
+    for mut child in racing {
+        assert!(child.wait()?.success());
+    }
+
+    ren.ok(&["new", "sora", "Help", "me", "research."])?;
+    assert_eq!(ren.code(&["new", "SORA", "again"])?, Some(2));
+    assert_eq!(ren.code(&["new", "main", "x"])?, Some(2));
+    assert_eq!(ren.code(&["new", "bad name", "x"])?, Some(2));
+    assert_eq!(ren.code(&["new", "mori"])?, Some(2));
+    // A typo never creates an agent.
+    assert_eq!(ren.code(&["@sroa", "hi"])?, Some(2));
+    let team = ren.json(&["team", "list", "--json"])?;
+    assert_eq!(team["agents"].as_array().map(Vec::len), Some(2));
+
+    ren.ok(&["@sora", "hello"])?;
+    ren.ok(&["--", "memory"])?;
+    ren.ok(&["run", "main", "--", "--help"])?;
+    for command in [&["memory"][..], &["stop", "x"], &["shutdown"], &["--bogus"]] {
+        assert_eq!(ren.code(command)?, Some(2), "{command:?}");
+    }
+    let work = ren.json(&["work", "--json"])?;
+    let runs: Vec<(&str, &str)> = work["runs"]
+        .as_array()
+        .ok_or("no runs")?
+        .iter()
+        .filter_map(|run| Some((run["agent"].as_str()?, run["input"].as_str()?)))
+        .collect();
+    assert_eq!(
+        runs,
+        [("main", "--help"), ("main", "memory"), ("sora", "hello")]
+    );
+
+    // From an unregistered directory the default workspace applies.
+    let elsewhere = ren.temp.path().join("elsewhere");
+    fs::create_dir(&elsewhere)?;
+    let output = ren
+        .command(&["team", "list"])
+        .current_dir(elsewhere)
+        .output()?;
+    assert!(String::from_utf8(output.stdout)?.contains("@sora"));
+    Ok(())
+}
+
+/// A scripted OpenAI-compatible server. Each request is reported, then answered with the
+/// next reply; `None` holds the connection open without answering.
+fn fake_model(replies: Vec<Option<Value>>) -> TestResult<(String, mpsc::Receiver<Value>)> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let endpoint = format!("http://{}/v1", listener.local_addr()?);
+    let (requests, received) = mpsc::channel();
+    thread::spawn(move || {
+        let mut held = Vec::new();
+        for reply in replies {
+            let Ok((stream, _)) = listener.accept() else {
+                return;
+            };
+            let Ok((body, mut stream)) = read_request(stream) else {
+                return;
+            };
+            if requests.send(body).is_err() {
+                return;
+            }
+            match reply {
+                Some(delta) => {
+                    let finish = if delta["tool_calls"].is_null() {
+                        "stop"
+                    } else {
+                        "tool_calls"
+                    };
+                    let chunk = json!({"choices": [{"delta": delta, "finish_reason": finish}]});
+                    let sse = format!("data: {chunk}\n\ndata: [DONE]\n\n");
+                    // The client may already be gone.
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
+                         Content-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                        sse.len()
+                    );
+                }
+                None => held.push(stream),
+            }
+        }
+        // Keeps unanswered connections open for the rest of the test.
+        thread::sleep(DEADLINE * 3);
+        drop(held);
+    });
+    Ok((endpoint, received))
+}
+
+fn read_request(stream: TcpStream) -> TestResult<(Value, TcpStream)> {
+    let mut reader = BufReader::new(stream);
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line)? == 0 {
+            return Err("closed".into());
+        }
+        if let Some((name, value)) = line.split_once(':')
+            && name.eq_ignore_ascii_case("content-length")
+        {
+            length = value.trim().parse()?;
+        }
+        if line == "\r\n" {
+            break;
+        }
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body)?;
+    Ok((serde_json::from_slice(&body)?, reader.into_inner()))
+}
+
+fn use_endpoint(ren: &Ren, endpoint: &str) -> TestResult {
+    ren.ok(&[
+        "settings",
+        "--model",
+        "fake",
+        "--endpoint",
+        endpoint,
+        "--no-verify",
+    ])?;
+    Ok(())
+}
+
+#[test]
+fn a_killed_daemon_resumes_without_repeating_recorded_steps() -> TestResult {
+    let call = json!({"tool_calls": [{"index": 0, "id": "c1", "type": "function",
+        "function": {"name": "read_file", "arguments": "{\"path\":\"note.toml\"}"}}]});
+    let (endpoint, requests) =
+        fake_model(vec![Some(call), None, Some(json!({"content": "all done"}))])?;
+    let ren = Ren::new()?;
+    fs::write(ren.work().join("note.toml"), "value = \"original\"")?;
+    use_endpoint(&ren, &endpoint)?;
+
+    let mut client = ren
+        .command(&["read the note"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let first = requests.recv_timeout(DEADLINE)?;
+    let second = requests.recv_timeout(DEADLINE)?;
+    // The model call and the tool result are recorded; the next answer is in flight.
+    ren.kill_daemon()?;
+    client.wait()?;
+    // A repeated tool call would now read different content.
+    fs::write(ren.work().join("note.toml"), "value = \"changed\"")?;
+    ren.ok(&["work"])?;
+
+    let third = requests.recv_timeout(DEADLINE)?;
+    assert_eq!(first["messages"].as_array().map(Vec::len), Some(2));
+    assert_eq!(third["messages"], second["messages"]);
+    assert!(third.to_string().contains("original"));
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let work = ren.json(&["work", "--json"])?;
+        let runs = work["runs"].as_array().ok_or("no runs")?;
+        assert_eq!(runs.len(), 1);
+        if runs[0]["status"] == "completed" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{work}");
+        thread::sleep(Duration::from_millis(20));
+    }
+    ren.kill_daemon()?;
+    // One question, one tool turn, one accepted answer.
+    let history = ren.history()?;
+    assert_eq!(history.len(), 3);
+    assert_eq!(history[2].1, "all done");
+    Ok(())
+}
+
+#[test]
+fn interrupting_the_client_cancels_the_task() -> TestResult {
+    let (endpoint, requests) = fake_model(vec![None])?;
+    let ren = Ren::new()?;
+    use_endpoint(&ren, &endpoint)?;
+    let mut client = ren
+        .command(&["wait forever"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    requests.recv_timeout(DEADLINE)?;
+    Command::new("kill")
+        .args(["-INT", &client.id().to_string()])
+        .status()?;
+    assert_eq!(client.wait()?.code(), Some(130));
+    let work = ren.json(&["work", "--json"])?;
+    assert_eq!(work["runs"][0]["status"], "cancelled");
+    Ok(())
+}

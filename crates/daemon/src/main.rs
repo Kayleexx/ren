@@ -5,13 +5,20 @@ mod server;
 use clap::Parser;
 use protocol::{DaemonStatus, ErrorCategory, EventKind};
 use runtime::{
-    clock::SystemClock,
+    agent::{Runtime, StartError},
     config::{Config, ConfigError},
-    id::SystemIds,
     paths::{self, DataDir, PathError},
-    storage::{Database, Migration, SCHEMA_VERSION, StorageError},
+    storage::{Database, Migration, SCHEMA_VERSION, StorageError, Store},
 };
-use std::{env, io, path::PathBuf, process::ExitCode};
+use std::{
+    env,
+    fs::{self, OpenOptions},
+    io,
+    os::unix::fs::OpenOptionsExt,
+    path::PathBuf,
+    process::ExitCode,
+    sync::Mutex,
+};
 
 #[derive(Debug, Parser)]
 #[command(name = "rend", version, about = "The Ren daemon")]
@@ -22,6 +29,9 @@ struct Args {
     /// Config file [env: REN_CONFIG]
     #[arg(long)]
     config: Option<PathBuf>,
+    /// Log to rend.log in the data directory instead of stderr
+    #[arg(long)]
+    log_file: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -32,6 +42,8 @@ enum DaemonError {
     Config(#[from] ConfigError),
     #[error(transparent)]
     Storage(#[from] StorageError),
+    #[error(transparent)]
+    Start(#[from] StartError),
     #[error("cannot {action}: {source}")]
     Io {
         action: &'static str,
@@ -46,18 +58,18 @@ impl DaemonError {
             Self::Path(PathError::Io { .. }) => ErrorCategory::Storage,
             Self::Path(_) | Self::Config(_) => ErrorCategory::Config,
             Self::Storage(_) => ErrorCategory::Storage,
-            Self::Io { .. } => ErrorCategory::Execution,
+            Self::Io { .. } | Self::Start(_) => ErrorCategory::Execution,
         }
     }
 }
 
+/// Old logs are discarded rather than allowed to grow without bound.
+const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
+
 fn main() -> ExitCode {
     let args = Args::parse();
-    tracing_subscriber::fmt()
-        .with_writer(io::stderr)
-        .with_ansi(false)
-        .init();
-    match run(args) {
+    let outcome = init_logging(&args).and_then(|()| run(args));
+    match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             tracing::error!(%error, "daemon stopped");
@@ -66,13 +78,38 @@ fn main() -> ExitCode {
     }
 }
 
+fn init_logging(args: &Args) -> Result<(), DaemonError> {
+    let builder = tracing_subscriber::fmt().with_ansi(false);
+    if !args.log_file {
+        builder.with_writer(io::stderr).init();
+        return Ok(());
+    }
+    let directory = DataDir::resolve(args.data_dir.clone(), |name| env::var_os(name))?;
+    directory.ensure()?;
+    let path = directory.log_path();
+    let large = fs::metadata(&path).is_ok_and(|m| m.len() > MAX_LOG_BYTES);
+    let file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(!large)
+        .truncate(large)
+        .mode(0o600)
+        .open(path)
+        .map_err(|source| DaemonError::Io {
+            action: "open the log file",
+            source,
+        })?;
+    builder.with_writer(Mutex::new(file)).init();
+    Ok(())
+}
+
 fn run(args: Args) -> Result<(), DaemonError> {
     let env = |name: &str| env::var_os(name);
     // Validated before taking ownership so a bad config changes nothing on disk.
     Config::load(&paths::config_path(args.config, env)?)?;
 
     let lock = DataDir::resolve(args.data_dir, env)?.lock()?;
-    let (mut database, migration) = Database::open(&lock)?;
+    let (database, migration) = Database::open(&lock)?;
     match migration {
         Migration::Initialized { to } => tracing::info!(schema = to, "initialized new database"),
         Migration::Upgraded { from, to } => tracing::info!(from, to, "upgraded database"),
@@ -85,7 +122,7 @@ fn run(args: Args) -> Result<(), DaemonError> {
         schema_version: SCHEMA_VERSION,
     };
     let socket = server::Socket::bind(&lock)?;
-    let runtime = tokio::runtime::Builder::new_multi_thread()
+    let async_runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .map_err(|source| DaemonError::Io {
@@ -93,10 +130,22 @@ fn run(args: Args) -> Result<(), DaemonError> {
             source,
         })?;
 
-    let mut record =
-        |kind| database.write(|tx| Database::append_event(tx, &SystemIds, &SystemClock, kind));
-    record(EventKind::DaemonStarted)?;
-    runtime.block_on(server::serve(&socket, status))?;
-    record(EventKind::DaemonStopped)?;
-    Ok(())
+    async_runtime.block_on(async {
+        let store = Store::spawn(database).map_err(|source| DaemonError::Io {
+            action: "start the storage thread",
+            source,
+        })?;
+        let record = |kind| store.call(move |db| db.write(|tx| tx.event(kind)));
+        record(EventKind::DaemonStarted).await?;
+        // Data directory paths are compared against canonical workspace roots.
+        let data_dir =
+            fs::canonicalize(lock.directory().path()).map_err(|source| DaemonError::Io {
+                action: "resolve the data directory",
+                source,
+            })?;
+        let runtime = Runtime::start(store.clone(), data_dir).await?;
+        server::serve(&socket, status, runtime).await?;
+        record(EventKind::DaemonStopped).await?;
+        Ok(())
+    })
 }

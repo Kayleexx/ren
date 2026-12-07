@@ -1,0 +1,460 @@
+//! Discovery and verification of local inference servers. Nothing is installed or downloaded.
+
+use super::{Message, ModelError, ModelProvider, ModelRequest, OpenAiModel, Role};
+use crate::secret::Secret;
+use protocol::{Endpoint, LocalModel, LocalServer, ModelReport, ModelSettings, ServerKind};
+use reqwest::{Client, header};
+use serde_json::{Value, json};
+use std::{fs, time::Duration};
+
+const DISCOVERY_TIMEOUT: Duration = Duration::from_millis(1500);
+const LOAD_TIMEOUT: Duration = Duration::from_secs(180);
+const MAX_LISTED: usize = 40;
+const DEFAULT_ENDPOINTS: [(ServerKind, &str); 2] = [
+    (ServerKind::Ollama, "http://127.0.0.1:11434/v1"),
+    (ServerKind::LmStudio, "http://127.0.0.1:1234/v1"),
+];
+
+/// The client shared by every request, so connections are reused.
+pub fn client() -> Result<Client, reqwest::Error> {
+    client_with(|name| std::env::var(name).ok())
+}
+
+fn client_with(env: impl Fn(&str) -> Option<String>) -> Result<Client, reqwest::Error> {
+    let find = |names: &[&str]| {
+        names
+            .iter()
+            .find_map(|name| env(name).filter(|v| !v.is_empty()))
+    };
+    let builder = Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        // Idle time between chunks; local models can be slow to produce the first one.
+        .read_timeout(Duration::from_secs(300))
+        // A redirect must not carry prompts or credentials to another host.
+        .redirect(reqwest::redirect::Policy::none());
+    // Loopback never goes through a proxy, or local inference would not be local.
+    let names = [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+    ];
+    match find(&names) {
+        Some(proxy) => {
+            let excluded = find(&["NO_PROXY", "no_proxy"]).unwrap_or_default();
+            let excluded = format!("localhost,127.0.0.0/8,::1,{excluded}");
+            let proxy =
+                reqwest::Proxy::all(proxy)?.no_proxy(reqwest::NoProxy::from_string(&excluded));
+            builder.proxy(proxy).build()
+        }
+        None => builder.no_proxy().build(),
+    }
+}
+
+/// The server's native API lives beside its `/v1` compatibility API.
+fn native(endpoint: &Endpoint, path: &str) -> String {
+    let base = endpoint.url().as_str().trim_end_matches('/');
+    format!("{}/{path}", base.strip_suffix("/v1").unwrap_or(base))
+}
+
+async fn json_call(
+    client: &Client,
+    url: String,
+    body: Option<Value>,
+    key: Option<&Secret>,
+    timeout: Duration,
+) -> Result<Value, ModelError> {
+    let mut request = match body {
+        Some(body) => client
+            .post(&url)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(body.to_string()),
+        None => client.get(&url),
+    }
+    .timeout(timeout);
+    if let Some(key) = key {
+        request = request.bearer_auth(key.expose());
+    }
+    let unreachable = |_| ModelError::transient(format!("cannot reach {url}"));
+    let response = request.send().await.map_err(unreachable)?;
+    let status = response.status();
+    let text = response.text().await.map_err(unreachable)?;
+    if !status.is_success() {
+        let text: String = text.chars().take(300).collect();
+        let text = crate::secret::redact(&text, key.map(Secret::expose));
+        return Err(super::openai::classify(status, &text, None));
+    }
+    serde_json::from_str(&text).map_err(|_| {
+        ModelError::Terminal(format!("{url} did not return JSON; incompatible server"))
+    })
+}
+
+/// Loads a model (or refreshes its retention) without generating.
+pub(super) async fn ollama_load(
+    client: &Client,
+    endpoint: &Endpoint,
+    model: &str,
+    keep_alive_secs: Option<u32>,
+) -> Result<(), ModelError> {
+    let mut body = json!({ "model": model, "stream": false });
+    if let Some(seconds) = keep_alive_secs {
+        body["keep_alive"] = json!(seconds);
+    }
+    let url = native(endpoint, "api/generate");
+    json_call(client, url, Some(body), None, LOAD_TIMEOUT)
+        .await
+        .map(|_| ())
+}
+
+/// Running servers on their default ports, each with the models it reports.
+pub async fn discover(client: &Client) -> Vec<LocalServer> {
+    let mut servers = Vec::new();
+    for (server, address) in DEFAULT_ENDPOINTS {
+        let Ok(endpoint) = Endpoint::try_from(address.to_owned()) else {
+            continue;
+        };
+        let listed = match server {
+            ServerKind::Ollama => ollama_models(client, &endpoint).await,
+            ServerKind::LmStudio | ServerKind::Generic => lm_studio_models(client, &endpoint).await,
+        };
+        // An unreachable port just means that server is not running.
+        if let Ok(mut models) = listed {
+            recommend(&mut models, total_memory());
+            servers.push(LocalServer {
+                server,
+                endpoint: address.to_owned(),
+                models,
+            });
+        }
+    }
+    servers
+}
+
+async fn ollama_models(
+    client: &Client,
+    endpoint: &Endpoint,
+) -> Result<Vec<LocalModel>, ModelError> {
+    let get = |path| {
+        json_call(
+            client,
+            native(endpoint, path),
+            None,
+            None,
+            DISCOVERY_TIMEOUT,
+        )
+    };
+    let tags = get("api/tags").await?;
+    let running = get("api/ps").await.unwrap_or_default();
+    let mut models = Vec::new();
+    for entry in tags["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(MAX_LISTED)
+    {
+        let Some(name) = entry["name"].as_str() else {
+            continue;
+        };
+        let show = json_call(
+            client,
+            native(endpoint, "api/show"),
+            Some(json!({ "model": name })),
+            None,
+            DISCOVERY_TIMEOUT,
+        )
+        .await
+        .ok();
+        models.push(LocalModel {
+            name: name.to_owned(),
+            size_bytes: entry["size"].as_u64(),
+            tools: show.as_ref().and_then(ollama_tools),
+            loaded: running_entry(&running, name).is_some(),
+            remote: entry["remote_host"].is_string() || entry["remote_model"].is_string(),
+            recommended: false,
+            note: None,
+        });
+    }
+    Ok(models)
+}
+
+fn ollama_tools(show: &Value) -> Option<bool> {
+    let capabilities = show["capabilities"].as_array()?;
+    Some(capabilities.iter().any(|c| c.as_str() == Some("tools")))
+}
+
+fn running_entry<'a>(running: &'a Value, name: &str) -> Option<&'a Value> {
+    running["models"]
+        .as_array()?
+        .iter()
+        .find(|m| m["name"].as_str() == Some(name))
+}
+
+async fn lm_studio_models(
+    client: &Client,
+    endpoint: &Endpoint,
+) -> Result<Vec<LocalModel>, ModelError> {
+    let url = native(endpoint, "api/v0/models");
+    let list = json_call(client, url, None, None, DISCOVERY_TIMEOUT).await?;
+    Ok(list["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|entry| entry["type"].as_str() != Some("embeddings"))
+        .take(MAX_LISTED)
+        .filter_map(|entry| {
+            Some(LocalModel {
+                name: entry["id"].as_str()?.to_owned(),
+                size_bytes: None,
+                tools: entry["capabilities"]
+                    .as_array()
+                    .map(|all| all.iter().any(|c| c.as_str() == Some("tool_use"))),
+                loaded: entry["state"].as_str() == Some("loaded"),
+                remote: false,
+                recommended: false,
+                note: None,
+            })
+        })
+        .collect())
+}
+
+fn total_memory() -> Option<u64> {
+    let info = fs::read_to_string("/proc/meminfo").ok()?;
+    let line = info.lines().find(|line| line.starts_with("MemTotal:"))?;
+    let kib: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kib * 1024)
+}
+
+/// Marks the largest tool-capable local model that leaves room for the rest of the system.
+fn recommend(models: &mut [LocalModel], memory: Option<u64>) {
+    let Some(memory) = memory else { return };
+    let comfortable = memory / 10 * 6;
+    for model in models.iter_mut() {
+        if model.remote {
+            model.note = Some("runs in the cloud, not on this machine".to_owned());
+        } else if model.size_bytes.is_some_and(|size| size > comfortable) {
+            model.note = Some("may be too large for this machine's memory".to_owned());
+        } else if model.tools == Some(false) {
+            model.note = Some("cannot use tools, so it cannot read files".to_owned());
+        }
+    }
+    if let Some(best) = models
+        .iter_mut()
+        .filter(|m| m.note.is_none() && m.tools == Some(true) && m.size_bytes.is_some())
+        .max_by_key(|m| m.size_bytes)
+    {
+        best.recommended = true;
+    }
+}
+
+/// Checks that the configured model exists and can serve, adjusting limits to what is real.
+pub async fn verify(
+    client: &Client,
+    settings: &ModelSettings,
+    key: Option<Secret>,
+) -> Result<ModelReport, ModelError> {
+    let mut settings = settings.clone();
+    let ModelSettings::OpenaiCompatible {
+        name,
+        endpoint,
+        tools,
+        context_tokens,
+        max_output_tokens,
+        server,
+        keep_alive_secs,
+        streaming,
+        ..
+    } = &mut settings
+    else {
+        return Ok(ModelReport {
+            settings,
+            findings: vec!["scripted mock: not a live model".to_owned()],
+        });
+    };
+    let mut findings = Vec::new();
+    let wanted = name.as_str().to_owned();
+    let local = endpoint.is_loopback();
+    let mut effective = None;
+
+    if *server == ServerKind::Ollama && local {
+        let models = ollama_models(client, endpoint).await?;
+        let found = models
+            .iter()
+            .find(|m| m.name == wanted || m.name == format!("{wanted}:latest"))
+            .ok_or_else(|| missing(&wanted, &models))?;
+        if found.remote {
+            return Err(ModelError::Terminal(format!(
+                "`{wanted}` is an Ollama cloud model: prompts would leave this machine. \
+                 Pick an installed local model, or configure it as a custom endpoint."
+            )));
+        }
+        if found.tools == Some(false) {
+            *tools = false;
+            findings.push("no tool support: file tools are turned off".to_owned());
+        }
+        ollama_load(client, endpoint, &wanted, *keep_alive_secs).await?;
+        let running = json_call(
+            client,
+            native(endpoint, "api/ps"),
+            None,
+            None,
+            DISCOVERY_TIMEOUT,
+        )
+        .await?;
+        if let Some(entry) = running_entry(&running, &found.name) {
+            effective = entry["context_length"].as_u64();
+            if let (Some(size), Some(vram)) = (entry["size"].as_u64(), entry["size_vram"].as_u64())
+            {
+                let percent = vram.saturating_mul(100) / size.max(1);
+                findings.push(format!("loaded on this machine, {percent}% on the GPU"));
+            }
+        }
+    } else {
+        let list = json_call(
+            client,
+            endpoint.join("models"),
+            None,
+            key.as_ref(),
+            LOAD_TIMEOUT,
+        )
+        .await?;
+        let ids: Vec<&str> = list["data"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry["id"].as_str())
+            .collect();
+        if !ids.is_empty() && !ids.contains(&wanted.as_str()) {
+            return Err(ModelError::Terminal(format!(
+                "the server does not offer `{wanted}`; it offers: {}",
+                ids.into_iter().take(10).collect::<Vec<_>>().join(", ")
+            )));
+        }
+        findings.push("server reachable and lists the model".to_owned());
+    }
+
+    if local {
+        let model = OpenAiModel {
+            client: client.clone(),
+            endpoint: endpoint.clone(),
+            name: wanted.clone(),
+            key,
+            streaming: *streaming,
+            server: *server,
+            keep_alive_secs: None,
+        };
+        let request = ModelRequest {
+            messages: vec![Message::new(Role::User, "Reply with: ok")],
+            tools: Vec::new(),
+            max_output_tokens: 16,
+        };
+        // Any complete response proves generation works; reasoning models may stop at the limit.
+        let response = model.generate(&request, &|_| {}).await?;
+        findings.push(format!(
+            "generated a reply as `{}`",
+            response.model.as_deref().unwrap_or("(server did not say)")
+        ));
+        if *server == ServerKind::LmStudio {
+            let url = native(endpoint, "api/v0/models");
+            let list = json_call(client, url, None, None, DISCOVERY_TIMEOUT).await?;
+            effective = list["data"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|entry| entry["id"].as_str() == Some(&wanted))
+                .and_then(|entry| entry["loaded_context_length"].as_u64());
+        }
+    } else {
+        findings.push("generation and tool support not tested: it could cost money".to_owned());
+    }
+
+    match effective.and_then(|tokens| u32::try_from(tokens).ok()) {
+        Some(tokens) => {
+            *context_tokens = tokens;
+            *max_output_tokens = (*max_output_tokens).min(tokens / 4).max(1);
+            findings.push(format!("effective context window: {tokens} tokens"));
+        }
+        None => findings.push(format!(
+            "context window not reported; assuming {context_tokens} tokens"
+        )),
+    }
+    Ok(ModelReport { settings, findings })
+}
+
+fn missing(wanted: &str, models: &[LocalModel]) -> ModelError {
+    let installed: Vec<&str> = models.iter().map(|m| m.name.as_str()).take(10).collect();
+    ModelError::Terminal(format!(
+        "`{wanted}` is not installed. Installed: {}. Ren does not download models.",
+        if installed.is_empty() {
+            "none".to_owned()
+        } else {
+            installed.join(", ")
+        }
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn loopback_requests_ignore_the_proxy() -> Result<(), Box<dyn std::error::Error>> {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let url = format!("http://{}/", listener.local_addr()?);
+        let server = std::thread::spawn(move || -> std::io::Result<()> {
+            let (mut stream, _) = listener.accept()?;
+            let _ = stream.read(&mut [0; 1024])?;
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+        });
+        // Nothing listens on port 1, so going through the proxy would fail.
+        let client =
+            client_with(|name| name.ends_with("PROXY").then(|| "http://127.0.0.1:1".into()))?;
+        let response = client.get(url).send().await?;
+        assert!(response.status().is_success());
+        server.join().map_err(|_| "server thread")??;
+        Ok(())
+    }
+
+    fn model(name: &str, size: u64, tools: bool, remote: bool) -> LocalModel {
+        LocalModel {
+            name: name.into(),
+            size_bytes: Some(size),
+            tools: Some(tools),
+            loaded: false,
+            remote,
+            recommended: false,
+            note: None,
+        }
+    }
+
+    #[test]
+    fn recommends_the_largest_fitting_local_tool_model() {
+        let mut models = vec![
+            model("small", 2, true, false),
+            model("mid", 5, true, false),
+            model("huge", 9, true, false),
+            model("no-tools", 5, false, false),
+            model("cloud", 1, true, true),
+        ];
+        recommend(&mut models, Some(10));
+        let chosen: Vec<&str> = models
+            .iter()
+            .filter(|m| m.recommended)
+            .map(|m| m.name.as_str())
+            .collect();
+        assert_eq!(chosen, ["mid"]);
+        assert!(models[2].note.is_some() && models[4].note.is_some());
+    }
+
+    #[test]
+    fn native_api_sits_beside_v1() -> Result<(), &'static str> {
+        let endpoint = Endpoint::try_from("http://127.0.0.1:11434/v1/".to_owned())?;
+        assert_eq!(
+            native(&endpoint, "api/tags"),
+            "http://127.0.0.1:11434/api/tags"
+        );
+        Ok(())
+    }
+}

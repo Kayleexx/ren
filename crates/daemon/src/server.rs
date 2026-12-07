@@ -2,10 +2,10 @@
 
 use crate::DaemonError;
 use protocol::{
-    DaemonStatus, ErrorBody, ErrorCategory, MAX_FRAME_BYTES, Outcome, PROTOCOL_VERSION,
-    ProtocolError, Request, Response, ResponseEnvelope, decode_request, encode,
+    DaemonStatus, ErrorBody, ErrorKind, MAX_FRAME_BYTES, Outcome, PROTOCOL_VERSION, ProtocolError,
+    Request, RequestId, Response, ResponseEnvelope, decode_request, encode,
 };
-use runtime::paths::DataDirLock;
+use runtime::{agent::Runtime, paths::DataDirLock};
 use std::{
     fs, io,
     os::unix::{
@@ -18,15 +18,16 @@ use std::{
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    net::{UnixListener, UnixStream},
+    net::{UnixListener, UnixStream, unix::OwnedWriteHalf},
     signal::unix::{SignalKind, signal},
     sync::Semaphore,
     task::JoinSet,
     time::{sleep, timeout},
 };
 
-const MAX_CONNECTIONS: usize = 32;
-const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_CONNECTIONS: usize = 128;
+/// Bounds reading a request and writing each response; the work itself may take longer.
+const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 
 fn io_error(action: &'static str) -> impl FnOnce(io::Error) -> DaemonError {
@@ -78,15 +79,22 @@ impl Drop for Socket {
     }
 }
 
-/// Serves requests until SIGINT or SIGTERM, then drains open connections.
-pub(crate) async fn serve(socket: &Socket, status: DaemonStatus) -> Result<(), DaemonError> {
+/// Serves requests until SIGINT or SIGTERM, then stops execution and drains connections.
+pub(crate) async fn serve(
+    socket: &Socket,
+    status: DaemonStatus,
+    runtime: Runtime,
+) -> Result<(), DaemonError> {
     let listener = socket
         .listener
         .try_clone()
         .and_then(UnixListener::from_std)
         .map_err(io_error("listen on the socket"))?;
-    let mut interrupt = signal(SignalKind::interrupt()).map_err(io_error("watch for SIGINT"))?;
-    let mut terminate = signal(SignalKind::terminate()).map_err(io_error("watch for SIGTERM"))?;
+    let watch = |kind| signal(kind).map_err(io_error("watch for signals"));
+    let mut interrupt = watch(SignalKind::interrupt())?;
+    let mut terminate = watch(SignalKind::terminate())?;
+    // A closing terminal must not stop work, so SIGHUP is received and ignored.
+    let _hangup = watch(SignalKind::hangup())?;
     let status = Arc::new(status);
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let mut connections = JoinSet::new();
@@ -109,12 +117,11 @@ pub(crate) async fn serve(socket: &Socket, status: DaemonStatus) -> Result<(), D
             (slot, accepted) = accept => match (slot, accepted) {
                 (Ok(slot), Ok((stream, _))) => {
                     let status = Arc::clone(&status);
+                    let runtime = runtime.clone();
                     connections.spawn(async move {
                         let _slot = slot;
-                        match timeout(EXCHANGE_TIMEOUT, exchange(stream, &status)).await {
-                            Ok(Ok(())) => {}
-                            Ok(Err(error)) => tracing::warn!(%error, "connection failed"),
-                            Err(_) => tracing::warn!("connection timed out"),
+                        if let Err(error) = connection(stream, &status, &runtime).await {
+                            tracing::warn!(%error, "connection failed");
                         }
                     });
                 }
@@ -122,46 +129,86 @@ pub(crate) async fn serve(socket: &Socket, status: DaemonStatus) -> Result<(), D
                     tracing::warn!(%error, "accept failed");
                     sleep(ACCEPT_RETRY_DELAY).await;
                 }
-                (Err(error), _) => return Err(io_error("limit connections")(io::Error::other(error))),
+                (Err(error), _) => {
+                    return Err(io_error("limit connections")(io::Error::other(error)));
+                }
             },
         }
     }
 
     tracing::info!("shutting down");
-    // Every connection is bounded by EXCHANGE_TIMEOUT, so draining terminates.
-    while connections.join_next().await.is_some() {}
+    runtime.shutdown().await;
+    let drain = async { while connections.join_next().await.is_some() {} };
+    if timeout(IO_TIMEOUT, drain).await.is_err() {
+        connections.abort_all();
+    }
     Ok(())
 }
 
-async fn exchange(stream: UnixStream, status: &DaemonStatus) -> Result<(), ExchangeError> {
+async fn connection(
+    stream: UnixStream,
+    status: &DaemonStatus,
+    runtime: &Runtime,
+) -> Result<(), ExchangeError> {
     let (read, mut write) = stream.into_split();
+    let mut reader = BufReader::new(read.take(MAX_FRAME_BYTES as u64 + 1));
     let mut frame = Vec::new();
-    BufReader::new(read.take(MAX_FRAME_BYTES as u64 + 1))
-        .read_until(b'\n', &mut frame)
-        .await?;
+    timeout(IO_TIMEOUT, reader.read_until(b'\n', &mut frame))
+        .await
+        .map_err(|_| ExchangeError::Timeout)??;
     if frame.is_empty() {
         return Ok(());
     }
-
-    let response = match decode_request(&frame) {
-        Ok(envelope) => ResponseEnvelope {
-            version: PROTOCOL_VERSION,
-            request_id: Some(envelope.request_id),
-            outcome: Outcome::Ok(match envelope.request {
-                Request::Status => Response::Status(status.clone()),
-            }),
-        },
-        Err(error) => ResponseEnvelope {
-            version: PROTOCOL_VERSION,
-            request_id: None,
-            outcome: Outcome::Error(ErrorBody {
-                category: ErrorCategory::Protocol,
+    let envelope = match decode_request(&frame) {
+        Ok(envelope) => envelope,
+        Err(error) => {
+            let body = ErrorBody {
+                kind: ErrorKind::Protocol,
                 message: error.to_string(),
-            }),
-        },
+            };
+            return reply(&mut write, None, Outcome::Error(body)).await;
+        }
     };
-    write.write_all(&encode(&response)?).await?;
-    write.shutdown().await?;
+    let id = Some(envelope.request_id);
+    let outcome = match envelope.request {
+        Request::Status => Ok(Response::Status(status.clone())),
+        Request::Follow { run } => match runtime.follow(run).await {
+            Ok(mut follow) => {
+                let mut ignored = [0];
+                loop {
+                    let update = tokio::select! {
+                        update = follow.next() => update,
+                        // The client sends nothing more; any read result means it left.
+                        _ = reader.read(&mut ignored) => return Ok(()),
+                    };
+                    let Some(update) = update else {
+                        return Ok(());
+                    };
+                    let outcome = Outcome::Ok(Response::Update(update));
+                    reply(&mut write, id, outcome).await?;
+                }
+            }
+            Err(error) => Err(error),
+        },
+        request => runtime.handle(envelope.request_id, request).await,
+    };
+    let outcome = outcome.map_or_else(Outcome::Error, Outcome::Ok);
+    reply(&mut write, id, outcome).await
+}
+
+async fn reply(
+    write: &mut OwnedWriteHalf,
+    request_id: Option<RequestId>,
+    outcome: Outcome,
+) -> Result<(), ExchangeError> {
+    let frame = encode(&ResponseEnvelope {
+        version: PROTOCOL_VERSION,
+        request_id,
+        outcome,
+    })?;
+    timeout(IO_TIMEOUT, write.write_all(&frame))
+        .await
+        .map_err(|_| ExchangeError::Timeout)??;
     Ok(())
 }
 
@@ -171,4 +218,6 @@ enum ExchangeError {
     Io(#[from] io::Error),
     #[error(transparent)]
     Protocol(#[from] ProtocolError),
+    #[error("client was too slow")]
+    Timeout,
 }

@@ -1,14 +1,14 @@
 //! Read-only installation checks. Output never includes credential values.
 
-use crate::client;
-use protocol::ErrorCategory;
+use crate::client::{Client, ClientError, expect_reply};
+use protocol::{ErrorCategory, ModelSettings, Request};
 use runtime::{
-    config::{Config, ConfigPath, ModelConfig},
+    config::{Config, ConfigPath, resolve_secret},
     model::MockModel,
     paths::{self, DataDir},
     storage::{Database, Inspection, SCHEMA_VERSION},
 };
-use std::{env, fs, path::PathBuf, process::ExitCode};
+use std::{env, fs, path::PathBuf};
 
 struct Failure {
     category: ErrorCategory,
@@ -40,7 +40,7 @@ impl Report {
     }
 }
 
-pub(crate) fn run(data_dir: Option<PathBuf>, config: Option<PathBuf>) -> ExitCode {
+pub(crate) async fn run(data_dir: Option<PathBuf>, config: Option<PathBuf>) -> u8 {
     let env = |name: &str| env::var_os(name);
     let mut report = Report::default();
     println!("ren {}", env!("CARGO_PKG_VERSION"));
@@ -50,16 +50,14 @@ pub(crate) fn run(data_dir: Option<PathBuf>, config: Option<PathBuf>) -> ExitCod
         Err(error) => report.check("config", Err(failure(ErrorCategory::Config)(&error))),
     }
     match DataDir::resolve(data_dir, env) {
-        Ok(directory) => check_data(&mut report, &directory),
+        Ok(directory) => check_data(&mut report, &directory).await,
         Err(error) => report.check(
             "data directory",
             Err(failure(ErrorCategory::Config)(&error)),
         ),
     }
 
-    report.failed.map_or(ExitCode::SUCCESS, |category| {
-        ExitCode::from(category.exit_code())
-    })
+    report.failed.map_or(0, ErrorCategory::exit_code)
 }
 
 fn check_config(report: &mut Report, location: &ConfigPath) {
@@ -75,33 +73,27 @@ fn check_config(report: &mut Report, location: &ConfigPath) {
     };
     let model = match config.model {
         None => Ok("not configured".to_owned()),
-        Some(ModelConfig::Mock { script }) => fs::read_to_string(&script)
+        Some(ModelSettings::Mock { script }) => fs::read_to_string(&script)
             .map_err(|error| invalid(&format!("{}: {error}", script.display())))
             .and_then(|text| MockModel::from_json(&text).map_err(|error| invalid(&error)))
             .map(|_| "mock (scripted, not a live model)".to_owned()),
-        Some(ModelConfig::OpenaiCompatible {
-            name,
-            endpoint,
-            api_key_env,
-        }) => {
-            let summary = format!(
-                "{} at {} (connectivity not tested)",
-                name.as_str(),
-                endpoint.url()
-            );
-            match api_key_env {
-                None => Ok(summary),
-                Some(variable) => variable
-                    .resolve(|name| env::var_os(name))
+        Some(model) => {
+            let summary = format!("{} (connectivity not tested)", model.describe());
+            match model {
+                ModelSettings::OpenaiCompatible {
+                    api_key_env: Some(variable),
+                    ..
+                } => resolve_secret(&variable, |name| env::var_os(name))
                     .map(|_| format!("{summary}, key from ${}", variable.as_str()))
                     .map_err(|error| invalid(&error)),
+                _ => Ok(summary),
             }
         }
     };
     report.check("model", model);
 }
 
-fn check_data(report: &mut Report, directory: &DataDir) {
+async fn check_data(report: &mut Report, directory: &DataDir) {
     let path = directory.path().display();
     match directory.check() {
         Ok(true) => report.check("data directory", Ok(path.to_string())),
@@ -130,14 +122,14 @@ fn check_data(report: &mut Report, directory: &DataDir) {
         .map_err(|error| failure(ErrorCategory::Storage)(&error));
     report.check("database", database);
 
-    let daemon = client::status(&directory.socket_path())
-        .map(|status| match status {
-            None => "not running".to_owned(),
-            Some(status) => format!(
-                "running, pid {}, version {}",
-                status.pid, status.daemon_version
-            ),
-        })
-        .map_err(|error| failure(ErrorCategory::DaemonUnavailable)(&error));
+    let client = Client::new(directory.clone(), None);
+    let daemon = match expect_reply!(client.call(Request::Status).await, Status) {
+        Err(ClientError::NotRunning) => Ok("not running (started when needed)".to_owned()),
+        Ok(status) => Ok(format!(
+            "running, pid {}, version {}",
+            status.pid, status.daemon_version
+        )),
+        Err(error) => Err(failure(ErrorCategory::DaemonUnavailable)(&error)),
+    };
     report.check("daemon", daemon);
 }

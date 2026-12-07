@@ -1,7 +1,7 @@
 //! Runs the real `rend` binary against temporary data directories.
 
 use protocol::{
-    ErrorCategory, Outcome, PROTOCOL_VERSION, Request, RequestEnvelope, Response, ResponseEnvelope,
+    ErrorKind, Outcome, PROTOCOL_VERSION, Request, RequestEnvelope, Response, ResponseEnvelope,
     decode_response, encode,
 };
 use runtime::{
@@ -177,7 +177,7 @@ fn bad_requests_get_a_typed_error_and_the_daemon_survives() -> TestResult {
         let reply = send(&data, frame)?;
         assert!(matches!(
             reply.outcome,
-            Outcome::Error(error) if error.category == ErrorCategory::Protocol
+            Outcome::Error(error) if error.kind == ErrorKind::Protocol
         ));
     }
     // A client that connects and says nothing must not block others.

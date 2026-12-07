@@ -1,63 +1,216 @@
-//! One bounded request/response exchange with the daemon.
+//! The typed daemon client shared by commands and the terminal UI.
 
 use protocol::{
-    DaemonStatus, MAX_FRAME_BYTES, Outcome, PROTOCOL_VERSION, ProtocolError, Request,
-    RequestEnvelope, RequestId, Response, decode_response, encode,
+    ErrorBody, ErrorCategory, MAX_FRAME_BYTES, Outcome, PROTOCOL_VERSION, ProtocolError, Request,
+    RequestEnvelope, RequestId, Response, RunId, Update, decode_response, encode,
 };
-use runtime::id::{IdSource, SystemIds};
+use runtime::{
+    id::{IdSource, SystemIds},
+    paths::{DataDir, PathError},
+};
 use std::{
-    io::{self, BufRead, BufReader, Read, Write},
-    os::unix::net::UnixStream,
-    path::Path,
+    io,
+    os::unix::process::CommandExt,
+    path::PathBuf,
+    process::{Command, Stdio},
     time::Duration,
 };
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    net::UnixStream,
+    time::{Instant, sleep, timeout},
+};
 
-const TIMEOUT: Duration = Duration::from_secs(3);
+const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// Verification may load a large model.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(420);
+const START_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ClientError {
-    #[error("daemon did not respond: {0}")]
+    #[error("the daemon is not running")]
+    NotRunning,
+    #[error("cannot talk to the daemon: {0}")]
     Io(#[from] io::Error),
-    #[error(transparent)]
+    #[error("the daemon did not answer in time")]
+    Timeout,
+    #[error("{0}; if ren was upgraded, stop the old rend (see `ren doctor`) and retry")]
     Protocol(#[from] ProtocolError),
-    #[error("daemon rejected the request: {0}")]
-    Rejected(String),
-    #[error("daemon answered a different request")]
-    Mismatched,
+    #[error("{}", .0.message)]
+    Refused(ErrorBody),
+    #[error("the daemon sent an unexpected response")]
+    Unexpected,
+    #[error("rend did not start; see {log}")]
+    Start { log: PathBuf },
+    #[error(transparent)]
+    Path(#[from] PathError),
 }
 
-/// Returns `None` when no daemon is listening.
-pub(crate) fn status(socket: &Path) -> Result<Option<DaemonStatus>, ClientError> {
-    let mut stream = match UnixStream::connect(socket) {
-        Ok(stream) => stream,
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-            ) =>
-        {
-            return Ok(None);
+impl ClientError {
+    pub(crate) fn category(&self) -> ErrorCategory {
+        match self {
+            Self::Refused(body) => body.kind.category(),
+            Self::Protocol(_) | Self::Unexpected => ErrorCategory::Protocol,
+            Self::Path(_) => ErrorCategory::Config,
+            Self::NotRunning | Self::Io(_) | Self::Timeout | Self::Start { .. } => {
+                ErrorCategory::DaemonUnavailable
+            }
         }
-        Err(error) => return Err(error.into()),
-    };
-    stream.set_read_timeout(Some(TIMEOUT))?;
-    stream.set_write_timeout(Some(TIMEOUT))?;
-
-    let request_id = RequestId::new(SystemIds.next_uuid());
-    stream.write_all(&encode(&RequestEnvelope {
-        version: PROTOCOL_VERSION,
-        request_id,
-        request: Request::Status,
-    })?)?;
-    let mut frame = Vec::new();
-    BufReader::new(stream.take(MAX_FRAME_BYTES as u64 + 1)).read_until(b'\n', &mut frame)?;
-
-    let reply = decode_response(&frame)?;
-    match reply.outcome {
-        Outcome::Error(error) => Err(ClientError::Rejected(error.message)),
-        Outcome::Ok(Response::Status(status)) if reply.request_id == Some(request_id) => {
-            Ok(Some(status))
-        }
-        Outcome::Ok(_) => Err(ClientError::Mismatched),
     }
 }
+
+pub(crate) fn new_request_id() -> RequestId {
+    RequestId::new(SystemIds.next_uuid())
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Client {
+    directory: DataDir,
+    config: Option<PathBuf>,
+}
+
+#[derive(Debug)]
+pub(crate) struct Connection {
+    reader: BufReader<UnixStream>,
+    request_id: RequestId,
+}
+
+impl Client {
+    pub(crate) fn new(directory: DataDir, config: Option<PathBuf>) -> Self {
+        Self { directory, config }
+    }
+
+    async fn connect(&self) -> Result<UnixStream, ClientError> {
+        UnixStream::connect(self.directory.socket_path())
+            .await
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => {
+                    ClientError::NotRunning
+                }
+                _ => error.into(),
+            })
+    }
+
+    /// Starts `rend` in the background unless it is already listening.
+    pub(crate) async fn ensure_daemon(&self) -> Result<(), ClientError> {
+        match self.connect().await {
+            Ok(_) => return Ok(()),
+            Err(ClientError::NotRunning) => {}
+            Err(error) => return Err(error),
+        }
+        let program = std::env::current_exe()
+            .ok()
+            .map(|path| path.with_file_name("rend"))
+            .filter(|path| path.is_file())
+            .unwrap_or_else(|| PathBuf::from("rend"));
+        let mut command = Command::new(program);
+        command
+            .arg("--data-dir")
+            .arg(std::path::absolute(self.directory.path())?)
+            .arg("--log-file")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            // Its own process group, so Ctrl+C in this terminal does not reach it.
+            .process_group(0);
+        if let Some(config) = &self.config {
+            command.arg("--config").arg(std::path::absolute(config)?);
+        }
+        let mut child = command.spawn()?;
+        let deadline = Instant::now() + START_TIMEOUT;
+        let mut exited = None;
+        while Instant::now() < deadline {
+            if self.connect().await.is_ok() {
+                return Ok(());
+            }
+            // An early exit may mean another client's daemon won; give it a moment to listen.
+            if exited.is_none() && child.try_wait()?.is_some() {
+                exited = Some(Instant::now());
+            }
+            if exited.is_some_and(|at| at.elapsed() > Duration::from_secs(2)) {
+                break;
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+        Err(ClientError::Start {
+            log: self.directory.log_path(),
+        })
+    }
+
+    async fn open(&self, id: RequestId, request: Request) -> Result<Connection, ClientError> {
+        let mut stream = self.connect().await?;
+        let frame = encode(&RequestEnvelope {
+            version: PROTOCOL_VERSION,
+            request_id: id,
+            request,
+        })?;
+        timeout(CALL_TIMEOUT, stream.write_all(&frame))
+            .await
+            .map_err(|_| ClientError::Timeout)??;
+        Ok(Connection {
+            reader: BufReader::new(stream),
+            request_id: id,
+        })
+    }
+
+    pub(crate) async fn call(&self, request: Request) -> Result<Response, ClientError> {
+        self.call_as(new_request_id(), request).await
+    }
+
+    /// Repeating a call with the same id is safe for submission and agent creation.
+    pub(crate) async fn call_as(
+        &self,
+        id: RequestId,
+        request: Request,
+    ) -> Result<Response, ClientError> {
+        let limit = match request {
+            Request::Probe { .. } => PROBE_TIMEOUT,
+            Request::Status => Duration::from_secs(3),
+            _ => CALL_TIMEOUT,
+        };
+        let mut connection = self.open(id, request).await?;
+        timeout(limit, connection.receive())
+            .await
+            .map_err(|_| ClientError::Timeout)?
+    }
+
+    pub(crate) async fn follow(&self, run: RunId) -> Result<Connection, ClientError> {
+        self.open(new_request_id(), Request::Follow { run }).await
+    }
+}
+
+impl Connection {
+    async fn receive(&mut self) -> Result<Response, ClientError> {
+        let mut frame = Vec::new();
+        (&mut self.reader)
+            .take(MAX_FRAME_BYTES as u64 + 1)
+            .read_until(b'\n', &mut frame)
+            .await?;
+        let reply = decode_response(&frame)?;
+        match reply.outcome {
+            Outcome::Error(error) => Err(ClientError::Refused(error)),
+            Outcome::Ok(response) if reply.request_id == Some(self.request_id) => Ok(response),
+            Outcome::Ok(_) => Err(ClientError::Unexpected),
+        }
+    }
+
+    /// The next update of a followed run. There is no deadline: models may be slow.
+    pub(crate) async fn next_update(&mut self) -> Result<Update, ClientError> {
+        match self.receive().await? {
+            Response::Update(update) => Ok(update),
+            _ => Err(ClientError::Unexpected),
+        }
+    }
+}
+
+/// Extracts the expected response variant.
+macro_rules! expect_reply {
+    ($response:expr, $variant:ident) => {
+        match $response {
+            Ok(protocol::Response::$variant(value)) => Ok(value),
+            Ok(_) => Err($crate::client::ClientError::Unexpected),
+            Err(error) => Err(error),
+        }
+    };
+}
+pub(crate) use expect_reply;

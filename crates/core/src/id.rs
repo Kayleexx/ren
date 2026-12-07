@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use uuid::Uuid;
 
-pub trait IdSource: Send + Sync {
+pub trait IdSource: std::fmt::Debug + Send + Sync {
     fn next_uuid(&self) -> Uuid;
 }
 

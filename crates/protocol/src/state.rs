@@ -1,5 +1,7 @@
 //! Lifecycle state machines. Task, attempt and external-operation state are deliberately separate.
 
+use serde::{Deserialize, Serialize};
+
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{machine} cannot move from {from} to {to}")]
 pub struct InvalidTransition {
@@ -10,7 +12,8 @@ pub struct InvalidTransition {
 
 macro_rules! states {
     ($name:ident { $($variant:ident => $text:literal),+ $(,)? }) => {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(rename_all = "snake_case")]
         pub enum $name {
             $($variant),+
         }

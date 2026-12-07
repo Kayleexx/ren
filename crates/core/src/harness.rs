@@ -1,0 +1,296 @@
+//! The native model and tool loop. Every step is recorded before the next begins, so the loop
+//! always continues from storage and never repeats a recorded step.
+
+use crate::{
+    context,
+    live::Hub,
+    model::{
+        FinishReason, ModelError, ModelProvider, ModelRequest, ModelResponse, Provider, ToolCall,
+    },
+    secret::{Secret, redact},
+    storage::{Entry, Execution, StorageError, Store},
+    tool::{self, Sandbox, Tool},
+};
+use protocol::{InvocationId, Role, RunId, ToolStatus, Update, state::OperationState};
+use std::{collections::HashSet, sync::Arc, time::Duration};
+use tokio::{sync::Semaphore, time};
+
+const MAX_STEPS: u32 = 20;
+const MAX_RUN_TOKENS: u64 = 400_000;
+const MAX_RETRIES: u32 = 3;
+const MAX_TOOL_FAILURES: u32 = 6;
+const MAX_REPEATS: u32 = 4;
+const MAX_CALLS_PER_TURN: usize = 8;
+const MAX_ANSWER_BYTES: usize = 256 * 1024;
+const MAX_TOOL_OUTPUT: usize = 32 * 1024;
+const TOOL_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_BACKOFF: Duration = Duration::from_secs(60);
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RunError {
+    /// A reason the user can act on.
+    #[error("{0}")]
+    Failed(String),
+    #[error(transparent)]
+    Storage(#[from] StorageError),
+}
+
+pub(crate) struct Harness {
+    pub store: Store,
+    pub hub: Arc<Hub>,
+    pub provider: Provider,
+    pub key: Option<Secret>,
+    pub sandbox: Sandbox,
+    /// Shared by every agent using the same model server.
+    pub model_slots: Arc<Semaphore>,
+    pub use_tools: bool,
+}
+
+impl Harness {
+    pub(crate) async fn drive(&self, execution: &Execution) -> Result<(), RunError> {
+        loop {
+            let history = self.read(execution, |db, e| db.transcript(e)).await?;
+            let pending = pending_calls(&history, execution.run);
+            if let Some((invocation, calls)) = pending {
+                for call in calls {
+                    self.tool(execution, invocation, call).await?;
+                }
+                continue;
+            }
+            let usage = self.read(execution, |db, e| db.usage(e)).await?;
+            if usage.steps >= MAX_STEPS {
+                return failed(format!("stopped after {MAX_STEPS} model turns"));
+            }
+            if usage.tokens >= MAX_RUN_TOKENS {
+                return failed("stopped: the task used its token budget".to_owned());
+            }
+            if usage.tool_failures >= MAX_TOOL_FAILURES {
+                return failed("stopped after repeated invalid or failing tool calls".to_owned());
+            }
+            let tools = if self.use_tools {
+                Tool::ALL.map(Tool::spec).to_vec()
+            } else {
+                Vec::new()
+            };
+            let request = context::build(&execution.config, execution.run, &history, tools)
+                .map_err(RunError::Failed)?;
+            let (invocation, response) = self.generate(execution, &request).await?;
+            if response.tool_calls.is_empty() {
+                self.read(execution, move |db, e| {
+                    db.complete(e, invocation, &response)
+                })
+                .await?;
+                return Ok(());
+            }
+            self.read(execution, move |db, e| {
+                db.record_tool_turn(e, invocation, &response)
+            })
+            .await?;
+        }
+    }
+
+    /// Runs one storage operation for this execution.
+    async fn read<T: Send + 'static>(
+        &self,
+        execution: &Execution,
+        operation: impl FnOnce(&mut crate::storage::Database, &Execution) -> Result<T, StorageError>
+        + Send
+        + 'static,
+    ) -> Result<T, StorageError> {
+        let execution = execution.clone();
+        self.store
+            .call(move |database| operation(database, &execution))
+            .await
+    }
+
+    /// Calls the model, retrying transient failures a bounded number of times.
+    async fn generate(
+        &self,
+        execution: &Execution,
+        request: &ModelRequest,
+    ) -> Result<(InvocationId, ModelResponse), RunError> {
+        let request_json = serde_json::to_string(request).map_err(StorageError::from)?;
+        let mut retries = 0;
+        loop {
+            let json = request_json.clone();
+            let invocation;
+            let result = {
+                let _slot = self
+                    .model_slots
+                    .acquire()
+                    .await
+                    .map_err(|_| RunError::Failed("model queue closed".to_owned()))?;
+                invocation = self
+                    .read(execution, move |db, e| db.begin_invocation(e, &json))
+                    .await?;
+                let draft = |text: &str| {
+                    let text = text.to_owned();
+                    self.hub.publish(execution.run, Update::Draft { text });
+                };
+                self.provider
+                    .generate(request, &draft)
+                    .await
+                    .and_then(|response| validate(response, request))
+            };
+            let error = match result {
+                Ok(response) => return Ok((invocation, response)),
+                Err(error) => error,
+            };
+            self.read(execution, move |db, e| db.fail_invocation(e, invocation))
+                .await?;
+            let reason = self.clean(&error.to_string());
+            self.hub.publish(
+                execution.run,
+                Update::DraftDiscarded {
+                    reason: reason.clone(),
+                },
+            );
+            match error {
+                ModelError::Transient { retry_after, .. } if retries < MAX_RETRIES => {
+                    retries += 1;
+                    time::sleep(backoff(retries, retry_after)).await;
+                }
+                ModelError::Transient { .. } => {
+                    return failed(format!("{reason} (gave up after {MAX_RETRIES} retries)"));
+                }
+                ModelError::Terminal(_) | ModelError::ContextOverflow(_) => return failed(reason),
+            }
+        }
+    }
+
+    async fn tool(
+        &self,
+        execution: &Execution,
+        invocation: InvocationId,
+        call: ToolCall,
+    ) -> Result<(), RunError> {
+        let recorded = call.clone();
+        let record = self
+            .read(execution, move |db, e| {
+                db.begin_tool(e, invocation, &recorded)
+            })
+            .await?;
+        if record.status != OperationState::Intent {
+            return Err(StorageError::Superseded.into());
+        }
+        let repeated = call.clone();
+        let repeats = self
+            .read(execution, move |db, e| db.repeats(e, &repeated))
+            .await?;
+        if repeats > MAX_REPEATS {
+            return failed(format!("the model kept repeating `{}`", call.summary()));
+        }
+        let summary = call.summary();
+        self.publish_tool(execution.run, &summary, ToolStatus::Started);
+
+        // Replaying an unfinished intent is safe: every registered tool is pure or read-only,
+        // and `execute` never runs anything it does not register.
+        let limit = output_limit(execution);
+        let sandbox = self.sandbox.clone();
+        let call_id = call.id.clone();
+        let work = tokio::task::spawn_blocking(move || tool::execute(&sandbox, &call, limit));
+        let outcome = match time::timeout(TOOL_TIMEOUT, work).await {
+            Ok(Ok(outcome)) => outcome,
+            Ok(Err(error)) => Err(format!("tool crashed: {error}")),
+            Err(_) => Err("tool timed out".to_owned()),
+        };
+        let succeeded = outcome.is_ok();
+        let output = self.clean(&outcome.unwrap_or_else(|error| format!("error: {error}")));
+        self.read(execution, move |db, e| {
+            db.finish_tool(e, record.id, &call_id, succeeded, &output)
+        })
+        .await?;
+        let status = if succeeded {
+            ToolStatus::Succeeded
+        } else {
+            ToolStatus::Failed
+        };
+        self.publish_tool(execution.run, &summary, status);
+        Ok(())
+    }
+
+    fn publish_tool(&self, run: RunId, call: &str, status: ToolStatus) {
+        let call = call.to_owned();
+        self.hub.publish(run, Update::Tool { call, status });
+    }
+
+    /// Keeps the provider key out of history, prompts and clients.
+    fn clean(&self, text: &str) -> String {
+        redact(text, self.key.iter().map(Secret::expose))
+    }
+}
+
+fn failed<T>(reason: String) -> Result<T, RunError> {
+    Err(RunError::Failed(reason))
+}
+
+/// Room for a few tool results within the input budget.
+fn output_limit(execution: &Execution) -> usize {
+    let (context, output) = execution.config.model.token_limits();
+    let input_bytes = context.saturating_sub(output) as usize * 3;
+    (input_bytes / 3).clamp(1024, MAX_TOOL_OUTPUT)
+}
+
+/// Tool calls of the latest assistant turn that have no recorded result yet.
+fn pending_calls(history: &[Entry], run: RunId) -> Option<(InvocationId, Vec<ToolCall>)> {
+    let current: Vec<&Entry> = history.iter().filter(|e| e.run == run).collect();
+    let turn = current
+        .iter()
+        .rposition(|e| e.message.role == Role::Assistant)?;
+    let answered: HashSet<&str> = current[turn..]
+        .iter()
+        .filter_map(|e| e.message.tool_call_id.as_deref())
+        .collect();
+    let calls: Vec<ToolCall> = current[turn]
+        .message
+        .tool_calls
+        .iter()
+        .filter(|call| !answered.contains(call.id.as_str()))
+        .cloned()
+        .collect();
+    let invocation = current[turn].invocation?;
+    (!calls.is_empty()).then_some((invocation, calls))
+}
+
+/// Rejects responses that must not be accepted or executed.
+fn validate(response: ModelResponse, request: &ModelRequest) -> Result<ModelResponse, ModelError> {
+    if response.finish_reason == FinishReason::Length {
+        return Err(ModelError::Terminal(format!(
+            "the model hit its output limit of {} tokens before finishing; \
+             raise max_output_tokens or the server's context length",
+            request.max_output_tokens
+        )));
+    }
+    if response.content.len() > MAX_ANSWER_BYTES {
+        return Err(ModelError::Terminal("the answer is too large".to_owned()));
+    }
+    if response.tool_calls.is_empty() {
+        if response.content.trim().is_empty() {
+            return Err(ModelError::transient(
+                "the model returned an empty response",
+            ));
+        }
+        return Ok(response);
+    }
+    if request.tools.is_empty() {
+        return Err(ModelError::Terminal(
+            "the model requested tools although none were offered".to_owned(),
+        ));
+    }
+    let ids: HashSet<&str> = response.tool_calls.iter().map(|c| c.id.as_str()).collect();
+    if ids.len() != response.tool_calls.len() || ids.len() > MAX_CALLS_PER_TURN {
+        return Err(ModelError::transient("the model sent malformed tool calls"));
+    }
+    Ok(response)
+}
+
+fn backoff(retry: u32, retry_after: Option<Duration>) -> Duration {
+    let base = Duration::from_millis(250) * 2_u32.saturating_pow(retry);
+    // Clock noise is enough jitter to keep agents from retrying in step.
+    let jitter = std::time::UNIX_EPOCH
+        .elapsed()
+        .map_or(0, |elapsed| u64::from(elapsed.subsec_micros() % 250));
+    retry_after
+        .unwrap_or(base + Duration::from_millis(jitter))
+        .min(MAX_BACKOFF)
+}

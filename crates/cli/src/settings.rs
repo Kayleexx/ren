@@ -1,0 +1,230 @@
+//! `ren settings`: choose a model for a workspace without the terminal UI.
+
+use crate::{
+    client::{ClientError, expect_reply},
+    commands::Context,
+    output, tui,
+};
+use protocol::{
+    Endpoint, EnvVarName, ErrorBody, ErrorKind, LocalServer, ModelName, ModelSettings, Request,
+    ServerKind,
+};
+use runtime::config::Config;
+use std::path::PathBuf;
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct Args {
+    /// List running local model servers and their models
+    #[arg(long)]
+    discover: bool,
+    /// Model name, as the server lists it
+    #[arg(long)]
+    model: Option<String>,
+    /// OpenAI-compatible base URL; found automatically for installed local models
+    #[arg(long, requires = "model")]
+    endpoint: Option<String>,
+    /// Environment variable holding the API key (remote servers)
+    #[arg(long, requires = "model")]
+    api_key_env: Option<String>,
+    /// Scripted mock model for offline demos
+    #[arg(long, conflicts_with = "model")]
+    script: Option<PathBuf>,
+    /// Use the [model] section of config.toml
+    #[arg(long, conflicts_with_all = ["model", "script"])]
+    from_config: bool,
+    #[arg(long, requires = "model")]
+    context_tokens: Option<u32>,
+    #[arg(long, requires = "model")]
+    max_output_tokens: Option<u32>,
+    /// Seconds a local server should keep the model loaded
+    #[arg(long, requires = "model")]
+    keep_alive: Option<u32>,
+    /// The server cannot use tools
+    #[arg(long, requires = "model")]
+    no_tools: bool,
+    #[arg(long, requires = "model")]
+    no_stream: bool,
+    /// Use this workspace when no other one matches
+    #[arg(long)]
+    default: bool,
+    /// Save without contacting the model server
+    #[arg(long)]
+    no_verify: bool,
+}
+
+fn invalid(message: impl ToString) -> ClientError {
+    ClientError::Refused(ErrorBody {
+        kind: ErrorKind::InvalidInput,
+        message: message.to_string(),
+    })
+}
+
+pub(crate) async fn run(context: &Context, args: Args) -> Result<(), ClientError> {
+    if args.discover {
+        return discover(context).await;
+    }
+    let (directory, _) = context.directory()?;
+    let model = match requested(context, &args).await? {
+        Some(model) => model,
+        None if context.interactive() => {
+            return tui::run(context, tui::Start::Setup).await;
+        }
+        None => {
+            let workspace = context.resolve().await?;
+            if context.cli.json {
+                output::json("workspace", &workspace);
+            } else {
+                println!("workspace  {}", workspace.root.display());
+                println!("model      {}", workspace.model.describe());
+                println!("access     read-only, inside the workspace");
+            }
+            return Ok(());
+        }
+    };
+    let model = if args.no_verify {
+        model
+    } else {
+        let report = expect_reply!(context.client.call(Request::Probe { model }).await, Probed)?;
+        for finding in &report.findings {
+            eprintln!("· {}", output::line(finding, 200));
+        }
+        report.settings
+    };
+    let request = Request::Setup {
+        root: directory,
+        model,
+        make_default: args.default,
+    };
+    let workspace = expect_reply!(context.client.call(request).await, Workspace)?;
+    if context.cli.json {
+        output::json("workspace", &workspace);
+    } else {
+        println!(
+            "{} uses {} (read-only)",
+            workspace.root.display(),
+            workspace.model.describe()
+        );
+        if !workspace.model.is_local() {
+            println!("prompts and file contents the agent reads are sent to that server");
+        }
+    }
+    Ok(())
+}
+
+/// The model the flags describe, if they describe one.
+async fn requested(context: &Context, args: &Args) -> Result<Option<ModelSettings>, ClientError> {
+    if let Some(script) = &args.script {
+        return Ok(Some(ModelSettings::Mock {
+            script: std::fs::canonicalize(script)?,
+        }));
+    }
+    if args.from_config {
+        let location =
+            runtime::paths::config_path(context.cli.config.clone(), |name| std::env::var_os(name))?;
+        let config = Config::load(&location).map_err(invalid)?;
+        return config
+            .and_then(|config| config.model)
+            .map(Some)
+            .ok_or_else(|| invalid("config.toml has no [model] section"));
+    }
+    let Some(model) = &args.model else {
+        return Ok(None);
+    };
+    let (endpoint, server) = match &args.endpoint {
+        Some(endpoint) => (endpoint.clone(), kind_of(endpoint)),
+        None => locate(context, model).await?,
+    };
+    let key = args
+        .api_key_env
+        .clone()
+        .map(EnvVarName::try_from)
+        .transpose()
+        .map_err(invalid)?;
+    let mut settings = ModelSettings::openai(
+        ModelName::try_from(model.clone()).map_err(invalid)?,
+        Endpoint::try_from(endpoint).map_err(invalid)?,
+        key,
+    );
+    if let ModelSettings::OpenaiCompatible {
+        tools,
+        streaming,
+        context_tokens,
+        max_output_tokens,
+        server: kind,
+        keep_alive_secs,
+        ..
+    } = &mut settings
+    {
+        *tools = !args.no_tools;
+        *streaming = !args.no_stream;
+        *context_tokens = args.context_tokens.unwrap_or(*context_tokens);
+        *max_output_tokens = args.max_output_tokens.unwrap_or(*max_output_tokens);
+        *kind = server;
+        *keep_alive_secs = args.keep_alive;
+    }
+    Ok(Some(settings))
+}
+
+/// Recognizes the default ports of the supported local servers.
+pub(crate) fn kind_of(endpoint: &str) -> ServerKind {
+    let url = Endpoint::try_from(endpoint.to_owned()).ok();
+    match url
+        .filter(Endpoint::is_loopback)
+        .and_then(|e| e.url().port())
+    {
+        Some(11434) => ServerKind::Ollama,
+        Some(1234) => ServerKind::LmStudio,
+        _ => ServerKind::Generic,
+    }
+}
+
+async fn servers(context: &Context) -> Result<Vec<LocalServer>, ClientError> {
+    expect_reply!(context.client.call(Request::Discover).await, Discovered)
+}
+
+/// The one local server that has `model`.
+async fn locate(context: &Context, model: &str) -> Result<(String, ServerKind), ClientError> {
+    let matches: Vec<LocalServer> = servers(context)
+        .await?
+        .into_iter()
+        .filter(|s| s.models.iter().any(|m| m.name == model && !m.remote))
+        .collect();
+    match matches.as_slice() {
+        [only] => Ok((only.endpoint.clone(), only.server)),
+        [] => Err(invalid(format!(
+            "no running local server has `{model}`; see `ren settings --discover` or pass --endpoint"
+        ))),
+        _ => Err(invalid(
+            "several local servers have that model; pass --endpoint",
+        )),
+    }
+}
+
+async fn discover(context: &Context) -> Result<(), ClientError> {
+    let servers = servers(context).await?;
+    if context.cli.json {
+        output::json("servers", &servers);
+        return Ok(());
+    }
+    if servers.is_empty() {
+        println!("no local model server is running (looked for Ollama and LM Studio)");
+    }
+    for server in servers {
+        println!("{}", server.endpoint);
+        if server.models.is_empty() {
+            println!("  no models installed");
+        }
+        for model in server.models {
+            let size = model
+                .size_bytes
+                .map_or_else(String::new, |bytes| format!("{} GB", bytes / 1_000_000_000));
+            let mark = if model.recommended {
+                "recommended"
+            } else {
+                model.note.as_deref().unwrap_or("")
+            };
+            println!("  {:<32} {size:<7} {mark}", output::line(&model.name, 32));
+        }
+    }
+    Ok(())
+}

@@ -1,0 +1,288 @@
+//! Client-facing run operations: submit, cancel, list and read conversations.
+
+use super::{Database, StorageError, execution::finish, parse_id};
+use protocol::{
+    AgentId, AgentName, ErrorKind, EventKind, MessageId, MessageView, RequestId, Role, RunId,
+    RunView, SessionId, TaskId, TaskText, Timestamp, WorkspaceId,
+    state::{AgentState, RunState},
+};
+use rusqlite::{OptionalExtension, Row, params};
+
+/// Bound on one agent's queued and running work.
+pub const MAX_PENDING_RUNS: u32 = 32;
+const LIST_INPUT_CHARS: usize = 200;
+const CONVERSATION_BYTES: usize = 384 * 1024;
+const MESSAGE_BYTES: usize = 32 * 1024;
+
+const SELECT_RUN: &str = "SELECT r.id, a.name, r.input, r.status, r.result, r.error, r.created_at
+    FROM runs r JOIN sessions s ON s.id = r.session_id JOIN agents a ON a.id = s.agent_id";
+
+impl Database {
+    /// Durably queues a task. Returning means it is committed; retrying the same request is safe.
+    pub fn submit(
+        &mut self,
+        workspace: WorkspaceId,
+        agent: &AgentName,
+        text: &TaskText,
+        request: RequestId,
+    ) -> Result<(RunId, AgentId), StorageError> {
+        let agent = self.agent(workspace, agent)?;
+        if agent.status == AgentState::Disabled {
+            return Err(StorageError::rejected(
+                ErrorKind::InvalidInput,
+                "agent is disabled",
+            ));
+        }
+        self.write(|tx| {
+            let repeated: Option<(String, String)> = tx
+                .query_row(
+                    "SELECT id, input FROM runs WHERE request_id = ?1",
+                    [request.to_string()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            if let Some((run, input)) = repeated {
+                if input != text.as_str() {
+                    return Err(StorageError::rejected(
+                        ErrorKind::InvalidInput,
+                        "request id was already used for a different task",
+                    ));
+                }
+                return Ok((parse_id(run)?, agent.id));
+            }
+            let pending: u32 = tx.query_row(
+                "SELECT count(*) FROM runs r JOIN sessions s ON s.id = r.session_id
+                 WHERE s.agent_id = ?1 AND r.status IN ('queued', 'running', 'waiting')",
+                [agent.id.to_string()],
+                |row| row.get(0),
+            )?;
+            if pending >= MAX_PENDING_RUNS {
+                return Err(StorageError::rejected(
+                    ErrorKind::QueueFull,
+                    format!(
+                        "@{} already has {pending} unfinished tasks; wait or cancel some",
+                        agent.name
+                    ),
+                ));
+            }
+            let current: Option<String> = tx
+                .query_row(
+                    "SELECT id FROM sessions WHERE agent_id = ?1 ORDER BY rowid DESC LIMIT 1",
+                    [agent.id.to_string()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let session: SessionId = match current {
+                Some(id) => parse_id(id)?,
+                None => {
+                    let id = SessionId::new(tx.new_id());
+                    tx.execute(
+                        "INSERT INTO sessions VALUES (?1, ?2, ?3)",
+                        params![id.to_string(), agent.id.to_string(), tx.now().0],
+                    )?;
+                    id
+                }
+            };
+            let run = RunId::new(tx.new_id());
+            tx.execute(
+                "INSERT INTO runs (id, session_id, request_id, status, created_at, input)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    run.to_string(),
+                    session.to_string(),
+                    request.to_string(),
+                    RunState::Queued.as_str(),
+                    tx.now().0,
+                    text.as_str()
+                ],
+            )?;
+            tx.execute(
+                "INSERT INTO tasks (id, run_id, status, created_at) VALUES (?1, ?2, 'ready', ?3)",
+                params![
+                    TaskId::new(tx.new_id()).to_string(),
+                    run.to_string(),
+                    tx.now().0
+                ],
+            )?;
+            tx.execute(
+                "INSERT INTO mailbox_messages (id, agent_id, body_json, enqueued_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    MessageId::new(tx.new_id()).to_string(),
+                    agent.id.to_string(),
+                    serde_json::json!({ "run_requested": run }).to_string(),
+                    tx.now().0
+                ],
+            )?;
+            tx.event(EventKind::RunQueued { run })?;
+            Ok((run, agent.id))
+        })
+    }
+
+    /// Cancels unfinished work. A finished run is left as it is.
+    pub fn cancel(&mut self, run: RunId) -> Result<RunView, StorageError> {
+        if !is_terminal(self.run(run)?.status) {
+            self.write(|tx| finish(tx, run, RunState::Cancelled, None, None))?;
+        }
+        self.run(run)
+    }
+
+    pub fn run(&self, id: RunId) -> Result<RunView, StorageError> {
+        let found = self
+            .connection
+            .query_row(
+                &format!("{SELECT_RUN} WHERE r.id = ?1"),
+                [id.to_string()],
+                raw_run,
+            )
+            .optional()?;
+        match found {
+            Some(raw) => raw.view(),
+            None => Err(StorageError::rejected(ErrorKind::NotFound, "unknown run")),
+        }
+    }
+
+    /// Newest first, with long inputs shortened and results omitted.
+    pub fn list_runs(
+        &self,
+        workspace: WorkspaceId,
+        limit: u32,
+    ) -> Result<Vec<RunView>, StorageError> {
+        let mut statement = self.connection.prepare(&format!(
+            "{SELECT_RUN} WHERE a.workspace_id = ?1 ORDER BY r.rowid DESC LIMIT ?2"
+        ))?;
+        let rows = statement
+            .query_map(params![workspace.to_string(), limit.min(100)], raw_run)?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter()
+            .map(|raw| {
+                let mut view = raw.view()?;
+                view.input = view.input.chars().take(LIST_INPUT_CHARS).collect();
+                view.result = None;
+                Ok(view)
+            })
+            .collect()
+    }
+
+    pub fn new_session(
+        &mut self,
+        workspace: WorkspaceId,
+        agent: &AgentName,
+    ) -> Result<(), StorageError> {
+        let agent = self.agent(workspace, agent)?;
+        self.write(|tx| {
+            tx.execute(
+                "INSERT INTO sessions VALUES (?1, ?2, ?3)",
+                params![
+                    SessionId::new(tx.new_id()).to_string(),
+                    agent.id.to_string(),
+                    tx.now().0
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// The newest part of the agent's current session, oldest first. Tool output is omitted.
+    pub fn conversation(
+        &self,
+        workspace: WorkspaceId,
+        agent: &AgentName,
+    ) -> Result<Vec<MessageView>, StorageError> {
+        let agent = self.agent(workspace, agent)?;
+        // Queued runs have no message yet; their input is shown from the run itself.
+        let mut statement = self.connection.prepare(
+            "WITH current AS
+                (SELECT id FROM sessions WHERE agent_id = ?1 ORDER BY rowid DESC LIMIT 1)
+             SELECT r.id, r.status, m.role, m.content, m.tool_calls_json, r.rowid, m.seq
+                FROM session_messages m JOIN runs r ON r.id = m.run_id
+                WHERE m.session_id IN current AND m.role != 'tool'
+             UNION ALL
+             SELECT r.id, r.status, 'user', r.input, NULL, r.rowid, 0 FROM runs r
+                WHERE r.session_id IN current
+                AND NOT EXISTS (SELECT 1 FROM session_messages m WHERE m.run_id = r.id)
+             ORDER BY 6 DESC, 7 DESC",
+        )?;
+        let mut rows = statement.query([agent.id.to_string()])?;
+        let mut messages = Vec::new();
+        let mut bytes = 0;
+        while let Some(row) = rows.next()? {
+            let status: String = row.get(1)?;
+            let role: String = row.get(2)?;
+            let mut content: String = row.get(3)?;
+            let calls: Option<String> = row.get(4)?;
+            truncate(&mut content, MESSAGE_BYTES);
+            let tools = match calls {
+                Some(json) => serde_json::from_str::<Vec<crate::model::ToolCall>>(&json)?
+                    .iter()
+                    .map(crate::model::ToolCall::summary)
+                    .collect(),
+                None => Vec::new(),
+            };
+            bytes += content.len();
+            if bytes > CONVERSATION_BYTES {
+                break;
+            }
+            messages.push(MessageView {
+                run: parse_id(row.get(0)?)?,
+                run_status: RunState::parse(&status).ok_or(StorageError::Value(status))?,
+                role: Role::parse(&role).ok_or(StorageError::Value(role))?,
+                content,
+                tools,
+            });
+        }
+        messages.reverse();
+        Ok(messages)
+    }
+}
+
+pub(crate) const fn is_terminal(status: RunState) -> bool {
+    matches!(
+        status,
+        RunState::Completed | RunState::Failed | RunState::Cancelled
+    )
+}
+
+fn truncate(text: &mut String, limit: usize) {
+    if text.len() > limit {
+        text.truncate(text.floor_char_boundary(limit));
+        text.push_str(" […]");
+    }
+}
+
+struct RawRun {
+    id: String,
+    agent: String,
+    input: String,
+    status: String,
+    result: Option<String>,
+    error: Option<String>,
+    created_at: i64,
+}
+
+fn raw_run(row: &Row<'_>) -> rusqlite::Result<RawRun> {
+    Ok(RawRun {
+        id: row.get(0)?,
+        agent: row.get(1)?,
+        input: row.get(2)?,
+        status: row.get(3)?,
+        result: row.get(4)?,
+        error: row.get(5)?,
+        created_at: row.get(6)?,
+    })
+}
+
+impl RawRun {
+    fn view(self) -> Result<RunView, StorageError> {
+        Ok(RunView {
+            id: parse_id(self.id)?,
+            agent: AgentName::try_from(self.agent.clone())
+                .map_err(|_| StorageError::Value(self.agent))?,
+            input: self.input,
+            status: RunState::parse(&self.status).ok_or(StorageError::Value(self.status))?,
+            result: self.result,
+            error: self.error,
+            created_at: Timestamp(self.created_at),
+        })
+    }
+}

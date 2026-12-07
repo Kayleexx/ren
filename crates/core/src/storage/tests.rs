@@ -1,16 +1,32 @@
 use super::{migrate, *};
 use crate::{
-    clock::ManualClock,
+    clock::{Clock, ManualClock},
     id::SequentialIds,
+    model::{FinishReason, ModelResponse, ToolCall, Usage as TokenUsage},
     paths::DataDir,
+};
+use protocol::{
+    AgentName, EventCursor, EventKind, ModelSettings, Purpose, RequestId, Role, TaskText,
+    Timestamp, WorkspaceId,
     state::{
         AgentState, AttemptState, InvocationState, OperationState, RunState, TaskState, WaitReason,
     },
 };
-use protocol::{EventCursor, EventKind, Timestamp};
+use std::path::Path;
+use std::sync::Arc;
 use tempfile::TempDir;
+use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+#[derive(Debug)]
+struct Shared(Arc<ManualClock>);
+
+impl Clock for Shared {
+    fn now(&self) -> Timestamp {
+        self.0.now()
+    }
+}
 
 fn data() -> Result<(TempDir, DataDirLock), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
@@ -92,11 +108,13 @@ fn newer_and_foreign_databases_are_refused_untouched() -> TestResult {
 #[test]
 fn events_commit_with_their_change_and_cursors_are_never_reused() -> TestResult {
     let (_temp, lock) = data()?;
-    let (mut database, _) = Database::open(&lock)?;
-    let ids = SequentialIds::default();
-    let clock = ManualClock::new(Timestamp(10));
-    let append =
-        |tx: &Transaction<'_>| Database::append_event(tx, &ids, &clock, EventKind::DaemonStarted);
+    let clock = Arc::new(ManualClock::new(Timestamp(10)));
+    let (mut database, _) = Database::open_with(
+        &lock,
+        Box::new(SequentialIds::default()),
+        Box::new(Shared(Arc::clone(&clock))),
+    )?;
+    let append = |tx: &Tx<'_>| tx.event(EventKind::DaemonStarted);
 
     let rolled_back: Result<(), _> = database.write(|tx| {
         append(tx)?;
@@ -127,14 +145,17 @@ fn schema_constraints_match_the_state_machines() -> TestResult {
     let (mut database, _) = Database::open(&lock)?;
     database.write(|tx| {
         tx.execute_batch(
-            "INSERT INTO workspaces VALUES ('w', '/w', 0);
-             INSERT INTO agents VALUES ('a', 'w', 'main', 'created', 0);
+            "INSERT INTO workspaces (id, root, created_at) VALUES ('w', '/w', 0);
+             INSERT INTO agents (id, workspace_id, name, status, created_at)
+                 VALUES ('a', 'w', 'main', 'created', 0);
              INSERT INTO sessions VALUES ('s', 'a', 0);
-             INSERT INTO runs VALUES ('r', 's', 'q', 'queued', 0);
+             INSERT INTO runs (id, session_id, request_id, status, created_at)
+                 VALUES ('r', 's', 'q', 'queued', 0);
              INSERT INTO tasks (id, run_id, status, created_at) VALUES ('t', 'r', 'ready', 0);
              INSERT INTO attempts VALUES ('p', 't', 1, 'running', 0);
              INSERT INTO model_invocations VALUES ('i', 'p', 'intent', '{}', NULL, 0);
-             INSERT INTO tool_operations VALUES ('o', 't', 'hash', '{}', 'intent', NULL, 0);",
+             INSERT INTO tool_operations (id, task_id, tool, arguments_json, status, created_at)
+                 VALUES ('o', 't', 'hash', '{}', 'intent', 0);",
         )?;
         for state in AgentState::ALL {
             tx.execute("UPDATE agents SET status = ?1", [state.as_str()])?;
@@ -177,7 +198,8 @@ fn schema_constraints_match_the_state_machines() -> TestResult {
     for invalid in [
         "UPDATE tasks SET status = 'waiting', wait_reason = NULL",
         "UPDATE runs SET status = 'done'",
-        "INSERT INTO agents VALUES ('b', 'w', 'MAIN', 'ready', 0)",
+        "INSERT INTO agents (id, workspace_id, name, status, created_at)
+         VALUES ('b', 'w', 'MAIN', 'ready', 0)",
         "INSERT INTO sessions VALUES ('x', 'nobody', 0)",
     ] {
         assert!(
@@ -185,5 +207,202 @@ fn schema_constraints_match_the_state_machines() -> TestResult {
             "{invalid}"
         );
     }
+    Ok(())
+}
+
+fn request(n: u128) -> RequestId {
+    RequestId::new(Uuid::from_u128(n))
+}
+
+fn name(text: &str) -> Result<AgentName, &'static str> {
+    AgentName::try_from(text.to_owned())
+}
+
+fn task(text: &str) -> Result<TaskText, &'static str> {
+    TaskText::try_from(text.to_owned())
+}
+
+fn configured() -> Result<(TempDir, DataDirLock, Database, WorkspaceId), Box<dyn std::error::Error>>
+{
+    let (temp, lock) = data()?;
+    let (mut database, _) = Database::open(&lock)?;
+    let model = ModelSettings::Mock {
+        script: "/s".into(),
+    };
+    let workspace = database.setup(temp.path(), &model, false)?.id;
+    Ok((temp, lock, database, workspace))
+}
+
+fn answer(text: &str, tool_calls: Vec<ToolCall>) -> ModelResponse {
+    ModelResponse {
+        content: text.into(),
+        tool_calls,
+        finish_reason: FinishReason::Stop,
+        usage: TokenUsage::default(),
+        model: None,
+    }
+}
+
+fn count(database: &Database, sql: &str) -> Result<i64, rusqlite::Error> {
+    database.connection.query_row(sql, [], |row| row.get(0))
+}
+
+#[test]
+fn repeated_setup_keeps_one_main_and_versions_model_changes() -> TestResult {
+    let (temp, _lock, mut database, workspace) = configured()?;
+    let model = ModelSettings::Mock {
+        script: "/s".into(),
+    };
+    assert_eq!(database.setup(temp.path(), &model, false)?.id, workspace);
+    let changed = ModelSettings::Mock {
+        script: "/t".into(),
+    };
+    let view = database.setup(temp.path(), &changed, false)?;
+    assert!(view.is_default && view.model == changed);
+    assert_eq!(count(&database, "SELECT count(*) FROM agents")?, 1);
+    assert_eq!(
+        count(&database, "SELECT count(*) FROM workspace_models")?,
+        2
+    );
+    Ok(())
+}
+
+#[test]
+fn resolution_prefers_the_nearest_registered_ancestor() -> TestResult {
+    let (temp, _lock, mut database, outer) = configured()?;
+    let nested = temp.path().join("nested");
+    let model = ModelSettings::Mock {
+        script: "/s".into(),
+    };
+    let inner = database.setup(&nested, &model, false)?.id;
+    assert_eq!(database.resolve(&nested.join("deep"), false)?.id, inner);
+    assert_eq!(
+        database.resolve(&temp.path().join("other"), false)?.id,
+        outer
+    );
+    let elsewhere = Path::new("/nowhere");
+    assert_eq!(database.resolve(elsewhere, false)?.id, outer);
+    assert!(database.resolve(elsewhere, true).is_err());
+    Ok(())
+}
+
+#[test]
+fn agent_names_are_unique_reserved_and_idempotent() -> TestResult {
+    let (_temp, _lock, mut database, workspace) = configured()?;
+    let purpose = Purpose::try_from("research".to_owned())?;
+    let sora = database.create_agent(workspace, &name("sora")?, &purpose, request(1))?;
+    let again = database.create_agent(workspace, &name("sora")?, &purpose, request(1))?;
+    assert_eq!(sora.id, again.id);
+    for taken in ["SORA", "Main"] {
+        let result = database.create_agent(workspace, &name(taken)?, &purpose, request(2));
+        assert!(result.is_err(), "{taken}");
+    }
+    assert!(database.agent(workspace, &name("nobody")?).is_err());
+    assert_eq!(database.list_agents(workspace)?.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn duplicate_submission_is_one_run_and_the_queue_is_bounded() -> TestResult {
+    let (_temp, _lock, mut database, workspace) = configured()?;
+    let main = AgentName::main();
+    let (first, _) = database.submit(workspace, &main, &task("hi")?, request(1))?;
+    let (again, _) = database.submit(workspace, &main, &task("hi")?, request(1))?;
+    assert_eq!(first, again);
+    assert!(
+        database
+            .submit(workspace, &main, &task("other")?, request(1))
+            .is_err()
+    );
+    for n in 2..=u128::from(MAX_PENDING_RUNS) {
+        database.submit(workspace, &main, &task("x")?, request(n))?;
+    }
+    let full = database.submit(workspace, &main, &task("x")?, request(999));
+    assert!(matches!(full, Err(StorageError::Rejected { .. })));
+    assert_eq!(count(&database, "SELECT count(*) FROM runs")?, 32);
+    Ok(())
+}
+
+#[test]
+fn recovery_keeps_recorded_steps_and_rejects_the_old_attempt() -> TestResult {
+    let (_temp, _lock, mut database, workspace) = configured()?;
+    let (run, agent) = database.submit(workspace, &AgentName::main(), &task("q")?, request(1))?;
+    let old = database.start(run)?.ok_or("not started")?;
+    let call = ToolCall {
+        id: "c".into(),
+        name: "read_file".into(),
+        arguments: serde_json::json!({"path": "a"}),
+    };
+    let invocation = database.begin_invocation(&old, "{}")?;
+    database.record_tool_turn(&old, invocation, &answer("", vec![call.clone()]))?;
+    let operation = database.begin_tool(&old, invocation, &call)?;
+    database.finish_tool(&old, operation.id, "c", true, "contents")?;
+    let interrupted = database.begin_invocation(&old, "{}")?;
+
+    // The daemon dies here; a new one takes over.
+    assert_eq!(database.agents_with_work()?, [agent]);
+    let new = database.start(run)?.ok_or("not recovered")?;
+    assert!(matches!(
+        database.complete(&old, interrupted, &answer("late", Vec::new())),
+        Err(StorageError::Superseded)
+    ));
+    let roles: Vec<Role> = database
+        .transcript(&new)?
+        .iter()
+        .map(|e| e.message.role)
+        .collect();
+    assert_eq!(roles, [Role::User, Role::Assistant, Role::Tool]);
+
+    let second = database.begin_invocation(&new, "{}")?;
+    database.complete(&new, second, &answer("done", Vec::new()))?;
+    let view = database.run(run)?;
+    assert_eq!(
+        (view.status, view.result.as_deref()),
+        (RunState::Completed, Some("done"))
+    );
+    assert_eq!(count(&database, "SELECT count(*) FROM tool_operations")?, 1);
+    assert!(database.start(run)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn cancellation_wins_over_a_later_completion_and_history_excludes_it() -> TestResult {
+    let (_temp, _lock, mut database, workspace) = configured()?;
+    let main = AgentName::main();
+    let (run, _) = database.submit(workspace, &main, &task("first")?, request(1))?;
+    let execution = database.start(run)?.ok_or("not started")?;
+    let invocation = database.begin_invocation(&execution, "{}")?;
+    assert_eq!(database.cancel(run)?.status, RunState::Cancelled);
+    assert!(matches!(
+        database.complete(&execution, invocation, &answer("late", Vec::new())),
+        Err(StorageError::Superseded)
+    ));
+    assert_eq!(database.cancel(run)?.status, RunState::Cancelled);
+
+    let (next, _) = database.submit(workspace, &main, &task("second")?, request(2))?;
+    let execution = database.start(next)?.ok_or("not started")?;
+    let texts: Vec<String> = database
+        .transcript(&execution)?
+        .into_iter()
+        .map(|e| e.message.content)
+        .collect();
+    assert_eq!(texts, ["second"]);
+    assert_eq!(database.conversation(workspace, &main)?.len(), 2);
+
+    database.new_session(workspace, &main)?;
+    assert!(database.conversation(workspace, &main)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn repeated_crashes_eventually_fail_the_run() -> TestResult {
+    let (_temp, _lock, mut database, workspace) = configured()?;
+    let (run, _) = database.submit(workspace, &AgentName::main(), &task("q")?, request(1))?;
+    let mut starts = 0;
+    while database.start(run)?.is_some() {
+        starts += 1;
+        assert!(starts < 20, "unbounded recovery");
+    }
+    assert_eq!(database.run(run)?.status, RunState::Failed);
     Ok(())
 }

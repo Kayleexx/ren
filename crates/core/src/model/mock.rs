@@ -1,15 +1,22 @@
-//! A scripted model: the same script and requests always produce the same replies.
+//! A scripted model. Replies depend only on the request (and per-rule use counts), so a restarted
+//! daemon continues a run the same way.
 
-use super::{ModelError, ModelProvider, ModelRequest, ModelResponse};
+use super::{ModelError, ModelProvider, ModelRequest, ModelResponse, Role};
 use serde::Deserialize;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Step {
-    /// Fails the call unless the last message contains this text.
-    expect: Option<String>,
+struct Rule {
+    /// Only matches when the last message has this role.
+    role: Option<Role>,
+    /// Only matches when the last message contains this text.
+    contains: Option<String>,
+    /// Stops matching after this many uses.
+    times: Option<u32>,
     reply: Reply,
+    #[serde(skip)]
+    used: AtomicU32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -26,88 +33,105 @@ pub struct MockScriptError(#[from] serde_json::Error);
 
 #[derive(Debug)]
 pub struct MockModel {
-    steps: Vec<Step>,
-    next: AtomicUsize,
+    rules: Vec<Rule>,
 }
 
 impl MockModel {
     pub fn from_json(script: &str) -> Result<Self, MockScriptError> {
         Ok(Self {
-            steps: serde_json::from_str(script)?,
-            next: AtomicUsize::new(0),
+            rules: serde_json::from_str(script)?,
         })
-    }
-
-    fn reply(&self, request: &ModelRequest) -> Result<ModelResponse, ModelError> {
-        let index = self.next.fetch_add(1, Ordering::SeqCst);
-        let step = self.steps.get(index).ok_or_else(|| {
-            ModelError::Terminal(format!("mock script has no step {}", index + 1))
-        })?;
-        if let Some(expected) = &step.expect
-            && !request
-                .messages
-                .last()
-                .is_some_and(|message| message.content.contains(expected))
-        {
-            return Err(ModelError::Terminal(format!(
-                "mock step {} expected a message containing {expected:?}",
-                index + 1
-            )));
-        }
-        match &step.reply {
-            Reply::Response(response) => Ok(response.clone()),
-            Reply::TransientError(message) => Err(ModelError::Transient(message.clone())),
-            Reply::TerminalError(message) => Err(ModelError::Terminal(message.clone())),
-        }
     }
 }
 
 impl ModelProvider for MockModel {
-    async fn generate(&self, request: ModelRequest) -> Result<ModelResponse, ModelError> {
-        self.reply(&request)
+    async fn generate(
+        &self,
+        request: &ModelRequest,
+        draft: &(dyn Fn(&str) + Send + Sync),
+    ) -> Result<ModelResponse, ModelError> {
+        let last = request.messages.last();
+        let rule = self.rules.iter().find(|rule| {
+            last.is_some_and(|message| {
+                rule.role.is_none_or(|role| role == message.role)
+                    && rule
+                        .contains
+                        .as_ref()
+                        .is_none_or(|text| message.content.contains(text))
+            }) && rule
+                .times
+                .is_none_or(|times| rule.used.load(Ordering::SeqCst) < times)
+        });
+        let Some(rule) = rule else {
+            return Err(ModelError::Terminal(
+                "the mock script has no reply for this message".to_owned(),
+            ));
+        };
+        rule.used.fetch_add(1, Ordering::SeqCst);
+        match &rule.reply {
+            Reply::Response(response) => {
+                for word in response.content.split_inclusive(' ') {
+                    draft(word);
+                }
+                Ok(response.clone())
+            }
+            Reply::TransientError(message) => Err(ModelError::transient(message.clone())),
+            Reply::TerminalError(message) => Err(ModelError::Terminal(message.clone())),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{FinishReason, Message, Role};
+    use crate::model::{FinishReason, Message};
+    use std::sync::Mutex;
 
     const FIXTURE: &str = include_str!("../../../../fixtures/mock/read-document.json");
 
-    fn ask(text: &str) -> ModelRequest {
+    fn ask(role: Role, text: &str) -> ModelRequest {
         ModelRequest {
-            messages: vec![Message {
-                role: Role::User,
-                content: text.into(),
-            }],
+            messages: vec![Message::new(role, text)],
+            tools: Vec::new(),
+            max_output_tokens: 100,
         }
     }
 
     #[tokio::test]
-    async fn fixture_replays_in_order_then_fails() -> Result<(), Box<dyn std::error::Error>> {
+    async fn fixture_requests_a_tool_then_answers_from_its_result()
+    -> Result<(), Box<dyn std::error::Error>> {
         let model = MockModel::from_json(FIXTURE)?;
-        assert!(matches!(
-            model.generate(ask("Which database?")).await,
-            Err(ModelError::Transient(_))
-        ));
-        let call = model.generate(ask("Which database?")).await?;
+        let streamed = Mutex::new(String::new());
+        let draft = |text: &str| {
+            if let Ok(mut all) = streamed.lock() {
+                all.push_str(text);
+            }
+        };
+        let call = model
+            .generate(&ask(Role::User, "Which database?"), &draft)
+            .await?;
         assert_eq!(call.finish_reason, FinishReason::ToolCalls);
-        let answer = model.generate(ask("The project uses SQLite.")).await?;
-        assert_eq!(answer.content, "It uses SQLite.");
-        assert!(matches!(
-            model.generate(ask("more")).await,
-            Err(ModelError::Terminal(_))
-        ));
+        let answer = model
+            .generate(&ask(Role::Tool, "Ren stores state in SQLite."), &draft)
+            .await?;
+        assert_eq!(
+            streamed.lock().map(|s| s.clone()).ok(),
+            Some(answer.content)
+        );
         Ok(())
     }
 
     #[tokio::test]
-    async fn unexpected_input_and_bad_scripts_fail() -> Result<(), Box<dyn std::error::Error>> {
+    async fn rules_expire_and_unmatched_or_invalid_scripts_fail()
+    -> Result<(), Box<dyn std::error::Error>> {
         let model = MockModel::from_json(
-            r#"[{"expect":"alpha","reply":{"response":{"finish_reason":"stop"}}}]"#,
+            r#"[{"contains":"a","times":1,"reply":{"transient_error":"busy"}}]"#,
         )?;
-        assert!(model.generate(ask("beta")).await.is_err());
+        let quiet = |_: &str| {};
+        let first = model.generate(&ask(Role::User, "a"), &quiet).await;
+        assert!(matches!(first, Err(ModelError::Transient { .. })));
+        let second = model.generate(&ask(Role::User, "a"), &quiet).await;
+        assert!(matches!(second, Err(ModelError::Terminal(_))));
         assert!(MockModel::from_json(r#"[{"replly":{}}]"#).is_err());
         Ok(())
     }

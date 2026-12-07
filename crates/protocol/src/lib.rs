@@ -4,14 +4,27 @@ mod envelope;
 mod error;
 mod event;
 mod id;
+mod input;
+mod local;
+mod model;
+mod request;
+pub mod state;
+mod view;
 
 pub use envelope::{
-    DaemonStatus, ErrorBody, MAX_FRAME_BYTES, Outcome, PROTOCOL_VERSION, ProtocolError, Request,
-    RequestEnvelope, Response, ResponseEnvelope, decode_request, decode_response, encode,
+    MAX_FRAME_BYTES, Outcome, PROTOCOL_VERSION, ProtocolError, RequestEnvelope, ResponseEnvelope,
+    decode_request, decode_response, encode,
 };
-pub use error::ErrorCategory;
+pub use error::{ErrorBody, ErrorCategory, ErrorKind};
 pub use event::{Event, EventCursor, EventKind, Timestamp};
 pub use id::{
     AgentId, AttemptId, EventId, InvocationId, MessageId, OperationId, RequestId, RunId, SessionId,
     TaskId, WorkspaceId,
+};
+pub use input::{AgentName, MAX_PURPOSE_CHARS, MAX_TASK_BYTES, Purpose, TaskText};
+pub use local::{LocalModel, LocalServer, ModelReport};
+pub use model::{Endpoint, EnvVarName, ModelName, ModelSettings, ServerKind};
+pub use request::{Request, Response};
+pub use view::{
+    AgentView, DaemonStatus, MessageView, Role, RunView, ToolStatus, Update, WorkspaceView,
 };

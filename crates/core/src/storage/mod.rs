@@ -1,22 +1,39 @@
 //! The single authoritative SQLite database: WAL, foreign keys, `synchronous=FULL`.
 //! Acknowledged commits survive process crashes; power loss depends on the disk honoring fsync.
 
+mod agents;
 mod events;
+mod execution;
 mod migrate;
+mod runs;
+mod store;
 #[cfg(test)]
 mod tests;
+mod workspaces;
 
+pub use execution::{Entry, Execution, RunConfig, ToolRecord, Usage};
 pub use migrate::{Migration, SCHEMA_VERSION};
+pub use runs::MAX_PENDING_RUNS;
+pub(crate) use runs::is_terminal;
+pub use store::Store;
 
-use crate::paths::DataDirLock;
+use crate::{
+    clock::{Clock, SystemClock},
+    id::{IdSource, SystemIds},
+    paths::DataDirLock,
+};
+use protocol::{ErrorKind, Timestamp, state::InvalidTransition};
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 use std::{
     fs::OpenOptions,
     io,
+    ops::Deref,
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
+    str::FromStr,
     time::Duration,
 };
+use uuid::Uuid;
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -36,13 +53,64 @@ pub enum StorageError {
     Corrupt(String),
     #[error("stored record is invalid: {0}")]
     Record(#[from] serde_json::Error),
-    #[error("stored identifier is invalid: {0}")]
-    Identifier(String),
+    #[error("stored value is invalid: {0}")]
+    Value(String),
+    #[error(transparent)]
+    Transition(#[from] InvalidTransition),
+    /// The attempt no longer owns the run; its output must be discarded.
+    #[error("the run was cancelled or taken over")]
+    Superseded,
+    /// A request that is understood but not allowed.
+    #[error("{message}")]
+    Rejected { kind: ErrorKind, message: String },
+    #[error("the storage worker has stopped")]
+    Closed,
+}
+
+impl StorageError {
+    fn rejected(kind: ErrorKind, message: impl Into<String>) -> Self {
+        Self::Rejected {
+            kind,
+            message: message.into(),
+        }
+    }
+}
+
+fn parse_id<T: FromStr>(text: String) -> Result<T, StorageError> {
+    text.parse().map_err(|_| StorageError::Value(text))
 }
 
 #[derive(Debug)]
 pub struct Database {
     connection: Connection,
+    ids: Box<dyn IdSource>,
+    clock: Box<dyn Clock>,
+}
+
+/// One `BEGIN IMMEDIATE` transaction with the identifier and time sources.
+#[derive(Debug)]
+pub struct Tx<'a> {
+    transaction: Transaction<'a>,
+    ids: &'a dyn IdSource,
+    clock: &'a dyn Clock,
+}
+
+impl Tx<'_> {
+    pub fn new_id(&self) -> Uuid {
+        self.ids.next_uuid()
+    }
+
+    pub fn now(&self) -> Timestamp {
+        self.clock.now()
+    }
+}
+
+impl<'a> Deref for Tx<'a> {
+    type Target = Transaction<'a>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.transaction
+    }
 }
 
 /// What a read-only look at the database found.
@@ -56,6 +124,14 @@ pub enum Inspection {
 impl Database {
     /// Opens, creating or upgrading as needed. Requires daemon ownership of the data directory.
     pub fn open(lock: &DataDirLock) -> Result<(Self, Migration), StorageError> {
+        Self::open_with(lock, Box::new(SystemIds), Box::new(SystemClock))
+    }
+
+    pub fn open_with(
+        lock: &DataDirLock,
+        ids: Box<dyn IdSource>,
+        clock: Box<dyn Clock>,
+    ) -> Result<(Self, Migration), StorageError> {
         let path = lock.directory().database_path();
         create_private(&path)?;
         let mut connection = Connection::open(&path)?;
@@ -66,7 +142,12 @@ impl Database {
         connection.pragma_update(None, "synchronous", "FULL")?;
         connection.pragma_update(None, "foreign_keys", true)?;
         let migration = migrate::apply(&mut connection, migrate::MIGRATIONS)?;
-        Ok((Self { connection }, migration))
+        let database = Self {
+            connection,
+            ids,
+            clock,
+        };
+        Ok((database, migration))
     }
 
     /// Examines the database without creating or upgrading it.
@@ -94,13 +175,17 @@ impl Database {
     /// Runs `change` in a `BEGIN IMMEDIATE` transaction, committing only if it succeeds.
     pub fn write<T>(
         &mut self,
-        change: impl FnOnce(&Transaction<'_>) -> Result<T, StorageError>,
+        change: impl FnOnce(&Tx<'_>) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let transaction = Tx {
+            transaction: self
+                .connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)?,
+            ids: &*self.ids,
+            clock: &*self.clock,
+        };
         let value = change(&transaction)?;
-        transaction.commit()?;
+        transaction.transaction.commit()?;
         Ok(value)
     }
 }

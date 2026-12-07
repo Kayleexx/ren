@@ -1,0 +1,80 @@
+use crate::{
+    AgentName, AgentView, DaemonStatus, LocalServer, MessageView, ModelReport, ModelSettings,
+    Purpose, RunId, RunView, TaskText, Update, WorkspaceId, WorkspaceView,
+};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+/// The envelope's `request_id` is the idempotency key for `CreateAgent` and `Submit`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Request {
+    Status,
+    /// Lists running local inference servers and their models. Downloads nothing.
+    Discover,
+    /// Verifies a model. Only local servers are asked to generate, so nothing is billed.
+    Probe {
+        model: ModelSettings,
+    },
+    /// Registers a workspace, or updates its model, and ensures `main` exists.
+    Setup {
+        root: PathBuf,
+        model: ModelSettings,
+        make_default: bool,
+    },
+    /// The workspace for `directory`: the nearest registered ancestor, else the default.
+    Resolve {
+        directory: PathBuf,
+        explicit: bool,
+    },
+    CreateAgent {
+        workspace: WorkspaceId,
+        name: AgentName,
+        purpose: Purpose,
+    },
+    ListAgents {
+        workspace: WorkspaceId,
+    },
+    Submit {
+        workspace: WorkspaceId,
+        agent: AgentName,
+        text: TaskText,
+    },
+    /// Streams [`Update`]s until the run finishes. Disconnecting does not cancel it.
+    Follow {
+        run: RunId,
+    },
+    Cancel {
+        run: RunId,
+    },
+    ListRuns {
+        workspace: WorkspaceId,
+        limit: u32,
+    },
+    Conversation {
+        workspace: WorkspaceId,
+        agent: AgentName,
+    },
+    NewSession {
+        workspace: WorkspaceId,
+        agent: AgentName,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+pub enum Response {
+    Status(DaemonStatus),
+    Discovered(Vec<LocalServer>),
+    Probed(ModelReport),
+    Workspace(WorkspaceView),
+    Agent(AgentView),
+    Agents(Vec<AgentView>),
+    /// The run is durably queued; it has not necessarily started.
+    Accepted(RunId),
+    Update(Update),
+    Run(RunView),
+    Runs(Vec<RunView>),
+    Conversation(Vec<MessageView>),
+    Done,
+}

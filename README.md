@@ -4,38 +4,75 @@ Ren is a local-first runtime for long-lived AI agents, written in Rust. The goal
 
 ## Status
 
-Early. Only the foundation exists, and **you cannot run an agent yet**.
+Early, but you can run agents: ask questions about the files in a folder, using a local model or a remote OpenAI-compatible one.
 
 What works today:
 
-- `rend`, a daemon that owns a private data directory, creates and migrates its SQLite database, and answers status requests on a Unix socket. Only one can run per data directory.
-- `ren doctor`, which checks the config, data directory, database and daemon without changing your setup.
+- A background daemon (`rend`, started automatically) that keeps agents, conversations and tasks in SQLite. Close the terminal and work continues; if the daemon is killed, unfinished tasks resume without repeating recorded steps.
+- A `main` agent in every workspace, plus your own agents (a name and a purpose).
+- A terminal workspace with Work and Team views.
+- Read-only tools: list, read and search files inside the workspace, arithmetic and SHA-256. Agents cannot write files, run commands or browse the web.
+- Local inference with Ollama or LM Studio (no API key), or any OpenAI-compatible endpoint.
 
-Agents, model calls, tools, memory and the terminal UI are not implemented.
+Not implemented yet: memory, parallel delegation, approvals, detached runs and the HTTP API.
 
-## Build
+## Quick start
 
 Linux only. `rustup` picks up the pinned toolchain.
 
 ```sh
 cargo build --release
-./target/release/rend           # runs in the foreground; Ctrl+C stops it
-./target/release/ren doctor     # from another terminal
+export PATH="$PWD/target/release:$PATH"
+cd ~/some/project
+ren                      # pick a model, then talk to @main
 ```
 
-Data lives in `~/.local/share/ren` (override with `--data-dir` or `REN_DATA_DIR`).
+Ren never downloads models or installs servers: start Ollama or LM Studio first, or enter a remote endpoint. With a remote endpoint, your prompts and any file the agent reads are sent to it.
 
-## Configuration
+```sh
+ren "which database does this project use?"
+ren new sora "Help me research storage engines"
+ren @sora "compare the options in docs/"
+ren team list
+ren work
+ren doctor
+```
 
-Optional, at `~/.config/ren/config.toml` (override with `--config` or `REN_CONFIG`). It is validated now but no model is called yet.
+Without a terminal UI:
+
+```sh
+ren settings --discover                 # local servers and models
+ren settings --model <name>             # use one for this directory
+ren settings --model <name> --endpoint https://host/v1 --api-key-env MY_KEY
+```
+
+The key is read from the daemon's environment and is never stored.
+
+To try Ren without any model, use the scripted mock:
+
+```sh
+cd fixtures/example
+ren settings --script ../mock/read-document.json
+ren "which database does the design use?"
+```
+
+There is no shutdown command yet; stop the daemon with `kill` and the pid shown by `ren doctor`.
+
+Data lives in `~/.local/share/ren` (override with `--data-dir` or `REN_DATA_DIR`). An optional `~/.config/ren/config.toml` can hold a `[model]` section, applied with `ren settings --from-config`:
 
 ```toml
 [model]
 provider = "openai-compatible"
 name = "local-model"
 endpoint = "http://localhost:1234/v1"
-api_key_env = "MY_API_KEY"  # optional; the key itself never goes in this file
+server = "lm-studio"
 ```
+
+## Limits
+
+- Hidden files, symlinks and key or credential files are never read.
+- Answers are only as good as the model; Ren does not check facts.
+- Process crashes are covered; power loss is untested.
 
 ## Development
 

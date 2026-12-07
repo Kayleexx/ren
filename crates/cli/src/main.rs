@@ -1,34 +1,117 @@
-//! `ren`, the command-line client.
+//! `ren`, the command-line client and terminal workspace.
 
 mod client;
+mod commands;
 mod doctor;
+mod grammar;
+mod output;
+mod settings;
+mod tui;
 
 use clap::{Parser, Subcommand};
 use std::{path::PathBuf, process::ExitCode};
 
 #[derive(Debug, Parser)]
 #[command(name = "ren", version, about = "A local-first, stateful agent runtime")]
-#[command(arg_required_else_help = true)]
-struct Cli {
+#[command(
+    after_help = "Shorthand:\n  ren \"task\"          send a task to @main\n  \
+    ren @name \"task\"    send a task to a named agent\n  \
+    ren -- memory       send a reserved word as a task\n\n\
+    With no arguments, ren opens the workspace."
+)]
+pub(crate) struct Cli {
     /// Data directory [env: REN_DATA_DIR]
     #[arg(long, global = true)]
-    data_dir: Option<PathBuf>,
+    pub data_dir: Option<PathBuf>,
     /// Config file [env: REN_CONFIG]
     #[arg(long, global = true)]
-    config: Option<PathBuf>,
+    pub config: Option<PathBuf>,
+    /// Workspace directory instead of the current one
+    #[arg(long, global = true)]
+    pub workspace: Option<PathBuf>,
+    /// One versioned JSON result or error on stdout
+    #[arg(long, global = true)]
+    pub json: bool,
+    /// Plain text without live draft output
+    #[arg(long, global = true)]
+    pub plain: bool,
+    #[arg(long, global = true)]
+    pub no_color: bool,
     #[command(subcommand)]
-    command: Command,
+    pub command: Option<Command>,
 }
 
 #[derive(Debug, Subcommand)]
-enum Command {
+pub(crate) enum Command {
+    /// Send a task to an agent and wait for the accepted result
+    Run {
+        agent: String,
+        #[arg(required = true)]
+        task: Vec<String>,
+        #[arg(long, hide = true)]
+        detach: bool,
+    },
+    /// Create an agent from a name and a purpose
+    New {
+        name: Option<String>,
+        purpose: Vec<String>,
+    },
+    /// Show the agents in this workspace
+    Team {
+        #[command(subcommand)]
+        command: Option<TeamCommand>,
+    },
+    /// List recent tasks
+    Work,
+    /// Open the workspace on one agent
+    Open { agent: String },
+    /// Choose the model and workspace
+    Settings(settings::Args),
     /// Check the installation without changing anything
     Doctor,
+    /// Remembered knowledge (not available yet)
+    Memory {
+        #[arg(hide = true, allow_hyphen_values = true)]
+        rest: Vec<String>,
+    },
+    #[command(hide = true)]
+    Resume { rest: Vec<String> },
+    #[command(hide = true)]
+    Stop { rest: Vec<String> },
+    #[command(hide = true)]
+    Inspect { rest: Vec<String> },
+    #[command(hide = true)]
+    Serve { rest: Vec<String> },
+    #[command(hide = true)]
+    Shutdown { rest: Vec<String> },
+    #[command(hide = true)]
+    Pet { rest: Vec<String> },
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum TeamCommand {
+    List,
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
-    match cli.command {
-        Command::Doctor => doctor::run(cli.data_dir, cli.config),
-    }
+    let arguments = match grammar::rewrite(std::env::args_os().collect()) {
+        Ok(arguments) => arguments,
+        Err(message) => {
+            eprintln!("error: {message}\n\nRun `ren --help` for usage.");
+            return ExitCode::from(2);
+        }
+    };
+    let cli = Cli::parse_from(arguments);
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("error: cannot start: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    ExitCode::from(runtime.block_on(commands::dispatch(cli)))
 }

@@ -1,0 +1,228 @@
+//! Model selection, shared by `config.toml`, workspace settings and the IPC boundary.
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use url::{Host, Url};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "provider", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum ModelSettings {
+    /// A scripted stand-in. It is never a live model.
+    Mock { script: PathBuf },
+    OpenaiCompatible {
+        name: ModelName,
+        endpoint: Endpoint,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        api_key_env: Option<EnvVarName>,
+        /// Whether the server accepts tool definitions.
+        #[serde(default = "yes")]
+        tools: bool,
+        #[serde(default = "yes")]
+        streaming: bool,
+        #[serde(default = "default_context_tokens")]
+        context_tokens: u32,
+        #[serde(default = "default_output_tokens")]
+        max_output_tokens: u32,
+        /// Which server this is, for features outside the common API.
+        #[serde(default)]
+        server: ServerKind,
+        /// How long the server should keep the model loaded, where it supports that.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keep_alive_secs: Option<u32>,
+        /// Requests all agents may have in flight to this endpoint at once.
+        #[serde(default = "default_concurrency")]
+        max_concurrent: u32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ServerKind {
+    Ollama,
+    LmStudio,
+    #[default]
+    Generic,
+}
+
+const fn default_concurrency() -> u32 {
+    2
+}
+
+const fn yes() -> bool {
+    true
+}
+
+const fn default_context_tokens() -> u32 {
+    16_384
+}
+
+const fn default_output_tokens() -> u32 {
+    4096
+}
+
+impl ModelSettings {
+    pub fn openai(name: ModelName, endpoint: Endpoint, api_key_env: Option<EnvVarName>) -> Self {
+        Self::OpenaiCompatible {
+            name,
+            endpoint,
+            api_key_env,
+            tools: true,
+            streaming: true,
+            context_tokens: default_context_tokens(),
+            max_output_tokens: default_output_tokens(),
+            server: ServerKind::Generic,
+            keep_alive_secs: None,
+            max_concurrent: default_concurrency(),
+        }
+    }
+
+    /// Whether prompts stay on this machine, judged by the endpoint address.
+    pub fn is_local(&self) -> bool {
+        match self {
+            Self::Mock { .. } => true,
+            Self::OpenaiCompatible { endpoint, .. } => endpoint.is_loopback(),
+        }
+    }
+
+    /// `(context_tokens, max_output_tokens)`.
+    pub fn token_limits(&self) -> (u32, u32) {
+        match self {
+            Self::Mock { .. } => (default_context_tokens(), default_output_tokens()),
+            Self::OpenaiCompatible {
+                context_tokens,
+                max_output_tokens,
+                ..
+            } => (*context_tokens, *max_output_tokens),
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), &'static str> {
+        let (context, output) = self.token_limits();
+        if output == 0 || context <= output {
+            return Err("context_tokens must be larger than max_output_tokens");
+        }
+        if matches!(
+            self,
+            Self::OpenaiCompatible {
+                max_concurrent: 0,
+                ..
+            }
+        ) {
+            return Err("max_concurrent must be at least 1");
+        }
+        Ok(())
+    }
+
+    /// Where prompts and tool results go, in words.
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Mock { .. } => "mock (scripted, not a live model)".to_owned(),
+            Self::OpenaiCompatible { name, endpoint, .. } => {
+                format!("{} at {}", name.as_str(), endpoint.url())
+            }
+        }
+    }
+}
+
+macro_rules! string_newtype {
+    ($name:ident) => {
+        #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(try_from = "String", into = "String")]
+        pub struct $name(String);
+
+        impl $name {
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl From<$name> for String {
+            fn from(value: $name) -> Self {
+                value.0
+            }
+        }
+    };
+}
+
+string_newtype!(ModelName);
+string_newtype!(EnvVarName);
+
+impl TryFrom<String> for ModelName {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if value.trim().is_empty() || value.len() > 200 {
+            return Err("model name must be 1-200 characters");
+        }
+        Ok(Self(value))
+    }
+}
+
+/// Restrictive so a pasted key is rejected.
+impl TryFrom<String> for EnvVarName {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        let mut chars = value.chars();
+        let valid = chars
+            .next()
+            .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !valid {
+            return Err("api_key_env must be an environment variable name, not a key");
+        }
+        Ok(Self(value))
+    }
+}
+
+/// An HTTP(S) base URL that cannot carry credentials.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Endpoint(Url);
+
+impl Endpoint {
+    pub fn url(&self) -> &Url {
+        &self.0
+    }
+
+    pub fn is_loopback(&self) -> bool {
+        match self.0.host() {
+            Some(Host::Domain(domain)) => domain == "localhost",
+            Some(Host::Ipv4(address)) => address.is_loopback(),
+            Some(Host::Ipv6(address)) => address.is_loopback(),
+            None => false,
+        }
+    }
+
+    /// The URL of `path` below this base.
+    pub fn join(&self, path: &str) -> String {
+        format!("{}/{path}", self.0.as_str().trim_end_matches('/'))
+    }
+}
+
+impl From<Endpoint> for String {
+    fn from(value: Endpoint) -> Self {
+        value.0.into()
+    }
+}
+
+impl TryFrom<String> for Endpoint {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        let url = Url::parse(&value).map_err(|_| "endpoint is not a valid URL")?;
+        if !matches!(url.scheme(), "http" | "https") || !url.has_host() {
+            return Err("endpoint must be an http or https URL with a host");
+        }
+        if !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err(
+                "endpoint must not contain credentials, a query or a fragment; use api_key_env",
+            );
+        }
+        Ok(Self(url))
+    }
+}

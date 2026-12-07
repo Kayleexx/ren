@@ -1,0 +1,365 @@
+//! Noninteractive behaviour of each command.
+
+use crate::{
+    Cli, Command, TeamCommand,
+    client::{Client, ClientError, expect_reply, new_request_id},
+    doctor, output, settings, tui,
+};
+use protocol::{
+    AgentName, ErrorBody, ErrorKind, Purpose, Request, RunId, TaskText, ToolStatus, Update,
+    WorkspaceView, state::RunState,
+};
+use runtime::paths::{self, DataDir};
+use std::io::{self, BufRead, IsTerminal, Write};
+
+pub(crate) struct Context {
+    pub client: Client,
+    pub cli: Cli,
+}
+
+impl Context {
+    /// Whether a person can answer questions.
+    pub(crate) fn interactive(&self) -> bool {
+        !self.cli.json && io::stdin().is_terminal() && io::stdout().is_terminal()
+    }
+
+    /// The directory used to pick a workspace, and whether the user named it.
+    pub(crate) fn directory(&self) -> Result<(std::path::PathBuf, bool), ClientError> {
+        let explicit = self.cli.workspace.is_some();
+        let directory = match &self.cli.workspace {
+            Some(path) => path.clone(),
+            None => std::env::current_dir()?,
+        };
+        Ok((std::fs::canonicalize(directory)?, explicit))
+    }
+
+    pub(crate) async fn resolve(&self) -> Result<WorkspaceView, ClientError> {
+        let (directory, explicit) = self.directory()?;
+        let request = Request::Resolve {
+            directory,
+            explicit,
+        };
+        expect_reply!(self.client.call(request).await, Workspace)
+    }
+
+    /// The workspace, running first-time setup if a person is present to answer it.
+    async fn workspace(&self) -> Result<WorkspaceView, ClientError> {
+        match self.resolve().await {
+            Err(ClientError::Refused(body)) if body.kind == ErrorKind::NotSetUp => {
+                if self.interactive() {
+                    tui::run(self, tui::Start::SetupOnly).await?;
+                    return self.resolve().await;
+                }
+                Err(ClientError::Refused(ErrorBody {
+                    kind: body.kind,
+                    message: format!(
+                        "{}. Run `ren` in a terminal, or `ren settings --model <name>`",
+                        body.message
+                    ),
+                }))
+            }
+            other => other,
+        }
+    }
+}
+
+fn usage(message: impl ToString) -> ClientError {
+    ClientError::Refused(ErrorBody {
+        kind: ErrorKind::InvalidInput,
+        message: message.to_string(),
+    })
+}
+
+pub(crate) async fn dispatch(cli: Cli) -> u8 {
+    let machine = cli.json;
+    if matches!(cli.command, Some(Command::Doctor)) {
+        return doctor::run(cli.data_dir, cli.config).await;
+    }
+    match run(cli).await {
+        Ok(code) => code,
+        Err(error) => output::error(machine, &error),
+    }
+}
+
+async fn run(cli: Cli) -> Result<u8, ClientError> {
+    if let Some(
+        Command::Resume { .. }
+        | Command::Stop { .. }
+        | Command::Inspect { .. }
+        | Command::Serve { .. }
+        | Command::Shutdown { .. }
+        | Command::Pet { .. }
+        | Command::Run { detach: true, .. },
+    ) = cli.command
+    {
+        return Err(usage("this command is not available yet"));
+    }
+    if let Some(Command::Memory { rest }) = &cli.command
+        && !rest.is_empty()
+    {
+        return Err(usage("memory commands are not available yet"));
+    }
+
+    let env = |name: &str| std::env::var_os(name);
+    let directory = DataDir::resolve(cli.data_dir.clone(), env)?;
+    let location = paths::config_path(cli.config.clone(), env)?;
+    let client = Client::new(directory, location.explicit.then_some(location.path));
+    let mut context = Context { client, cli };
+    let command = context.cli.command.take();
+
+    // Commands that only make sense with a person fail before starting anything.
+    let needs_terminal = match &command {
+        None | Some(Command::Open { .. }) | Some(Command::Memory { .. }) => true,
+        Some(Command::New { name, .. }) => name.is_none(),
+        _ => false,
+    };
+    if needs_terminal && !context.interactive() {
+        return Err(usage(match command {
+            Some(Command::Memory { .. }) => "memory is not available yet",
+            Some(Command::New { .. }) => "usage: ren new <name> <purpose>",
+            _ => "this needs a terminal; use `ren run <agent> <task>` in scripts",
+        }));
+    }
+    context.client.ensure_daemon().await?;
+
+    match command {
+        None => tui::run(&context, tui::Start::Work(None)).await?,
+        Some(Command::Open { agent }) => {
+            let agent = AgentName::try_from(agent).map_err(usage)?;
+            tui::run(&context, tui::Start::Work(Some(agent))).await?;
+        }
+        Some(Command::Memory { .. }) => tui::run(&context, tui::Start::Memory).await?,
+        Some(Command::New { name: None, .. }) => {
+            tui::run(&context, tui::Start::NewAgent).await?;
+        }
+        Some(Command::New {
+            name: Some(name),
+            purpose,
+        }) => create(&context, name, purpose.join(" ")).await?,
+        Some(Command::Team { command: None }) if context.interactive() => {
+            tui::run(&context, tui::Start::Team).await?;
+        }
+        Some(Command::Team {
+            command: None | Some(TeamCommand::List),
+        }) => team(&context).await?,
+        Some(Command::Work) => work(&context).await?,
+        Some(Command::Settings(arguments)) => settings::run(&context, arguments).await?,
+        Some(Command::Run { agent, task, .. }) => {
+            return submit(&context, agent, task.join(" ")).await;
+        }
+        // Handled above.
+        Some(
+            Command::Doctor
+            | Command::Resume { .. }
+            | Command::Stop { .. }
+            | Command::Inspect { .. }
+            | Command::Serve { .. }
+            | Command::Shutdown { .. }
+            | Command::Pet { .. },
+        ) => return Err(usage("this command is not available yet")),
+    }
+    Ok(0)
+}
+
+async fn create(context: &Context, name: String, purpose: String) -> Result<(), ClientError> {
+    let name = AgentName::try_from(name).map_err(usage)?;
+    let purpose = Purpose::try_from(purpose).map_err(usage)?;
+    let workspace = context.workspace().await?;
+    let request = Request::CreateAgent {
+        workspace: workspace.id,
+        name,
+        purpose,
+    };
+    let agent = expect_reply!(context.client.call(request).await, Agent)?;
+    if context.cli.json {
+        output::json("agent", &agent);
+    } else {
+        println!(
+            "created @{} (workspace model · read-only access)",
+            agent.name
+        );
+    }
+    Ok(())
+}
+
+async fn team(context: &Context) -> Result<(), ClientError> {
+    let workspace = context.workspace().await?;
+    let request = Request::ListAgents {
+        workspace: workspace.id,
+    };
+    let agents = expect_reply!(context.client.call(request).await, Agents)?;
+    if context.cli.json {
+        output::json("agents", &agents);
+        return Ok(());
+    }
+    for agent in agents {
+        println!(
+            "@{:<12} {:<8} {}",
+            agent.name,
+            agent.status.as_str(),
+            output::line(&agent.purpose, 60)
+        );
+    }
+    Ok(())
+}
+
+async fn work(context: &Context) -> Result<(), ClientError> {
+    let workspace = context.workspace().await?;
+    let request = Request::ListRuns {
+        workspace: workspace.id,
+        limit: 20,
+    };
+    let runs = expect_reply!(context.client.call(request).await, Runs)?;
+    if context.cli.json {
+        output::json("runs", &runs);
+    } else if runs.is_empty() {
+        println!("no tasks yet");
+    } else {
+        for run in runs {
+            println!("{}", output::run_line(&run));
+        }
+    }
+    Ok(())
+}
+
+/// Offers to create an agent that does not exist. A typo never creates one by itself.
+async fn offer_agent(
+    context: &Context,
+    workspace: &WorkspaceView,
+    name: &AgentName,
+) -> Result<(), ClientError> {
+    let request = Request::ListAgents {
+        workspace: workspace.id,
+    };
+    let agents = expect_reply!(context.client.call(request).await, Agents)?;
+    if agents
+        .iter()
+        .any(|a| a.name.as_str().eq_ignore_ascii_case(name.as_str()))
+    {
+        return Ok(());
+    }
+    let suggestion = format!("no agent named `{name}`; create it with `ren new {name} <purpose>`");
+    if !context.interactive() {
+        return Err(ClientError::Refused(ErrorBody {
+            kind: ErrorKind::UnknownAgent,
+            message: suggestion,
+        }));
+    }
+    eprint!("No agent named `{name}`. Purpose to create it (empty cancels): ");
+    io::stderr().flush()?;
+    let mut purpose = String::new();
+    io::stdin().lock().read_line(&mut purpose)?;
+    if purpose.trim().is_empty() {
+        return Err(usage(suggestion));
+    }
+    create(context, name.to_string(), purpose.trim().to_owned()).await
+}
+
+async fn submit(context: &Context, agent: String, task: String) -> Result<u8, ClientError> {
+    let agent = AgentName::try_from(agent).map_err(usage)?;
+    let text = TaskText::try_from(task).map_err(usage)?;
+    let workspace = context.workspace().await?;
+    offer_agent(context, &workspace, &agent).await?;
+    if !context.cli.json {
+        eprintln!(
+            "@{agent} · {} · {}",
+            output::line(&workspace.root.display().to_string(), 60),
+            output::line(&workspace.model.describe(), 80)
+        );
+    }
+    let request = Request::Submit {
+        workspace: workspace.id,
+        agent,
+        text,
+    };
+    let id = new_request_id();
+    let accepted = match context.client.call_as(id, request.clone()).await {
+        // The acknowledgment may have been lost; the same id cannot create a second run.
+        Err(ClientError::Io(_) | ClientError::Timeout | ClientError::Protocol(_)) => {
+            context.client.ensure_daemon().await?;
+            context.client.call_as(id, request).await
+        }
+        other => other,
+    };
+    follow(context, expect_reply!(accepted, Accepted)?).await
+}
+
+/// Prints a run until it finishes. Ctrl+C cancels it.
+async fn follow(context: &Context, run: RunId) -> Result<u8, ClientError> {
+    // A person sees the draft as it arrives; scripts only ever see the accepted result.
+    let live = !context.cli.json && !context.cli.plain && io::stdout().is_terminal();
+    let mut connection = context.client.follow(run).await?;
+    let mut streamed = String::new();
+    let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+    loop {
+        let update = tokio::select! {
+            update = connection.next_update() => update?,
+            _ = interrupt.recv() => {
+                let view = expect_reply!(context.client.call(Request::Cancel { run }).await, Run)?;
+                eprintln!("\ntask {}", view.status.as_str());
+                return Ok(130);
+            }
+        };
+        match update {
+            Update::Draft { text } if live => {
+                if streamed.is_empty() {
+                    eprintln!("— draft —");
+                }
+                print!("{}", output::clean(&text));
+                io::stdout().flush()?;
+                streamed.push_str(&text);
+            }
+            Update::Draft { .. } => {}
+            Update::DraftDiscarded { reason } => {
+                if !context.cli.json {
+                    eprintln!("\n(discarded: {})", output::line(&reason, 200));
+                }
+                streamed.clear();
+            }
+            Update::Tool { call, status } => {
+                if !context.cli.json && status != ToolStatus::Started {
+                    let mark = if status == ToolStatus::Succeeded {
+                        "✓"
+                    } else {
+                        "✗"
+                    };
+                    if !streamed.is_empty() {
+                        println!();
+                        streamed.clear();
+                    }
+                    eprintln!("{mark} {}", output::line(&call, 100));
+                }
+            }
+            Update::Finished { run } => {
+                if context.cli.json {
+                    output::json("run", &run);
+                }
+                return Ok(match run.status {
+                    RunState::Completed => {
+                        let result = run.result.unwrap_or_default();
+                        if !context.cli.json {
+                            if live && streamed == result {
+                                println!();
+                            } else {
+                                println!("{}", output::clean(&result));
+                            }
+                            if live {
+                                eprintln!("— accepted —");
+                            }
+                        }
+                        0
+                    }
+                    RunState::Cancelled => {
+                        eprintln!("\ntask cancelled");
+                        130
+                    }
+                    RunState::Queued | RunState::Running | RunState::Waiting | RunState::Failed => {
+                        let reason = run.error.unwrap_or_else(|| "task failed".to_owned());
+                        eprintln!("\nfailed: {}", output::clean(&reason));
+                        1
+                    }
+                });
+            }
+        }
+    }
+}

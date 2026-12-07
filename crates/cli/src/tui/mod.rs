@@ -1,0 +1,216 @@
+//! The terminal workspace: one loop owns the terminal; daemon calls run as tasks.
+
+mod app;
+mod setup;
+#[cfg(test)]
+mod tests;
+mod view;
+
+use crate::{
+    client::{Client, ClientError, expect_reply},
+    commands::Context,
+};
+use app::{App, Effect, Msg, Snapshot};
+use crossterm::{
+    event::{DisableBracketedPaste, EnableBracketedPaste, Event, EventStream, KeyEventKind},
+    execute,
+};
+use futures_util::StreamExt;
+use protocol::{AgentName, ErrorKind, Request, RunId, WorkspaceId};
+use ratatui::DefaultTerminal;
+use std::{io, time::Duration};
+use tokio::{
+    signal::unix::{SignalKind, signal},
+    sync::mpsc,
+};
+
+const REFRESH: Duration = Duration::from_secs(1);
+const RUN_LIMIT: u32 = 30;
+
+/// Where the workspace opens.
+#[derive(Debug)]
+pub(crate) enum Start {
+    Work(Option<AgentName>),
+    Team,
+    Memory,
+    NewAgent,
+    Setup,
+    /// First-time setup on behalf of another command, which then continues.
+    SetupOnly,
+}
+
+/// Leaves the terminal as it was found, on every exit path.
+struct Screen(DefaultTerminal);
+
+impl Screen {
+    fn enter() -> io::Result<Self> {
+        // `try_init` also restores the terminal if the program panics.
+        let terminal = ratatui::try_init()?;
+        execute!(io::stdout(), EnableBracketedPaste)?;
+        Ok(Self(terminal))
+    }
+}
+
+impl Drop for Screen {
+    fn drop(&mut self) {
+        // Restoration is best effort: the terminal may already be gone.
+        let _ = execute!(io::stdout(), DisableBracketedPaste);
+        ratatui::restore();
+    }
+}
+
+pub(crate) async fn run(context: &Context, start: Start) -> Result<(), ClientError> {
+    if std::env::var("TERM").is_ok_and(|term| term == "dumb") {
+        return Err(io::Error::other(
+            "this terminal cannot show the workspace; use `ren run`, `ren work` or `ren team list`",
+        )
+        .into());
+    }
+    let (directory, explicit) = context.directory()?;
+    let theme = view::Theme::detect(context.cli.no_color, |name| std::env::var(name).ok());
+    let mut app = App::new(start, directory.clone());
+    let (messages, mut inbox) = mpsc::channel(256);
+
+    match context.resolve().await {
+        Ok(workspace) => app.opened(workspace),
+        Err(ClientError::Refused(body)) if body.kind == ErrorKind::NotSetUp => app.onboard(),
+        Err(error) => return Err(error),
+    }
+    let mut screen = Screen::enter()?;
+    let mut keys = EventStream::new();
+    let mut refresh = tokio::time::interval(REFRESH);
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut hangup = signal(SignalKind::hangup())?;
+    let mut effects = app.initial_effects();
+    loop {
+        for effect in effects.drain(..) {
+            match effect {
+                Effect::Suspend => {
+                    drop(screen);
+                    rustix::process::kill_current_process_group(rustix::process::Signal::TSTP)
+                        .map_err(io::Error::from)?;
+                    screen = Screen::enter()?;
+                    screen.0.clear()?;
+                }
+                effect => perform(effect, &app, context, explicit, &messages),
+            }
+        }
+        if app.quit {
+            return Ok(());
+        }
+        screen.0.draw(|frame| view::draw(&app, &theme, frame))?;
+        let message = tokio::select! {
+            event = keys.next() => match event {
+                Some(Ok(Event::Key(key))) if key.kind != KeyEventKind::Release => Msg::Key(key),
+                Some(Ok(Event::Paste(text))) => Msg::Paste(text),
+                Some(Ok(_)) => continue,
+                // The terminal is gone; work continues in the daemon.
+                Some(Err(_)) | None => return Ok(()),
+            },
+            Some(message) = inbox.recv() => message,
+            _ = refresh.tick() => Msg::Tick,
+            _ = terminate.recv() => return Ok(()),
+            _ = hangup.recv() => return Ok(()),
+        };
+        effects = app.update(message);
+    }
+}
+
+fn perform(
+    effect: Effect,
+    app: &App,
+    context: &Context,
+    explicit: bool,
+    messages: &mpsc::Sender<Msg>,
+) {
+    let client = context.client.clone();
+    let messages = messages.clone();
+    let workspace = app.workspace.as_ref().map(|w| w.id);
+    let directory = app.directory.clone();
+    let agent = app.selected.clone();
+    tokio::spawn(async move {
+        let message = match effect {
+            Effect::Refresh => match workspace {
+                Some(workspace) => {
+                    Msg::Snapshot(snapshot(&client, workspace, agent).await.map(Box::new))
+                }
+                None => return,
+            },
+            Effect::Reconnect => Msg::Reconnected(client.ensure_daemon().await),
+            Effect::Resolve => {
+                let request = Request::Resolve {
+                    directory,
+                    explicit,
+                };
+                Msg::Resolved(expect_reply!(client.call(request).await, Workspace))
+            }
+            Effect::Submit { id, request } => {
+                Msg::Submitted(expect_reply!(client.call_as(id, request).await, Accepted))
+            }
+            Effect::Create { id, request } => {
+                Msg::Created(expect_reply!(client.call_as(id, request).await, Agent))
+            }
+            Effect::Follow(run) => return follow(&client, run, &messages).await,
+            Effect::Send(request) => Msg::Sent(client.call(request).await.map(|_| ())),
+            Effect::Discover => Msg::Discovered(expect_reply!(
+                client.call(Request::Discover).await,
+                Discovered
+            )),
+            Effect::Probe(model) => Msg::Probed(expect_reply!(
+                client.call(Request::Probe { model }).await,
+                Probed
+            )),
+            Effect::Setup(model) => {
+                let request = Request::Setup {
+                    root: directory,
+                    model,
+                    make_default: false,
+                };
+                Msg::Resolved(expect_reply!(client.call(request).await, Workspace))
+            }
+            Effect::Suspend => return,
+        };
+        // The receiver is gone only when the UI has closed.
+        let _ = messages.send(message).await;
+    });
+}
+
+async fn snapshot(
+    client: &Client,
+    workspace: WorkspaceId,
+    agent: AgentName,
+) -> Result<Snapshot, ClientError> {
+    let agents = expect_reply!(client.call(Request::ListAgents { workspace }).await, Agents)?;
+    let request = Request::ListRuns {
+        workspace,
+        limit: RUN_LIMIT,
+    };
+    let runs = expect_reply!(client.call(request).await, Runs)?;
+    let request = Request::Conversation {
+        workspace,
+        agent: agent.clone(),
+    };
+    let conversation = match expect_reply!(client.call(request).await, Conversation) {
+        // The selected agent does not exist here; the UI falls back to `main`.
+        Err(ClientError::Refused(body)) if body.kind == ErrorKind::UnknownAgent => None,
+        other => Some(other?),
+    };
+    Ok(Snapshot {
+        agent,
+        agents,
+        runs,
+        conversation,
+    })
+}
+
+async fn follow(client: &Client, run: RunId, messages: &mpsc::Sender<Msg>) {
+    if let Ok(mut connection) = client.follow(run).await {
+        while let Ok(update) = connection.next_update().await {
+            let done = matches!(update, protocol::Update::Finished { .. });
+            if messages.send(Msg::Update(run, update)).await.is_err() || done {
+                break;
+            }
+        }
+    }
+    let _ = messages.send(Msg::FollowEnded(run)).await;
+}

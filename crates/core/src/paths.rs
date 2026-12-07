@@ -92,6 +92,10 @@ impl DataDir {
         self.0.join("ren.db")
     }
 
+    pub fn log_path(&self) -> PathBuf {
+        self.0.join("rend.log")
+    }
+
     pub fn socket_path(&self) -> PathBuf {
         self.0.join("rend.sock")
     }
@@ -117,14 +121,19 @@ impl DataDir {
         Ok(true)
     }
 
-    /// Creates the directory if needed and takes exclusive daemon ownership of it.
-    pub fn lock(self) -> Result<DataDirLock, PathError> {
+    /// Creates the directory, owner-only, if it does not exist.
+    pub fn ensure(&self) -> Result<(), PathError> {
         DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(&self.0)
             .map_err(io_error(&self.0))?;
-        self.check()?;
+        self.check().map(|_| ())
+    }
+
+    /// Creates the directory if needed and takes exclusive daemon ownership of it.
+    pub fn lock(self) -> Result<DataDirLock, PathError> {
+        self.ensure()?;
 
         let path = self.0.join("rend.lock");
         let mut file = OpenOptions::new()

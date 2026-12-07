@@ -1,0 +1,145 @@
+//! Deterministic shorthand: rewrites `ren "task"` and `ren @name "task"` into `ren run`.
+
+use std::ffi::OsString;
+
+/// First words that are always commands, never tasks.
+const RESERVED: [&str; 14] = [
+    "run", "new", "team", "work", "open", "settings", "doctor", "memory", "resume", "stop",
+    "inspect", "serve", "shutdown", "pet",
+];
+const VALUE_OPTIONS: [&str; 3] = ["--data-dir", "--config", "--workspace"];
+const FLAGS: [&str; 7] = [
+    "--json",
+    "--plain",
+    "--no-color",
+    "--help",
+    "-h",
+    "--version",
+    "-V",
+];
+
+/// Consumes a global option at `index`, returning how many arguments it covers.
+fn global(arguments: &[OsString], index: usize) -> Option<usize> {
+    let text = arguments.get(index)?.to_str()?;
+    if FLAGS.contains(&text) {
+        return Some(1);
+    }
+    if VALUE_OPTIONS.contains(&text) {
+        return Some(if index + 1 < arguments.len() { 2 } else { 1 });
+    }
+    VALUE_OPTIONS
+        .iter()
+        .any(|option| {
+            text.strip_prefix(option)
+                .is_some_and(|v| v.starts_with('='))
+        })
+        .then_some(1)
+}
+
+pub(crate) fn rewrite(arguments: Vec<OsString>) -> Result<Vec<OsString>, String> {
+    let mut first = 1;
+    while let Some(width) = global(&arguments, first) {
+        first += width;
+    }
+    let Some(word) = arguments.get(first) else {
+        return Ok(arguments);
+    };
+    let literal = word == "--";
+    let text = word.to_str().ok_or("arguments must be UTF-8")?;
+    // Unknown flags and commands are left for the parser to report.
+    if !literal && (RESERVED.contains(&text) || text == "help" || text.starts_with('-')) {
+        return Ok(arguments);
+    }
+
+    let mut options = arguments[..first].to_vec();
+    let mut agent = "main".to_owned();
+    let mut index = first;
+    if let Some(name) = text.strip_prefix('@') {
+        if name.is_empty() {
+            return Err("missing agent name after @".to_owned());
+        }
+        agent = name.to_owned();
+        index += 1;
+    }
+    let mut words = Vec::new();
+    let mut options_ended = false;
+    while let Some(argument) = arguments.get(index) {
+        let argument_text = argument.to_str().ok_or("arguments must be UTF-8")?;
+        if !options_ended && argument_text == "--" {
+            options_ended = true;
+        } else if !options_ended && argument_text.starts_with('-') && argument_text.len() > 1 {
+            let width = global(&arguments, index)
+                .ok_or_else(|| format!("unknown option {argument_text}; use -- before the task"))?;
+            options.extend_from_slice(&arguments[index..index + width]);
+            index += width;
+            continue;
+        } else {
+            words.push(argument.clone());
+        }
+        index += 1;
+    }
+    if words.is_empty() {
+        return Err("missing task".to_owned());
+    }
+    options.extend(["run".into(), agent.into(), "--".into()]);
+    options.extend(words);
+    Ok(options)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(line: &[&str]) -> Result<Vec<String>, String> {
+        let arguments = std::iter::once("ren").chain(line.iter().copied());
+        let rewritten = rewrite(arguments.map(OsString::from).collect())?;
+        Ok(rewritten
+            .into_iter()
+            .skip(1)
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect())
+    }
+
+    #[test]
+    fn shorthand_becomes_an_explicit_run() -> Result<(), String> {
+        assert_eq!(
+            run(&["fix", "the bug"])?,
+            ["run", "main", "--", "fix", "the bug"]
+        );
+        assert_eq!(
+            run(&["@sora", "比較する"])?,
+            ["run", "sora", "--", "比較する"]
+        );
+        assert_eq!(run(&["--", "memory"])?, ["run", "main", "--", "memory"]);
+        assert_eq!(
+            run(&["--", "@sora", "-x"])?,
+            ["run", "main", "--", "@sora", "-x"]
+        );
+        assert_eq!(
+            run(&["@sora", "--", "--help"])?,
+            ["run", "sora", "--", "--help"]
+        );
+        assert_eq!(
+            run(&["--workspace", "memory", "hi", "--json"])?,
+            ["--workspace", "memory", "--json", "run", "main", "--", "hi"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn commands_flags_and_mistakes_are_not_tasks() -> Result<(), String> {
+        for line in [
+            &["memory"][..],
+            &["new"],
+            &["run", "main"],
+            &["--bogus"],
+            &[],
+        ] {
+            assert_eq!(run(line)?, line, "{line:?}");
+        }
+        for line in [&["@sora"][..], &["@", "x"], &["hi", "--bogus"], &["--"]] {
+            assert!(run(line).is_err(), "{line:?}");
+        }
+        Ok(())
+    }
+}

@@ -1,7 +1,7 @@
 //! Durable events. An event commits in the same transaction as the state it describes.
 //! Clients order and resume by [`EventCursor`], never by time, and deduplicate by [`EventId`].
 
-use crate::EventId;
+use crate::{AgentId, EventId, RunId, WorkspaceId};
 use serde::{Deserialize, Serialize};
 
 /// Milliseconds since the Unix epoch.
@@ -23,6 +23,14 @@ impl EventCursor {
 pub enum EventKind {
     DaemonStarted,
     DaemonStopped,
+    WorkspaceConfigured { workspace: WorkspaceId },
+    AgentCreated { agent: AgentId },
+    RunQueued { run: RunId },
+    RunStarted { run: RunId },
+    RunRecovered { run: RunId },
+    RunCompleted { run: RunId },
+    RunFailed { run: RunId },
+    RunCancelled { run: RunId },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

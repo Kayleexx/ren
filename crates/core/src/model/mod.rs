@@ -1,30 +1,49 @@
-//! Provider-neutral model types. Streaming and tool schemas arrive with the Phase 1 harness.
+//! Provider-neutral model types and the two providers.
 
+pub mod local;
 mod mock;
+mod openai;
 
 pub use mock::{MockModel, MockScriptError};
+pub use openai::OpenAiModel;
+pub use protocol::Role;
 
 use serde::{Deserialize, Serialize};
-use std::future::Future;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Role {
-    System,
-    User,
-    Assistant,
-    Tool,
-}
+use std::{future::Future, time::Duration};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
     pub role: Role,
     pub content: String,
+    /// Tools an assistant turn requested.
+    pub tool_calls: Vec<ToolCall>,
+    /// The call a tool message answers.
+    pub tool_call_id: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+impl Message {
+    pub fn new(role: Role, content: impl Into<String>) -> Self {
+        Self {
+            role,
+            content: content.into(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ToolSpec {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub parameters: serde_json::Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ModelRequest {
     pub messages: Vec<Message>,
+    pub tools: Vec<ToolSpec>,
+    pub max_output_tokens: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,7 +51,16 @@ pub struct ModelRequest {
 pub struct ToolCall {
     pub id: String,
     pub name: String,
+    /// Anything but an object is rejected by tool validation.
     pub arguments: serde_json::Value,
+}
+
+impl ToolCall {
+    /// A short, single-line description for people.
+    pub fn summary(&self) -> String {
+        let arguments: String = self.arguments.to_string().chars().take(120).collect();
+        format!("{} {arguments}", self.name)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,19 +88,57 @@ pub struct ModelResponse {
     pub finish_reason: FinishReason,
     #[serde(default)]
     pub usage: Usage,
+    /// The model the server says answered.
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ModelError {
-    #[error("transient model failure: {0}")]
-    Transient(String),
-    #[error("model failure: {0}")]
+    #[error("{message}")]
+    Transient {
+        message: String,
+        retry_after: Option<Duration>,
+    },
+    #[error("{0}")]
     Terminal(String),
+    #[error("the request does not fit the model's context window: {0}")]
+    ContextOverflow(String),
+}
+
+impl ModelError {
+    pub fn transient(message: impl Into<String>) -> Self {
+        Self::Transient {
+            message: message.into(),
+            retry_after: None,
+        }
+    }
 }
 
 pub trait ModelProvider: Send + Sync {
+    /// Produces one response, passing provisional text to `draft` as it arrives.
     fn generate(
         &self,
-        request: ModelRequest,
+        request: &ModelRequest,
+        draft: &(dyn Fn(&str) + Send + Sync),
     ) -> impl Future<Output = Result<ModelResponse, ModelError>> + Send;
+}
+
+#[derive(Debug)]
+pub enum Provider {
+    Mock(MockModel),
+    OpenAi(OpenAiModel),
+}
+
+impl ModelProvider for Provider {
+    async fn generate(
+        &self,
+        request: &ModelRequest,
+        draft: &(dyn Fn(&str) + Send + Sync),
+    ) -> Result<ModelResponse, ModelError> {
+        match self {
+            Self::Mock(model) => model.generate(request, draft).await,
+            Self::OpenAi(model) => model.generate(request, draft).await,
+        }
+    }
 }
