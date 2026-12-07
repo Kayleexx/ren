@@ -48,6 +48,37 @@ pub(crate) fn history_bytes(config: &RunConfig) -> usize {
     context_tokens.saturating_sub(max_output_tokens) as usize * 3
 }
 
+/// Earlier tool exchanges are replayed only to the model that made them, complete and free of
+/// opaque provider data. Anything else keeps just its text, which every model understands.
+fn portable(history: Vec<Entry>, current: RunId, identity: &str) -> Vec<Entry> {
+    let mut kept = Vec::with_capacity(history.len());
+    let mut entries = history.into_iter().peekable();
+    while let Some(mut entry) = entries.next() {
+        if entry.run == current || entry.message.tool_calls.is_empty() {
+            kept.push(entry);
+            continue;
+        }
+        let mut results = Vec::new();
+        while let Some(result) = entries.next_if(|e| e.message.role == Role::Tool) {
+            results.push(result);
+        }
+        let replayable = results.len() == entry.message.tool_calls.len()
+            && entry
+                .message
+                .tool_calls
+                .iter()
+                .all(|call| call.origin.as_deref() == Some(identity) && call.extra.is_none());
+        if replayable {
+            kept.push(entry);
+            kept.extend(results);
+        } else if !entry.message.content.is_empty() {
+            entry.message.tool_calls.clear();
+            kept.push(entry);
+        }
+    }
+    kept
+}
+
 /// The current run is always included whole; older runs are added newest first while they fit.
 pub(crate) fn build(
     config: &RunConfig,
@@ -63,6 +94,7 @@ pub(crate) fn build(
         .map(|tool| (tool.description.len() + tool.parameters.to_string().len()) / 3 + 8)
         .sum();
 
+    let history = portable(history, current, &config.model.identity());
     let runs: Vec<&[Entry]> = history.chunk_by(|a, b| a.run == b.run).collect();
     let cost = |run: &[Entry]| run.iter().map(|e| tokens(&e.message)).sum::<usize>();
     let mandatory = tokens(&system)
@@ -112,6 +144,7 @@ pub(crate) fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::ToolCall;
     use protocol::{AgentName, ModelSettings};
     use uuid::Uuid;
 
@@ -156,5 +189,36 @@ mod tests {
         let huge = [entry(1, &"x".repeat(60_000))];
         assert!(build(&config(), huge[0].run, huge.to_vec(), Vec::new()).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn another_models_tool_traffic_is_not_replayed() {
+        let turn = |run: u128, origin: &str, extra: bool| {
+            let mut asked = entry(run, "");
+            asked.message.role = Role::Assistant;
+            asked.message.tool_calls = vec![ToolCall {
+                id: "call_0".to_owned(),
+                name: "read_file".to_owned(),
+                arguments: serde_json::json!({}),
+                origin: Some(origin.to_owned()),
+                extra: extra.then(|| serde_json::json!({ "opaque": 1 })),
+            }];
+            let mut result = entry(run, "contents");
+            result.message.role = Role::Tool;
+            [asked, result]
+        };
+        let mut history = Vec::new();
+        history.extend(turn(1, "other", false));
+        history.extend(turn(2, "this", false));
+        history.extend(turn(3, "this", true));
+        // A run cut off before its tool answered.
+        history.extend(turn(4, "this", false).into_iter().take(1));
+        history.extend(turn(5, "other", true));
+        let current = RunId::new(uuid::Uuid::from_u128(5));
+        let runs: Vec<i64> = portable(history, current, "this")
+            .iter()
+            .map(|e| e.seq)
+            .collect();
+        assert_eq!(runs, [2, 2, 5, 5]);
     }
 }

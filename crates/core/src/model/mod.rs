@@ -1,10 +1,14 @@
-//! Provider-neutral model types and the two providers.
+//! Provider-neutral model types and the providers.
 
+mod anthropic;
 pub(crate) mod catalog;
 pub mod local;
 mod mock;
 mod openai;
+pub(crate) mod remote;
+mod transport;
 
+pub use anthropic::AnthropicModel;
 pub use mock::{MockModel, MockScriptError};
 pub use openai::OpenAiModel;
 pub use protocol::Role;
@@ -54,6 +58,12 @@ pub struct ToolCall {
     pub name: String,
     /// Anything but an object is rejected by tool validation.
     pub arguments: serde_json::Value,
+    /// The model that asked, so another model is never sent its tool traffic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    /// Opaque data the same provider requires back. Never shown, never sent elsewhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra: Option<serde_json::Value>,
 }
 
 impl ToolCall {
@@ -129,6 +139,7 @@ pub trait ModelProvider: Send + Sync {
 pub enum Provider {
     Mock(MockModel),
     OpenAi(OpenAiModel),
+    Anthropic(AnthropicModel),
 }
 
 impl ModelProvider for Provider {
@@ -140,6 +151,7 @@ impl ModelProvider for Provider {
         match self {
             Self::Mock(model) => model.generate(request, draft).await,
             Self::OpenAi(model) => model.generate(request, draft).await,
+            Self::Anthropic(model) => model.generate(request, draft).await,
         }
     }
 }

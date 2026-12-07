@@ -1,6 +1,6 @@
 //! What local inference discovery and verification report.
 
-use crate::{ModelSettings, ServerKind};
+use crate::{Endpoint, EnvVarName, ModelSettings, ServerKind};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,4 +70,43 @@ pub struct ModelReport {
     pub settings: ModelSettings,
     /// What was checked, and what could not be.
     pub findings: Vec<String>,
+}
+
+/// How to reach a hosted provider. The key itself never crosses this protocol.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostedProvider {
+    pub endpoint: Endpoint,
+    pub server: ServerKind,
+    pub api_key_env: Option<EnvVarName>,
+    pub stored_key: bool,
+}
+
+/// What a provider's own API says a model costs. Most say nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Price {
+    Unknown,
+    Free,
+    /// Millionths of a US dollar per million tokens.
+    Paid {
+        input: u64,
+        output: u64,
+    },
+}
+
+/// A hosted model. `None` means the provider does not say.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteModel {
+    pub id: String,
+    pub context_tokens: Option<u32>,
+    pub max_output_tokens: Option<u32>,
+    pub tools: Option<bool>,
+    pub price: Price,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelList {
+    pub models: Vec<RemoteModel>,
+    /// When the provider was last asked, in Unix milliseconds.
+    pub fetched_at: u64,
 }

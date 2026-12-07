@@ -332,6 +332,8 @@ fn recovery_keeps_recorded_steps_and_rejects_the_old_attempt() -> TestResult {
         id: "c".into(),
         name: "read_file".into(),
         arguments: serde_json::json!({"path": "a"}),
+        origin: None,
+        extra: None,
     };
     let invocation = database.begin_invocation(&old, "{}")?;
     database.record_tool_turn(&old, invocation, &answer("", vec![call.clone()]))?;

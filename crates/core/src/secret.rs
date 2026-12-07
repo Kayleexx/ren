@@ -3,6 +3,7 @@ use std::fmt;
 const REDACTED: &str = "[redacted]";
 
 /// A credential held in memory. It is never serialized and never printed.
+#[derive(Clone)]
 pub struct Secret(String);
 
 impl Secret {

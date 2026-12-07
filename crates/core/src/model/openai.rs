@@ -3,17 +3,14 @@
 use super::{
     FinishReason, Message, ModelError, ModelProvider, ModelRequest, ModelResponse, Role, ToolCall,
     Usage,
+    transport::{ERROR_CHARS, classify, exchange},
 };
-use crate::secret::{Secret, redact};
+use crate::secret::Secret;
 use protocol::{Endpoint, ServerKind};
 use reqwest::{Client, StatusCode, header};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, time::Duration};
-
-/// Bounds a runaway or hostile server.
-const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
-const ERROR_CHARS: usize = 400;
+use std::collections::BTreeMap;
 
 #[derive(Debug)]
 pub struct OpenAiModel {
@@ -40,8 +37,14 @@ impl OpenAiModel {
             "max_tokens"
         };
         body[limit] = json!(request.max_output_tokens);
-        if self.streaming {
+        let host = self.endpoint.url().host_str();
+        // Mistral does not document this field, so it is not sent there.
+        if self.streaming && host != Some("api.mistral.ai") {
             body["stream_options"] = json!({ "include_usage": true });
+        }
+        // With thinking on, DeepSeek wants private reasoning sent back, which Ren never stores.
+        if host == Some("api.deepseek.com") {
+            body["thinking"] = json!({ "type": "disabled" });
         }
         if !request.tools.is_empty() {
             body["tools"] = request
@@ -54,25 +57,6 @@ impl OpenAiModel {
             body["ttl"] = json!(seconds);
         }
         body
-    }
-
-    fn clean(&self, text: &str) -> String {
-        let text: String = text.chars().take(ERROR_CHARS).collect();
-        redact(&text, self.key.iter().map(Secret::expose))
-    }
-
-    fn unreachable(&self, error: &reqwest::Error) -> ModelError {
-        let what = if error.is_timeout() {
-            "timed out waiting for"
-        } else if error.is_connect() {
-            "cannot connect to"
-        } else {
-            "lost the connection to"
-        };
-        ModelError::transient(format!(
-            "{what} the model server at {}",
-            self.endpoint.url()
-        ))
     }
 
     async fn send(
@@ -88,41 +72,19 @@ impl OpenAiModel {
         if let Some(key) = &self.key {
             call = call.bearer_auth(key.expose());
         }
-        let mut response = call.send().await.map_err(|e| self.unreachable(&e))?;
-        let status = response.status();
-        let retry_after = response
-            .headers()
-            .get(header::RETRY_AFTER)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.parse().ok())
-            .map(Duration::from_secs);
-
         let mut stream = Stream::default();
-        let mut buffer = Vec::new();
-        let mut received = 0;
-        while let Some(chunk) = response.chunk().await.map_err(|e| self.unreachable(&e))? {
-            received += chunk.len();
-            if received > MAX_RESPONSE_BYTES {
-                return Err(ModelError::Terminal(
-                    "model response is too large".to_owned(),
-                ));
+        let streaming = self.streaming;
+        let body = exchange(call, &self.endpoint, self.key.as_ref(), |line| {
+            if streaming {
+                stream.line(line, draft)?;
             }
-            buffer.extend_from_slice(&chunk);
-            if status.is_success() && self.streaming {
-                while let Some(end) = buffer.iter().position(|byte| *byte == b'\n') {
-                    let line: Vec<u8> = buffer.drain(..=end).collect();
-                    stream.line(&String::from_utf8_lossy(&line), draft)?;
-                }
-            }
-        }
-        if !status.is_success() {
-            let body = String::from_utf8_lossy(&buffer);
-            return Err(classify(status, &self.clean(&body), retry_after));
-        }
-        if self.streaming {
+            Ok(())
+        })
+        .await?;
+        if streaming {
             stream.finish()
         } else {
-            let response = parse_complete(&buffer)?;
+            let response = parse_complete(&body)?;
             draft(&response.content);
             Ok(response)
         }
@@ -135,13 +97,7 @@ impl ModelProvider for OpenAiModel {
         request: &ModelRequest,
         draft: &(dyn Fn(&str) + Send + Sync),
     ) -> Result<ModelResponse, ModelError> {
-        let response = self
-            .send(request, draft)
-            .await
-            .map_err(|error| match error {
-                ModelError::Terminal(message) => ModelError::Terminal(self.clean(&message)),
-                other => other,
-            })?;
+        let response = self.send(request, draft).await?;
         if let (ServerKind::Ollama, Some(seconds)) = (self.server, self.keep_alive_secs) {
             // Ollama resets retention on each request and only its native API can set it.
             if let Err(error) =
@@ -168,8 +124,12 @@ fn wire_message(message: &Message) -> Value {
                 } else {
                     "{}".to_owned()
                 };
-                json!({ "id": call.id, "type": "function",
-                        "function": { "name": call.name, "arguments": arguments } })
+                let mut wire = json!({ "id": call.id, "type": "function",
+                        "function": { "name": call.name, "arguments": arguments } });
+                if let Some(extra) = &call.extra {
+                    wire["extra_content"] = extra.clone();
+                }
+                wire
             })
             .collect();
     }
@@ -177,58 +137,6 @@ fn wire_message(message: &Message) -> Value {
         wire["tool_call_id"] = json!(id);
     }
     wire
-}
-
-/// Sorts a failed request into retryable, overflow, or terminal with a next step.
-pub(super) fn classify(
-    status: StatusCode,
-    body: &str,
-    retry_after: Option<Duration>,
-) -> ModelError {
-    let lower = body.to_lowercase();
-    let says = |needles: &[&str]| needles.iter().any(|needle| lower.contains(needle));
-    let terminal = |hint: &str| ModelError::Terminal(format!("{hint} (HTTP {status}: {body})"));
-
-    if says(&[
-        "out of memory",
-        "more system memory",
-        "insufficient memory",
-        "failed to allocate",
-    ]) {
-        return terminal("the server lacks memory for this model; choose a smaller one");
-    }
-    if says(&[
-        "context length",
-        "context_length",
-        "maximum context",
-        "context window",
-    ]) {
-        return ModelError::ContextOverflow(body.to_owned());
-    }
-    if says(&[
-        "does not support tools",
-        "tools is not supported",
-        "tool use is not supported",
-    ]) {
-        return terminal("this model cannot use tools; pick another or turn tools off");
-    }
-    match status {
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-            terminal("the server rejected the credentials; check the API key variable")
-        }
-        StatusCode::NOT_FOUND => terminal(
-            "model or endpoint not found; install or load the model, or run `ren settings`",
-        ),
-        StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS => ModelError::Transient {
-            message: format!("the model server is busy (HTTP {status})"),
-            retry_after,
-        },
-        status if status.is_server_error() => ModelError::Transient {
-            message: format!("model server error (HTTP {status}: {body})"),
-            retry_after,
-        },
-        _ => terminal("the server rejected the request"),
-    }
 }
 
 #[derive(Deserialize)]
@@ -276,6 +184,8 @@ struct CallDelta {
     index: Option<usize>,
     id: Option<String>,
     function: Option<FunctionDelta>,
+    /// Provider data, such as Gemini's thought signature, that must be echoed back.
+    extra_content: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -289,6 +199,7 @@ struct PartialCall {
     id: String,
     name: String,
     arguments: String,
+    extra: Option<Value>,
 }
 
 /// Assembles a response from fragments. Calls are exposed only once complete.
@@ -341,6 +252,7 @@ impl Stream {
                 if let Some(id) = delta.id {
                     call.id = id;
                 }
+                call.extra = delta.extra_content.or(call.extra.take());
                 if let Some(function) = delta.function {
                     call.name.push_str(&function.name.unwrap_or_default());
                     call.arguments
@@ -376,6 +288,8 @@ impl Stream {
                 name: call.name,
                 arguments: serde_json::from_str(&call.arguments)
                     .unwrap_or(Value::String(call.arguments)),
+                origin: None,
+                extra: call.extra,
             })
             .collect();
         Ok(ModelResponse {
@@ -446,29 +360,17 @@ mod tests {
     }
 
     #[test]
-    fn failures_are_classified() {
-        let kind = |status, body| classify(status, body, None);
-        assert!(matches!(
-            kind(StatusCode::TOO_MANY_REQUESTS, ""),
-            ModelError::Transient { .. }
-        ));
-        assert!(matches!(
-            kind(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "model requires more system memory"
-            ),
-            ModelError::Terminal(_)
-        ));
-        assert!(matches!(
-            kind(StatusCode::BAD_REQUEST, "context_length_exceeded"),
-            ModelError::ContextOverflow(_)
-        ));
-        for (status, body) in [
-            (StatusCode::NOT_FOUND, "model 'x' not found"),
-            (StatusCode::UNAUTHORIZED, ""),
-            (StatusCode::BAD_REQUEST, "llama does not support tools"),
-        ] {
-            assert!(matches!(kind(status, body), ModelError::Terminal(_)));
-        }
+    fn opaque_provider_data_is_echoed_with_its_call() -> Result<(), ModelError> {
+        let response = feed(&[
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"id":"a","function":{"name":"x","arguments":"{}"},"extra_content":{"google":{"thought_signature":"s"}}}]},"finish_reason":"tool_calls"}]}"#,
+        ])?;
+        let mut message = Message::new(Role::Assistant, "");
+        message.tool_calls = response.tool_calls;
+        let wire = wire_message(&message);
+        assert_eq!(
+            wire["tool_calls"][0]["extra_content"]["google"]["thought_signature"],
+            "s"
+        );
+        Ok(())
     }
 }

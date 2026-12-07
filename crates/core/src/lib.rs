@@ -4,6 +4,7 @@ pub mod agent;
 pub mod clock;
 pub mod config;
 mod context;
+pub mod credential;
 mod harness;
 pub mod id;
 mod live;

@@ -4,7 +4,7 @@ Ren is a local-first runtime for long-lived AI agents, written in Rust. The goal
 
 ## Status
 
-Early, but you can run agents: ask questions about the files in a folder, using a local model or a remote OpenAI-compatible one.
+Early, but you can run agents: ask questions about the files in a folder, using a local model or a hosted provider.
 
 What works today:
 
@@ -12,7 +12,7 @@ What works today:
 - A `main` agent in every workspace, plus your own agents (a name and a purpose).
 - A terminal workspace with Work and Team views; press `/` for actions such as history, status and settings.
 - Read-only tools: list, read and search files inside the workspace, arithmetic and SHA-256. Agents cannot write files, run commands or browse the web.
-- Local inference with Ollama or LM Studio (no API key), or any OpenAI-compatible endpoint.
+- Local inference with Ollama or LM Studio (no API key), or a hosted provider: Anthropic, OpenAI, Google Gemini, DeepSeek, OpenRouter, Groq, Mistral or your own OpenAI-compatible endpoint. Only the wire formats are tested, against a local stand-in; no hosted provider has been exercised with a real key yet.
 
 Not implemented yet: memory, parallel delegation, approvals, detached runs and the HTTP API.
 
@@ -27,7 +27,7 @@ cd ~/some/project
 ren                      # pick a model, then talk to @main
 ```
 
-Ren never installs servers, and downloads a model only when you confirm it: start Ollama or LM Studio first, or enter a remote endpoint. With a remote endpoint, your prompts and any file the agent reads are sent to it.
+Setup offers three ways in: use a local model, connect a provider, or explore first without either. Ren never installs servers, and downloads a model only when you confirm it. With a hosted model, your prompts, conversation history and any file the agent reads are sent to that provider.
 
 ```sh
 ren "which database does this project use?"
@@ -46,7 +46,7 @@ ren settings --model <name>             # use one for this directory
 ren settings --model <name> --endpoint https://host/v1 --api-key-env MY_KEY
 ```
 
-The key is read from the daemon's environment and is never stored.
+With `--api-key-env` the key is read from the daemon's environment. A key typed during setup is saved in your desktop keyring (needs libsecret's `secret-tool`). Ren never writes a key to its own files.
 
 To try Ren without any model, use the scripted mock:
 

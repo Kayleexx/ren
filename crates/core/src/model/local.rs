@@ -1,13 +1,17 @@
 //! Discovery and verification of local inference servers. Nothing is installed here.
 
-use super::{Message, ModelError, ModelProvider, ModelRequest, OpenAiModel, Role};
+use super::{Message, ModelError, ModelProvider, ModelRequest, OpenAiModel, Role, remote};
 use crate::secret::Secret;
 use protocol::{
-    Discovery, Endpoint, LocalModel, LocalServer, ModelReport, ModelSettings, ServerKind,
+    Discovery, Endpoint, HostedProvider, LocalModel, LocalServer, ModelReport, ModelSettings,
+    Price, ServerKind,
 };
 use reqwest::{Client, header};
 use serde_json::{Value, json};
 use std::time::Duration;
+
+const CONTEXT_CEILING: u32 = 128_000;
+const REASONING_OUTPUT: u32 = 16_000;
 
 const DISCOVERY_TIMEOUT: Duration = Duration::from_millis(1500);
 const LOAD_TIMEOUT: Duration = Duration::from_secs(180);
@@ -86,7 +90,7 @@ async fn json_call(
     if !status.is_success() {
         let text: String = text.chars().take(300).collect();
         let text = crate::secret::redact(&text, key.map(Secret::expose));
-        return Err(super::openai::classify(status, &text, None));
+        return Err(super::transport::classify(status, &text, None));
     }
     serde_json::from_str(&text).map_err(|_| {
         ModelError::Terminal(format!("{url} did not return JSON; incompatible server"))
@@ -159,7 +163,10 @@ pub async fn discover(client: &Client) -> Vec<LocalServer> {
         };
         let listed = match server {
             ServerKind::Ollama => ollama_models(client, &endpoint).await,
-            ServerKind::LmStudio | ServerKind::Generic => lm_studio_models(client, &endpoint).await,
+            // Anthropic is never probed for locally; the default list holds neither of these.
+            ServerKind::LmStudio | ServerKind::Generic | ServerKind::Anthropic => {
+                lm_studio_models(client, &endpoint).await
+            }
         };
         // An unreachable port just means that server is not running.
         if let Ok(mut models) = listed {
@@ -288,6 +295,7 @@ pub async fn verify(
     client: &Client,
     settings: &ModelSettings,
     key: Option<Secret>,
+    data_dir: &std::path::Path,
 ) -> Result<ModelReport, ModelError> {
     let mut settings = settings.clone();
     let ModelSettings::OpenaiCompatible {
@@ -299,6 +307,8 @@ pub async fn verify(
         server,
         keep_alive_secs,
         streaming,
+        api_key_env,
+        stored_key,
         ..
     } = &mut settings
     else {
@@ -346,30 +356,48 @@ pub async fn verify(
             }
         }
     } else {
-        let list = json_call(
-            client,
-            endpoint.join("models"),
-            None,
-            key.as_ref(),
-            LOAD_TIMEOUT,
-        )
-        .await?;
-        let ids: Vec<&str> = list["data"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| entry["id"].as_str())
-            .collect();
-        if !ids.is_empty() && !ids.contains(&wanted.as_str()) {
+        let provider = HostedProvider {
+            endpoint: endpoint.clone(),
+            server: *server,
+            api_key_env: api_key_env.clone(),
+            stored_key: *stored_key,
+        };
+        let list = remote::list(client, &provider, key.as_ref(), data_dir, true).await?;
+        let found = list.models.iter().find(|m| m.id == wanted);
+        if found.is_none() && !list.models.is_empty() {
+            let offered: Vec<&str> = list.models.iter().map(|m| m.id.as_str()).take(10).collect();
             return Err(ModelError::Terminal(format!(
                 "the server does not offer `{wanted}`; it offers: {}",
-                ids.into_iter().take(10).collect::<Vec<_>>().join(", ")
+                offered.join(", ")
             )));
         }
-        findings.push("server reachable and lists the model".to_owned());
+        findings.push("server reachable, key accepted and the model is listed".to_owned());
+        if let Some(model) = found {
+            // Whole histories are billed, so very large windows are not filled by default.
+            effective = model
+                .context_tokens
+                .map(|n| u64::from(n.min(CONTEXT_CEILING)));
+            // Thinking counts against this limit on Anthropic's models.
+            if *server == ServerKind::Anthropic {
+                *max_output_tokens = REASONING_OUTPUT;
+            }
+            *max_output_tokens =
+                (*max_output_tokens).min(model.max_output_tokens.unwrap_or(u32::MAX));
+            match model.tools {
+                Some(false) => {
+                    *tools = false;
+                    findings.push("no tool support: file tools are turned off".to_owned());
+                }
+                Some(true) => findings.push("tool calls: the provider says supported".to_owned()),
+                None => findings.push("tool calls: the provider does not say".to_owned()),
+            }
+            if !local {
+                findings.push(cost(model.price));
+            }
+        }
     }
 
-    if local {
+    if local && *server != ServerKind::Anthropic {
         let model = OpenAiModel {
             client: client.clone(),
             endpoint: endpoint.clone(),
@@ -408,13 +436,27 @@ pub async fn verify(
         Some(tokens) => {
             *context_tokens = tokens;
             *max_output_tokens = (*max_output_tokens).min(tokens / 4).max(1);
-            findings.push(format!("effective context window: {tokens} tokens"));
+            findings.push(format!("context window used: {tokens} tokens"));
         }
         None => findings.push(format!(
             "context window not reported; assuming {context_tokens} tokens"
         )),
     }
     Ok(ModelReport { settings, findings })
+}
+
+/// What the provider's own price list says, or that it says nothing.
+fn cost(price: Price) -> String {
+    let dollars = |micro: u64| micro as f64 / 1e6;
+    match price {
+        Price::Free => "price: free according to the provider, within its limits".to_owned(),
+        Price::Paid { input, output } => format!(
+            "price: ${:.2} in, ${:.2} out per million tokens",
+            dollars(input),
+            dollars(output)
+        ),
+        Price::Unknown => "price: not published by this API; assume it is billed".to_owned(),
+    }
 }
 
 fn missing(wanted: &str, models: &[LocalModel]) -> ModelError {

@@ -9,9 +9,10 @@ use super::{
 use crate::client::ClientError;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use protocol::{
-    AgentId, AgentName, AgentView, Discovery, Download, Fit, LocalModel, LocalServer, MessageView,
-    ModelSettings, PullProgress, Request, Role, RunId, ServerKind, Update, WorkspaceId,
-    WorkspaceView, state::AgentState, state::RunState,
+    AgentId, AgentName, AgentView, Discovery, Download, Endpoint, Fit, HostedProvider, LocalModel,
+    LocalServer, MessageView, ModelList, ModelSettings, Price, PullProgress, RemoteModel, Request,
+    Role, RunId, ServerKind, Update, WorkspaceId, WorkspaceView, state::AgentState,
+    state::RunState,
 };
 use ratatui::{Terminal, backend::TestBackend};
 use uuid::Uuid;
@@ -301,15 +302,15 @@ fn onboarding_is_its_own_screen_with_one_step_per_choice() -> TestResult {
     app.update(Msg::Discovered(Ok(found(Some("may be too large")))));
     let first = screen(&app, 90, 30)?;
     for expected in [
-        "On this machine",
+        "Use a local model",
         "Connect a provider",
-        "Custom endpoint",
+        "Explore first",
         "Ollama detected",
     ] {
         assert!(first.contains(expected), "{expected}\n{first}");
     }
     assert!(first.contains("may be too large"));
-    assert!(first.contains("Set up later"), "{first}");
+    assert!(!first.contains("Custom endpoint"), "{first}");
     // Nothing of the workspace shows behind it.
     assert!(!first.contains("memory") && !first.contains("read-only"));
 
@@ -322,9 +323,10 @@ fn onboarding_is_its_own_screen_with_one_step_per_choice() -> TestResult {
     app.update(Msg::Probed(Err(ClientError::Timeout)));
     assert!(screen(&app, 90, 30)?.contains("which local model?"));
 
-    press(&mut app, KeyCode::Esc);
-    press(&mut app, KeyCode::Down);
+    // A server of one's own is the last entry among the local models.
+    press(&mut app, KeyCode::End);
     press(&mut app, KeyCode::Enter);
+    type_text(&mut app, "http://127.0.0.1:9999/v1");
     press(&mut app, KeyCode::Enter);
     type_text(&mut app, "some-model");
     press(&mut app, KeyCode::Enter);
@@ -359,7 +361,7 @@ fn essential_controls_stay_visible_at_every_size() -> TestResult {
     app.onboard();
     let small = screen(&app, 40, 12)?;
     assert!(
-        small.contains("Custom endpoint") && small.contains("enter"),
+        small.contains("Explore first") && small.contains("enter"),
         "{small}"
     );
     Ok(())
@@ -381,6 +383,7 @@ fn downloads_ask_first_can_be_cancelled_and_never_offer_what_cannot_run() -> Tes
         assert!(list.contains(expected), "{expected}\n{list}");
     }
     press(&mut app, KeyCode::End);
+    press(&mut app, KeyCode::Up);
     assert!(press(&mut app, KeyCode::Enter).is_empty());
     assert!(screen(&app, 100, 32)?.contains("Pick one marked recommended"));
 
@@ -463,9 +466,7 @@ fn reduced_motion_from_the_environment_is_never_saved() -> TestResult {
 fn setting_up_later_opens_the_workspace_and_asks_for_a_model_when_needed() -> TestResult {
     let mut app = App::new(Start::Work(None), "/work".into());
     app.onboard();
-    for _ in 0..3 {
-        press(&mut app, KeyCode::Down);
-    }
+    press(&mut app, KeyCode::End);
     press(&mut app, KeyCode::Enter);
     let home = screen(&app, 120, 40)?;
     assert!(
@@ -529,6 +530,105 @@ fn menus_and_settings_stay_usable_on_a_tiny_terminal() -> TestResult {
     }
     let shown = screen(&app, 30, 9)?;
     assert!(shown.contains("provider"), "{shown}");
+    Ok(())
+}
+
+#[test]
+fn providers_are_searchable_and_the_key_is_never_shown_or_kept() -> TestResult {
+    let mut app = App::new(Start::Work(None), "/work".into());
+    app.onboard();
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    let all = screen(&app, 100, 36)?;
+    for name in [
+        "Anthropic",
+        "OpenAI",
+        "Google Gemini",
+        "DeepSeek",
+        "OpenRouter",
+        "Groq",
+        "Mistral",
+        "Custom endpoint",
+    ] {
+        assert!(all.contains(name), "{name}\n{all}");
+    }
+    // Typing narrows the list, including letters that are shortcuts elsewhere.
+    app.prefs.vim = true;
+    type_text(&mut app, "rout");
+    assert!(!screen(&app, 100, 36)?.contains("Anthropic"));
+    press(&mut app, KeyCode::Enter);
+    type_text(&mut app, "sk-secret-value");
+    let entry = screen(&app, 100, 36)?;
+    assert!(
+        entry.contains("***") && !entry.contains("sk-secret"),
+        "{entry}"
+    );
+    assert!(entry.contains("openrouter.ai") && entry.contains("may cost money"));
+    let asked = press(&mut app, KeyCode::Enter);
+    assert!(!format!("{asked:?}").contains("sk-secret"));
+    assert!(matches!(
+        asked.as_slice(),
+        [Effect::Connect { refresh: true, .. }]
+    ));
+    app.update(Msg::Listed(Err(ClientError::Timeout)));
+    // Going back to the key never brings it back.
+    assert!(!screen(&app, 100, 36)?.contains('*'));
+    press(&mut app, KeyCode::Enter);
+
+    let model = |id: &str, price| RemoteModel {
+        id: id.into(),
+        context_tokens: Some(128_000),
+        max_output_tokens: None,
+        tools: Some(true),
+        price,
+    };
+    let access = HostedProvider {
+        endpoint: Endpoint::try_from("https://openrouter.ai/api/v1".to_owned())?,
+        server: ServerKind::Generic,
+        api_key_env: None,
+        stored_key: true,
+    };
+    let list = ModelList {
+        models: vec![
+            model(
+                "a/paid",
+                Price::Paid {
+                    input: 2_000_000,
+                    output: 10_000_000,
+                },
+            ),
+            model("b/free", Price::Free),
+            model("c/unknown", Price::Unknown),
+        ],
+        fetched_at: 0,
+    };
+    app.update(Msg::Listed(Ok((access, list))));
+    let models = screen(&app, 100, 36)?;
+    for expected in [
+        "$2.00/$10.00 per M",
+        "free",
+        "price not published",
+        "128k context",
+    ] {
+        assert!(models.contains(expected), "{expected}\n{models}");
+    }
+    press(&mut app, KeyCode::Tab);
+    let free = screen(&app, 100, 36)?;
+    assert!(free.contains("b/free"));
+    assert!(
+        !free.contains("a/paid") && !free.contains("c/unknown"),
+        "{free}"
+    );
+    let chosen = press(&mut app, KeyCode::Enter);
+    let [
+        Effect::Probe(ModelSettings::OpenaiCompatible {
+            name, stored_key, ..
+        }),
+    ] = chosen.as_slice()
+    else {
+        return Err(format!("{chosen:?}").into());
+    };
+    assert!(name.as_str() == "b/free" && *stored_key);
     Ok(())
 }
 

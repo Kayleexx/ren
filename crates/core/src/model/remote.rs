@@ -1,0 +1,193 @@
+//! What hosted providers say about their own models. Nothing is filled in when they do not say.
+
+use super::{ModelError, anthropic, transport::exchange};
+use crate::secret::Secret;
+use protocol::{HostedProvider, ModelList, Price, RemoteModel, ServerKind};
+use reqwest::Client;
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::Path,
+    time::{Duration, UNIX_EPOCH},
+};
+
+/// Provider metadata only; no credential is ever written here.
+const CACHE: &str = "models.json";
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+fn cached(data_dir: &Path) -> BTreeMap<String, ModelList> {
+    fs::read(data_dir.join(CACHE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+/// The provider's models: from cache, unless there is none or `refresh` is set.
+pub(crate) async fn list(
+    client: &Client,
+    provider: &HostedProvider,
+    key: Option<&Secret>,
+    data_dir: &Path,
+    refresh: bool,
+) -> Result<ModelList, ModelError> {
+    let name = provider.endpoint.url().to_string();
+    if !refresh && let Some(list) = cached(data_dir).remove(&name) {
+        return Ok(list);
+    }
+    // OpenRouter lists models without a key, so only this call proves the key works.
+    if provider.endpoint.url().host_str() == Some("openrouter.ai") {
+        get(client, provider, key, "key").await?;
+    }
+    let path = if provider.server == ServerKind::Anthropic {
+        "models?limit=1000"
+    } else {
+        "models"
+    };
+    let list = ModelList {
+        models: parse(&get(client, provider, key, path).await?),
+        fetched_at: UNIX_EPOCH.elapsed().map_or(0, |t| t.as_millis() as u64),
+    };
+    let mut all = cached(data_dir);
+    all.insert(name, list.clone());
+    match serde_json::to_vec(&all) {
+        Ok(bytes) => {
+            if let Err(error) = fs::write(data_dir.join(CACHE), bytes) {
+                tracing::warn!(%error, "could not cache the model list");
+            }
+        }
+        Err(error) => tracing::warn!(%error, "could not cache the model list"),
+    }
+    Ok(list)
+}
+
+async fn get(
+    client: &Client,
+    provider: &HostedProvider,
+    key: Option<&Secret>,
+    path: &str,
+) -> Result<Value, ModelError> {
+    let call = client.get(provider.endpoint.join(path)).timeout(TIMEOUT);
+    let call = match (provider.server, key) {
+        (ServerKind::Anthropic, key) => anthropic::authorize(call, key),
+        (_, Some(key)) => call.bearer_auth(key.expose()),
+        (_, None) => call,
+    };
+    let body = exchange(call, &provider.endpoint, key, |_| Ok(())).await?;
+    serde_json::from_slice(&body)
+        .map_err(|_| ModelError::Terminal("the server sent an unreadable model list".to_owned()))
+}
+
+/// Reads the fields the various providers publish, under whichever names they use.
+fn parse(body: &Value) -> Vec<RemoteModel> {
+    let number = |entry: &Value, names: &[&str]| {
+        names
+            .iter()
+            .find_map(|name| entry.pointer(name)?.as_u64())
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| *n > 0)
+    };
+    let mut models: Vec<RemoteModel> = body["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|entry| entry["capabilities"]["completion_chat"] != Value::Bool(false))
+        .filter(|entry| {
+            let outputs = entry["architecture"]["output_modalities"].as_array();
+            outputs.is_none_or(|kinds| kinds.iter().any(|kind| kind == "text"))
+        })
+        .filter_map(|entry| {
+            let id = entry["id"].as_str()?;
+            let parameters = entry["supported_parameters"].as_array();
+            Some(RemoteModel {
+                id: id.strip_prefix("models/").unwrap_or(id).to_owned(),
+                context_tokens: number(
+                    entry,
+                    &[
+                        "/context_length",
+                        "/context_window",
+                        "/max_context_length",
+                        "/max_input_tokens",
+                    ],
+                ),
+                max_output_tokens: number(
+                    entry,
+                    &[
+                        "/top_provider/max_completion_tokens",
+                        "/max_completion_tokens",
+                        "/max_tokens",
+                    ],
+                ),
+                tools: parameters
+                    .map(|all| all.iter().any(|p| p == "tools"))
+                    .or_else(|| entry["capabilities"]["function_calling"].as_bool()),
+                price: price(&entry["pricing"]),
+            })
+        })
+        .collect();
+    models.sort_by(|a, b| a.id.cmp(&b.id));
+    models.dedup_by(|a, b| a.id == b.id);
+    models
+}
+
+/// Prices are dollars per token as text; negative means it varies by request.
+fn price(pricing: &Value) -> Price {
+    let read = |field: &str| {
+        pricing[field]
+            .as_str()
+            .and_then(|text| text.parse::<f64>().ok())
+            .filter(|value| *value >= 0.0)
+    };
+    match (read("prompt"), read("completion")) {
+        (Some(input), Some(output)) if input == 0.0 && output == 0.0 => {
+            if read("request").unwrap_or(0.0) == 0.0 {
+                Price::Free
+            } else {
+                Price::Unknown
+            }
+        }
+        (Some(input), Some(output)) => Price::Paid {
+            input: (input * 1e12).round() as u64,
+            output: (output * 1e12).round() as u64,
+        },
+        _ => Price::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_published_facts_are_reported() {
+        let models = parse(&json!({ "data": [
+            { "id": "a/free", "context_length": 1000, "supported_parameters": ["tools"],
+              "pricing": { "prompt": "0", "completion": "0" },
+              "top_provider": { "max_completion_tokens": 100 } },
+            { "id": "b/paid", "pricing": { "prompt": "0.000002", "completion": "0.00001" } },
+            { "id": "c/router", "pricing": { "prompt": "-1", "completion": "-1" } },
+            { "id": "d/embed", "capabilities": { "completion_chat": false } },
+            { "id": "e/music", "architecture": { "output_modalities": ["audio"] } },
+            { "id": "models/gemini-x" },
+            { "id": "f", "max_context_length": 8, "capabilities": { "function_calling": false } },
+        ]}));
+        let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["a/free", "b/paid", "c/router", "f", "gemini-x"]);
+        assert_eq!(models[0].price, Price::Free);
+        assert_eq!(
+            (models[0].tools, models[0].max_output_tokens),
+            (Some(true), Some(100))
+        );
+        assert_eq!(
+            models[1].price,
+            Price::Paid {
+                input: 2_000_000,
+                output: 10_000_000
+            }
+        );
+        assert_eq!(models[2].price, Price::Unknown);
+        assert_eq!(models[3].tools, Some(false));
+        assert_eq!((models[4].tools, models[4].context_tokens), (None, None));
+    }
+}

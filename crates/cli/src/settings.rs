@@ -165,9 +165,12 @@ async fn requested(context: &Context, args: &Args) -> Result<Option<ModelSetting
     Ok(Some(settings))
 }
 
-/// Recognizes the default ports of the supported local servers.
+/// Recognizes Anthropic's API and the default ports of the supported local servers.
 pub(crate) fn kind_of(endpoint: &str) -> ServerKind {
     let url = Endpoint::try_from(endpoint.to_owned()).ok();
+    if url.as_ref().and_then(|e| e.url().host_str()) == Some("api.anthropic.com") {
+        return ServerKind::Anthropic;
+    }
     match url
         .filter(Endpoint::is_loopback)
         .and_then(|e| e.url().port())

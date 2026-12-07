@@ -3,9 +3,13 @@
 use super::{
     app::App,
     layout::{centered, inset, introduction, readable, split},
-    setup::{FIELDS, Item, PLACES, PROVIDERS, Setup, Step, server_name},
+    setup::{
+        Cost, FIELDS, Item, PLACES, PROVIDERS, Setup, Step, matching_models, matching_providers,
+        server_name,
+    },
     theme::{Theme, ends, fit, window, wrap},
 };
+use protocol::{Price, RemoteModel};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout},
@@ -93,7 +97,14 @@ fn footer(setup: &Setup, theme: &Theme, width: u16, first: bool) -> Line<'static
             format!("{} select {sep} esc quit", g.arrows),
             "enter continue",
         ),
-        Step::Place { .. } | Step::Providers { .. } | Step::Form { .. } => (
+        Step::Hosted { .. } => (
+            format!("type to search {sep} tab free/paid {sep} f5 refresh"),
+            "enter choose",
+        ),
+        Step::Providers { .. } => (format!("type to search {sep} esc back"), "enter continue"),
+        Step::Key { .. } => ("esc back".to_owned(), "enter connect"),
+        Step::Connecting { .. } => ("esc back".to_owned(), ""),
+        Step::Place { .. } | Step::Form { .. } => (
             format!("{} select {sep} esc back", g.arrows),
             "enter continue",
         ),
@@ -172,6 +183,10 @@ fn describe(item: &Item, sep: &str) -> (String, String) {
                 ),
             )
         }
+        Item::Custom => (
+            "Custom endpoint".to_owned(),
+            "another server on this machine or network".to_owned(),
+        ),
         Item::Remote(choice) => (
             choice.model.clone(),
             format!("remote {sep} runs in a cloud, not on this machine"),
@@ -245,11 +260,92 @@ fn step_lines(
                 lines.push(Line::styled(more, theme.muted));
             }
         }
-        Step::Providers { index } => {
+        Step::Providers { filter, index } => {
             heading(&mut lines, "which provider?");
-            for (i, (name, _, key, note)) in PROVIDERS.iter().enumerate() {
-                let about = format!("key from ${key} {} {note}", g.sep);
-                lines.extend(theme.choice(i == *index, name, &about, width));
+            lines.push(search_line(theme, filter));
+            let matches = matching_providers(filter);
+            if matches.is_empty() {
+                lines.push(Line::styled("no provider matches", theme.muted));
+            }
+            let two = room >= lines.len() + 2 * matches.len();
+            let shown = window(
+                *index,
+                matches.len(),
+                room.saturating_sub(lines.len()) / if two { 2 } else { 1 },
+            );
+            for i in shown {
+                let preset = &PROVIDERS[matches[i]];
+                let about = if two { preset.note } else { "" };
+                lines.extend(theme.choice(i == *index, preset.name, about, width));
+            }
+        }
+        Step::Key { provider, key } => {
+            let preset = &PROVIDERS[*provider];
+            heading(&mut lines, &format!("connect {}", preset.name));
+            lines.push(Line::default());
+            let typed = "*".repeat(key.0.chars().count().min(usize::from(width) / 2));
+            let row = format!("api key       {typed}_");
+            lines.extend(theme.choice(true, &row, "", width));
+            let how = format!(
+                "Paste it to save it in your keyring. Or press enter to use a key saved \
+                 earlier, or ${} from the daemon's environment.",
+                preset.variable
+            );
+            lines.extend(text(&how, theme.muted, width));
+            lines.push(Line::default());
+            let host = preset.endpoint.split('/').nth(2).unwrap_or(preset.endpoint);
+            let leaves = format!(
+                "Using this sends prompts, conversation history and files your agents read to \
+                 {host}. It may cost money."
+            );
+            lines.extend(text(&leaves, theme.attention, width));
+        }
+        Step::Connecting { provider } => {
+            let name = PROVIDERS[*provider].name;
+            heading(&mut lines, &format!("asking {name} for its models"));
+        }
+        Step::Hosted {
+            provider,
+            list,
+            filter,
+            cost,
+            index,
+            ..
+        } => {
+            let name = PROVIDERS[*provider].name;
+            heading(&mut lines, &format!("which {name} model?"));
+            lines.push(search_line(theme, filter));
+            let state = format!(
+                "showing {} {} list from {} {} prices and limits as {name} reports them",
+                cost.label(),
+                g.sep,
+                age(list.fetched_at),
+                g.sep
+            );
+            lines.extend(text(&state, theme.muted, width));
+            let matches = matching_models(list, filter, *cost);
+            if matches.is_empty() {
+                let unpriced = list.models.iter().all(|m| m.price == Price::Unknown);
+                let why = if unpriced && *cost != Cost::All {
+                    "This provider's API does not publish prices. Press tab to see all."
+                } else {
+                    "no model matches"
+                };
+                lines.extend(text(why, theme.attention, width));
+            }
+            let shown = window(
+                *index,
+                matches.len(),
+                room.saturating_sub(lines.len() + 1) / 2,
+            );
+            let hidden = matches.len() - shown.len();
+            for i in shown {
+                let model = matches[i];
+                lines.extend(theme.choice(i == *index, &model.id, &facts(model, g.sep), width));
+            }
+            if hidden > 0 {
+                let more = format!("{hidden} more {} {} to see", g.sep, g.arrows);
+                lines.push(Line::styled(more, theme.muted));
             }
         }
         Step::Form { values, field } => {
@@ -267,8 +363,8 @@ fn step_lines(
             }
             lines.push(Line::default());
             lines.extend(text(
-                "Prompts and files your agents read are sent to this server. \
-                 The key stays in the environment variable.",
+                "A server elsewhere receives prompts, history and files your agents read. \
+                 The key is read from the environment variable.",
                 theme.attention,
                 width,
             ));
@@ -331,7 +427,7 @@ fn step_lines(
             let destination = if report.settings.is_local() {
                 "Prompts stay on this machine."
             } else {
-                "Prompts and files your agents read are sent to that server."
+                "Prompts, history and files your agents read leave this machine for that server."
             };
             lines.push(Line::default());
             lines.extend(text(destination, theme.attention, width));
@@ -344,6 +440,45 @@ fn step_lines(
         Step::Saving => heading(&mut lines, "saving"),
     }
     lines
+}
+
+fn search_line(theme: &Theme, filter: &str) -> Line<'static> {
+    Line::styled(format!("search  {filter}_"), theme.accent)
+}
+
+/// How long ago a list was fetched.
+fn age(fetched_at: u64) -> String {
+    let now = std::time::UNIX_EPOCH
+        .elapsed()
+        .map_or(0, |t| t.as_millis() as u64);
+    match now.saturating_sub(fetched_at) / 60_000 {
+        0 => "just now".to_owned(),
+        minutes @ 1..60 => format!("{minutes}m ago"),
+        minutes @ 60..1440 => format!("{}h ago", minutes / 60),
+        minutes => format!("{}d ago", minutes / 1440),
+    }
+}
+
+/// Price, context and tool support, saying so where the provider is silent.
+fn facts(model: &RemoteModel, sep: &str) -> String {
+    let dollars = |micro: u64| micro as f64 / 1e6;
+    let price = match model.price {
+        Price::Free => "free".to_owned(),
+        Price::Paid { input, output } => {
+            format!("${:.2}/${:.2} per M", dollars(input), dollars(output))
+        }
+        Price::Unknown => "price not published".to_owned(),
+    };
+    let context = model.context_tokens.map_or_else(
+        || "context ?".to_owned(),
+        |n| format!("{}k context", n / 1000),
+    );
+    let tools = match model.tools {
+        Some(true) => "tools",
+        Some(false) => "no tools",
+        None => "tools ?",
+    };
+    format!("{price} {sep} {context} {sep} {tools}")
 }
 
 /// What discovery actually found, as a quiet block under the choices.

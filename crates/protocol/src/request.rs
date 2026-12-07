@@ -1,7 +1,8 @@
 use crate::EventCursor;
 use crate::{
-    AgentName, AgentView, DaemonStatus, Discovery, MessageView, ModelReport, ModelSettings,
-    PullProgress, Purpose, RunId, RunView, TaskText, Update, WorkspaceId, WorkspaceView,
+    AgentName, AgentView, DaemonStatus, Discovery, HostedProvider, MessageView, ModelList,
+    ModelReport, ModelSettings, PullProgress, Purpose, RunId, RunView, TaskText, Update,
+    WorkspaceId, WorkspaceView,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -20,6 +21,11 @@ pub enum Request {
     /// Closing the connection cancels it.
     Pull {
         model: String,
+    },
+    /// Lists a hosted provider's models, from cache unless `refresh`.
+    Models {
+        provider: HostedProvider,
+        refresh: bool,
     },
     /// Verifies a model. Only local servers are asked to generate, so nothing is billed.
     Probe {
@@ -81,6 +87,7 @@ pub enum Request {
 pub enum Response {
     Status(DaemonStatus),
     Discovered(Discovery),
+    Models(ModelList),
     Pulling(PullProgress),
     Probed(ModelReport),
     Workspace(WorkspaceView),

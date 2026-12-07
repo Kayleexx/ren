@@ -5,16 +5,18 @@
 
 use crate::{
     config::resolve_secret,
+    credential,
     harness::{Harness, RunError},
     live::Hub,
-    model::{MockModel, OpenAiModel, Provider, catalog, local},
+    model::{AnthropicModel, MockModel, OpenAiModel, Provider, catalog, local, remote},
     resource::{self, Governor},
     secret::Secret,
     storage::{Database, Execution, StorageError, Store},
     tool::Sandbox,
 };
 use protocol::{
-    AgentId, ErrorBody, ErrorKind, ModelSettings, Request, RequestId, Response, RunId, Update,
+    AgentId, Endpoint, EnvVarName, ErrorBody, ErrorKind, ModelSettings, Request, RequestId,
+    Response, RunId, ServerKind, Update,
 };
 use std::{
     collections::HashMap,
@@ -157,12 +159,34 @@ impl Runtime {
                 let offers = local::offers(&self.inner.client, &self.inner.data_dir).await;
                 Response::Discovered(offers)
             }
+            Request::Models { provider, refresh } => {
+                let unavailable = |e: String| refuse(ErrorKind::ModelUnavailable, e);
+                let key = key(
+                    &provider.endpoint,
+                    provider.api_key_env.as_ref(),
+                    provider.stored_key,
+                )
+                .await
+                .map_err(unavailable)?;
+                let list = remote::list(
+                    &self.inner.client,
+                    &provider,
+                    key.as_ref(),
+                    &self.inner.data_dir,
+                    refresh,
+                )
+                .await
+                .map_err(|e| unavailable(e.to_string()))?;
+                Response::Models(list)
+            }
             Request::Probe { model } => {
                 model
                     .validate()
                     .map_err(|e| refuse(ErrorKind::InvalidInput, e))?;
-                let key = key_for(&model).map_err(|e| refuse(ErrorKind::ModelUnavailable, e))?;
-                let report = local::verify(&self.inner.client, &model, key)
+                let key = key_for(&model)
+                    .await
+                    .map_err(|e| refuse(ErrorKind::ModelUnavailable, e))?;
+                let report = local::verify(&self.inner.client, &model, key, &self.inner.data_dir)
                     .await
                     .map_err(|e| refuse(ErrorKind::ModelUnavailable, e))?;
                 Response::Probed(report)
@@ -437,7 +461,7 @@ impl Inner {
 
     async fn drive(&self, execution: &Execution) -> Result<(), RunError> {
         let model = &execution.config.model;
-        let key = key_for(model).map_err(RunError::Failed)?;
+        let key = key_for(model).await.map_err(RunError::Failed)?;
         let (provider, use_tools, endpoint) = match model {
             ModelSettings::Mock { script } => {
                 let mock = load_mock(script).map_err(RunError::Failed)?;
@@ -452,15 +476,24 @@ impl Inner {
                 keep_alive_secs,
                 ..
             } => {
-                let provider = Provider::OpenAi(OpenAiModel {
-                    client: self.client.clone(),
-                    endpoint: endpoint.clone(),
-                    name: name.as_str().to_owned(),
-                    key: key_for(model).map_err(RunError::Failed)?,
-                    streaming: *streaming,
-                    server: *server,
-                    keep_alive_secs: *keep_alive_secs,
-                });
+                let provider = if *server == ServerKind::Anthropic {
+                    Provider::Anthropic(AnthropicModel {
+                        client: self.client.clone(),
+                        endpoint: endpoint.clone(),
+                        name: name.as_str().to_owned(),
+                        key: key.clone(),
+                    })
+                } else {
+                    Provider::OpenAi(OpenAiModel {
+                        client: self.client.clone(),
+                        endpoint: endpoint.clone(),
+                        name: name.as_str().to_owned(),
+                        key: key.clone(),
+                        streaming: *streaming,
+                        server: *server,
+                        keep_alive_secs: *keep_alive_secs,
+                    })
+                };
                 let url = endpoint.url().to_string();
                 (provider, *tools, url)
             }
@@ -486,16 +519,43 @@ impl Inner {
     }
 }
 
-fn key_for(model: &ModelSettings) -> Result<Option<Secret>, String> {
+async fn key_for(model: &ModelSettings) -> Result<Option<Secret>, String> {
     match model {
+        ModelSettings::Mock { .. } => Ok(None),
         ModelSettings::OpenaiCompatible {
-            api_key_env: Some(variable),
+            endpoint,
+            api_key_env,
+            stored_key,
             ..
-        } => resolve_secret(variable, |name| std::env::var_os(name))
-            .map(Some)
-            .map_err(|error| format!("{error} in the daemon's environment; restart rend with it")),
-        ModelSettings::Mock { .. } | ModelSettings::OpenaiCompatible { .. } => Ok(None),
+        } => key(endpoint, api_key_env.as_ref(), *stored_key).await,
     }
+}
+
+/// The credential for `endpoint`, from the keyring or the named variable. Never a fallback.
+async fn key(
+    endpoint: &Endpoint,
+    variable: Option<&EnvVarName>,
+    stored: bool,
+) -> Result<Option<Secret>, String> {
+    if stored {
+        return credential::lookup(credential::PROGRAM, endpoint)
+            .await
+            .map_err(|error| error.to_string())?
+            .map(Some)
+            .ok_or_else(|| {
+                format!(
+                    "no key is stored for {}; open /model and enter it",
+                    endpoint.url()
+                )
+            });
+    }
+    variable
+        .map(|variable| {
+            resolve_secret(variable, |name| std::env::var_os(name)).map_err(|error| {
+                format!("{error} in the daemon's environment; restart rend with it")
+            })
+        })
+        .transpose()
 }
 
 fn load_mock(script: &Path) -> Result<MockModel, String> {

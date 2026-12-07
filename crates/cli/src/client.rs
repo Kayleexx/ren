@@ -172,7 +172,9 @@ impl Client {
     ) -> Result<Response, ClientError> {
         let limit = match request {
             // A refresh asks the registry about each listed model.
-            Request::Probe { .. } | Request::Discover { refresh: true } => PROBE_TIMEOUT,
+            Request::Probe { .. }
+            | Request::Models { .. }
+            | Request::Discover { refresh: true } => PROBE_TIMEOUT,
             Request::Status => Duration::from_secs(3),
             _ => CALL_TIMEOUT,
         };

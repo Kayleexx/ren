@@ -14,6 +14,9 @@ pub enum ModelSettings {
         endpoint: Endpoint,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         api_key_env: Option<EnvVarName>,
+        /// Read the key saved for this endpoint in the desktop keyring.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        stored_key: bool,
         /// Whether the server accepts tool definitions.
         #[serde(default = "yes")]
         tools: bool,
@@ -40,6 +43,8 @@ pub enum ModelSettings {
 pub enum ServerKind {
     Ollama,
     LmStudio,
+    /// Anthropic's Messages API rather than chat completions.
+    Anthropic,
     #[default]
     Generic,
 }
@@ -62,6 +67,7 @@ impl ModelSettings {
             name,
             endpoint,
             api_key_env,
+            stored_key: false,
             tools: true,
             streaming: true,
             context_tokens: default_context_tokens(),
@@ -119,6 +125,16 @@ impl ModelSettings {
             return Err("max_concurrent must be at least 1");
         }
         Ok(())
+    }
+
+    /// Names the model that produced a conversation turn, to tell whether it can be replayed.
+    pub fn identity(&self) -> String {
+        match self {
+            Self::Mock { .. } => "mock".to_owned(),
+            Self::OpenaiCompatible { name, endpoint, .. } => {
+                format!("{} {}", endpoint.url(), name.as_str())
+            }
+        }
     }
 
     /// Where prompts and tool results go, in words.

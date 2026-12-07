@@ -81,7 +81,11 @@ impl Harness {
             let (request, record) =
                 context::build(&execution.config, execution.run, history, tools)
                     .map_err(RunError::Failed)?;
-            let (invocation, response) = self.generate(execution, &request, &record).await?;
+            let (invocation, mut response) = self.generate(execution, &request, &record).await?;
+            let origin = execution.config.model.identity();
+            for call in &mut response.tool_calls {
+                call.origin = Some(origin.clone());
+            }
             if response.tool_calls.is_empty() {
                 self.read(execution, move |db, e| {
                     db.complete(e, invocation, &response)

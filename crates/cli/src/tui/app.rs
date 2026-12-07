@@ -4,14 +4,14 @@ use super::{
     Start,
     pet::{Act, Facts, Pet},
     prefs::Prefs,
-    setup::Setup,
+    setup::{Hidden, Setup},
 };
 use crate::client::{ClientError, new_request_id};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use protocol::{
-    AgentName, AgentView, Discovery, ErrorKind, EventCursor, MessageView, ModelReport,
-    ModelSettings, PullProgress, Purpose, Request, RequestId, RunId, RunView, TaskText, Timestamp,
-    ToolStatus, Update, WorkspaceView, state::RunState,
+    AgentName, AgentView, Discovery, ErrorKind, EventCursor, HostedProvider, MessageView,
+    ModelList, ModelReport, ModelSettings, PullProgress, Purpose, Request, RequestId, RunId,
+    RunView, TaskText, Timestamp, ToolStatus, Update, WorkspaceView, state::RunState,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -96,6 +96,7 @@ pub(super) struct Snapshot {
 
 #[derive(Debug)]
 pub(super) enum Msg {
+    Listed(Result<(HostedProvider, ModelList), ClientError>),
     Key(KeyEvent),
     Paste(String),
     Tick,
@@ -133,6 +134,12 @@ pub(super) enum Effect {
     },
     Follow(RunId),
     Send(Request),
+    /// Saves a typed key, then lists the provider's models.
+    Connect {
+        provider: usize,
+        key: Hidden,
+        refresh: bool,
+    },
     Discover {
         refresh: bool,
     },
@@ -570,6 +577,15 @@ impl App {
                     match result {
                         Ok(found) => setup.discovered(found),
                         Err(error) => setup.discovery_failed(error.to_string()),
+                    }
+                }
+                vec![]
+            }
+            Msg::Listed(result) => {
+                if let Some(Overlay::Setup(setup)) = &mut self.overlay {
+                    match result {
+                        Ok((access, list)) => setup.listed(access, list),
+                        Err(error) => setup.failed(error.to_string()),
                     }
                 }
                 vec![]

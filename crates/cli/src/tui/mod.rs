@@ -23,8 +23,12 @@ use crossterm::{
     execute,
 };
 use futures_util::StreamExt;
-use protocol::{AgentName, ErrorKind, Request, RunId, WorkspaceId};
+use protocol::{
+    AgentName, Endpoint, EnvVarName, ErrorBody, ErrorKind, HostedProvider, ModelList, Request,
+    RunId, WorkspaceId,
+};
 use ratatui::DefaultTerminal;
+use runtime::{credential, secret::Secret};
 use std::{
     io,
     time::{Duration, Instant},
@@ -225,6 +229,11 @@ fn perform(
                 client.call(Request::Discover { refresh }).await,
                 Discovered
             )),
+            Effect::Connect {
+                provider,
+                key,
+                refresh,
+            } => Msg::Listed(connect(&client, provider, key, refresh).await),
             Effect::Pull(model) => Msg::Pulled(pull(&client, model, &messages).await),
             Effect::Probe(model) => Msg::Probed(expect_reply!(
                 client.call(Request::Probe { model }).await,
@@ -267,6 +276,53 @@ fn perform(
         let _ = messages.send(message).await;
     })
     .abort_handle()
+}
+
+/// A typed key goes straight to the keyring; the daemon reads it from there.
+async fn connect(
+    client: &Client,
+    provider: usize,
+    key: setup::Hidden,
+    refresh: bool,
+) -> Result<(HostedProvider, ModelList), ClientError> {
+    let preset = &setup::PROVIDERS[provider];
+    let invalid = |message: String| {
+        ClientError::Refused(ErrorBody {
+            kind: ErrorKind::ModelUnavailable,
+            message,
+        })
+    };
+    let endpoint = Endpoint::try_from(preset.endpoint.to_owned()).map_err(|e| invalid(e.into()))?;
+    let typed = !key.0.trim().is_empty();
+    let stored = if typed {
+        let secret = Secret::new(key.0.trim().to_owned());
+        credential::store(credential::PROGRAM, &endpoint, &secret)
+            .await
+            .map_err(|e| invalid(e.to_string()))?;
+        true
+    } else {
+        // Without a keyring the environment variable is still a way in.
+        matches!(
+            credential::lookup(credential::PROGRAM, &endpoint).await,
+            Ok(Some(_))
+        )
+    };
+    let variable = (!stored)
+        .then(|| EnvVarName::try_from(preset.variable.to_owned()))
+        .transpose()
+        .map_err(|e| invalid(e.into()))?;
+    let access = HostedProvider {
+        server: crate::settings::kind_of(preset.endpoint),
+        endpoint,
+        api_key_env: variable,
+        stored_key: stored,
+    };
+    let request = Request::Models {
+        provider: access.clone(),
+        refresh,
+    };
+    let list = expect_reply!(client.call(request).await, Models)?;
+    Ok((access, list))
 }
 
 async fn pull(

@@ -4,35 +4,161 @@ use super::app::Effect;
 use crate::settings::kind_of;
 use crossterm::event::KeyCode;
 use protocol::{
-    Discovery, Download, Endpoint, EnvVarName, Fit, ModelName, ModelReport, ModelSettings,
-    PullProgress, ServerKind,
+    Discovery, Download, Endpoint, EnvVarName, Fit, HostedProvider, ModelList, ModelName,
+    ModelReport, ModelSettings, Price, PullProgress, RemoteModel, ServerKind,
 };
+use std::fmt;
 
 /// The ways to start, as `(title, description)`.
-pub(super) const PLACES: [(&str, &str); 4] = [
-    ("On this machine", "Use a local model. No API key needed."),
+pub(super) const PLACES: [(&str, &str); 3] = [
+    (
+        "Use a local model",
+        "Runs on this machine. No API key needed.",
+    ),
     (
         "Connect a provider",
-        "OpenAI, or OpenRouter, which has some free models.",
+        "Anthropic, OpenAI, Gemini and others, some with free models.",
     ),
-    ("Custom endpoint", "Connect your own model server."),
-    ("Set up later", "Look around first. Nothing is saved."),
+    ("Explore first", "Look around. No model or key needed."),
 ];
-/// Provider presets as `(name, endpoint, key variable, note)`. The model is the user's choice.
-pub(super) const PROVIDERS: [(&str, &str, &str, &str); 2] = [
-    (
+
+pub(super) struct Preset {
+    pub name: &'static str,
+    /// Empty for a server the user describes themselves.
+    pub endpoint: &'static str,
+    pub variable: &'static str,
+    pub note: &'static str,
+}
+
+const fn preset(
+    name: &'static str,
+    endpoint: &'static str,
+    variable: &'static str,
+    note: &'static str,
+) -> Preset {
+    Preset {
+        name,
+        endpoint,
+        variable,
+        note,
+    }
+}
+
+pub(super) const PROVIDERS: [Preset; 8] = [
+    preset(
+        "Anthropic",
+        "https://api.anthropic.com/v1",
+        "ANTHROPIC_API_KEY",
+        "Claude models",
+    ),
+    preset(
         "OpenAI",
         "https://api.openai.com/v1",
         "OPENAI_API_KEY",
-        "paid",
+        "GPT models",
     ),
-    (
+    preset(
+        "Google Gemini",
+        "https://generativelanguage.googleapis.com/v1beta/openai",
+        "GEMINI_API_KEY",
+        "Gemini models",
+    ),
+    preset(
+        "DeepSeek",
+        "https://api.deepseek.com",
+        "DEEPSEEK_API_KEY",
+        "DeepSeek models",
+    ),
+    preset(
         "OpenRouter",
         "https://openrouter.ai/api/v1",
         "OPENROUTER_API_KEY",
-        "ids ending :free have daily limits",
+        "many models, publishes prices, some free",
+    ),
+    preset(
+        "Groq",
+        "https://api.groq.com/openai/v1",
+        "GROQ_API_KEY",
+        "hosted open models",
+    ),
+    preset(
+        "Mistral",
+        "https://api.mistral.ai/v1",
+        "MISTRAL_API_KEY",
+        "Mistral models",
+    ),
+    preset(
+        "Custom endpoint",
+        "",
+        "",
+        "your own OpenAI-compatible server",
     ),
 ];
+
+pub(super) fn matching_providers(filter: &str) -> Vec<usize> {
+    let filter = filter.to_lowercase();
+    (0..PROVIDERS.len())
+        .filter(|i| PROVIDERS[*i].name.to_lowercase().contains(&filter))
+        .collect()
+}
+
+/// A key being typed. It is never printed and never kept in earlier steps.
+#[derive(Clone, Default)]
+pub(super) struct Hidden(pub String);
+
+impl fmt::Debug for Hidden {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("[redacted]")
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Cost {
+    #[default]
+    All,
+    Free,
+    Paid,
+}
+
+impl Cost {
+    fn next(self) -> Self {
+        match self {
+            Self::All => Self::Free,
+            Self::Free => Self::Paid,
+            Self::Paid => Self::All,
+        }
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Free => "free",
+            Self::Paid => "paid",
+        }
+    }
+
+    /// Only a published price counts; unknown is neither free nor paid.
+    fn admits(self, price: Price) -> bool {
+        match self {
+            Self::All => true,
+            Self::Free => price == Price::Free,
+            Self::Paid => matches!(price, Price::Paid { .. }),
+        }
+    }
+}
+
+pub(super) fn matching_models<'a>(
+    list: &'a ModelList,
+    filter: &str,
+    cost: Cost,
+) -> Vec<&'a RemoteModel> {
+    let filter = filter.to_lowercase();
+    list.models
+        .iter()
+        .filter(|m| cost.admits(m.price) && m.id.to_lowercase().contains(&filter))
+        .collect()
+}
+
 pub(super) const FIELDS: [&str; 3] = ["endpoint", "model", "key variable"];
 const OLLAMA: &str = "http://127.0.0.1:11434/v1";
 
@@ -54,6 +180,8 @@ pub(super) enum Item {
     Download(Download),
     /// Listed by a local server but computed elsewhere.
     Remote(LocalChoice),
+    /// A server the user describes themselves.
+    Custom,
 }
 
 impl Item {
@@ -71,6 +199,7 @@ impl Item {
             Self::Download(d) if Self::usable_download(d) => 4,
             Self::Download(_) => 5,
             Self::Remote(_) => 6,
+            Self::Custom => 7,
         }
     }
 }
@@ -79,7 +208,7 @@ pub(super) fn server_name(server: ServerKind) -> &'static str {
     match server {
         ServerKind::Ollama => "Ollama",
         ServerKind::LmStudio => "LM Studio",
-        ServerKind::Generic => "Local server",
+        ServerKind::Anthropic | ServerKind::Generic => "Local server",
     }
 }
 
@@ -92,6 +221,22 @@ pub(super) enum Step {
         index: usize,
     },
     Providers {
+        filter: String,
+        index: usize,
+    },
+    Key {
+        provider: usize,
+        key: Hidden,
+    },
+    Connecting {
+        provider: usize,
+    },
+    Hosted {
+        provider: usize,
+        access: HostedProvider,
+        list: ModelList,
+        filter: String,
+        cost: Cost,
         index: usize,
     },
     Form {
@@ -128,7 +273,7 @@ impl Setup {
         Self {
             step: Step::Place { index: 0 },
             earlier: Vec::new(),
-            items: Vec::new(),
+            items: vec![Item::Custom],
             running: Vec::new(),
             discovering: true,
             error: None,
@@ -159,6 +304,7 @@ impl Setup {
             }));
         }
         items.extend(found.downloads.into_iter().map(Item::Download));
+        items.push(Item::Custom);
         items.sort_by_key(Item::rank);
         self.items = items;
         if let Step::Models { index } = &mut self.step {
@@ -176,6 +322,19 @@ impl Setup {
         // A reply that arrives after the user went back is ignored.
         if matches!(self.step, Step::Verifying) {
             self.step = Step::Confirm(report);
+        }
+    }
+
+    pub(super) fn listed(&mut self, access: HostedProvider, list: ModelList) {
+        if let Step::Connecting { provider } = self.step {
+            self.step = Step::Hosted {
+                provider,
+                access,
+                list,
+                filter: String::new(),
+                cost: Cost::All,
+                index: 0,
+            };
         }
     }
 
@@ -210,7 +369,10 @@ impl Setup {
     pub(super) fn failed(&mut self, error: String) {
         self.error = Some(error);
         self.discovering = false;
-        if matches!(self.step, Step::Verifying | Step::Saving | Step::Confirm(_)) {
+        if matches!(
+            self.step,
+            Step::Verifying | Step::Saving | Step::Confirm(_) | Step::Connecting { .. }
+        ) {
             self.back();
         }
     }
@@ -238,12 +400,21 @@ impl Setup {
 
     /// Whether the current step is a list rather than a form.
     pub(super) fn listing(&self) -> bool {
-        !matches!(self.step, Step::Form { .. })
+        !matches!(
+            self.step,
+            Step::Form { .. } | Step::Providers { .. } | Step::Key { .. } | Step::Hosted { .. }
+        )
     }
 
     pub(super) fn paste(&mut self, text: &str) {
-        if let Step::Form { values, field } = &mut self.step {
-            values[*field].push_str(text.trim());
+        match &mut self.step {
+            Step::Form { values, field } => values[*field].push_str(text.trim()),
+            Step::Key { key, .. } => key.0.push_str(text.trim()),
+            Step::Providers { filter, index } | Step::Hosted { filter, index, .. } => {
+                filter.push_str(text.trim());
+                *index = 0;
+            }
+            _ => {}
         }
     }
 
@@ -255,10 +426,9 @@ impl Setup {
                 }
                 let next = match *index {
                     0 => Step::Models { index: 0 },
-                    1 => Step::Providers { index: 0 },
-                    2 => Step::Form {
-                        values: Default::default(),
-                        field: 0,
+                    1 => Step::Providers {
+                        filter: String::new(),
+                        index: 0,
                     },
                     _ => return vec![Effect::Later],
                 };
@@ -281,15 +451,78 @@ impl Setup {
                     return self.choose(item);
                 }
             }
-            Step::Providers { index } => {
-                if move_in(index, code, PROVIDERS.len()) {
+            Step::Providers { filter, index } => {
+                let matches = matching_providers(filter);
+                if move_in(index, code, matches.len()) || search(filter, index, code) {
                     return vec![];
                 }
                 if code == KeyCode::Enter
-                    && let Some((_, endpoint, key, _)) = PROVIDERS.get(*index)
+                    && let Some(&provider) = matches.get(*index)
                 {
-                    let values = [(*endpoint).to_owned(), String::new(), (*key).to_owned()];
-                    self.forward(Step::Form { values, field: 1 });
+                    let next = if PROVIDERS[provider].endpoint.is_empty() {
+                        custom_form()
+                    } else {
+                        Step::Key {
+                            provider,
+                            key: Hidden::default(),
+                        }
+                    };
+                    self.forward(next);
+                }
+            }
+            Step::Key { provider, key } => match code {
+                KeyCode::Char(c) => key.0.push(c),
+                KeyCode::Backspace => {
+                    key.0.pop();
+                }
+                KeyCode::Enter => {
+                    let provider = *provider;
+                    // Taken before the step is remembered, so going back never shows it.
+                    let key = std::mem::take(key);
+                    let refresh = !key.0.is_empty();
+                    self.forward(Step::Connecting { provider });
+                    return vec![Effect::Connect {
+                        provider,
+                        key,
+                        refresh,
+                    }];
+                }
+                _ => {}
+            },
+            Step::Hosted {
+                provider,
+                access,
+                list,
+                filter,
+                cost,
+                index,
+            } => {
+                let matches = matching_models(list, filter, *cost);
+                if move_in(index, code, matches.len()) || search(filter, index, code) {
+                    self.error = None;
+                    return vec![];
+                }
+                match code {
+                    KeyCode::Tab => {
+                        *cost = cost.next();
+                        *index = 0;
+                    }
+                    KeyCode::F(5) => {
+                        let provider = *provider;
+                        self.step = Step::Connecting { provider };
+                        return vec![Effect::Connect {
+                            provider,
+                            key: Hidden::default(),
+                            refresh: true,
+                        }];
+                    }
+                    KeyCode::Enter => {
+                        if let Some(model) = matches.get(*index) {
+                            let settings = hosted_settings(access, &model.id);
+                            return self.verify(settings);
+                        }
+                    }
+                    _ => {}
                 }
             }
             Step::Form { values, field } => match code {
@@ -323,7 +556,8 @@ impl Setup {
                     return vec![Effect::Setup(settings)];
                 }
             }
-            Step::Downloading { .. } | Step::Verifying | Step::Saving => {}
+            Step::Downloading { .. } | Step::Connecting { .. } | Step::Verifying | Step::Saving => {
+            }
         }
         vec![]
     }
@@ -347,9 +581,10 @@ impl Setup {
                 );
             }
             Item::Download(model) => self.forward(Step::Offer(model)),
+            Item::Custom => self.forward(custom_form()),
             Item::Remote(_) => {
                 self.error = Some(
-                    "That model runs in a cloud, not here. Use a custom endpoint if you want it."
+                    "That model runs in a cloud, not here. Use Custom endpoint if you want it."
                         .to_owned(),
                 );
             }
@@ -369,6 +604,42 @@ impl Setup {
             }
         }
     }
+}
+
+fn custom_form() -> Step {
+    Step::Form {
+        values: Default::default(),
+        field: 0,
+    }
+}
+
+/// Handles typing into a search box; true if the key was used.
+fn search(filter: &mut String, index: &mut usize, code: KeyCode) -> bool {
+    match code {
+        KeyCode::Char(c) => filter.push(c),
+        KeyCode::Backspace => {
+            filter.pop();
+        }
+        _ => return false,
+    }
+    *index = 0;
+    true
+}
+
+fn hosted_settings(access: &HostedProvider, model: &str) -> Result<ModelSettings, &'static str> {
+    let mut settings = ModelSettings::openai(
+        ModelName::try_from(model.to_owned())?,
+        access.endpoint.clone(),
+        access.api_key_env.clone(),
+    );
+    if let ModelSettings::OpenaiCompatible {
+        server, stored_key, ..
+    } = &mut settings
+    {
+        *server = access.server;
+        *stored_key = access.stored_key;
+    }
+    Ok(settings)
 }
 
 /// Handles list movement; true if the key was one.
