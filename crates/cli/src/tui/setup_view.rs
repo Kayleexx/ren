@@ -263,6 +263,10 @@ fn step_lines(
         Step::Providers { filter, index } => {
             heading(&mut lines, "which provider?");
             lines.push(search_line(theme, filter));
+            lines.push(Line::styled(
+                "None is verified with a real key yet.",
+                theme.muted,
+            ));
             let matches = matching_providers(filter);
             if matches.is_empty() {
                 lines.push(Line::styled("no provider matches", theme.muted));

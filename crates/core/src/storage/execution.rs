@@ -424,11 +424,10 @@ fn run_status(tx: &Tx<'_>, run: RunId) -> Result<RunState, StorageError> {
     RunState::parse(&status).ok_or(StorageError::Value(status))
 }
 
-/// First start: consumes the mailbox message, fixes the configuration, records the user turn.
-fn begin(tx: &Tx<'_>, run: RunId, session: SessionId, agent: &str) -> Result<(), StorageError> {
-    let next = RunState::Queued.transition(RunState::Running)?;
+/// Records the model, workspace and instructions the run will use.
+pub(super) fn pin_config(tx: &Tx<'_>, run: RunId) -> Result<(), StorageError> {
     let config = tx.query_row(
-        "SELECT m.model_json, m.version, w.root, a.name, c.purpose, c.version, r.input
+        "SELECT m.model_json, m.version, w.root, a.name, c.purpose, c.version
          FROM runs r JOIN sessions s ON s.id = r.session_id
          JOIN agents a ON a.id = s.agent_id
          JOIN workspaces w ON w.id = a.workspace_id
@@ -446,11 +445,10 @@ fn begin(tx: &Tx<'_>, run: RunId, session: SessionId, agent: &str) -> Result<(),
                 row.get::<_, String>(3)?,
                 row.get::<_, String>(4)?,
                 row.get::<_, u32>(5)?,
-                row.get::<_, String>(6)?,
             ))
         },
     )?;
-    let (model, model_version, root, name, purpose, agent_config_version, input) = config;
+    let (model, model_version, root, name, purpose, agent_config_version) = config;
     let config = RunConfig {
         model: serde_json::from_str(&model)?,
         model_version,
@@ -460,12 +458,27 @@ fn begin(tx: &Tx<'_>, run: RunId, session: SessionId, agent: &str) -> Result<(),
         agent_config_version,
     };
     tx.execute(
-        "UPDATE runs SET status = ?2, config_json = ?3 WHERE id = ?1",
-        params![
-            run.to_string(),
-            next.as_str(),
-            serde_json::to_string(&config)?
-        ],
+        "UPDATE runs SET config_json = ?2 WHERE id = ?1",
+        params![run.to_string(), serde_json::to_string(&config)?],
+    )?;
+    Ok(())
+}
+
+/// First start: consumes the mailbox message and records the user turn.
+fn begin(tx: &Tx<'_>, run: RunId, session: SessionId, agent: &str) -> Result<(), StorageError> {
+    let next = RunState::Queued.transition(RunState::Running)?;
+    let (input, pinned): (String, bool) = tx.query_row(
+        "SELECT input, config_json IS NOT NULL FROM runs WHERE id = ?1",
+        [run.to_string()],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    // Runs queued by an earlier build were not pinned at submission.
+    if !pinned {
+        pin_config(tx, run)?;
+    }
+    tx.execute(
+        "UPDATE runs SET status = ?2 WHERE id = ?1",
+        params![run.to_string(), next.as_str()],
     )?;
     tx.execute(
         "UPDATE mailbox_messages SET consumed_at = ?3

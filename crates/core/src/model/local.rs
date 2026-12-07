@@ -10,7 +10,10 @@ use reqwest::{Client, header};
 use serde_json::{Value, json};
 use std::time::Duration;
 
+/// No model is given more than this, however much it reports.
 const CONTEXT_CEILING: u32 = 128_000;
+/// What a hosted model gets unless more is configured: every token of history is billed.
+const HOSTED_CONTEXT: u32 = 32_768;
 const REASONING_OUTPUT: u32 = 16_000;
 
 const DISCOVERY_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -373,10 +376,14 @@ pub async fn verify(
         }
         findings.push("server reachable, key accepted and the model is listed".to_owned());
         if let Some(model) = found {
-            // Whole histories are billed, so very large windows are not filled by default.
-            effective = model
-                .context_tokens
-                .map(|n| u64::from(n.min(CONTEXT_CEILING)));
+            effective = model.context_tokens.map(|reported| {
+                let wanted = if local {
+                    CONTEXT_CEILING
+                } else {
+                    HOSTED_CONTEXT
+                };
+                u64::from(reported.min(wanted.max(*context_tokens)))
+            });
             // Thinking counts against this limit on Anthropic's models.
             if *server == ServerKind::Anthropic {
                 *max_output_tokens = REASONING_OUTPUT;
@@ -393,6 +400,7 @@ pub async fn verify(
             }
             if !local {
                 findings.push(cost(model.price));
+                findings.push("unverified: Ren has not tested this provider with a key".to_owned());
             }
         }
     }
@@ -432,6 +440,7 @@ pub async fn verify(
         findings.push("generation and tool support not tested: it could cost money".to_owned());
     }
 
+    let effective = effective.map(|tokens| tokens.min(u64::from(CONTEXT_CEILING)));
     match effective.and_then(|tokens| u32::try_from(tokens).ok()) {
         Some(tokens) => {
             *context_tokens = tokens;

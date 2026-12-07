@@ -35,7 +35,7 @@ pub(crate) enum ClientError {
     Io(#[from] io::Error),
     #[error("the daemon did not answer in time")]
     Timeout,
-    #[error("{0}; if ren was upgraded, stop the old rend (see `ren doctor`) and retry")]
+    #[error("{0}; after an upgrade run `ren shutdown` and retry, unfinished work resumes")]
     Protocol(#[from] ProtocolError),
     #[error("{}", .0.message)]
     Refused(ErrorBody),
@@ -96,11 +96,19 @@ impl Client {
             })
     }
 
-    /// Starts `rend` in the background unless it is already listening.
+    /// Starts `rend` in the background unless this version of it is already listening. One left
+    /// by an older build is stopped first; its unfinished work resumes in the new one.
     pub(crate) async fn ensure_daemon(&self) -> Result<(), ClientError> {
-        match self.connect().await {
+        match self.call(Request::Status).await {
             Ok(_) => return Ok(()),
             Err(ClientError::NotRunning) => {}
+            Err(ClientError::Protocol(ProtocolError::Version { received }))
+                if received < PROTOCOL_VERSION =>
+            {
+                self.shutdown().await?;
+                // stderr, so machine output on stdout stays clean.
+                eprintln!("restarting the daemon left by an older version of ren");
+            }
             Err(error) => return Err(error),
         }
         // Checked here so the reason reaches the user; the daemon could only log it.
@@ -192,6 +200,12 @@ impl Client {
     pub(crate) async fn shutdown(&self) -> Result<Option<u32>, ClientError> {
         let unfinished = match expect_reply!(self.call(Request::Shutdown).await, Stopping) {
             Err(ClientError::NotRunning) => return Ok(None),
+            // A daemon left running by an older build. A newer one is never stopped.
+            Err(ClientError::Protocol(ProtocolError::Version { received }))
+                if received < PROTOCOL_VERSION =>
+            {
+                self.stop_older(received).await?
+            }
             other => other?,
         };
         let deadline = Instant::now() + START_TIMEOUT;
@@ -203,6 +217,33 @@ impl Client {
             sleep(Duration::from_millis(25)).await;
         }
         Ok(Some(unfinished))
+    }
+
+    /// `Shutdown` and its reply have the same shape in every version that has them.
+    async fn stop_older(&self, version: u32) -> Result<u32, ClientError> {
+        let mut stream = self.connect().await?;
+        let frame = encode(&RequestEnvelope {
+            version,
+            request_id: new_request_id(),
+            request: Request::Shutdown,
+        })?;
+        let mut reply = String::new();
+        timeout(CALL_TIMEOUT, async {
+            stream.write_all(&frame).await?;
+            BufReader::new(stream)
+                .take(MAX_FRAME_BYTES as u64)
+                .read_line(&mut reply)
+                .await
+        })
+        .await
+        .map_err(|_| ClientError::Timeout)??;
+        serde_json::from_str::<serde_json::Value>(&reply)
+            .ok()
+            .and_then(|reply| reply["outcome"]["ok"]["value"].as_u64())
+            .and_then(|unfinished| u32::try_from(unfinished).ok())
+            .ok_or(ClientError::Protocol(ProtocolError::Version {
+                received: version,
+            }))
     }
 
     /// A download in progress; dropping the connection cancels it.
@@ -266,3 +307,64 @@ macro_rules! expect_reply {
     };
 }
 pub(crate) use expect_reply;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::UnixListener;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// Answers as a daemon speaking `version`, returning the versions it was asked in.
+    async fn daemon(listener: UnixListener, version: u32, requests: usize) -> io::Result<Vec<u64>> {
+        let mut asked = Vec::new();
+        for _ in 0..requests {
+            let (stream, _) = listener.accept().await?;
+            let mut stream = BufReader::new(stream);
+            let mut line = String::new();
+            stream.read_line(&mut line).await?;
+            let request: serde_json::Value = serde_json::from_str(&line)?;
+            let sent = request["version"].as_u64().unwrap_or(0);
+            asked.push(sent);
+            let outcome = if sent == u64::from(version) {
+                r#"{"ok":{"type":"stopping","value":2}}"#
+            } else {
+                r#"{"error":{"kind":"protocol","message":"unsupported"}}"#
+            };
+            let reply = format!(r#"{{"version":{version},"request_id":null,"outcome":{outcome}}}"#);
+            stream.write_all(format!("{reply}\n").as_bytes()).await?;
+        }
+        Ok(asked)
+    }
+
+    #[tokio::test]
+    async fn an_older_daemon_is_stopped_and_a_newer_one_is_left_alone() -> TestResult {
+        let temporary = tempfile::tempdir()?;
+        let directory = DataDir::resolve(Some(temporary.path().join("data")), |_| None)?;
+        directory.ensure()?;
+        let client = Client::new(directory.clone(), None);
+
+        let older = PROTOCOL_VERSION - 1;
+        let server = tokio::spawn(daemon(
+            UnixListener::bind(directory.socket_path())?,
+            older,
+            2,
+        ));
+        assert_eq!(client.shutdown().await?, Some(2));
+        assert_eq!(server.await??, [PROTOCOL_VERSION, older].map(u64::from));
+
+        std::fs::remove_file(directory.socket_path())?;
+        let newer = PROTOCOL_VERSION + 1;
+        let server = tokio::spawn(daemon(
+            UnixListener::bind(directory.socket_path())?,
+            newer,
+            1,
+        ));
+        assert!(matches!(
+            client.shutdown().await,
+            Err(ClientError::Protocol(ProtocolError::Version { .. }))
+        ));
+        assert_eq!(server.await??, [u64::from(PROTOCOL_VERSION)]);
+        Ok(())
+    }
+}

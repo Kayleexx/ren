@@ -1,6 +1,10 @@
 //! Client-facing run operations: submit, cancel, list and read conversations.
 
-use super::{Database, StorageError, execution::finish, parse_id};
+use super::{
+    Database, StorageError,
+    execution::{finish, pin_config},
+    parse_id,
+};
 use protocol::{
     AgentId, AgentName, ErrorKind, EventKind, MessageId, MessageView, RequestId, Role, RunId,
     RunView, SessionId, TaskId, TaskText, Timestamp, WorkspaceId,
@@ -117,6 +121,8 @@ impl Database {
                     tx.now().0
                 ],
             )?;
+            // Pinned now: switching models later must not redirect work already sent.
+            pin_config(tx, run)?;
             tx.event(EventKind::RunQueued { run })?;
             Ok((run, agent.id))
         })
