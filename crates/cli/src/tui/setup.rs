@@ -1,4 +1,4 @@
-//! First-run setup: choose where inference happens, verify it, confirm the workspace.
+//! First-run setup: choose where inference happens, pick a model, verify it, confirm.
 
 use super::app::Effect;
 use crate::settings::kind_of;
@@ -7,33 +7,49 @@ use protocol::{
     Endpoint, EnvVarName, LocalServer, ModelName, ModelReport, ModelSettings, ServerKind,
 };
 
-/// Remote choices as `(label, endpoint, key variable)`. The model is always the user's choice.
-pub(super) const REMOTE: [(&str, &str, &str); 3] = [
+/// The three places a model can run, as `(title, description)`.
+pub(super) const PLACES: [(&str, &str); 3] = [
+    ("On this machine", "Use a local model. No API key needed."),
     (
-        "Cloud: OpenAI",
-        "https://api.openai.com/v1",
-        "OPENAI_API_KEY",
+        "Connect a provider",
+        "OpenAI or OpenRouter, with your API key.",
     ),
+    ("Custom endpoint", "Connect your own model server."),
+];
+/// Provider presets as `(name, endpoint, key variable)`. The model is the user's choice.
+pub(super) const PROVIDERS: [(&str, &str, &str); 2] = [
+    ("OpenAI", "https://api.openai.com/v1", "OPENAI_API_KEY"),
     (
-        "Cloud: OpenRouter",
+        "OpenRouter",
         "https://openrouter.ai/api/v1",
         "OPENROUTER_API_KEY",
     ),
-    ("Custom endpoint", "", ""),
 ];
-pub(super) const FIELDS: [&str; 3] = ["Endpoint", "Model", "Key variable"];
+pub(super) const FIELDS: [&str; 3] = ["endpoint", "model", "key variable"];
 
 #[derive(Clone, Debug)]
 pub(super) struct LocalChoice {
     pub server: ServerKind,
     pub endpoint: String,
     pub model: String,
-    pub detail: String,
+    pub recommended: bool,
+    /// Why this model may disappoint, if there is a reason.
+    pub warning: Option<String>,
 }
 
-#[derive(Debug)]
+pub(super) fn server_name(server: ServerKind) -> &'static str {
+    match server {
+        ServerKind::Ollama => "Ollama",
+        ServerKind::LmStudio => "LM Studio",
+        ServerKind::Generic => "Local server",
+    }
+}
+
+#[derive(Clone, Debug)]
 pub(super) enum Step {
-    Choose { index: usize },
+    Place { index: usize },
+    Models { index: usize },
+    Providers { index: usize },
     Form { values: [String; 3], field: usize },
     Verifying,
     Confirm(ModelReport),
@@ -43,6 +59,8 @@ pub(super) enum Step {
 #[derive(Debug)]
 pub(super) struct Setup {
     pub step: Step,
+    /// Earlier steps, with their selections and typed values.
+    earlier: Vec<Step>,
     pub local: Vec<LocalChoice>,
     pub discovering: bool,
     pub error: Option<String>,
@@ -51,7 +69,8 @@ pub(super) struct Setup {
 impl Setup {
     pub(super) fn new() -> Self {
         Self {
-            step: Step::Choose { index: 0 },
+            step: Step::Place { index: 0 },
+            earlier: Vec::new(),
             local: Vec::new(),
             discovering: true,
             error: None,
@@ -60,33 +79,26 @@ impl Setup {
 
     pub(super) fn discovered(&mut self, servers: Vec<LocalServer>) {
         self.discovering = false;
-        self.local.clear();
-        let mut recommended = None;
-        for server in servers {
-            let name = match server.server {
-                ServerKind::Ollama => "Ollama",
-                ServerKind::LmStudio => "LM Studio",
-                ServerKind::Generic => "local",
-            };
-            // Cloud-hosted entries are not local inference and are not offered here.
-            for model in server.models.into_iter().filter(|m| !m.remote) {
-                if model.recommended {
-                    recommended.get_or_insert(self.local.len());
-                }
-                let note = if model.recommended {
-                    "recommended".to_owned()
-                } else {
-                    model.note.unwrap_or_default()
-                };
-                self.local.push(LocalChoice {
-                    server: server.server,
-                    endpoint: server.endpoint.clone(),
-                    detail: format!("{name} {note}"),
-                    model: model.name,
-                });
-            }
-        }
-        if let (Step::Choose { index }, Some(best)) = (&mut self.step, recommended) {
+        self.local = servers
+            .into_iter()
+            .flat_map(|server| {
+                let (kind, endpoint) = (server.server, server.endpoint);
+                // Cloud-hosted entries are not local inference and are not offered here.
+                server
+                    .models
+                    .into_iter()
+                    .filter(|m| !m.remote)
+                    .map(move |m| LocalChoice {
+                        server: kind,
+                        endpoint: endpoint.clone(),
+                        model: m.name,
+                        recommended: m.recommended,
+                        warning: m.note,
+                    })
+            })
+            .collect();
+        let best = self.local.iter().position(|c| c.recommended).unwrap_or(0);
+        if let Step::Models { index } = &mut self.step {
             *index = best;
         }
     }
@@ -98,18 +110,28 @@ impl Setup {
         }
     }
 
+    /// Returns to the step that led here, keeping what was typed.
     pub(super) fn failed(&mut self, error: String) {
         self.error = Some(error);
-        self.step = Step::Choose { index: 0 };
+        if matches!(self.step, Step::Verifying | Step::Saving | Step::Confirm(_)) {
+            self.back();
+        }
     }
 
     /// Returns false when there is no earlier step.
     pub(super) fn back(&mut self) -> bool {
-        if matches!(self.step, Step::Choose { .. }) {
-            return false;
+        match self.earlier.pop() {
+            Some(step) => {
+                self.step = step;
+                true
+            }
+            None => false,
         }
-        self.step = Step::Choose { index: 0 };
-        true
+    }
+
+    fn forward(&mut self, next: Step) {
+        self.error = None;
+        self.earlier.push(std::mem::replace(&mut self.step, next));
     }
 
     pub(super) fn paste(&mut self, text: &str) {
@@ -120,20 +142,48 @@ impl Setup {
 
     pub(super) fn key(&mut self, code: KeyCode) -> Vec<Effect> {
         match &mut self.step {
-            Step::Choose { index } => {
-                let count = self.local.len() + REMOTE.len();
-                match code {
-                    KeyCode::Up => *index = index.saturating_sub(1),
-                    KeyCode::Down => *index = (*index + 1).min(count - 1),
-                    KeyCode::Char('r') => {
-                        self.discovering = true;
-                        return vec![Effect::Discover];
-                    }
-                    KeyCode::Enter => {
-                        let chosen = *index;
-                        return self.choose(chosen);
-                    }
-                    _ => {}
+            Step::Place { index } => {
+                if move_in(index, code, PLACES.len()) {
+                    return vec![];
+                }
+                if code == KeyCode::Enter {
+                    let next = match *index {
+                        0 => Step::Models {
+                            index: self.local.iter().position(|c| c.recommended).unwrap_or(0),
+                        },
+                        1 => Step::Providers { index: 0 },
+                        _ => Step::Form {
+                            values: Default::default(),
+                            field: 0,
+                        },
+                    };
+                    self.forward(next);
+                }
+            }
+            Step::Models { index } => {
+                if move_in(index, code, self.local.len()) {
+                    return vec![];
+                }
+                if code == KeyCode::Char('r') {
+                    self.discovering = true;
+                    return vec![Effect::Discover];
+                }
+                if code == KeyCode::Enter
+                    && let Some(choice) = self.local.get(*index)
+                {
+                    let settings = local_settings(choice);
+                    return self.verify(settings);
+                }
+            }
+            Step::Providers { index } => {
+                if move_in(index, code, PROVIDERS.len()) {
+                    return vec![];
+                }
+                if code == KeyCode::Enter
+                    && let Some((_, endpoint, key)) = PROVIDERS.get(*index)
+                {
+                    let values = [(*endpoint).to_owned(), String::new(), (*key).to_owned()];
+                    self.forward(Step::Form { values, field: 1 });
                 }
             }
             Step::Form { values, field } => match code {
@@ -153,7 +203,8 @@ impl Setup {
             Step::Confirm(report) => {
                 if code == KeyCode::Enter {
                     let settings = report.settings.clone();
-                    self.step = Step::Saving;
+                    // A failed save returns to this confirmation.
+                    self.forward(Step::Saving);
                     return vec![Effect::Setup(settings)];
                 }
             }
@@ -162,27 +213,10 @@ impl Setup {
         vec![]
     }
 
-    fn choose(&mut self, index: usize) -> Vec<Effect> {
-        self.error = None;
-        if let Some(choice) = self.local.get(index) {
-            let settings = local_settings(choice);
-            return self.verify(settings);
-        }
-        if let Some((_, endpoint, key)) = REMOTE.get(index - self.local.len()) {
-            let field = usize::from(!endpoint.is_empty());
-            self.step = Step::Form {
-                values: [(*endpoint).to_owned(), String::new(), (*key).to_owned()],
-                field,
-            };
-        }
-        vec![]
-    }
-
     fn verify(&mut self, settings: Result<ModelSettings, &'static str>) -> Vec<Effect> {
         match settings {
             Ok(settings) => {
-                self.error = None;
-                self.step = Step::Verifying;
+                self.forward(Step::Verifying);
                 vec![Effect::Probe(settings)]
             }
             Err(error) => {
@@ -191,6 +225,16 @@ impl Setup {
             }
         }
     }
+}
+
+/// Handles list movement; true if the key was one.
+fn move_in(index: &mut usize, code: KeyCode, count: usize) -> bool {
+    match code {
+        KeyCode::Up => *index = index.saturating_sub(1),
+        KeyCode::Down => *index = (*index + 1).min(count.saturating_sub(1)),
+        _ => return false,
+    }
+    true
 }
 
 fn local_settings(choice: &LocalChoice) -> Result<ModelSettings, &'static str> {

@@ -1,0 +1,330 @@
+//! The midnight palette, glyphs with ASCII fallbacks, the mascot and shared drawing pieces.
+
+use super::pet::{self, Pose};
+use crate::output::clean;
+use ratatui::{
+    Frame,
+    layout::Rect,
+    style::{Color, Modifier, Style},
+    symbols::border,
+    text::{Line, Span},
+    widgets::Block,
+};
+use std::ops::Range;
+
+#[derive(Debug)]
+pub(super) struct Glyphs {
+    pub pointer: &'static str,
+    pub option: &'static str,
+    pub online: &'static str,
+    pub offline: &'static str,
+    pub done: &'static str,
+    pub enter: &'static str,
+    pub arrows: &'static str,
+    pub rule: &'static str,
+    pub underline: &'static str,
+    pub bullet: &'static str,
+    pub sep: &'static str,
+    pub ellipsis: &'static str,
+    border: border::Set<'static>,
+}
+
+const UNICODE: Glyphs = Glyphs {
+    pointer: "❯",
+    option: "○",
+    online: "●",
+    offline: "○",
+    done: "✓",
+    enter: "↩",
+    arrows: "↑↓",
+    rule: "─",
+    underline: "━",
+    bullet: "›",
+    sep: "·",
+    ellipsis: "…",
+    border: border::ROUNDED,
+};
+
+const ASCII: Glyphs = Glyphs {
+    pointer: ">",
+    option: "o",
+    online: "*",
+    offline: "o",
+    done: "+",
+    enter: "",
+    arrows: "up/down",
+    rule: "-",
+    underline: "=",
+    bullet: "-",
+    sep: "-",
+    ellipsis: "...",
+    border: border::Set {
+        top_left: "+",
+        top_right: "+",
+        bottom_left: "+",
+        bottom_right: "+",
+        vertical_left: "|",
+        vertical_right: "|",
+        horizontal_top: "-",
+        horizontal_bottom: "-",
+    },
+};
+
+#[derive(Debug)]
+pub(super) struct Theme {
+    pub base: Style,
+    pub strong: Style,
+    pub accent: Style,
+    pub muted: Style,
+    pub attention: Style,
+    pub error: Style,
+    /// Raised areas: the composer and panels.
+    pub surface: Style,
+    /// The chosen row of a list.
+    pub selected: Style,
+    pub border: Style,
+    pub glyphs: &'static Glyphs,
+    unicode: bool,
+    home: Option<String>,
+}
+
+impl Theme {
+    pub(super) fn detect(no_color: bool, env: impl Fn(&str) -> Option<String>) -> Self {
+        let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
+            .iter()
+            .find_map(|name| env(name).filter(|v| !v.is_empty()))
+            .unwrap_or_default()
+            .to_ascii_uppercase();
+        let unicode = locale.contains("UTF-8") || locale.contains("UTF8");
+        let glyphs = if unicode { &UNICODE } else { &ASCII };
+        let home = env("HOME").filter(|h| h.len() > 1);
+        let plain = Style::new();
+        let bold = plain.add_modifier(Modifier::BOLD);
+        if no_color || env("NO_COLOR").is_some_and(|v| !v.is_empty()) {
+            // Weight and glyphs carry the distinctions that color would.
+            return Self {
+                base: plain,
+                strong: bold,
+                accent: bold,
+                muted: plain.add_modifier(Modifier::DIM),
+                attention: bold,
+                error: bold,
+                surface: plain,
+                selected: bold,
+                border: plain.add_modifier(Modifier::DIM),
+                glyphs,
+                unicode,
+                home,
+            };
+        }
+        let exact =
+            env("COLORTERM").is_some_and(|v| v.contains("truecolor") || v.contains("24bit"));
+        let rgb = |value: u32| {
+            let [_, r, g, b] = value.to_be_bytes();
+            Color::Rgb(r, g, b)
+        };
+        let color = |value: u32, named: Color| if exact { rgb(value) } else { named };
+        let fg = |value: u32, named: Color| plain.fg(color(value, named));
+        // Backgrounds are only drawn with exact colors; 16-color approximations clash.
+        let bg = |value: u32| if exact { plain.bg(rgb(value)) } else { plain };
+        let base = fg(0x00E4_E7E5, Color::Reset).patch(bg(0x0010_1112));
+        let accent = fg(0x00C9_F49B, Color::Green);
+        Self {
+            base,
+            strong: base.add_modifier(Modifier::BOLD),
+            accent,
+            muted: fg(0x0085_8D90, Color::DarkGray),
+            attention: fg(0x00E4_BD77, Color::Yellow),
+            error: fg(0x00D9_8A8A, Color::Red),
+            surface: bg(0x001B_1E20),
+            selected: bg(0x0021_2920),
+            border: fg(0x0033_383B, Color::DarkGray),
+            glyphs,
+            unicode,
+            home,
+        }
+    }
+
+    /// `/home/me/x` reads as `~/x`.
+    pub(super) fn path(&self, path: &std::path::Path) -> String {
+        let text = clean(&path.display().to_string());
+        match &self.home {
+            Some(home) => match text.strip_prefix(home) {
+                Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("~{rest}"),
+                _ => text,
+            },
+            None => text,
+        }
+    }
+
+    pub(super) fn mascot(&self, pose: Pose) -> Vec<Line<'static>> {
+        let rows = if self.unicode {
+            pet::pixels(pose)
+        } else {
+            pet::ascii(pose)
+        };
+        rows.into_iter()
+            .map(|row| Line::from(Span::styled(row, self.accent)))
+            .collect()
+    }
+
+    /// A rounded frame; returns the area inside it, padded by one column.
+    pub(super) fn panel(&self, frame: &mut Frame<'_>, area: Rect, style: Style) -> Rect {
+        let block = Block::bordered()
+            .border_set(self.glyphs.border)
+            .border_style(self.border.patch(style))
+            .style(style);
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        Rect::new(
+            inner.x + 1,
+            inner.y,
+            inner.width.saturating_sub(2),
+            inner.height,
+        )
+    }
+
+    pub(super) fn rule(&self, width: u16) -> Line<'static> {
+        Line::styled(self.glyphs.rule.repeat(usize::from(width)), self.border)
+    }
+
+    /// A headline beside the mascot, or alone when there is no room for it.
+    pub(super) fn hero(
+        &self,
+        pose: Pose,
+        title: &str,
+        subtitle: &str,
+        width: u16,
+    ) -> Vec<Line<'static>> {
+        let title = Line::styled(title.to_owned(), self.strong);
+        let subtitle = Line::styled(subtitle.to_owned(), self.muted);
+        if usize::from(width) < 16 + title.width().max(subtitle.width()) {
+            return vec![title, subtitle];
+        }
+        let mut lines = self.mascot(pose);
+        for (line, text) in lines.iter_mut().skip(2).zip([title, subtitle]) {
+            line.spans.push(Span::raw("   "));
+            line.spans.push(Span::styled(text.to_string(), text.style));
+        }
+        lines
+    }
+
+    /// A list entry as a title with an optional description, tinted when chosen.
+    pub(super) fn choice(
+        &self,
+        selected: bool,
+        title: &str,
+        description: &str,
+        width: u16,
+    ) -> Vec<Line<'static>> {
+        let (mark, style, title_style) = if selected {
+            (self.glyphs.pointer, self.selected, self.accent)
+        } else {
+            (self.glyphs.option, Style::new(), self.strong)
+        };
+        let room = usize::from(width).saturating_sub(2);
+        let pad = |text: &str| {
+            let text = fit(text, room, self.glyphs.ellipsis);
+            let used = Span::raw(text.as_str()).width();
+            text + &" ".repeat(room.saturating_sub(used))
+        };
+        let mut lines = vec![Line::from(vec![
+            Span::styled(format!("{mark} "), title_style.bg_of(style)),
+            Span::styled(pad(title), title_style.bg_of(style)),
+        ])];
+        if !description.is_empty() {
+            lines.push(Line::from(vec![
+                Span::styled("  ", self.muted.bg_of(style)),
+                Span::styled(pad(description), self.muted.bg_of(style)),
+            ]));
+        }
+        lines
+    }
+}
+
+trait Background {
+    fn bg_of(self, other: Style) -> Style;
+}
+
+impl Background for Style {
+    /// This style over the background and weight of `other`.
+    fn bg_of(self, other: Style) -> Style {
+        let mut style = self.add_modifier(other.add_modifier);
+        style.bg = other.bg.or(style.bg);
+        style
+    }
+}
+
+/// `left` and `right` at the two ends of a row. The right side is dropped when both do not fit.
+pub(super) fn ends(
+    mut left: Vec<Span<'static>>,
+    right: Vec<Span<'static>>,
+    width: u16,
+) -> Line<'static> {
+    let size = |spans: &[Span<'_>]| spans.iter().map(Span::width).sum::<usize>();
+    let gap = usize::from(width).checked_sub(size(&left) + size(&right));
+    if let Some(gap) = gap.filter(|gap| *gap > 0) {
+        left.push(Span::raw(" ".repeat(gap)));
+        left.extend(right);
+    }
+    Line::from(left)
+}
+
+/// One line of at most `width` cells.
+pub(super) fn fit(text: &str, width: usize, ellipsis: &str) -> String {
+    let flat = clean(text).replace('\n', " ");
+    if Span::raw(flat.as_str()).width() <= width {
+        return flat;
+    }
+    let room = width.saturating_sub(ellipsis.chars().count());
+    let mut out = String::new();
+    let mut used = 0;
+    for c in flat.chars() {
+        used += Span::raw(c.to_string()).width();
+        if used > room {
+            break;
+        }
+        out.push(c);
+    }
+    out + ellipsis
+}
+
+/// Wraps to `width` cells, breaking long words.
+pub(super) fn wrap(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(8);
+    let mut lines = Vec::new();
+    for paragraph in clean(text).split('\n') {
+        let mut current = String::new();
+        let mut used = 0;
+        for word in paragraph.split_inclusive(' ') {
+            let size = Span::raw(word).width();
+            if used + size > width && used > 0 {
+                lines.push(std::mem::take(&mut current));
+                used = 0;
+            }
+            if size > width {
+                for c in word.chars() {
+                    let size = Span::raw(c.to_string()).width();
+                    if used + size > width {
+                        lines.push(std::mem::take(&mut current));
+                        used = 0;
+                    }
+                    current.push(c);
+                    used += size;
+                }
+            } else {
+                current.push_str(word);
+                used += size;
+            }
+        }
+        lines.push(current);
+    }
+    lines
+}
+
+/// The slice of a list to show so that `index` stays visible.
+pub(super) fn window(index: usize, len: usize, room: usize) -> Range<usize> {
+    let room = room.max(1);
+    let start = (index + 1).saturating_sub(room);
+    start..len.min(start + room)
+}

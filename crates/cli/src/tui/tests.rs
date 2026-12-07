@@ -3,13 +3,15 @@
 use super::{
     Start,
     app::{App, Effect, Msg, Overlay, Snapshot, View},
-    view::{Theme, draw},
+    theme::Theme,
+    view::draw,
 };
 use crate::client::ClientError;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use protocol::{
-    AgentId, AgentName, AgentView, MessageView, ModelSettings, Request, Role, RunId, Update,
-    WorkspaceId, WorkspaceView, state::AgentState, state::RunState,
+    AgentId, AgentName, AgentView, LocalModel, LocalServer, MessageView, ModelSettings, Request,
+    Role, RunId, ServerKind, Update, WorkspaceId, WorkspaceView, state::AgentState,
+    state::RunState,
 };
 use ratatui::{Terminal, backend::TestBackend};
 use uuid::Uuid;
@@ -152,7 +154,7 @@ fn new_agent_form_validates_and_slash_new_prefills_it() -> TestResult {
 fn renders_draft_memory_offline_and_sanitizes_output() -> TestResult {
     let mut app = app()?;
     let empty = screen(&app, 80, 24)?;
-    assert!(empty.contains("hey, I'm ren.") && empty.contains("mock (not a live model)"));
+    assert!(empty.contains("what are we working on?") && empty.contains("mock (not a live model)"));
 
     let run = RunId::new(Uuid::from_u128(1));
     app.update(Msg::Snapshot(Ok(Box::new(Snapshot {
@@ -254,6 +256,90 @@ fn shutdown_needs_an_explicit_confirmation() -> TestResult {
     assert!(matches!(effects.as_slice(), [Effect::Shutdown]));
     app.update(Msg::Stopped(Ok(())));
     assert!(app.quit);
+    Ok(())
+}
+
+fn found(note: Option<&str>) -> Vec<LocalServer> {
+    vec![LocalServer {
+        server: ServerKind::Ollama,
+        endpoint: "http://127.0.0.1:11434/v1".into(),
+        models: vec![LocalModel {
+            name: "tiny:latest".into(),
+            size_bytes: Some(1),
+            tools: Some(true),
+            loaded: false,
+            remote: false,
+            recommended: note.is_none(),
+            note: note.map(str::to_owned),
+        }],
+    }]
+}
+
+#[test]
+fn onboarding_is_its_own_screen_with_one_step_per_choice() -> TestResult {
+    let mut app = App::new(Start::Work(None), "/work".into());
+    app.onboard();
+    app.update(Msg::Discovered(Ok(found(Some("may be too large")))));
+    let first = screen(&app, 90, 30)?;
+    for expected in [
+        "On this machine",
+        "Connect a provider",
+        "Custom endpoint",
+        "Ollama detected",
+    ] {
+        assert!(first.contains(expected), "{expected}\n{first}");
+    }
+    assert!(first.contains("may be too large"));
+    // Nothing of the workspace shows behind it.
+    assert!(!first.contains("memory") && !first.contains("read-only"));
+
+    press(&mut app, KeyCode::Enter);
+    assert!(screen(&app, 90, 30)?.contains("which local model?"));
+    let effects = press(&mut app, KeyCode::Enter);
+    assert!(matches!(effects.as_slice(), [Effect::Probe(_)]));
+    app.update(Msg::Probed(Err(ClientError::Timeout)));
+    assert!(screen(&app, 90, 30)?.contains("which local model?"));
+
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Enter);
+    type_text(&mut app, "some-model");
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Enter);
+    app.update(Msg::Probed(Err(ClientError::Timeout)));
+    // A failed check keeps what was typed.
+    assert!(screen(&app, 90, 30)?.contains("some-model"));
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Esc);
+    }
+    assert!(app.quit);
+    Ok(())
+}
+
+#[test]
+fn essential_controls_stay_visible_at_every_size() -> TestResult {
+    let mut app = app()?;
+    for (width, height) in [(120, 40), (80, 24), (60, 18), (44, 14), (34, 10), (30, 8)] {
+        let shown = screen(&app, width, height)?;
+        for expected in ["ren.", "@main", "give your"] {
+            assert!(
+                shown.contains(expected),
+                "{width}x{height} {expected}\n{shown}"
+            );
+        }
+    }
+    app.composer = "one\ntwo\nthree".into();
+    assert!(screen(&app, 40, 12)?.contains("three"));
+    app.view = View::Team;
+    app.team_index = 2;
+    assert!(screen(&app, 40, 12)?.contains("+ new agent"));
+    app.onboard();
+    let small = screen(&app, 40, 12)?;
+    assert!(
+        small.contains("Custom endpoint") && small.contains("enter"),
+        "{small}"
+    );
     Ok(())
 }
 

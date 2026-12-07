@@ -1,6 +1,10 @@
 //! UI state and its transitions. No terminal or socket access happens here.
 
-use super::{Start, setup::Setup};
+use super::{
+    Start,
+    pet::{Act, Facts, Pet},
+    setup::Setup,
+};
 use crate::client::{ClientError, new_request_id};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use protocol::{
@@ -11,6 +15,7 @@ use protocol::{
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
+    time::Duration,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,7 +129,7 @@ pub(super) enum Effect {
 }
 
 /// Palette actions as `(command, description)`.
-pub(super) const ACTIONS: [(&str, &str); 13] = [
+pub(super) const ACTIONS: [(&str, &str); 14] = [
     ("new", "create an agent: new <name> <purpose>"),
     ("switch", "switch agent"),
     ("conversation", "start a new conversation"),
@@ -136,16 +141,21 @@ pub(super) const ACTIONS: [(&str, &str); 13] = [
     ("history", "recent tasks and their answers"),
     ("status", "daemon, model and this machine"),
     ("help", "keys and commands"),
+    ("quiet", "stop or resume mascot motion"),
     ("detach", "leave; work keeps running"),
     ("shutdown", "stop the background daemon and leave"),
 ];
 
 pub(super) fn matching_actions(input: &str) -> Vec<(&'static str, &'static str)> {
-    let command = input.split_whitespace().next().unwrap_or("");
-    ACTIONS
+    let word = input.split_whitespace().next().unwrap_or("");
+    // Names that start with the word come first, then descriptions that mention it.
+    let named = ACTIONS
         .into_iter()
-        .filter(|(name, _)| name.starts_with(command))
-        .collect()
+        .filter(|(name, _)| name.starts_with(word));
+    let described = ACTIONS
+        .into_iter()
+        .filter(|(name, about)| !name.starts_with(word) && about.contains(word));
+    named.chain(described).collect()
 }
 
 #[derive(Debug)]
@@ -178,6 +188,7 @@ pub(super) struct App {
     cursor: EventCursor,
     setup_only: bool,
     pub quit: bool,
+    pub pet: Pet,
 }
 
 impl App {
@@ -207,6 +218,7 @@ impl App {
             cursor: EventCursor::START,
             setup_only: false,
             quit: false,
+            pet: Pet::new(false),
         };
         match start {
             Start::Work(agent) => app.selected = agent.unwrap_or_else(AgentName::main),
@@ -217,6 +229,28 @@ impl App {
             Start::SetupOnly => app.setup_only = true,
         }
         app
+    }
+
+    pub(super) fn pet_facts(&self) -> Facts {
+        let setup = match &self.overlay {
+            Some(Overlay::Setup(setup)) => Some(setup),
+            _ => None,
+        };
+        Facts {
+            lost: self.offline || setup.is_some_and(|s| s.error.is_some()),
+            working: self.active_run().is_some(),
+            listening: setup.is_some() || !self.composer.is_empty(),
+        }
+    }
+
+    /// When the mascot next changes, if it is on screen at all.
+    pub(super) fn pet_wait(&self) -> Option<Duration> {
+        let shown = match &self.overlay {
+            Some(Overlay::Setup(_)) => true,
+            Some(_) => false,
+            None => self.view == View::Work,
+        };
+        shown.then(|| self.pet.frame(self.pet_facts()).1).flatten()
     }
 
     pub(super) fn opened(&mut self, workspace: WorkspaceView) {
@@ -289,7 +323,10 @@ impl App {
 
     pub(super) fn update(&mut self, message: Msg) -> Vec<Effect> {
         match message {
-            Msg::Key(key) => self.key(key),
+            Msg::Key(key) => {
+                self.pet.touch();
+                self.key(key)
+            }
             // Pasted text is inserted literally: it never runs a command or confirms anything.
             Msg::Paste(text) => {
                 let text = text.replace("\r\n", "\n").replace('\r', "\n");
@@ -367,6 +404,7 @@ impl App {
                         }
                         self.notice = None;
                         self.scroll = 0;
+                        self.pet.react(Act::Bounce);
                         let mut effects = self.follow(run);
                         effects.extend(self.refresh());
                         effects
@@ -513,12 +551,27 @@ impl App {
             Update::Tool { call, status } => {
                 live.draft.clear();
                 match status {
-                    ToolStatus::Started => {}
+                    ToolStatus::Started => {
+                        if ["read", "list", "search"]
+                            .iter()
+                            .any(|t| call.starts_with(t))
+                        {
+                            self.pet.react(Act::Curious);
+                        }
+                    }
                     ToolStatus::Succeeded => live.activity.push(format!("✓ {call}")),
                     ToolStatus::Failed => live.activity.push(format!("✗ {call}")),
                 }
             }
-            Update::Finished { .. } => {
+            Update::Finished { run: finished } => {
+                match finished.status {
+                    RunState::Completed => self.pet.react(Act::Happy),
+                    RunState::Failed => self.pet.react(Act::Confused),
+                    RunState::Queued
+                    | RunState::Running
+                    | RunState::Waiting
+                    | RunState::Cancelled => {}
+                }
                 self.live.remove(&run);
                 return self.refresh().into_iter().collect();
             }
@@ -573,6 +626,7 @@ impl App {
         let views = [View::Work, View::Memory, View::Team];
         let current = views.iter().position(|v| *v == self.view).unwrap_or(0);
         self.view = views[(current + steps) % views.len()];
+        self.notice = None;
     }
 
     /// Ctrl+C cancels the visible task, or clears the composer. It never stops other work.
@@ -881,6 +935,11 @@ impl App {
                 return vec![Effect::Status];
             }
             "help" => self.overlay = Some(Overlay::Help),
+            "quiet" => {
+                self.pet.still = !self.pet.still;
+                let state = if self.pet.still { "off" } else { "on" };
+                self.notice = Some(format!("mascot motion {state}"));
+            }
             "detach" => self.quit = true,
             "shutdown" => self.overlay = Some(Overlay::ConfirmShutdown),
             _ => {}

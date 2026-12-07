@@ -1,9 +1,13 @@
 //! The terminal workspace: one loop owns the terminal; daemon calls run as tasks.
 
 mod app;
+mod overlay;
+mod pet;
 mod setup;
+mod setup_view;
 #[cfg(test)]
 mod tests;
+mod theme;
 mod view;
 
 use crate::{
@@ -19,7 +23,10 @@ use crossterm::{
 use futures_util::StreamExt;
 use protocol::{AgentName, ErrorKind, Request, RunId, WorkspaceId};
 use ratatui::DefaultTerminal;
-use std::{io, time::Duration};
+use std::{
+    io,
+    time::{Duration, Instant},
+};
 use tokio::{
     signal::unix::{SignalKind, signal},
     sync::mpsc,
@@ -68,8 +75,9 @@ pub(crate) async fn run(context: &Context, start: Start) -> Result<(), ClientErr
         .into());
     }
     let (directory, explicit) = context.directory()?;
-    let theme = view::Theme::detect(context.cli.no_color, |name| std::env::var(name).ok());
+    let theme = theme::Theme::detect(context.cli.no_color, |name| std::env::var(name).ok());
     let mut app = App::new(start, directory.clone());
+    app.pet.still = std::env::var_os("REN_REDUCED_MOTION").is_some_and(|v| !v.is_empty());
     let (messages, mut inbox) = mpsc::channel(256);
 
     match context.resolve().await {
@@ -99,6 +107,9 @@ pub(crate) async fn run(context: &Context, start: Start) -> Result<(), ClientErr
         if app.quit {
             return Ok(());
         }
+        app.pet.now = Instant::now();
+        // The mascot asks for a redraw only while it has something left to do.
+        let nap = app.pet_wait();
         screen.0.draw(|frame| view::draw(&app, &theme, frame))?;
         let message = tokio::select! {
             event = keys.next() => match event {
@@ -110,9 +121,11 @@ pub(crate) async fn run(context: &Context, start: Start) -> Result<(), ClientErr
             },
             Some(message) = inbox.recv() => message,
             _ = refresh.tick(), if app.offline => Msg::Tick,
+            () = tokio::time::sleep(nap.unwrap_or_default()), if nap.is_some() => continue,
             _ = terminate.recv() => return Ok(()),
             _ = hangup.recv() => return Ok(()),
         };
+        app.pet.now = Instant::now();
         effects = app.update(message);
         // Streaming sends many small updates; draw once for all that are already queued.
         while let Ok(message) = inbox.try_recv() {

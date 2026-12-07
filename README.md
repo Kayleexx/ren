@@ -58,6 +58,8 @@ ren "which database does the design use?"
 
 `ren shutdown` (or `/shutdown` in the workspace) stops the daemon. Unfinished tasks resume when it next starts.
 
+The workspace respects `NO_COLOR` and falls back to ASCII outside UTF-8 locales. `/quiet`, or `REN_REDUCED_MOTION=1`, keeps the mascot still.
+
 Data lives in `~/.local/share/ren` (override with `--data-dir` or `REN_DATA_DIR`). An optional `~/.config/ren/config.toml` can hold a `[model]` section, applied with `ren settings --from-config`:
 
 ```toml
