@@ -416,6 +416,48 @@ fn draw_overlay(app: &App, theme: &Theme, frame: &mut Frame<'_>, overlay: &Overl
             .map(Line::from)
             .collect(),
         ),
+        Overlay::Status(lines) => (
+            "status",
+            lines
+                .iter()
+                .flat_map(|l| wrap(l, inner))
+                .map(Line::from)
+                .collect(),
+        ),
+        Overlay::History { index } => {
+            let room = usize::from(height).saturating_sub(2).max(1);
+            let skip = (index + 1).saturating_sub(room);
+            let mut lines: Vec<Line<'_>> = app
+                .runs
+                .iter()
+                .enumerate()
+                .skip(skip)
+                .take(room)
+                .map(|(i, run)| choice(i == *index, crate::output::run_line(run)))
+                .collect();
+            if lines.is_empty() {
+                lines.push(Line::styled("no tasks yet", theme.muted));
+            }
+            ("history · enter opens", lines)
+        }
+        Overlay::Task { run, scroll } => {
+            let answer = run.result.as_deref().or(run.error.as_deref());
+            let text = format!(
+                "@{} · {}\n\n> {}\n\n{}",
+                run.agent,
+                run.status.as_str(),
+                run.input,
+                answer.unwrap_or_default()
+            );
+            let wrapped = wrap(&text, inner);
+            let last = wrapped.len().saturating_sub(1);
+            let lines = wrapped
+                .into_iter()
+                .skip(usize::from(*scroll).min(last))
+                .map(Line::from)
+                .collect();
+            ("task · arrows scroll", lines)
+        }
         Overlay::AgentPicker { filter, index } => {
             let mut lines = vec![Line::from(format!("@{filter}"))];
             lines.extend(

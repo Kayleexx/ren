@@ -9,6 +9,7 @@ mod view;
 use crate::{
     client::{Client, ClientError, expect_reply},
     commands::Context,
+    doctor,
 };
 use app::{App, Effect, Msg, Snapshot};
 use crossterm::{
@@ -132,6 +133,9 @@ fn perform(
     let workspace = app.workspace.as_ref().map(|w| w.id);
     let directory = app.directory.clone();
     let agent = app.selected.clone();
+    let model = app.workspace.as_ref().map_or_else(String::new, |w| {
+        format!("model           {}", w.model.describe())
+    });
     tokio::spawn(async move {
         let message = match effect {
             Effect::Refresh => match workspace {
@@ -175,6 +179,28 @@ fn perform(
                     make_default: false,
                 };
                 Msg::Resolved(expect_reply!(client.call(request).await, Workspace))
+            }
+            Effect::Status => {
+                let daemon = match expect_reply!(client.call(Request::Status).await, Status) {
+                    Ok(s) => format!(
+                        "daemon          running, pid {}, {}",
+                        s.pid, s.daemon_version
+                    ),
+                    Err(error) => format!("daemon          {error}"),
+                };
+                Msg::Status([vec![daemon, model], doctor::system_lines()].concat())
+            }
+            Effect::Open(run) => {
+                // A finished run answers a follow with its stored result.
+                let opened = match client.follow(run).await {
+                    Ok(mut connection) => connection.next_update().await,
+                    Err(error) => Err(error),
+                };
+                Msg::Opened(match opened {
+                    Ok(protocol::Update::Finished { run }) => Ok(run),
+                    Ok(_) => Err(ClientError::Unexpected),
+                    Err(error) => Err(error),
+                })
             }
             Effect::Suspend => return,
         };

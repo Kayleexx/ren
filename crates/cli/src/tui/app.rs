@@ -22,9 +22,25 @@ pub(super) enum View {
 
 #[derive(Debug)]
 pub(super) enum Overlay {
-    AgentPicker { filter: String, index: usize },
-    Palette { input: String, index: usize },
+    AgentPicker {
+        filter: String,
+        index: usize,
+    },
+    Palette {
+        input: String,
+        index: usize,
+    },
     Help,
+    Status(Vec<String>),
+    /// Recent tasks of every agent.
+    History {
+        index: usize,
+    },
+    /// One finished task with its answer.
+    Task {
+        run: Box<RunView>,
+        scroll: u16,
+    },
     NewAgent(NewAgent),
     Setup(Box<Setup>),
 }
@@ -82,6 +98,8 @@ pub(super) enum Msg {
     FollowEnded(RunId),
     Discovered(Result<Vec<LocalServer>, ClientError>),
     Probed(Result<ModelReport, ClientError>),
+    Status(Vec<String>),
+    Opened(Result<RunView, ClientError>),
 }
 
 #[derive(Debug)]
@@ -97,11 +115,13 @@ pub(super) enum Effect {
     Discover,
     Probe(ModelSettings),
     Setup(ModelSettings),
+    Status,
+    Open(RunId),
     Suspend,
 }
 
 /// Palette actions as `(command, description)`.
-pub(super) const ACTIONS: [(&str, &str); 10] = [
+pub(super) const ACTIONS: [(&str, &str); 12] = [
     ("new", "create an agent: new <name> <purpose>"),
     ("switch", "switch agent"),
     ("conversation", "start a new conversation"),
@@ -110,6 +130,8 @@ pub(super) const ACTIONS: [(&str, &str); 10] = [
     ("team", "open Team"),
     ("memory", "open Memory"),
     ("settings", "change the model for this workspace"),
+    ("history", "recent tasks and their answers"),
+    ("status", "daemon, model and this machine"),
     ("help", "keys and commands"),
     ("detach", "leave; work keeps running"),
 ];
@@ -384,6 +406,24 @@ impl App {
                 self.following.remove(&run);
                 vec![]
             }
+            Msg::Status(lines) => {
+                // Ignored if the user already closed it.
+                if let Some(Overlay::Status(shown)) = &mut self.overlay {
+                    *shown = lines;
+                }
+                vec![]
+            }
+            Msg::Opened(Ok(run)) => {
+                self.overlay = Some(Overlay::Task {
+                    run: Box::new(run),
+                    scroll: 0,
+                });
+                vec![]
+            }
+            Msg::Opened(Err(error)) => {
+                self.failed(&error);
+                vec![]
+            }
             Msg::Discovered(result) => {
                 if let Some(Overlay::Setup(setup)) = &mut self.overlay {
                     setup.discovered(result.unwrap_or_default());
@@ -643,7 +683,35 @@ impl App {
                 effects
             }
             _ if cancel => vec![],
-            Overlay::Help => vec![],
+            Overlay::Help | Overlay::Status(_) => vec![],
+            Overlay::History { mut index } => {
+                match key.code {
+                    KeyCode::Up => index = index.saturating_sub(1),
+                    KeyCode::Down => index = (index + 1).min(self.runs.len().saturating_sub(1)),
+                    KeyCode::Enter => {
+                        return match self.runs.get(index) {
+                            // Unfinished work is watched live in its agent's conversation.
+                            Some(run) if unfinished(run.status) => self.select(run.agent.clone()),
+                            Some(run) => vec![Effect::Open(run.id)],
+                            None => vec![],
+                        };
+                    }
+                    _ => {}
+                }
+                self.overlay = Some(Overlay::History { index });
+                vec![]
+            }
+            Overlay::Task { run, mut scroll } => {
+                match key.code {
+                    KeyCode::Up => scroll = scroll.saturating_sub(1),
+                    KeyCode::Down => scroll = scroll.saturating_add(1),
+                    KeyCode::PageUp => scroll = scroll.saturating_sub(8),
+                    KeyCode::PageDown => scroll = scroll.saturating_add(8),
+                    _ => {}
+                }
+                self.overlay = Some(Overlay::Task { run, scroll });
+                vec![]
+            }
             Overlay::AgentPicker {
                 mut filter,
                 mut index,
@@ -786,6 +854,11 @@ impl App {
             "settings" => {
                 self.onboard();
                 return vec![Effect::Discover];
+            }
+            "history" => self.overlay = Some(Overlay::History { index: 0 }),
+            "status" => {
+                self.overlay = Some(Overlay::Status(vec!["checking…".to_owned()]));
+                return vec![Effect::Status];
             }
             "help" => self.overlay = Some(Overlay::Help),
             "detach" => self.quit = true,

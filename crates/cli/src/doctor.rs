@@ -58,7 +58,9 @@ pub(crate) async fn run(data_dir: Option<PathBuf>, config: Option<PathBuf>) -> u
         ),
     }
 
-    check_system();
+    for line in system_lines() {
+        println!("      {line}");
+    }
     report.failed.map_or(0, ErrorCategory::exit_code)
 }
 
@@ -136,8 +138,8 @@ async fn check_data(report: &mut Report, directory: &DataDir) {
     report.check("daemon", daemon);
 }
 
-/// Read-only facts; Ren adapts to them by itself.
-fn check_system() {
+/// Read-only facts about this machine; Ren adapts to them by itself.
+pub(crate) fn system_lines() -> Vec<String> {
     let gib = |bytes: Option<u64>| {
         bytes.map_or_else(
             || "unknown".to_owned(),
@@ -145,21 +147,24 @@ fn check_system() {
         )
     };
     let sample = resource::sample();
-    println!("      cpus            {}", sample.cpus);
-    println!(
-        "      memory          {} available of {}",
-        gib(sample.memory_available),
-        gib(sample.memory_total)
-    );
+    let mut lines = vec![
+        format!("cpus            {}", sample.cpus),
+        format!(
+            "memory          {} available of {}",
+            gib(sample.memory_available),
+            gib(sample.memory_total)
+        ),
+    ];
     if let Some(stall) = sample.stall_some {
-        println!("      memory stalls   {stall:.1}% of the last 10 s");
+        lines.push(format!("memory stalls   {stall:.1}% of the last 10 s"));
     }
-    for gpu in resource::gpus() {
-        println!(
-            "      gpu             {}, memory {} ({} used)",
+    lines.extend(resource::gpus().into_iter().map(|gpu| {
+        format!(
+            "gpu             {}, memory {} ({} used)",
             gpu.vendor,
             gib(gpu.vram_total),
             gib(gpu.vram_used)
-        );
-    }
+        )
+    }));
+    lines
 }

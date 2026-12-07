@@ -10,7 +10,7 @@ What works today:
 
 - A background daemon (`rend`, started automatically) that keeps agents, conversations and tasks in SQLite. Close the terminal and work continues; if the daemon is killed, unfinished tasks resume without repeating recorded steps.
 - A `main` agent in every workspace, plus your own agents (a name and a purpose).
-- A terminal workspace with Work and Team views.
+- A terminal workspace with Work and Team views; press `/` for actions such as history, status and settings.
 - Read-only tools: list, read and search files inside the workspace, arithmetic and SHA-256. Agents cannot write files, run commands or browse the web.
 - Local inference with Ollama or LM Studio (no API key), or any OpenAI-compatible endpoint.
 

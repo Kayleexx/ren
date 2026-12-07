@@ -201,6 +201,41 @@ fn renders_draft_memory_offline_and_sanitizes_output() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn history_opens_a_finished_task_and_status_is_a_screen() -> TestResult {
+    let mut app = app()?;
+    let finished = protocol::RunView {
+        id: RunId::new(Uuid::from_u128(7)),
+        agent: AgentName::try_from("sora".to_owned())?,
+        input: "old question".into(),
+        status: RunState::Completed,
+        result: None,
+        error: None,
+        created_at: protocol::Timestamp(0),
+    };
+    app.runs = vec![finished.clone()];
+    press(&mut app, KeyCode::Char('/'));
+    type_text(&mut app, "history");
+    press(&mut app, KeyCode::Enter);
+    assert!(screen(&app, 80, 24)?.contains("old question"));
+    let effects = press(&mut app, KeyCode::Enter);
+    assert!(matches!(effects.as_slice(), [Effect::Open(id)] if *id == finished.id));
+    app.update(Msg::Opened(Ok(protocol::RunView {
+        result: Some("old answer".into()),
+        ..finished
+    })));
+    assert!(screen(&app, 80, 24)?.contains("old answer"));
+    press(&mut app, KeyCode::Esc);
+
+    press(&mut app, KeyCode::Char('/'));
+    type_text(&mut app, "status");
+    let effects = press(&mut app, KeyCode::Enter);
+    assert!(matches!(effects.as_slice(), [Effect::Status]));
+    app.update(Msg::Status(vec!["cpus            4".into()]));
+    assert!(screen(&app, 80, 24)?.contains("cpus"));
+    Ok(())
+}
+
 /// `cargo test --release -p cli redraw_cost -- --ignored --nocapture`
 #[test]
 #[ignore = "benchmark"]
