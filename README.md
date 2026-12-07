@@ -68,6 +68,10 @@ endpoint = "http://localhost:1234/v1"
 server = "lm-studio"
 ```
 
+## Resources
+
+Ren adapts to the machine by itself: it runs fewer things at once when memory is tight and says when a task is waiting for memory. `ren doctor` shows what it sees. It never changes your model server or switches models.
+
 ## Limits
 
 - Hidden files, symlinks and key or credential files are never read.
@@ -80,6 +84,7 @@ server = "lm-studio"
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
+cargo test --release -p cli --test agents -- --ignored --nocapture   # performance
 ```
 
 No license has been chosen yet, so all rights are reserved.

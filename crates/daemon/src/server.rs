@@ -190,6 +190,14 @@ async fn connection(
             }
             Err(error) => Err(error),
         },
+        // These only read or wait, so they are abandoned when the client leaves.
+        request @ (Request::Watch { .. } | Request::Probe { .. } | Request::Discover) => {
+            let mut ignored = [0];
+            tokio::select! {
+                outcome = runtime.handle(envelope.request_id, request) => outcome,
+                _ = reader.read(&mut ignored) => return Ok(()),
+            }
+        }
         request => runtime.handle(envelope.request_id, request).await,
     };
     let outcome = outcome.map_or_else(Outcome::Error, Outcome::Ok);

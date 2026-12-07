@@ -200,3 +200,28 @@ fn renders_draft_memory_offline_and_sanitizes_output() -> TestResult {
     screen(&app, 4, 2)?;
     Ok(())
 }
+
+/// `cargo test --release -p cli redraw_cost -- --ignored --nocapture`
+#[test]
+#[ignore = "benchmark"]
+fn redraw_cost() -> TestResult {
+    let mut app = app()?;
+    // As much conversation as the daemon will ever send.
+    app.conversation = (0..50)
+        .map(|n| MessageView {
+            run: RunId::new(Uuid::from_u128(n)),
+            run_status: RunState::Completed,
+            role: Role::Assistant,
+            content: "a line of an answer\n".repeat(380),
+            tools: Vec::new(),
+        })
+        .collect();
+    let start = std::time::Instant::now();
+    for _ in 0..20 {
+        screen(&app, 120, 40)?;
+    }
+    let each = start.elapsed() / 20;
+    println!("redraw with a full conversation  {each:?}");
+    assert!(each < std::time::Duration::from_millis(50));
+    Ok(())
+}

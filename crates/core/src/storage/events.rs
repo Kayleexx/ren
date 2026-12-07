@@ -13,7 +13,9 @@ impl Tx<'_> {
                 serde_json::to_string(&kind)?
             ],
         )?;
-        Ok(EventCursor(self.last_insert_rowid()))
+        let cursor = EventCursor(self.last_insert_rowid());
+        self.last_event.set(Some(cursor));
+        Ok(cursor)
     }
 }
 

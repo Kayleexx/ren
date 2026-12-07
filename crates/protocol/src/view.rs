@@ -89,8 +89,21 @@ pub enum ToolStatus {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Update {
-    Draft { text: String },
-    DraftDiscarded { reason: String },
-    Tool { call: String, status: ToolStatus },
-    Finished { run: RunView },
+    Draft {
+        text: String,
+    },
+    /// Why the run has not started, or `None` once it has.
+    Waiting {
+        reason: Option<String>,
+    },
+    DraftDiscarded {
+        reason: String,
+    },
+    Tool {
+        call: String,
+        status: ToolStatus,
+    },
+    Finished {
+        run: RunView,
+    },
 }

@@ -2,11 +2,12 @@
 //! always continues from storage and never repeats a recorded step.
 
 use crate::{
-    context,
+    context::{self, ContextRecord},
     live::Hub,
     model::{
         FinishReason, ModelError, ModelProvider, ModelRequest, ModelResponse, Provider, ToolCall,
     },
+    resource::Governor,
     secret::{Secret, redact},
     storage::{Entry, Execution, StorageError, Store},
     tool::{self, Sandbox, Tool},
@@ -44,12 +45,17 @@ pub(crate) struct Harness {
     /// Shared by every agent using the same model server.
     pub model_slots: Arc<Semaphore>,
     pub use_tools: bool,
+    pub governor: Arc<Governor>,
+    pub local_model: bool,
 }
 
 impl Harness {
     pub(crate) async fn drive(&self, execution: &Execution) -> Result<(), RunError> {
         loop {
-            let history = self.read(execution, |db, e| db.transcript(e)).await?;
+            let limit = context::history_bytes(&execution.config);
+            let history = self
+                .read(execution, move |db, e| db.transcript(e, limit))
+                .await?;
             let pending = pending_calls(&history, execution.run);
             if let Some((invocation, calls)) = pending {
                 for call in calls {
@@ -72,9 +78,10 @@ impl Harness {
             } else {
                 Vec::new()
             };
-            let request = context::build(&execution.config, execution.run, &history, tools)
-                .map_err(RunError::Failed)?;
-            let (invocation, response) = self.generate(execution, &request).await?;
+            let (request, record) =
+                context::build(&execution.config, execution.run, history, tools)
+                    .map_err(RunError::Failed)?;
+            let (invocation, response) = self.generate(execution, &request, &record).await?;
             if response.tool_calls.is_empty() {
                 self.read(execution, move |db, e| {
                     db.complete(e, invocation, &response)
@@ -108,11 +115,12 @@ impl Harness {
         &self,
         execution: &Execution,
         request: &ModelRequest,
+        record: &ContextRecord,
     ) -> Result<(InvocationId, ModelResponse), RunError> {
-        let request_json = serde_json::to_string(request).map_err(StorageError::from)?;
+        let record_json = serde_json::to_string(record).map_err(StorageError::from)?;
         let mut retries = 0;
         loop {
-            let json = request_json.clone();
+            let json = record_json.clone();
             let invocation;
             let result = {
                 let _slot = self
@@ -120,6 +128,10 @@ impl Harness {
                     .acquire()
                     .await
                     .map_err(|_| RunError::Failed("model queue closed".to_owned()))?;
+                let _tight = match self.local_model {
+                    true => self.governor.local_inference().await,
+                    false => None,
+                };
                 invocation = self
                     .read(execution, move |db, e| db.begin_invocation(e, &json))
                     .await?;
@@ -188,6 +200,7 @@ impl Harness {
         let limit = output_limit(execution);
         let sandbox = self.sandbox.clone();
         let call_id = call.id.clone();
+        let _permit = self.governor.tool().await;
         let work = tokio::task::spawn_blocking(move || tool::execute(&sandbox, &call, limit));
         let outcome = match time::timeout(TOOL_TIMEOUT, work).await {
             Ok(Ok(outcome)) => outcome,

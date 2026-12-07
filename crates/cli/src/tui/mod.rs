@@ -24,7 +24,7 @@ use tokio::{
     sync::mpsc,
 };
 
-const REFRESH: Duration = Duration::from_secs(1);
+const OFFLINE_RETRY: Duration = Duration::from_secs(3);
 const RUN_LIMIT: u32 = 30;
 
 /// Where the workspace opens.
@@ -78,7 +78,7 @@ pub(crate) async fn run(context: &Context, start: Start) -> Result<(), ClientErr
     }
     let mut screen = Screen::enter()?;
     let mut keys = EventStream::new();
-    let mut refresh = tokio::time::interval(REFRESH);
+    let mut refresh = tokio::time::interval(OFFLINE_RETRY);
     let mut terminate = signal(SignalKind::terminate())?;
     let mut hangup = signal(SignalKind::hangup())?;
     let mut effects = app.initial_effects();
@@ -108,11 +108,15 @@ pub(crate) async fn run(context: &Context, start: Start) -> Result<(), ClientErr
                 Some(Err(_)) | None => return Ok(()),
             },
             Some(message) = inbox.recv() => message,
-            _ = refresh.tick() => Msg::Tick,
+            _ = refresh.tick(), if app.offline => Msg::Tick,
             _ = terminate.recv() => return Ok(()),
             _ = hangup.recv() => return Ok(()),
         };
         effects = app.update(message);
+        // Streaming sends many small updates; draw once for all that are already queued.
+        while let Ok(message) = inbox.try_recv() {
+            effects.extend(app.update(message));
+        }
     }
 }
 
@@ -136,6 +140,10 @@ fn perform(
                 }
                 None => return,
             },
+            Effect::Watch(after) => Msg::Changed(expect_reply!(
+                client.call(Request::Watch { after }).await,
+                Changed
+            )),
             Effect::Reconnect => Msg::Reconnected(client.ensure_daemon().await),
             Effect::Resolve => {
                 let request = Request::Resolve {

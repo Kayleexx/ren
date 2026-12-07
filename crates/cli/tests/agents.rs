@@ -33,7 +33,10 @@ struct Ren {
 
 impl Ren {
     fn new() -> TestResult<Self> {
-        let temp = tempfile::tempdir()?;
+        Self::at(tempfile::tempdir()?)
+    }
+
+    fn at(temp: TempDir) -> TestResult<Self> {
         let ren = Self { temp };
         fs::create_dir(ren.work())?;
         fs::copy(
@@ -144,6 +147,13 @@ fn unconfigured_scripts_get_an_actionable_error() -> TestResult {
     assert_eq!(output.status.code(), Some(2));
     let error: Value = serde_json::from_slice(&output.stdout)?;
     assert_eq!(error["error"]["kind"], "not_set_up");
+    // A data directory the daemon would refuse is reported, not hidden in a log.
+    let open = ren.temp.path().join("open");
+    fs::create_dir(&open)?;
+    fs::set_permissions(&open, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+    let output = ren.command(&["work"]).env("REN_DATA_DIR", &open).output()?;
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8(output.stderr)?.contains("other users"));
     // Interactive-only commands do not hang without a terminal.
     assert_eq!(ren.code(&[])?, Some(2));
     assert_eq!(ren.code(&["new"])?, Some(2));
@@ -233,6 +243,45 @@ fn agents_routing_and_reserved_words() -> TestResult {
         .current_dir(elsewhere)
         .output()?;
     assert!(String::from_utf8(output.stdout)?.contains("@sora"));
+    Ok(())
+}
+
+#[test]
+fn clients_are_woken_by_changes_instead_of_polling() -> TestResult {
+    use protocol::{
+        EventCursor, Outcome, PROTOCOL_VERSION, Request, RequestEnvelope, Response,
+        decode_response, encode,
+    };
+    use std::os::unix::net::UnixStream;
+    let ren = Ren::new()?;
+    use_mock(&ren)?;
+    let watch = |after| -> TestResult<UnixStream> {
+        let mut stream = UnixStream::connect(ren.data().join("rend.sock"))?;
+        stream.write_all(&encode(&RequestEnvelope {
+            version: PROTOCOL_VERSION,
+            request_id: "00000000-0000-0000-0000-000000000009".parse()?,
+            request: Request::Watch { after },
+        })?)?;
+        Ok(stream)
+    };
+    let changed = |stream: UnixStream| -> TestResult<EventCursor> {
+        stream.set_read_timeout(Some(DEADLINE))?;
+        let mut frame = Vec::new();
+        BufReader::new(stream).read_until(b'\n', &mut frame)?;
+        match decode_response(&frame)?.outcome {
+            Outcome::Ok(Response::Changed(cursor)) => Ok(cursor),
+            other => Err(format!("{other:?}").into()),
+        }
+    };
+    let latest = changed(watch(EventCursor::START)?)?;
+    let waiting = watch(latest)?;
+    waiting.set_read_timeout(Some(Duration::from_millis(200)))?;
+    assert!(
+        (&waiting).read(&mut [0]).is_err(),
+        "answered with no change"
+    );
+    ren.ok(&["hello"])?;
+    assert!(changed(waiting)? > latest);
     Ok(())
 }
 
@@ -379,5 +428,112 @@ fn interrupting_the_client_cancels_the_task() -> TestResult {
     assert_eq!(client.wait()?.code(), Some(130));
     let work = ren.json(&["work", "--json"])?;
     assert_eq!(work["runs"][0]["status"], "cancelled");
+    Ok(())
+}
+
+/// Release-build baseline and regression ceilings. Ceilings are several times the recorded
+/// baseline so that only real regressions fail.
+///
+/// `cargo test --release -p cli --test agents -- --ignored --nocapture`
+#[test]
+#[ignore = "benchmark; run in release before a release gate"]
+fn performance_budgets() -> TestResult {
+    const HISTORY: usize = 300;
+    // On the build disk: /tmp is often memory-backed, which would hide the cost of fsync.
+    let ren = Ren::at(tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR"))?)?;
+    let timed = |arguments: &[&str]| -> TestResult<Duration> {
+        let start = Instant::now();
+        ren.ok(arguments)?;
+        Ok(start.elapsed())
+    };
+    let median = |mut samples: Vec<Duration>| {
+        samples.sort();
+        samples[samples.len() / 2]
+    };
+    let repeat = |times: usize, arguments: &[&str]| -> TestResult<Duration> {
+        let samples = (0..times)
+            .map(|_| timed(arguments))
+            .collect::<TestResult<Vec<_>>>()?;
+        Ok(median(samples))
+    };
+
+    let mut cold = Vec::new();
+    for _ in 0..10 {
+        cold.push(timed(&["team", "list"]).or_else(|_| {
+            use_mock(&ren)?;
+            timed(&["team", "list"])
+        })?);
+        ren.kill_daemon()?;
+    }
+    let cold = median(cold);
+    let warm = repeat(30, &["work"])?;
+
+    let socket = ren.data().join("rend.sock");
+    let status = protocol::encode(&protocol::RequestEnvelope {
+        version: protocol::PROTOCOL_VERSION,
+        request_id: "00000000-0000-0000-0000-000000000007".parse()?,
+        request: protocol::Request::Status,
+    })?;
+    let mut round_trips = Vec::new();
+    for _ in 0..500 {
+        let start = Instant::now();
+        let mut stream = std::os::unix::net::UnixStream::connect(&socket)?;
+        stream.write_all(&status)?;
+        BufReader::new(stream).read_until(b'\n', &mut Vec::new())?;
+        round_trips.push(start.elapsed());
+    }
+    let ipc = median(round_trips);
+
+    let task = "please note this ".repeat(60);
+    let fresh = repeat(20, &[&task])?;
+    for _ in 20..HISTORY {
+        ren.ok(&[&task])?;
+    }
+    let long = repeat(20, &[&task])?;
+    let listing = repeat(30, &["work", "--json"])?;
+
+    let pid = ren.pid()?.ok_or("no daemon")?;
+    let proc = |file: &str| fs::read_to_string(format!("/proc/{pid}/{file}"));
+    let field = |name: &str| -> TestResult<u64> {
+        proc("status")?
+            .lines()
+            .find_map(|l| l.strip_prefix(name))
+            .and_then(|rest| rest.split_whitespace().next()?.parse().ok())
+            .ok_or_else(|| name.into())
+    };
+    let ticks = || -> TestResult<u64> {
+        let stat = proc("stat")?;
+        let fields = stat.rsplit(')').next().ok_or("stat")?;
+        let mut fields = fields.split_whitespace().skip(11);
+        let mut next = || fields.next().and_then(|f| f.parse::<u64>().ok());
+        Ok(next().ok_or("utime")? + next().ok_or("stime")?)
+    };
+    let before = ticks()?;
+    thread::sleep(Duration::from_secs(5));
+    let idle_ticks = ticks()? - before;
+    let (rss, peak, threads) = (field("VmRSS:")?, field("VmHWM:")?, field("Threads:")?);
+    let database: u64 = ["ren.db", "ren.db-wal"]
+        .iter()
+        .filter_map(|name| fs::metadata(ren.data().join(name)).ok())
+        .map(|m| m.len())
+        .sum();
+
+    println!("cold start            {cold:?}");
+    println!("warm command          {warm:?}");
+    println!("ipc round trip        {ipc:?}");
+    println!("mock task, new        {fresh:?}");
+    println!("mock task, {HISTORY} deep  {long:?}");
+    println!("list runs             {listing:?}");
+    println!("rend rss / peak       {rss} / {peak} KiB");
+    println!("rend threads          {threads}");
+    println!("rend cpu ticks, 5 s   {idle_ticks}");
+    println!("database              {} KiB", database / 1024);
+
+    assert!(cold < Duration::from_millis(500));
+    assert!(warm < Duration::from_millis(50));
+    assert!(ipc < Duration::from_millis(5));
+    assert!(long < Duration::from_millis(250));
+    assert!(peak < 80 * 1024);
+    assert!(idle_ticks <= 1);
     Ok(())
 }

@@ -6,6 +6,7 @@ use runtime::{
     config::{Config, ConfigPath, resolve_secret},
     model::MockModel,
     paths::{self, DataDir},
+    resource,
     storage::{Database, Inspection, SCHEMA_VERSION},
 };
 use std::{env, fs, path::PathBuf};
@@ -57,6 +58,7 @@ pub(crate) async fn run(data_dir: Option<PathBuf>, config: Option<PathBuf>) -> u
         ),
     }
 
+    check_system();
     report.failed.map_or(0, ErrorCategory::exit_code)
 }
 
@@ -132,4 +134,32 @@ async fn check_data(report: &mut Report, directory: &DataDir) {
         Err(error) => Err(failure(ErrorCategory::DaemonUnavailable)(&error)),
     };
     report.check("daemon", daemon);
+}
+
+/// Read-only facts; Ren adapts to them by itself.
+fn check_system() {
+    let gib = |bytes: Option<u64>| {
+        bytes.map_or_else(
+            || "unknown".to_owned(),
+            |b| format!("{:.1} GiB", b as f64 / (1024.0 * 1024.0 * 1024.0)),
+        )
+    };
+    let sample = resource::sample();
+    println!("      cpus            {}", sample.cpus);
+    println!(
+        "      memory          {} available of {}",
+        gib(sample.memory_available),
+        gib(sample.memory_total)
+    );
+    if let Some(stall) = sample.stall_some {
+        println!("      memory stalls   {stall:.1}% of the last 10 s");
+    }
+    for gpu in resource::gpus() {
+        println!(
+            "      gpu             {}, memory {} ({} used)",
+            gpu.vendor,
+            gib(gpu.vram_total),
+            gib(gpu.vram_used)
+        );
+    }
 }

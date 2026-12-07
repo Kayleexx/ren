@@ -5,6 +5,7 @@ use crate::{
     storage::{Entry, RunConfig},
 };
 use protocol::RunId;
+use serde::Serialize;
 
 /// A deliberately high estimate; no server tokenizer is assumed.
 fn tokens(message: &Message) -> usize {
@@ -30,13 +31,30 @@ fn instructions(config: &RunConfig, has_tools: bool) -> String {
     )
 }
 
+/// What a request contained. Stored messages never change, so the range identifies them and the
+/// prompt text is not copied for every model call.
+#[derive(Debug, Serialize)]
+pub(crate) struct ContextRecord {
+    instructions: String,
+    first_seq: i64,
+    last_seq: i64,
+    tools: Vec<&'static str>,
+    max_output_tokens: u32,
+}
+
+/// Bytes of history worth loading: the token estimate inverted.
+pub(crate) fn history_bytes(config: &RunConfig) -> usize {
+    let (context_tokens, max_output_tokens) = config.model.token_limits();
+    context_tokens.saturating_sub(max_output_tokens) as usize * 3
+}
+
 /// The current run is always included whole; older runs are added newest first while they fit.
 pub(crate) fn build(
     config: &RunConfig,
     current: RunId,
-    history: &[Entry],
+    history: Vec<Entry>,
     tools: Vec<ToolSpec>,
-) -> Result<ModelRequest, String> {
+) -> Result<(ModelRequest, ContextRecord), String> {
     let (context_tokens, max_output_tokens) = config.model.token_limits();
     let budget = context_tokens.saturating_sub(max_output_tokens) as usize;
     let system = Message::new(Role::System, instructions(config, !tools.is_empty()));
@@ -72,19 +90,23 @@ pub(crate) fn build(
         }
         first = index;
     }
+    let skipped: usize = runs[..first].iter().map(|run| run.len()).sum();
+    let record = ContextRecord {
+        instructions: system.content.clone(),
+        first_seq: history.get(skipped).map_or(0, |e| e.seq),
+        last_seq: history.last().map_or(0, |e| e.seq),
+        tools: tools.iter().map(|tool| tool.name).collect(),
+        max_output_tokens,
+    };
     let messages = std::iter::once(system)
-        .chain(
-            runs[first..]
-                .iter()
-                .flat_map(|run| run.iter())
-                .map(|e| e.message.clone()),
-        )
+        .chain(history.into_iter().skip(skipped).map(|e| e.message))
         .collect();
-    Ok(ModelRequest {
+    let request = ModelRequest {
         messages,
         tools,
         max_output_tokens,
-    })
+    };
+    Ok((request, record))
 }
 
 #[cfg(test)]
@@ -96,6 +118,7 @@ mod tests {
     fn entry(run: u128, text: &str) -> Entry {
         Entry {
             run: RunId::new(Uuid::from_u128(run)),
+            seq: run as i64,
             message: Message::new(Role::User, text),
             invocation: None,
         }
@@ -122,15 +145,16 @@ mod tests {
             entry(3, &big),
             entry(4, "now"),
         ];
-        let request = build(&config(), history[3].run, &history, Vec::new())?;
+        let (request, record) = build(&config(), history[3].run, history.to_vec(), Vec::new())?;
         let kept: Vec<usize> = request.messages[1..]
             .iter()
             .map(|m| m.content.len())
             .collect();
         assert_eq!(kept, [15_000, 15_000, 3]);
+        assert_eq!((record.first_seq, record.last_seq), (2, 4));
 
         let huge = [entry(1, &"x".repeat(60_000))];
-        assert!(build(&config(), huge[0].run, &huge, Vec::new()).is_err());
+        assert!(build(&config(), huge[0].run, huge.to_vec(), Vec::new()).is_err());
         Ok(())
     }
 }

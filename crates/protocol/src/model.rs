@@ -29,9 +29,9 @@ pub enum ModelSettings {
         /// How long the server should keep the model loaded, where it supports that.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         keep_alive_secs: Option<u32>,
-        /// Requests all agents may have in flight to this endpoint at once.
-        #[serde(default = "default_concurrency")]
-        max_concurrent: u32,
+        /// Requests in flight to this endpoint at once; chosen automatically when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_concurrent: Option<u32>,
     },
 }
 
@@ -42,10 +42,6 @@ pub enum ServerKind {
     LmStudio,
     #[default]
     Generic,
-}
-
-const fn default_concurrency() -> u32 {
-    2
 }
 
 const fn yes() -> bool {
@@ -72,11 +68,23 @@ impl ModelSettings {
             max_output_tokens: default_output_tokens(),
             server: ServerKind::Generic,
             keep_alive_secs: None,
-            max_concurrent: default_concurrency(),
+            max_concurrent: None,
         }
     }
 
     /// Whether prompts stay on this machine, judged by the endpoint address.
+    /// A local server shares this machine, so it gets one request at a time unless configured.
+    pub fn concurrency(&self) -> u32 {
+        match self {
+            Self::OpenaiCompatible {
+                max_concurrent: Some(limit),
+                ..
+            } => *limit,
+            Self::OpenaiCompatible { .. } if !self.is_local() => 2,
+            Self::Mock { .. } | Self::OpenaiCompatible { .. } => 1,
+        }
+    }
+
     pub fn is_local(&self) -> bool {
         match self {
             Self::Mock { .. } => true,
@@ -104,7 +112,7 @@ impl ModelSettings {
         if matches!(
             self,
             Self::OpenaiCompatible {
-                max_concurrent: 0,
+                max_concurrent: Some(0),
                 ..
             }
         ) {

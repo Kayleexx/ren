@@ -1,0 +1,493 @@
+//! Admission of local work under changing resource pressure.
+//!
+//! Nothing here runs in the background: the system is read only when work asks to start, and a
+//! reading is reused for a second. Inference servers are separate processes that Ren never
+//! unloads or reconfigures; their memory use simply shows up as less available memory.
+
+use std::{
+    fs,
+    path::Path,
+    sync::{Mutex, PoisonError},
+    time::Duration,
+};
+use tokio::{
+    sync::{Notify, Semaphore, SemaphorePermit},
+    time::{Instant, sleep},
+};
+
+const MIB: u64 = 1024 * 1024;
+/// Below this not even a single run is started.
+const FLOOR: u64 = 128 * MIB;
+/// Counted for every admitted run, whose buffers may not be allocated yet.
+const RUN_RESERVE: u64 = 64 * MIB;
+const MIN_DISK: u64 = 100 * MIB;
+const MAX_RUNS: usize = 4;
+const MAX_TOOLS: usize = 4;
+const SAMPLE_TTL: Duration = Duration::from_secs(1);
+/// Pressure must stay lower this long before limits are raised again.
+const COOLDOWN: Duration = Duration::from_secs(15);
+const RECHECK: Duration = Duration::from_secs(2);
+
+/// What the system reports now. `None` means unknown, never unlimited.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Sample {
+    /// Respects CPU affinity and container quotas.
+    pub cpus: usize,
+    /// Respects container memory limits.
+    pub memory_total: Option<u64>,
+    pub memory_available: Option<u64>,
+    /// Share of the last 10 s in which some, or all, tasks stalled on memory.
+    pub stall_some: Option<f32>,
+    pub stall_full: Option<f32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Gpu {
+    pub vendor: &'static str,
+    /// Unknown unless the driver publishes it; no GPU is ever initialized to find out.
+    pub vram_total: Option<u64>,
+    pub vram_used: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Pressure {
+    Normal,
+    Constrained,
+    Critical,
+}
+
+impl Pressure {
+    fn of(sample: &Sample, available: Option<u64>) -> Self {
+        let (Some(total), Some(available)) = (sample.memory_total, available) else {
+            return Self::Constrained;
+        };
+        let stalled = |value: Option<f32>, limit| value.is_some_and(|v| v > limit);
+        if available < (total / 20).max(256 * MIB) || stalled(sample.stall_full, 10.0) {
+            Self::Critical
+        } else if available < (total / 100 * 15).max(512 * MIB) || stalled(sample.stall_some, 20.0)
+        {
+            Self::Constrained
+        } else {
+            Self::Normal
+        }
+    }
+}
+
+/// Reads CPU and memory, applying the limits of every enclosing cgroup.
+pub fn sample() -> Sample {
+    let read = |path: &Path| fs::read_to_string(path).unwrap_or_default();
+    let meminfo = read(Path::new("/proc/meminfo"));
+    let kib = |name: &str| field(&meminfo, name).map(|v| v * 1024);
+    let mut total = kib("MemTotal:");
+    let mut available = kib("MemAvailable:");
+
+    let membership = read(Path::new("/proc/self/cgroup"));
+    if let Some(path) = membership.lines().find_map(|l| l.strip_prefix("0::/")) {
+        let mount = Path::new("/sys/fs/cgroup");
+        for group in mount.join(path).ancestors() {
+            let number = |file: &str| read(&group.join(file)).trim().parse::<u64>().ok();
+            // "max" does not parse: no limit at this level.
+            if let (Some(limit), Some(used)) = (number("memory.max"), number("memory.current")) {
+                let cache = field(&read(&group.join("memory.stat")), "inactive_file ");
+                let free = limit.saturating_sub(used.saturating_sub(cache.unwrap_or(0)));
+                total = Some(total.map_or(limit, |t| t.min(limit)));
+                available = Some(available.map_or(free, |a| a.min(free)));
+            }
+            if group == mount {
+                break;
+            }
+        }
+    }
+
+    let psi = read(Path::new("/proc/pressure/memory"));
+    let stall = |kind: &str| {
+        let line = psi.lines().find(|l| l.starts_with(kind))?;
+        let value = line
+            .split_whitespace()
+            .find_map(|w| w.strip_prefix("avg10="));
+        value?.parse().ok()
+    };
+    Sample {
+        cpus: std::thread::available_parallelism().map_or(1, usize::from),
+        memory_total: total,
+        memory_available: available,
+        stall_some: stall("some"),
+        stall_full: stall("full"),
+    }
+}
+
+fn field(text: &str, name: &str) -> Option<u64> {
+    let line = text.lines().find_map(|l| l.strip_prefix(name))?;
+    line.split_whitespace().next()?.parse().ok()
+}
+
+pub fn gpus() -> Vec<Gpu> {
+    let Ok(entries) = fs::read_dir("/sys/class/drm") else {
+        return Vec::new();
+    };
+    let mut gpus = Vec::new();
+    for entry in entries.flatten() {
+        // `card0` is a device; `card0-HDMI-A-1` is one of its connectors.
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name
+            .strip_prefix("card")
+            .is_some_and(|n| n.parse::<u32>().is_ok())
+        {
+            continue;
+        }
+        let device = entry.path().join("device");
+        let read = |file: &str| fs::read_to_string(device.join(file)).ok();
+        let number = |file: &str| read(file)?.trim().parse().ok();
+        gpus.push(Gpu {
+            vendor: match read("vendor").as_deref().map(str::trim) {
+                Some("0x10de") => "NVIDIA",
+                Some("0x1002") => "AMD",
+                Some("0x8086") => "Intel",
+                _ => "unknown",
+            },
+            vram_total: number("mem_info_vram_total"),
+            vram_used: number("mem_info_vram_used"),
+        });
+    }
+    gpus
+}
+
+/// Free space for unprivileged writers on the filesystem holding `path`.
+pub fn disk_available(path: &Path) -> Option<u64> {
+    let stat = rustix::fs::statvfs(path).ok()?;
+    Some(stat.f_bavail.saturating_mul(stat.f_frsize))
+}
+
+pub(crate) fn disk_is_low(path: &Path) -> bool {
+    disk_available(path).is_some_and(|free| free < MIN_DISK)
+}
+
+struct State {
+    reading: Option<(Instant, Sample)>,
+    pressure: Pressure,
+    changed: Instant,
+    active: usize,
+}
+
+pub(crate) struct Governor {
+    probe: Box<dyn Fn() -> Sample + Send + Sync>,
+    state: Mutex<State>,
+    freed: Notify,
+    /// A fair queue: whoever has waited longest is admitted next.
+    turn: tokio::sync::Mutex<()>,
+    tools: Semaphore,
+    /// Taken in addition while under pressure, serializing that kind of work.
+    tight_tools: Semaphore,
+    tight_inference: Semaphore,
+}
+
+impl std::fmt::Debug for Governor {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Governor").finish_non_exhaustive()
+    }
+}
+
+/// An admitted run; dropping it frees the place.
+#[derive(Debug)]
+pub(crate) struct Admission<'a>(&'a Governor);
+
+impl Drop for Admission<'_> {
+    fn drop(&mut self) {
+        self.0.with_state(|state| state.active -= 1);
+        self.0.freed.notify_waiters();
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct ToolPermit<'a> {
+    _slot: Option<SemaphorePermit<'a>>,
+    _tight: Option<SemaphorePermit<'a>>,
+}
+
+impl Governor {
+    pub(crate) fn new(probe: impl Fn() -> Sample + Send + Sync + 'static) -> Self {
+        let cpus = probe().cpus;
+        Self {
+            probe: Box::new(probe),
+            state: Mutex::new(State {
+                reading: None,
+                pressure: Pressure::Normal,
+                changed: Instant::now(),
+                active: 0,
+            }),
+            freed: Notify::new(),
+            turn: tokio::sync::Mutex::new(()),
+            tools: Semaphore::new((cpus / 2).clamp(1, MAX_TOOLS)),
+            tight_tools: Semaphore::new(1),
+            tight_inference: Semaphore::new(1),
+        }
+    }
+
+    fn with_state<T>(&self, action: impl FnOnce(&mut State) -> T) -> T {
+        action(&mut self.state.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// The current reading and pressure. Pressure rises at once and falls only with a margin,
+    /// after a cooldown, so limits do not flap.
+    fn observe(&self, state: &mut State) -> (Sample, Pressure) {
+        let now = Instant::now();
+        if let Some((at, sample)) = state.reading
+            && now - at < SAMPLE_TTL
+        {
+            return (sample, state.pressure);
+        }
+        let sample = (self.probe)();
+        let raw = Pressure::of(&sample, sample.memory_available);
+        let calm = Pressure::of(&sample, sample.memory_available.map(|a| a / 3 * 2));
+        let first = state.reading.is_none();
+        if first || raw > state.pressure {
+            (state.pressure, state.changed) = (raw, now);
+        } else if calm < state.pressure && now - state.changed >= COOLDOWN {
+            (state.pressure, state.changed) = (calm, now);
+        }
+        state.reading = Some((now, sample));
+        (sample, state.pressure)
+    }
+
+    fn pressure(&self) -> Pressure {
+        self.with_state(|state| self.observe(state).1)
+    }
+
+    /// Admits one more run, or says why not. One run is always allowed above the floor, so a
+    /// model server filling memory can slow Ren but never stall it.
+    fn try_admit(&self) -> Result<(), &'static str> {
+        const MEMORY: &str = "waiting for available memory";
+        const SLOT: &str = "waiting for an available slot";
+        self.with_state(|state| {
+            let (sample, pressure) = self.observe(state);
+            let active = state.active;
+            let limit = match pressure {
+                Pressure::Normal => sample.cpus.clamp(1, MAX_RUNS),
+                Pressure::Constrained => sample.cpus.clamp(1, 2),
+                Pressure::Critical => 1,
+            };
+            if active >= limit {
+                return Err(if pressure == Pressure::Normal {
+                    SLOT
+                } else {
+                    MEMORY
+                });
+            }
+            match (sample.memory_available, sample.memory_total) {
+                (Some(available), Some(total)) => {
+                    let headroom = (total / 10).clamp(256 * MIB, 2048 * MIB);
+                    let needed = match active {
+                        0 => FLOOR,
+                        n => headroom + (n as u64 + 1) * RUN_RESERVE,
+                    };
+                    if available < needed {
+                        return Err(MEMORY);
+                    }
+                }
+                _ if active > 0 => return Err(SLOT),
+                _ => {}
+            }
+            state.active += 1;
+            Ok(())
+        })
+    }
+
+    /// Waits for a place. `blocked` hears each new reason for waiting.
+    pub(crate) async fn admit(&self, mut blocked: impl FnMut(&'static str)) -> Admission<'_> {
+        let _turn = self.turn.lock().await;
+        let mut told = None;
+        loop {
+            let freed = self.freed.notified();
+            tokio::pin!(freed);
+            // Registered before checking, so a release in between is not lost.
+            freed.as_mut().enable();
+            let Err(reason) = self.try_admit() else {
+                return Admission(self);
+            };
+            if told != Some(reason) {
+                told = Some(reason);
+                blocked(reason);
+            }
+            // Memory can recover without any run finishing; only a waiter polls for that.
+            tokio::select! {
+                () = freed => {}
+                () = sleep(RECHECK) => {}
+            }
+        }
+    }
+
+    pub(crate) async fn tool(&self) -> ToolPermit<'_> {
+        let tight = match self.pressure() {
+            Pressure::Normal => None,
+            // Acquiring fails only on a closed semaphore, which never happens here.
+            _ => self.tight_tools.acquire().await.ok(),
+        };
+        ToolPermit {
+            _slot: self.tools.acquire().await.ok(),
+            _tight: tight,
+        }
+    }
+
+    /// Serializes inference on this machine while it is under pressure.
+    pub(crate) async fn local_inference(&self) -> Option<SemaphorePermit<'_>> {
+        match self.pressure() {
+            Pressure::Normal => None,
+            _ => self.tight_inference.acquire().await.ok(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use tokio::time::{advance, timeout};
+
+    const GIB: u64 = 1024 * MIB;
+
+    /// A governor whose readings the test controls. `None` is unknown memory.
+    fn governor(cpus: usize, total: u64) -> (Arc<Governor>, Arc<Mutex<Option<u64>>>) {
+        let available = Arc::new(Mutex::new(Some(total / 2)));
+        let reading = Arc::clone(&available);
+        let governor = Governor::new(move || {
+            let available = *reading.lock().unwrap_or_else(PoisonError::into_inner);
+            Sample {
+                cpus,
+                memory_total: available.map(|_| total),
+                memory_available: available,
+                ..Sample::default()
+            }
+        });
+        (Arc::new(governor), available)
+    }
+
+    fn set(available: &Mutex<Option<u64>>, value: Option<u64>) {
+        *available.lock().unwrap_or_else(PoisonError::into_inner) = value;
+    }
+
+    fn admitted(governor: &Governor) -> usize {
+        std::iter::from_fn(|| governor.try_admit().ok())
+            .take(10)
+            .count()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn limits_follow_cpus_memory_and_unknowns() {
+        assert_eq!(admitted(&governor(16, 32 * GIB).0), MAX_RUNS);
+        assert_eq!(admitted(&governor(1, 32 * GIB).0), 1);
+        // A 1 GiB container: headroom and reservations still allow a few runs.
+        assert_eq!(admitted(&governor(2, GIB).0), 2);
+
+        let (unknown, available) = governor(8, 8 * GIB);
+        set(&available, None);
+        assert_eq!(admitted(&unknown), 1);
+
+        // Nearly full: one run for progress; below the floor, none.
+        for (free, expected) in [(200 * MIB, 1), (64 * MIB, 0)] {
+            let (low, available) = governor(8, 8 * GIB);
+            set(&available, Some(free));
+            assert_eq!(admitted(&low), expected, "{free}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pressure_rises_at_once_and_falls_with_margin_and_cooldown() {
+        let (governor, available) = governor(8, 16 * GIB);
+        assert_eq!(governor.pressure(), Pressure::Normal);
+        set(&available, Some(GIB));
+        advance(SAMPLE_TTL).await;
+        assert_eq!(governor.pressure(), Pressure::Constrained);
+
+        // Just above the threshold is not enough, however long it lasts.
+        set(&available, Some(GIB * 5 / 2));
+        advance(COOLDOWN * 2).await;
+        assert_eq!(governor.pressure(), Pressure::Constrained);
+        set(&available, Some(8 * GIB));
+        advance(SAMPLE_TTL).await;
+        assert_eq!(governor.pressure(), Pressure::Normal);
+
+        set(&available, Some(100 * MIB));
+        advance(SAMPLE_TTL).await;
+        assert_eq!(governor.pressure(), Pressure::Critical);
+        // Recovery right after a rise waits out the cooldown.
+        set(&available, Some(8 * GIB));
+        advance(SAMPLE_TTL).await;
+        assert_eq!(governor.pressure(), Pressure::Critical);
+        advance(COOLDOWN).await;
+        assert_eq!(governor.pressure(), Pressure::Normal);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waiters_are_told_why_and_admitted_in_order_when_memory_returns() {
+        let (governor, available) = governor(8, 16 * GIB);
+        set(&available, Some(10 * MIB));
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let mut waiters = Vec::new();
+        for n in 0..3 {
+            let (governor, order) = (Arc::clone(&governor), Arc::clone(&order));
+            waiters.push(tokio::spawn(async move {
+                let mut reasons = Vec::new();
+                let _admission = governor.admit(|reason| reasons.push(reason)).await;
+                order.lock().unwrap_or_else(PoisonError::into_inner).push(n);
+                reasons
+            }));
+            tokio::task::yield_now().await;
+        }
+        advance(RECHECK * 3).await;
+        assert!(order.lock().is_ok_and(|o| o.is_empty()));
+
+        set(&available, Some(12 * GIB));
+        let mut told = Vec::new();
+        for waiter in waiters {
+            let finished = timeout(COOLDOWN * 2, waiter).await;
+            told.push(finished.ok().and_then(Result::ok).unwrap_or_default());
+        }
+        assert_eq!(told[0], ["waiting for available memory"]);
+        assert!(order.lock().is_ok_and(|o| *o == [0, 1, 2]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pressure_serializes_tools_and_local_inference() {
+        let (governor, available) = governor(16, 16 * GIB);
+        assert!(governor.local_inference().await.is_none());
+        let _first = governor.tool().await;
+        let _second = governor.tool().await;
+
+        set(&available, Some(GIB));
+        advance(SAMPLE_TTL).await;
+        let held = governor.local_inference().await;
+        assert!(held.is_some());
+        let blocked = timeout(SAMPLE_TTL, governor.local_inference()).await;
+        assert!(blocked.is_err());
+        let _tool = governor.tool().await;
+        assert!(timeout(SAMPLE_TTL, governor.tool()).await.is_err());
+    }
+
+    /// `cargo test --release -p runtime sampling_cost -- --ignored --nocapture`
+    #[test]
+    #[ignore = "benchmark"]
+    fn sampling_cost() {
+        let time = |times: u32, work: &dyn Fn()| {
+            let start = std::time::Instant::now();
+            for _ in 0..times {
+                work();
+            }
+            start.elapsed() / times
+        };
+        let governor = Governor::new(sample);
+        let _ = governor.pressure();
+        println!(
+            "cold sample      {:?}",
+            time(1000, &|| {
+                let _ = sample();
+            })
+        );
+        println!("gpu discovery    {:?}", time(100, &|| drop(gpus())));
+        println!(
+            "cached decision  {:?}",
+            time(100_000, &|| {
+                let _ = governor.pressure();
+            })
+        );
+    }
+}

@@ -4,9 +4,9 @@ use super::{Start, setup::Setup};
 use crate::client::{ClientError, new_request_id};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use protocol::{
-    AgentName, AgentView, ErrorKind, LocalServer, MessageView, ModelReport, ModelSettings, Purpose,
-    Request, RequestId, RunId, RunView, TaskText, ToolStatus, Update, WorkspaceView,
-    state::RunState,
+    AgentName, AgentView, ErrorKind, EventCursor, LocalServer, MessageView, ModelReport,
+    ModelSettings, Purpose, Request, RequestId, RunId, RunView, TaskText, ToolStatus, Update,
+    WorkspaceView, state::RunState,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -55,6 +55,7 @@ impl NewAgent {
 pub(super) struct Live {
     pub draft: String,
     pub activity: Vec<String>,
+    pub waiting: Option<String>,
 }
 
 #[derive(Debug)]
@@ -70,6 +71,7 @@ pub(super) enum Msg {
     Key(KeyEvent),
     Paste(String),
     Tick,
+    Changed(Result<EventCursor, ClientError>),
     Snapshot(Result<Box<Snapshot>, ClientError>),
     Reconnected(Result<(), ClientError>),
     Resolved(Result<WorkspaceView, ClientError>),
@@ -85,6 +87,7 @@ pub(super) enum Msg {
 #[derive(Debug)]
 pub(super) enum Effect {
     Refresh,
+    Watch(EventCursor),
     Reconnect,
     Resolve,
     Submit { id: RequestId, request: Request },
@@ -143,6 +146,10 @@ pub(super) struct App {
     pending: Option<(RequestId, Request, String)>,
     pub sending: bool,
     refreshing: bool,
+    /// Something changed while a refresh was in flight.
+    stale: bool,
+    watching: bool,
+    cursor: EventCursor,
     setup_only: bool,
     pub quit: bool,
 }
@@ -169,6 +176,9 @@ impl App {
             pending: None,
             sending: false,
             refreshing: false,
+            stale: false,
+            watching: false,
+            cursor: EventCursor::START,
             setup_only: false,
             quit: false,
         };
@@ -197,11 +207,22 @@ impl App {
             effects.push(Effect::Discover);
         }
         effects.extend(self.refresh());
+        effects.extend(self.watch());
         effects
+    }
+
+    /// Waits for the next change instead of polling.
+    fn watch(&mut self) -> Option<Effect> {
+        if self.watching || self.workspace.is_none() {
+            return None;
+        }
+        self.watching = true;
+        Some(Effect::Watch(self.cursor))
     }
 
     fn refresh(&mut self) -> Option<Effect> {
         if self.refreshing || self.workspace.is_none() {
+            self.stale |= self.refreshing;
             return None;
         }
         self.refreshing = true;
@@ -226,7 +247,6 @@ impl App {
             self.scroll = 0;
         }
         self.view = View::Work;
-        self.refreshing = false;
         self.refresh().into_iter().collect()
     }
 
@@ -262,7 +282,20 @@ impl App {
                 }
                 vec![]
             }
+            // Only ticks while offline, to notice the daemon coming back.
             Msg::Tick => self.refresh().into_iter().collect(),
+            Msg::Changed(Ok(cursor)) => {
+                self.watching = false;
+                self.cursor = cursor;
+                self.refresh().into_iter().chain(self.watch()).collect()
+            }
+            Msg::Changed(Err(error)) => {
+                self.watching = false;
+                // A restarted daemon counts from the stored history again.
+                self.cursor = EventCursor::START;
+                self.failed(&error);
+                vec![]
+            }
             Msg::Snapshot(Ok(snapshot)) => self.apply(*snapshot),
             Msg::Snapshot(Err(error)) => {
                 self.refreshing = false;
@@ -280,15 +313,14 @@ impl App {
                 if self.workspace.is_none() {
                     vec![Effect::Resolve]
                 } else {
-                    self.refresh().into_iter().collect()
+                    self.refresh().into_iter().chain(self.watch()).collect()
                 }
             }
             Msg::Resolved(Ok(workspace)) => {
                 self.workspace = Some(workspace);
                 self.overlay = None;
                 self.quit = self.setup_only;
-                self.refreshing = false;
-                self.refresh().into_iter().collect()
+                self.refresh().into_iter().chain(self.watch()).collect()
             }
             Msg::Resolved(Err(error)) => {
                 match &mut self.overlay {
@@ -310,7 +342,6 @@ impl App {
                         self.notice = None;
                         self.scroll = 0;
                         let mut effects = self.follow(run);
-                        self.refreshing = false;
                         effects.extend(self.refresh());
                         effects
                     }
@@ -346,7 +377,6 @@ impl App {
                 if let Err(error) = result {
                     self.failed(&error);
                 }
-                self.refreshing = false;
                 self.refresh().into_iter().collect()
             }
             Msg::Update(run, update) => self.live_update(run, update),
@@ -383,6 +413,7 @@ impl App {
     fn apply(&mut self, snapshot: Snapshot) -> Vec<Effect> {
         self.refreshing = false;
         self.offline = false;
+        let stale = std::mem::take(&mut self.stale);
         // A reply for a previously selected agent is stale.
         if snapshot.agent != self.selected {
             return self.refresh().into_iter().collect();
@@ -407,16 +438,22 @@ impl App {
             .filter(|r| r.agent == self.selected && unfinished(r.status))
             .map(|r| r.id)
             .collect();
-        active
+        let mut effects: Vec<Effect> = active
             .into_iter()
             .flat_map(|run| self.follow(run))
-            .collect()
+            .collect();
+        if stale {
+            effects.extend(self.refresh());
+        }
+        effects.extend(self.watch());
+        effects
     }
 
     fn live_update(&mut self, run: RunId, update: Update) -> Vec<Effect> {
         let live = self.live.entry(run).or_default();
         match update {
             Update::Draft { text } => live.draft.push_str(&text),
+            Update::Waiting { reason } => live.waiting = reason,
             Update::DraftDiscarded { reason } => {
                 live.draft.clear();
                 live.activity.push(format!("retrying: {reason}"));
@@ -431,7 +468,6 @@ impl App {
             }
             Update::Finished { .. } => {
                 self.live.remove(&run);
-                self.refreshing = false;
                 return self.refresh().into_iter().collect();
             }
         }

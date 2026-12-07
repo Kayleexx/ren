@@ -40,6 +40,8 @@ pub struct Execution {
 #[derive(Clone, Debug)]
 pub struct Entry {
     pub run: RunId,
+    /// Position in the session.
+    pub seq: i64,
     pub message: Message,
     pub invocation: Option<InvocationId>,
 }
@@ -150,28 +152,43 @@ impl Database {
         })
     }
 
-    /// Completed earlier runs of the session followed by this run, in order.
-    pub fn transcript(&self, execution: &Execution) -> Result<Vec<Entry>, StorageError> {
+    /// This run preceded by recent completed ones, oldest first. Older runs are not loaded once
+    /// `max_bytes` is exceeded, so the cost does not grow with the length of the session.
+    pub fn transcript(
+        &self,
+        execution: &Execution,
+        max_bytes: usize,
+    ) -> Result<Vec<Entry>, StorageError> {
         let mut statement = self.connection.prepare(
-            "SELECT m.run_id, m.role, m.content, m.tool_calls_json, m.tool_call_id, m.invocation_id
+            "SELECT m.run_id, m.role, m.content, m.tool_calls_json, m.tool_call_id, m.invocation_id,
+                    m.seq
              FROM session_messages m JOIN runs r ON r.id = m.run_id
              WHERE m.session_id = ?1 AND (r.status = 'completed' OR r.id = ?2)
-             ORDER BY m.seq",
+             ORDER BY m.seq DESC",
         )?;
         let mut rows = statement.query(params![
             execution.session.to_string(),
             execution.run.to_string()
         ])?;
-        let mut entries = Vec::new();
+        let mut entries: Vec<Entry> = Vec::new();
+        let mut bytes = 0;
         while let Some(row) = rows.next()? {
+            let run: RunId = parse_id(row.get(0)?)?;
+            // Stop only between runs. The current run is the newest, so it is always whole.
+            if bytes > max_bytes && entries.last().is_some_and(|e| e.run != run) {
+                break;
+            }
             let role: String = row.get(1)?;
             let calls: Option<String> = row.get(3)?;
             let invocation: Option<String> = row.get(5)?;
+            let content: String = row.get(2)?;
+            bytes += content.len() + calls.as_ref().map_or(0, String::len);
             entries.push(Entry {
-                run: parse_id(row.get(0)?)?,
+                run,
+                seq: row.get(6)?,
                 message: Message {
                     role: Role::parse(&role).ok_or(StorageError::Value(role))?,
-                    content: row.get(2)?,
+                    content,
                     tool_calls: calls
                         .map(|json| serde_json::from_str(&json))
                         .transpose()?
@@ -181,6 +198,7 @@ impl Database {
                 invocation: invocation.map(parse_id).transpose()?,
             });
         }
+        entries.reverse();
         Ok(entries)
     }
 

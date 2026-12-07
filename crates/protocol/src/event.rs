@@ -24,6 +24,7 @@ pub enum EventKind {
     DaemonStarted,
     DaemonStopped,
     WorkspaceConfigured { workspace: WorkspaceId },
+    SessionStarted { agent: AgentId },
     AgentCreated { agent: AgentId },
     RunQueued { run: RunId },
     RunStarted { run: RunId },

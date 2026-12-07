@@ -281,7 +281,13 @@ fn draw_work(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
                 push(reason, "  ! ", theme.error);
             }
             RunState::Cancelled => push("cancelled", "  ! ", theme.attention),
-            RunState::Queued => push("queued", "  … ", theme.muted),
+            RunState::Queued => {
+                let waiting = app
+                    .live
+                    .get(&message.run)
+                    .and_then(|l| l.waiting.as_deref());
+                push(waiting.unwrap_or("queued"), "  … ", theme.muted);
+            }
             RunState::Running | RunState::Waiting => {
                 if let Some(live) = app.live.get(&message.run) {
                     for activity in &live.activity {
@@ -292,7 +298,11 @@ fn draw_work(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
                         push(&live.draft, "  ", theme.muted);
                     }
                 }
-                push("working", "  … ", theme.muted);
+                let waiting = app
+                    .live
+                    .get(&message.run)
+                    .and_then(|l| l.waiting.as_deref());
+                push(waiting.unwrap_or("working"), "  … ", theme.muted);
             }
             RunState::Completed => {}
         }

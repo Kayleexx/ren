@@ -1,3 +1,4 @@
+use crate::EventCursor;
 use crate::{
     AgentName, AgentView, DaemonStatus, LocalServer, MessageView, ModelReport, ModelSettings,
     Purpose, RunId, RunView, TaskText, Update, WorkspaceId, WorkspaceView,
@@ -41,6 +42,10 @@ pub enum Request {
         text: TaskText,
     },
     /// Streams [`Update`]s until the run finishes. Disconnecting does not cancel it.
+    /// Answered once an event newer than `after` exists, so clients need not poll.
+    Watch {
+        after: EventCursor,
+    },
     Follow {
         run: RunId,
     },
@@ -72,6 +77,7 @@ pub enum Response {
     Agents(Vec<AgentView>),
     /// The run is durably queued; it has not necessarily started.
     Accepted(RunId),
+    Changed(EventCursor),
     Update(Update),
     Run(RunView),
     Runs(Vec<RunView>),

@@ -310,6 +310,13 @@ async fn follow(context: &Context, run: RunId) -> Result<u8, ClientError> {
                 streamed.push_str(&text);
             }
             Update::Draft { .. } => {}
+            Update::Waiting { reason } => {
+                if let Some(reason) = reason
+                    && !context.cli.json
+                {
+                    eprintln!("{}", output::line(&reason, 200));
+                }
+            }
             Update::DraftDiscarded { reason } => {
                 if !context.cli.json {
                     eprintln!("\n(discarded: {})", output::line(&reason, 200));

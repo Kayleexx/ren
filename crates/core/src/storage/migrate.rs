@@ -7,6 +7,7 @@ const APPLICATION_ID: i64 = 0x5245_4E31; // "REN1"
 pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0001_foundation.sql"),
     include_str!("migrations/0002_agents.sql"),
+    include_str!("migrations/0003_indexes.sql"),
 ];
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
 

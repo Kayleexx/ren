@@ -22,9 +22,10 @@ use crate::{
     id::{IdSource, SystemIds},
     paths::DataDirLock,
 };
-use protocol::{ErrorKind, Timestamp, state::InvalidTransition};
+use protocol::{ErrorKind, EventCursor, Timestamp, state::InvalidTransition};
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 use std::{
+    cell::Cell,
     fs::OpenOptions,
     io,
     ops::Deref,
@@ -33,6 +34,7 @@ use std::{
     str::FromStr,
     time::Duration,
 };
+use tokio::sync::watch;
 use uuid::Uuid;
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -85,6 +87,7 @@ pub struct Database {
     connection: Connection,
     ids: Box<dyn IdSource>,
     clock: Box<dyn Clock>,
+    changes: watch::Sender<EventCursor>,
 }
 
 /// One `BEGIN IMMEDIATE` transaction with the identifier and time sources.
@@ -93,6 +96,7 @@ pub struct Tx<'a> {
     transaction: Transaction<'a>,
     ids: &'a dyn IdSource,
     clock: &'a dyn Clock,
+    last_event: Cell<Option<EventCursor>>,
 }
 
 impl Tx<'_> {
@@ -146,8 +150,14 @@ impl Database {
             connection,
             ids,
             clock,
+            changes: watch::Sender::new(EventCursor::START),
         };
         Ok((database, migration))
+    }
+
+    /// The cursor of the latest committed event.
+    pub fn changes(&self) -> watch::Receiver<EventCursor> {
+        self.changes.subscribe()
     }
 
     /// Examines the database without creating or upgrading it.
@@ -183,9 +193,15 @@ impl Database {
                 .transaction_with_behavior(TransactionBehavior::Immediate)?,
             ids: &*self.ids,
             clock: &*self.clock,
+            last_event: Cell::new(None),
         };
         let value = change(&transaction)?;
+        let last_event = transaction.last_event.get();
         transaction.transaction.commit()?;
+        // Announced only after the commit, so a woken reader sees the change.
+        if let Some(cursor) = last_event {
+            self.changes.send_replace(cursor);
+        }
         Ok(value)
     }
 }

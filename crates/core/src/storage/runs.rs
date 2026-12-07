@@ -14,8 +14,11 @@ const LIST_INPUT_CHARS: usize = 200;
 const CONVERSATION_BYTES: usize = 384 * 1024;
 const MESSAGE_BYTES: usize = 32 * 1024;
 
-const SELECT_RUN: &str = "SELECT r.id, a.name, r.input, r.status, r.result, r.error, r.created_at
-    FROM runs r JOIN sessions s ON s.id = r.session_id JOIN agents a ON a.id = s.agent_id";
+// CROSS JOIN keeps `runs` outermost, so listing walks newest first and stops at the limit.
+pub(super) const SELECT_RUN: &str =
+    "SELECT r.id, a.name, r.input, r.status, r.result, r.error, r.created_at
+    FROM runs r CROSS JOIN sessions s ON s.id = r.session_id
+    CROSS JOIN agents a ON a.id = s.agent_id";
 
 impl Database {
     /// Durably queues a task. Returning means it is committed; retrying the same request is safe.
@@ -179,6 +182,7 @@ impl Database {
                     tx.now().0
                 ],
             )?;
+            tx.event(EventKind::SessionStarted { agent: agent.id })?;
             Ok(())
         })
     }
@@ -193,13 +197,15 @@ impl Database {
         // Queued runs have no message yet; their input is shown from the run itself.
         let mut statement = self.connection.prepare(
             "WITH current AS
-                (SELECT id FROM sessions WHERE agent_id = ?1 ORDER BY rowid DESC LIMIT 1)
+                (SELECT id FROM sessions WHERE agent_id = ?1 ORDER BY rowid DESC LIMIT 1),
+             recent AS
+                (SELECT id FROM runs WHERE session_id IN current ORDER BY rowid DESC LIMIT 50)
              SELECT r.id, r.status, m.role, m.content, m.tool_calls_json, r.rowid, m.seq
                 FROM session_messages m JOIN runs r ON r.id = m.run_id
-                WHERE m.session_id IN current AND m.role != 'tool'
+                WHERE m.run_id IN recent AND m.role != 'tool'
              UNION ALL
              SELECT r.id, r.status, 'user', r.input, NULL, r.rowid, 0 FROM runs r
-                WHERE r.session_id IN current
+                WHERE r.id IN recent
                 AND NOT EXISTS (SELECT 1 FROM session_messages m WHERE m.run_id = r.id)
              ORDER BY 6 DESC, 7 DESC",
         )?;

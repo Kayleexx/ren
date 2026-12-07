@@ -347,7 +347,7 @@ fn recovery_keeps_recorded_steps_and_rejects_the_old_attempt() -> TestResult {
         Err(StorageError::Superseded)
     ));
     let roles: Vec<Role> = database
-        .transcript(&new)?
+        .transcript(&new, usize::MAX)?
         .iter()
         .map(|e| e.message.role)
         .collect();
@@ -382,7 +382,7 @@ fn cancellation_wins_over_a_later_completion_and_history_excludes_it() -> TestRe
     let (next, _) = database.submit(workspace, &main, &task("second")?, request(2))?;
     let execution = database.start(next)?.ok_or("not started")?;
     let texts: Vec<String> = database
-        .transcript(&execution)?
+        .transcript(&execution, usize::MAX)?
         .into_iter()
         .map(|e| e.message.content)
         .collect();
@@ -404,5 +404,68 @@ fn repeated_crashes_eventually_fail_the_run() -> TestResult {
         assert!(starts < 20, "unbounded recovery");
     }
     assert_eq!(database.run(run)?.status, RunState::Failed);
+    Ok(())
+}
+
+#[test]
+fn history_loading_is_bounded_and_unfinished_work_is_indexed() -> TestResult {
+    let (_temp, _lock, mut database, workspace) = configured()?;
+    let main = AgentName::main();
+    for n in 1..=20 {
+        let (run, _) = database.submit(workspace, &main, &task(&"q".repeat(100))?, request(n))?;
+        let execution = database.start(run)?.ok_or("not started")?;
+        let invocation = database.begin_invocation(&execution, "{}")?;
+        database.complete(
+            &execution,
+            invocation,
+            &answer(&"a".repeat(100), Vec::new()),
+        )?;
+    }
+    let (run, agent) = database.submit(workspace, &main, &task("now")?, request(99))?;
+    let execution = database.start(run)?.ok_or("not started")?;
+    let loaded = database.transcript(&execution, 500)?;
+    // Whole runs only, newest last, and far fewer than the session holds.
+    assert_eq!(loaded.len(), 7, "{loaded:?}");
+    assert_eq!(loaded.last().map(|e| e.run), Some(run));
+    assert_eq!(database.transcript(&execution, 0)?.len(), 1);
+
+    let plan: String = database.connection.query_row(
+        "EXPLAIN QUERY PLAN SELECT r.id FROM runs r JOIN sessions s ON s.id = r.session_id
+         WHERE s.agent_id = ?1 AND r.status IN ('queued', 'running')",
+        [agent.to_string()],
+        |row| row.get(3),
+    )?;
+    assert!(
+        plan.contains("USING") && !plan.starts_with("SCAN r"),
+        "{plan}"
+    );
+
+    let listing = format!(
+        "EXPLAIN QUERY PLAN {} WHERE a.workspace_id = ?1 ORDER BY r.rowid DESC LIMIT 1",
+        runs::SELECT_RUN
+    );
+    let mut statement = database.connection.prepare(&listing)?;
+    let steps = statement
+        .query_map([workspace.to_string()], |row| row.get::<_, String>(3))?
+        .collect::<Result<Vec<_>, _>>()?;
+    assert!(
+        !steps.iter().any(|step| step.contains("TEMP B-TREE")),
+        "{steps:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn watchers_hear_only_committed_events() -> TestResult {
+    let (_temp, lock) = data()?;
+    let (mut database, _) = Database::open(&lock)?;
+    let changes = database.changes();
+    let rolled_back: Result<(), _> = database.write(|tx| {
+        tx.event(EventKind::DaemonStarted)?;
+        Err(StorageError::Foreign)
+    });
+    assert!(rolled_back.is_err() && !changes.has_changed()?);
+    let cursor = database.write(|tx| tx.event(EventKind::DaemonStarted))?;
+    assert_eq!(*changes.borrow(), cursor);
     Ok(())
 }

@@ -1,8 +1,9 @@
 //! A dedicated thread owns the connection so SQLite never blocks the async executor.
 
 use super::{Database, StorageError};
+use protocol::EventCursor;
 use std::{io, thread};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 type Job = Box<dyn FnOnce(&mut Database) + Send>;
 
@@ -12,11 +13,13 @@ const QUEUE: usize = 128;
 #[derive(Clone, Debug)]
 pub struct Store {
     jobs: mpsc::Sender<Job>,
+    changes: watch::Receiver<EventCursor>,
 }
 
 impl Store {
     pub fn spawn(mut database: Database) -> io::Result<Self> {
         let (jobs, mut queue) = mpsc::channel::<Job>(QUEUE);
+        let changes = database.changes();
         thread::Builder::new()
             .name("storage".to_owned())
             .spawn(move || {
@@ -24,7 +27,11 @@ impl Store {
                     job(&mut database);
                 }
             })?;
-        Ok(Self { jobs })
+        Ok(Self { jobs, changes })
+    }
+
+    pub fn changes(&self) -> watch::Receiver<EventCursor> {
+        self.changes.clone()
     }
 
     /// Runs `operation` on the storage thread. Once queued it completes even if the caller is

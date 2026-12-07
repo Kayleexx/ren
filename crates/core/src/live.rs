@@ -14,6 +14,7 @@ const BACKLOG: usize = 256;
 #[derive(Debug)]
 struct Live {
     draft: String,
+    waiting: Option<String>,
     updates: broadcast::Sender<Update>,
     cancel: CancellationToken,
 }
@@ -40,6 +41,7 @@ impl Hub {
     fn with<T>(&self, run: RunId, action: impl FnOnce(&mut Live) -> T) -> T {
         action(self.lock().entry(run).or_insert_with(|| Live {
             draft: String::new(),
+            waiting: None,
             updates: broadcast::channel(BACKLOG).0,
             cancel: self.shutdown.child_token(),
         }))
@@ -53,6 +55,7 @@ impl Hub {
     pub(crate) fn publish(&self, run: RunId, update: Update) {
         self.with(run, |live| {
             match &update {
+                Update::Waiting { reason } => live.waiting.clone_from(reason),
                 Update::Draft { text } => live.draft.push_str(text),
                 Update::DraftDiscarded { .. } => live.draft.clear(),
                 Update::Tool { .. } => live.draft.clear(),
@@ -63,9 +66,17 @@ impl Hub {
         });
     }
 
-    /// The draft so far and every later update, with no gap between them.
-    pub(crate) fn subscribe(&self, run: RunId) -> (String, broadcast::Receiver<Update>) {
-        self.with(run, |live| (live.draft.clone(), live.updates.subscribe()))
+    /// What a new follower missed, and every later update, with no gap between them.
+    pub(crate) fn subscribe(&self, run: RunId) -> (Option<Update>, broadcast::Receiver<Update>) {
+        self.with(run, |live| {
+            let draft = (!live.draft.is_empty()).then(|| Update::Draft {
+                text: live.draft.clone(),
+            });
+            let waiting = live.waiting.clone().map(|reason| Update::Waiting {
+                reason: Some(reason),
+            });
+            (draft.or(waiting), live.updates.subscribe())
+        })
     }
 
     pub(crate) fn finish(&self, view: RunView) {

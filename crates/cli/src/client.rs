@@ -98,6 +98,8 @@ impl Client {
             Err(ClientError::NotRunning) => {}
             Err(error) => return Err(error),
         }
+        // Checked here so the reason reaches the user; the daemon could only log it.
+        self.directory.ensure()?;
         let program = std::env::current_exe()
             .ok()
             .map(|path| path.with_file_name("rend"))
@@ -168,7 +170,11 @@ impl Client {
             Request::Status => Duration::from_secs(3),
             _ => CALL_TIMEOUT,
         };
+        let waits = matches!(request, Request::Watch { .. });
         let mut connection = self.open(id, request).await?;
+        if waits {
+            return connection.receive().await;
+        }
         timeout(limit, connection.receive())
             .await
             .map_err(|_| ClientError::Timeout)?
@@ -186,6 +192,13 @@ impl Connection {
             .take(MAX_FRAME_BYTES as u64 + 1)
             .read_until(b'\n', &mut frame)
             .await?;
+        if frame.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "the daemon closed the connection; saved work is kept",
+            )
+            .into());
+        }
         let reply = decode_response(&frame)?;
         match reply.outcome {
             Outcome::Error(error) => Err(ClientError::Refused(error)),

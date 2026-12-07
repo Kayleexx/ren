@@ -8,6 +8,7 @@ use crate::{
     harness::{Harness, RunError},
     live::Hub,
     model::{MockModel, OpenAiModel, Provider, local},
+    resource::{self, Governor},
     secret::Secret,
     storage::{Database, Execution, StorageError, Store},
     tool::Sandbox,
@@ -28,8 +29,6 @@ use tokio::{
 };
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
-/// Runs executing at once across agents; model concurrency is limited separately.
-const MAX_PARALLEL_RUNS: usize = 4;
 const RUN_DEADLINE: Duration = Duration::from_secs(20 * 60);
 const FAILURE_PAUSE: Duration = Duration::from_secs(2);
 
@@ -53,7 +52,7 @@ struct Inner {
     actors: Mutex<HashMap<AgentId, Arc<Notify>>>,
     tasks: TaskTracker,
     shutdown: CancellationToken,
-    run_slots: Semaphore,
+    governor: Arc<Governor>,
     model_slots: Mutex<HashMap<String, Arc<Semaphore>>>,
     client: reqwest::Client,
     data_dir: PathBuf,
@@ -88,7 +87,7 @@ impl Runtime {
                 actors: Mutex::default(),
                 tasks: TaskTracker::new(),
                 shutdown,
-                run_slots: Semaphore::new(MAX_PARALLEL_RUNS),
+                governor: Arc::new(Governor::new(resource::sample)),
                 model_slots: Mutex::default(),
                 client: local::client()?,
                 data_dir,
@@ -129,6 +128,18 @@ impl Runtime {
         let response = match request {
             Request::Status | Request::Follow { .. } => {
                 return Err(refuse(ErrorKind::Protocol, "not a service request"));
+            }
+            Request::Watch { after } => {
+                let mut changes = store.changes();
+                tokio::select! {
+                    () = self.inner.shutdown.cancelled() => {
+                        return Err(refuse(ErrorKind::ShuttingDown, "the daemon is stopping"));
+                    }
+                    changed = changes.wait_for(|cursor| *cursor > after) => match changed {
+                        Ok(cursor) => Response::Changed(*cursor),
+                        Err(_) => return Err(refuse(ErrorKind::Storage, "storage stopped")),
+                    },
+                }
             }
             Request::Discover => Response::Discovered(local::discover(&self.inner.client).await),
             Request::Probe { model } => {
@@ -184,6 +195,12 @@ impl Runtime {
                 agent,
                 text,
             } => {
+                if resource::disk_is_low(&self.inner.data_dir) {
+                    return Err(refuse(
+                        ErrorKind::Storage,
+                        "less than 100 MiB free where Ren keeps its data; free space and retry",
+                    ));
+                }
                 let (run, agent) = store
                     .call(move |db| db.submit(workspace, &agent, &text, request_id))
                     .await
@@ -226,7 +243,7 @@ impl Runtime {
     /// Live updates of a run, ending with `Finished`.
     pub async fn follow(&self, run: RunId) -> Result<Follow, ErrorBody> {
         // Subscribe before reading, so a run finishing in between is not missed.
-        let (draft, updates) = self.inner.hub.subscribe(run);
+        let (missed, updates) = self.inner.hub.subscribe(run);
         let view = self
             .inner
             .store
@@ -245,8 +262,7 @@ impl Runtime {
                 self.inner.hub.forget(run);
                 follow.queued.push(Update::Finished { run: view });
             }
-            Ok(_) if !draft.is_empty() => follow.queued.push(Update::Draft { text: draft }),
-            Ok(_) => {}
+            Ok(_) => follow.queued.extend(missed),
             Err(error) => {
                 self.inner.hub.forget(run);
                 return Err(error);
@@ -305,14 +321,7 @@ impl Inner {
         while !self.shutdown.is_cancelled() {
             let next = self.store.call(move |db| db.next_run(agent)).await;
             let outcome = match next {
-                Ok(Some(run)) => {
-                    let slot = tokio::select! {
-                        () = self.shutdown.cancelled() => return,
-                        slot = self.run_slots.acquire() => slot,
-                    };
-                    let Ok(_slot) = slot else { return };
-                    self.execute(run).await
-                }
+                Ok(Some(run)) => self.admit_and_execute(run).await,
                 Ok(None) => {
                     tokio::select! {
                         () = self.shutdown.cancelled() => return,
@@ -329,6 +338,29 @@ impl Inner {
                 }
             }
         }
+    }
+
+    async fn admit_and_execute(&self, run: RunId) -> Result<(), StorageError> {
+        let cancel = self.hub.token(run);
+        let mut waited = false;
+        let blocked = |reason: &str| {
+            waited = true;
+            let reason = Some(reason.to_owned());
+            self.hub.publish(run, Update::Waiting { reason });
+        };
+        let _admission = tokio::select! {
+            biased;
+            // Shutdown, or the queued run was cancelled while waiting.
+            () = cancel.cancelled() => {
+                self.hub.forget(run);
+                return Ok(());
+            }
+            admission = self.governor.admit(blocked) => admission,
+        };
+        if waited {
+            self.hub.publish(run, Update::Waiting { reason: None });
+        }
+        self.execute(run).await
     }
 
     async fn execute(&self, run: RunId) -> Result<(), StorageError> {
@@ -362,10 +394,10 @@ impl Inner {
     async fn drive(&self, execution: &Execution) -> Result<(), RunError> {
         let model = &execution.config.model;
         let key = key_for(model).map_err(RunError::Failed)?;
-        let (provider, use_tools, endpoint, slots) = match model {
+        let (provider, use_tools, endpoint) = match model {
             ModelSettings::Mock { script } => {
                 let mock = load_mock(script).map_err(RunError::Failed)?;
-                (Provider::Mock(mock), true, "mock".to_owned(), 1)
+                (Provider::Mock(mock), true, "mock".to_owned())
             }
             ModelSettings::OpenaiCompatible {
                 name,
@@ -374,7 +406,6 @@ impl Inner {
                 streaming,
                 server,
                 keep_alive_secs,
-                max_concurrent,
                 ..
             } => {
                 let provider = Provider::OpenAi(OpenAiModel {
@@ -387,13 +418,13 @@ impl Inner {
                     keep_alive_secs: *keep_alive_secs,
                 });
                 let url = endpoint.url().to_string();
-                (provider, *tools, url, *max_concurrent)
+                (provider, *tools, url)
             }
         };
         let model_slots = Arc::clone(
             lock(&self.model_slots)
                 .entry(endpoint)
-                .or_insert_with(|| Arc::new(Semaphore::new(slots as usize))),
+                .or_insert_with(|| Arc::new(Semaphore::new(model.concurrency() as usize))),
         );
         let harness = Harness {
             store: self.store.clone(),
@@ -403,6 +434,9 @@ impl Inner {
             sandbox: Sandbox::new(execution.config.root.clone(), self.data_dir.clone()),
             model_slots,
             use_tools,
+            governor: Arc::clone(&self.governor),
+            local_model: matches!(model, ModelSettings::OpenaiCompatible { .. })
+                && model.is_local(),
         };
         harness.drive(execution).await
     }

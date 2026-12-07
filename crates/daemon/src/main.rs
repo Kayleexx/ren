@@ -68,8 +68,12 @@ const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
 
 fn main() -> ExitCode {
     let args = Args::parse();
-    let outcome = init_logging(&args).and_then(|()| run(args));
-    match outcome {
+    if let Err(error) = init_logging(&args) {
+        // No logger exists yet, so this is the only place the reason can go.
+        eprintln!("rend: {error}");
+        return ExitCode::from(error.category().exit_code());
+    }
+    match run(args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             tracing::error!(%error, "daemon stopped");
@@ -122,7 +126,10 @@ fn run(args: Args) -> Result<(), DaemonError> {
         schema_version: SCHEMA_VERSION,
     };
     let socket = server::Socket::bind(&lock)?;
+    // The daemon mostly waits; threads per core would only cost memory on large machines.
     let async_runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(8)
         .enable_all()
         .build()
         .map_err(|source| DaemonError::Io {

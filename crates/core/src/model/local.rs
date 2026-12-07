@@ -5,7 +5,7 @@ use crate::secret::Secret;
 use protocol::{Endpoint, LocalModel, LocalServer, ModelReport, ModelSettings, ServerKind};
 use reqwest::{Client, header};
 use serde_json::{Value, json};
-use std::{fs, time::Duration};
+use std::time::Duration;
 
 const DISCOVERY_TIMEOUT: Duration = Duration::from_millis(1500);
 const LOAD_TIMEOUT: Duration = Duration::from_secs(180);
@@ -121,7 +121,7 @@ pub async fn discover(client: &Client) -> Vec<LocalServer> {
         };
         // An unreachable port just means that server is not running.
         if let Ok(mut models) = listed {
-            recommend(&mut models, total_memory());
+            recommend(&mut models, crate::resource::sample().memory_total);
             servers.push(LocalServer {
                 server,
                 endpoint: address.to_owned(),
@@ -217,13 +217,6 @@ async fn lm_studio_models(
             })
         })
         .collect())
-}
-
-fn total_memory() -> Option<u64> {
-    let info = fs::read_to_string("/proc/meminfo").ok()?;
-    let line = info.lines().find(|line| line.starts_with("MemTotal:"))?;
-    let kib: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
-    Some(kib * 1024)
 }
 
 /// Marks the largest tool-capable local model that leaves room for the rest of the system.
