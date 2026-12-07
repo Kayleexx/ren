@@ -313,6 +313,27 @@ impl App {
         }
     }
 
+    /// Why the local model looks unable to keep up with the shown task, from what was observed.
+    pub(super) fn struggling(&self) -> Option<&'static str> {
+        let local = self.workspace.as_ref().is_some_and(|w| {
+            matches!(w.model, ModelSettings::OpenaiCompatible { .. }) && w.model.is_local()
+        });
+        let run = self
+            .active_run()
+            .filter(|r| local && r.status == RunState::Running && r.waiting.is_none())?;
+        let silent = !self.live.get(&run.id).is_some_and(|l| l.answered);
+        let age = elapsed(run.created_at);
+        if self.pet.strained {
+            Some("memory is nearly full")
+        } else if silent && age >= SILENT_TOO_LONG {
+            Some("the local model has not replied for over a minute")
+        } else if age >= RUNNING_TOO_LONG {
+            Some("this task is slow on the local model")
+        } else {
+            None
+        }
+    }
+
     /// When the screen next changes by itself, if ever.
     pub(super) fn next_frame(&self, mascot_drawn: bool) -> Option<Duration> {
         let work = self.overlay.is_none() && self.view == View::Work;
@@ -1235,6 +1256,9 @@ impl App {
 pub(super) const SETTINGS: usize = 6;
 /// Silence from the model before Ren gets drowsy.
 const SLOW_AFTER: u64 = 20;
+/// Seconds before a local model is reported as not keeping up.
+const SILENT_TOO_LONG: u64 = 60;
+const RUNNING_TOO_LONG: u64 = 180;
 pub(super) const SLIDE: Duration = Duration::from_millis(120);
 
 /// Whole seconds since the daemon recorded `then`.

@@ -326,7 +326,8 @@ pub async fn verify(
     let mut effective = None;
 
     if *server == ServerKind::Ollama && local {
-        let models = ollama_models(client, endpoint).await?;
+        let mut models = ollama_models(client, endpoint).await?;
+        recommend(&mut models, crate::resource::sample().memory_total);
         let found = models
             .iter()
             .find(|m| m.name == wanted || m.name == format!("{wanted}:latest"))
@@ -340,6 +341,9 @@ pub async fn verify(
         if found.tools == Some(false) {
             *tools = false;
             findings.push("no tool support: file tools are turned off".to_owned());
+        }
+        if let Some(note) = &found.note {
+            findings.push(format!("warning: {note}"));
         }
         ollama_load(client, endpoint, &wanted, *keep_alive_secs).await?;
         let running = json_call(
@@ -356,6 +360,13 @@ pub async fn verify(
             {
                 let percent = vram.saturating_mul(100) / size.max(1);
                 findings.push(format!("loaded on this machine, {percent}% on the GPU"));
+                if percent < 50 {
+                    findings.push(
+                        "warning: mostly on the CPU, so replies will be slow; \
+                         a smaller model or a provider would be faster"
+                            .to_owned(),
+                    );
+                }
             }
         }
     } else {

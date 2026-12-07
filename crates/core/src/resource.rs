@@ -422,6 +422,23 @@ mod tests {
         assert_eq!(governor.pressure(), Pressure::Normal);
     }
 
+    #[test]
+    fn stalling_on_swapped_memory_counts_even_with_memory_free() {
+        let with = |some, full| {
+            let sample = Sample {
+                cpus: 8,
+                memory_total: Some(16 * GIB),
+                memory_available: Some(8 * GIB),
+                stall_some: Some(some),
+                stall_full: Some(full),
+            };
+            Pressure::of(&sample, sample.memory_available)
+        };
+        assert_eq!(with(0.0, 0.0), Pressure::Normal);
+        assert_eq!(with(35.0, 2.0), Pressure::Constrained);
+        assert_eq!(with(60.0, 25.0), Pressure::Critical);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn swinging_memory_does_not_make_limits_flap() {
         let (governor, available) = governor(8, 16 * GIB);

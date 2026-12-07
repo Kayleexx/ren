@@ -225,8 +225,16 @@ fn notice(app: &App, theme: &Theme, width: u16) -> Option<Line<'static>> {
         (format!("saving{}", theme.glyphs.ellipsis), theme.muted)
     } else if let Some(headline) = app.attention.headline(theme.glyphs.sep) {
         (headline, theme.attention)
+    } else if let Some(notice) = &app.notice {
+        (notice.clone(), theme.attention)
     } else {
-        (app.notice.clone()?, theme.attention)
+        // Only advice: the model changes when the user chooses one, never by itself.
+        let sep = theme.glyphs.sep;
+        let why = app.struggling()?;
+        (
+            format!("{why} {sep} /model: lighter model or provider"),
+            theme.attention,
+        )
     };
     let text = fit(&text, usize::from(width), theme.glyphs.ellipsis);
     Some(Line::styled(text, style))

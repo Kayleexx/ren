@@ -758,3 +758,45 @@ fn questions_news_and_delegated_work_come_from_records_and_need_a_deliberate_ans
     screen(&app, 30, 9)?;
     Ok(())
 }
+
+#[test]
+fn a_local_model_that_cannot_keep_up_is_pointed_out_but_never_replaced() -> TestResult {
+    let mut app = app()?;
+    let local = ModelSettings::OpenaiCompatible {
+        name: "big".to_owned().try_into()?,
+        endpoint: Endpoint::try_from("http://127.0.0.1:11434/v1".to_owned())?,
+        api_key_env: None,
+        stored_key: false,
+        context_tokens: 8192,
+        max_output_tokens: 1024,
+        tools: true,
+        streaming: true,
+        server: ServerKind::Ollama,
+        keep_alive_secs: None,
+        max_concurrent: None,
+    };
+    if let Some(workspace) = &mut app.workspace {
+        workspace.model = local.clone();
+    }
+    app.runs = vec![protocol::RunView {
+        id: RunId::new(Uuid::from_u128(1)),
+        agent: AgentName::main(),
+        input: "q".into(),
+        status: RunState::Running,
+        result: None,
+        error: None,
+        created_at: protocol::Timestamp(0),
+        parent: None,
+        waiting: None,
+    }];
+    let shown = screen(&app, 100, 30)?;
+    assert!(
+        shown.contains("/model: lighter model or provider"),
+        "{shown}"
+    );
+    assert!(app.workspace.as_ref().is_some_and(|w| w.model == local));
+    // Waiting on the user or another agent is not the model's fault.
+    app.runs[0].waiting = Some("waiting for your permission".to_owned());
+    assert!(app.struggling().is_none());
+    Ok(())
+}
