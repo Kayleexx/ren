@@ -20,6 +20,8 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "i
 serde_json = "1.0.157"
 serde = { version = "1.0.229", features = ["derive"] }
 rustix = { version = "1.1.6", features = ["process"] }
+pulldown-cmark = { version = "0.13", default-features = false }
+unicode-segmentation = "1"
 
 [[bin]]
 name = "ren"

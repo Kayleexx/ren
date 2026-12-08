@@ -231,13 +231,21 @@ fn branch(
             (RunState::Failed, _) => "failed",
             (RunState::Cancelled, _) => "cancelled",
         };
-        let lead = format!("{}{elbow}@{} ", "  ".repeat(depth), child.agent);
+        let lead = format!("{}{elbow}", "  ".repeat(depth));
+        let name = format!("@{} ", child.agent);
         let text = format!("{} {} {state}", child.input, theme.glyphs.sep);
-        let room = width.saturating_sub(lead.chars().count());
-        lines.push(Line::from(vec![
-            Span::styled(lead, theme.muted),
-            Span::styled(fit(&text, room, theme.glyphs.ellipsis), Style::new()),
-        ]));
+        let mut spans = vec![Span::styled(lead, theme.muted)];
+        if let Some(face) = app.face(theme, &child.agent) {
+            spans.extend([face, Span::raw(" ")]);
+        }
+        spans.push(Span::styled(name, theme.muted));
+        let taken: usize = spans.iter().map(Span::width).sum();
+        let room = width.saturating_sub(taken);
+        spans.push(Span::styled(
+            fit(&text, room, theme.glyphs.ellipsis),
+            Style::new(),
+        ));
+        lines.push(Line::from(spans));
         branch(app, theme, child.id, depth + 1, width, lines);
     }
 }

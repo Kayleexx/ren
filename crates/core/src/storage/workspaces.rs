@@ -1,6 +1,6 @@
 use super::{Database, StorageError, Tx, parse_id};
 use protocol::{
-    AgentId, AgentName, ErrorKind, EventKind, ModelSettings, WorkspaceId, WorkspaceView,
+    AgentId, AgentName, Avatar, ErrorKind, EventKind, ModelSettings, WorkspaceId, WorkspaceView,
     state::AgentState,
 };
 use rusqlite::{OptionalExtension, params};
@@ -164,17 +164,20 @@ pub(super) fn insert_agent(
     request: Option<String>,
 ) -> Result<AgentId, StorageError> {
     let id = AgentId::new(tx.new_id());
+    // The tail of a v7 identifier is random.
+    let (_, random) = tx.new_id().as_u64_pair();
     let ready = AgentState::Created.transition(AgentState::Ready)?;
     tx.execute(
-        "INSERT INTO agents (id, workspace_id, name, status, created_at, request_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO agents (id, workspace_id, name, status, created_at, request_id, avatar)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             id.to_string(),
             workspace.to_string(),
             name,
             ready.as_str(),
             tx.now().0,
-            request
+            request,
+            Avatar::pick(random).bits()
         ],
     )?;
     tx.execute(

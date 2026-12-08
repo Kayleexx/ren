@@ -29,7 +29,7 @@ pub use local::{
 pub use model::{Endpoint, EnvVarName, ModelName, ModelSettings, ServerKind};
 pub use request::{Request, Response};
 pub use view::{
-    ActivityItem, ActivityKind, ActivityView, AgentView, ApprovalKind, ApprovalView, DaemonStatus,
-    Decision, MessageView, Permission, PermissionView, Role, RunReport, RunStep, RunView,
-    ToolStatus, Update, WorkspaceView,
+    ActivityItem, ActivityKind, ActivityView, AgentView, ApprovalKind, ApprovalView, Avatar,
+    DaemonStatus, Decision, MessageView, Permission, PermissionView, Role, RunReport, RunStep,
+    RunView, ToolStatus, Update, WorkspaceView,
 };

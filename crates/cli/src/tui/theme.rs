@@ -1,10 +1,13 @@
 //! The midnight palette, glyphs with ASCII fallbacks, the mascot and shared drawing pieces.
 
 use super::{
+    avatar::{self, Mood},
+    markdown,
     pet::{self, Pose},
     prefs::ThemeName,
 };
 use crate::output::clean;
+use protocol::Avatar;
 use ratatui::{
     Frame,
     layout::Rect,
@@ -13,8 +16,9 @@ use ratatui::{
     text::{Line, Span},
     widgets::Block,
 };
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
+use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Debug)]
 pub(super) struct Glyphs {
@@ -88,10 +92,14 @@ pub(super) struct Theme {
     pub selected: Style,
     pub border: Style,
     pub glyphs: &'static Glyphs,
-    unicode: bool,
+    pub unicode: bool,
     home: Option<String>,
     /// Set when a draw includes the mascot, so only a visible cat keeps a timer.
     pub drew: Cell<bool>,
+    pub seat: Cell<Option<Rect>>,
+    pub stirring: Cell<bool>,
+    coats: [Style; Avatar::COLOURS as usize],
+    pub cache: RefCell<markdown::Cache>,
 }
 
 impl Theme {
@@ -126,6 +134,10 @@ impl Theme {
                 unicode,
                 home,
                 drew: Cell::new(false),
+                seat: Cell::new(None),
+                stirring: Cell::new(false),
+                coats: [bold; Avatar::COLOURS as usize],
+                cache: RefCell::default(),
             };
         }
         let exact = name != ThemeName::Terminal
@@ -184,7 +196,53 @@ impl Theme {
             unicode,
             home,
             drew: Cell::new(false),
+            seat: Cell::new(None),
+            stirring: Cell::new(false),
+            coats: coats(name == ThemeName::Light, exact).map(|colour| plain.fg(colour)),
+            cache: RefCell::default(),
         }
+    }
+
+    pub(super) fn seat(&self, cat: Rect, within: Rect) {
+        self.seat.set(Some(cat.intersection(within)));
+    }
+
+    pub(super) fn next_frame(&self) {
+        self.drew.set(false);
+        self.seat.set(None);
+        self.stirring.set(false);
+        self.cache.borrow_mut().next_frame();
+    }
+
+    fn coat(&self, avatar: Avatar) -> Style {
+        self.coats[usize::from(avatar.colour % Avatar::COLOURS)]
+    }
+
+    pub(super) fn face(&self, avatar: Avatar, mood: Mood, beat: Option<u64>) -> Span<'static> {
+        self.stirring
+            .set(self.stirring.get() || (mood.animated() && beat.is_some()));
+        Span::styled(
+            avatar::face(avatar, mood, beat, self.unicode),
+            self.coat(avatar),
+        )
+    }
+
+    pub(super) fn sprite(
+        &self,
+        avatar: Avatar,
+        mood: Mood,
+        beat: Option<u64>,
+    ) -> [Span<'static>; 2] {
+        self.stirring
+            .set(self.stirring.get() || (mood.animated() && beat.is_some()));
+        let rows = if self.unicode {
+            avatar::sprite(avatar, mood, beat)
+        } else {
+            let face = avatar::face(avatar, mood, beat, false);
+            let width = avatar::SPRITE_WIDTH;
+            [format!("{face:<width$}"), " ".repeat(width)]
+        };
+        rows.map(|row| Span::styled(row, self.coat(avatar)))
     }
 
     /// `/home/me/x` reads as `~/x`.
@@ -313,6 +371,32 @@ impl Theme {
     }
 }
 
+fn coats(light: bool, exact: bool) -> [Color; Avatar::COLOURS as usize] {
+    if !exact {
+        return [
+            Color::Green,
+            Color::Yellow,
+            Color::Red,
+            Color::Blue,
+            Color::Magenta,
+            Color::Cyan,
+        ];
+    }
+    let hex: [u32; 6] = if light {
+        [
+            0x3F_6B1F, 0x8A_5A00, 0xA3_3A62, 0x1F_5C8A, 0x66_3F9E, 0x0F_6B66,
+        ]
+    } else {
+        [
+            0xC9_F49B, 0xE4_BD77, 0xF0_A6C0, 0x92_C8F5, 0xC3_AEF5, 0x8E_DDD2,
+        ]
+    };
+    hex.map(|value| {
+        let [_, r, g, b] = value.to_be_bytes();
+        Color::Rgb(r, g, b)
+    })
+}
+
 trait Background {
     fn bg_of(self, other: Style) -> Style;
 }
@@ -350,12 +434,12 @@ pub(super) fn fit(text: &str, width: usize, ellipsis: &str) -> String {
     let room = width.saturating_sub(ellipsis.chars().count());
     let mut out = String::new();
     let mut used = 0;
-    for c in flat.chars() {
-        used += Span::raw(c.to_string()).width();
+    for grapheme in flat.graphemes(true) {
+        used += Span::raw(grapheme).width();
         if used > room {
             break;
         }
-        out.push(c);
+        out.push_str(grapheme);
     }
     out + ellipsis
 }
@@ -374,13 +458,13 @@ pub(super) fn wrap(text: &str, width: usize) -> Vec<String> {
                 used = 0;
             }
             if size > width {
-                for c in word.chars() {
-                    let size = Span::raw(c.to_string()).width();
+                for grapheme in word.graphemes(true) {
+                    let size = Span::raw(grapheme).width();
                     if used + size > width {
                         lines.push(std::mem::take(&mut current));
                         used = 0;
                     }
-                    current.push(c);
+                    current.push_str(grapheme);
                     used += size;
                 }
             } else {

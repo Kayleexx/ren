@@ -52,7 +52,7 @@ pub(super) fn readable(area: Rect) -> Rect {
 }
 
 /// Draws `lines` vertically centered, starting at the top if they do not fit.
-pub(super) fn centered(frame: &mut Frame<'_>, area: Rect, lines: Vec<Line<'static>>) {
+pub(super) fn centered(frame: &mut Frame<'_>, area: Rect, lines: Vec<Line<'static>>) -> u16 {
     let used = lines
         .iter()
         .rposition(|l| l.width() > 0)
@@ -62,6 +62,7 @@ pub(super) fn centered(frame: &mut Frame<'_>, area: Rect, lines: Vec<Line<'stati
         Paragraph::new(lines),
         Rect::new(area.x, area.y + top, area.width, area.height - top),
     );
+    top
 }
 
 /// The mascot, a headline and a line of explanation, centered in a side column.
@@ -74,6 +75,7 @@ pub(super) fn introduction(
     subtitle: &str,
 ) {
     let mut lines = Vec::new();
+    let mut cat = None;
     if let Some(pose) = pose {
         // The large cat is 26 cells wide and, with its words, 14 rows tall.
         lines = if area.width >= 30 && area.height >= 16 {
@@ -81,6 +83,8 @@ pub(super) fn introduction(
         } else {
             theme.mascot(pose)
         };
+        let width = lines.iter().map(Line::width).max().unwrap_or(0) as u16;
+        cat = Some((width, lines.len() as u16));
         lines.push(Line::default());
     }
     let words = [(title, theme.strong), (subtitle, theme.muted)];
@@ -96,5 +100,8 @@ pub(super) fn introduction(
     let widest = (lines.iter().map(Line::width).max().unwrap_or(0) as u16).max(WORDS);
     let left = area.width.saturating_sub(widest) / 2;
     let area = Rect::new(area.x + left, area.y, area.width - left, area.height);
-    centered(frame, area, lines);
+    let top = centered(frame, area, lines);
+    if let Some((width, height)) = cat {
+        theme.seat(Rect::new(area.x, area.y + top, width, height), area);
+    }
 }

@@ -44,6 +44,7 @@ pub(super) struct Prefs {
     pub motion: bool,
     /// `j` and `k` also move through lists.
     pub vim: bool,
+    pub mouse: bool,
 }
 
 impl Default for Prefs {
@@ -53,6 +54,7 @@ impl Default for Prefs {
             mascot: true,
             motion: true,
             vim: false,
+            mouse: true,
         }
     }
 }

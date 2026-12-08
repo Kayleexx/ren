@@ -42,14 +42,28 @@ pub(super) enum Act {
     Bounce,
     Curious,
     Happy,
-    Pat,
-    Feed,
-    Boop,
+    Blink,
+    Stretch,
+    Surprise,
+    Love,
+    Wiggle,
     Dance,
-    Nap,
     /// Lasts until the user does something.
     Confused,
 }
+
+const GREETINGS: [(Act, &str); 9] = [
+    (Act::Blink, ""),
+    (Act::Bounce, "boing."),
+    (Act::Stretch, ""),
+    (Act::Curious, "hm?"),
+    (Act::Surprise, "oh!"),
+    (Act::Happy, ""),
+    (Act::Love, "purr."),
+    (Act::Wiggle, ""),
+    (Act::Dance, "wiggle wiggle."),
+];
+const COOLDOWN: u64 = 250;
 
 /// What is true right now.
 #[derive(Clone, Copy, Debug, Default)]
@@ -70,9 +84,10 @@ pub(super) struct Pet {
     /// The machine is short of memory, so nothing decorative moves.
     pub strained: bool,
     said: Option<(String, Instant)>,
-    pats: usize,
+    greeted: Option<(usize, Instant)>,
     act: Option<(Act, Instant)>,
     active: Instant,
+    born: Instant,
     seed: u64,
     /// Counts interruptions, so each quiet spell fidgets differently.
     stir: u64,
@@ -118,9 +133,10 @@ const SPARKLE: Pose = Pose {
     mark: Some("✦"),
     ..UP
 };
-const MUNCH: Pose = Pose {
-    lifted: false,
-    ..eyes(Eyes::Asleep)
+const STARTLED: Pose = Pose {
+    mark: Some("!"),
+    lifted: true,
+    ..eyes(Eyes::Wide)
 };
 const BUILDING: Pose = Pose {
     unbuilt: 3,
@@ -240,9 +256,11 @@ fn reaction(act: Act) -> Clip {
         Act::Wake => &[(70, BUILDING), (70, BUILT), (600, STRETCH), (200, SHUT)],
         Act::Bounce => &[(180, UP), (140, OPEN), (180, UP)],
         Act::Curious => &[(500, CURIOUS), (500, LEFT), (500, RIGHT)],
-        Act::Pat => &[(500, HEART), (250, SHUT), (600, HEART)],
-        Act::Feed => &[(220, MUNCH), (220, SHUT), (220, MUNCH), (400, HEART)],
-        Act::Boop => &[(300, CURIOUS), (200, SHUT), (400, CURIOUS)],
+        Act::Blink => &[(150, SHUT), (200, OPEN), (150, SHUT)],
+        Act::Stretch => &[(250, SHUT), (700, STRETCH), (200, SHUT)],
+        Act::Surprise => &[(200, STARTLED), (140, OPEN), (500, CURIOUS)],
+        Act::Love => &[(500, HEART), (250, SHUT), (600, HEART)],
+        Act::Wiggle => &[(220, WAG_OUT), (220, WAG_IN), (220, WAG_OUT), (220, WAG_IN)],
         Act::Dance => &[
             (220, WAG_OUT),
             (220, TILTED),
@@ -250,17 +268,8 @@ fn reaction(act: Act) -> Clip {
             (220, WAG_IN),
             (220, TILTED),
             (220, UP),
-            (220, WAG_OUT),
-            (220, UP),
         ],
         Act::Happy => &[(220, SPARKLE), (160, OPEN), (220, SPARKLE), (600, SHUT)],
-        Act::Nap => &[
-            (900, YAWN),
-            (500, OPEN),
-            (500, SHUT),
-            (400, OPEN),
-            (700, SHUT),
-        ],
         Act::Confused => &[],
     }
 }
@@ -284,10 +293,11 @@ impl Pet {
             still,
             strained: false,
             said: None,
-            pats: 0,
+            greeted: None,
             // Arriving counts as the user coming back.
             act: Some((Act::Wake, now)),
             active: now,
+            born: now,
             seed,
             stir: 0,
         }
@@ -307,31 +317,34 @@ impl Pet {
         (since(self.now, *at) < SAID_FOR).then_some(line.as_str())
     }
 
-    /// A cosmetic interaction: a reaction and a line, nothing else.
-    pub(super) fn play(&mut self, act: Act) {
-        const PATS: [&str; 3] = ["purr.", "no thoughts. just bytes.", "again, please."];
-        let line = match act {
-            Act::Pat => {
-                self.pats += 1;
-                PATS[(self.pats - 1) % PATS.len()]
-            }
-            Act::Feed => "nom nom.",
-            Act::Boop => "boop.",
-            Act::Dance => "wiggle wiggle.",
-            Act::Wake | Act::Bounce | Act::Curious | Act::Happy | Act::Nap | Act::Confused => "",
-        };
+    // Dropped while a reaction plays, so clicks never queue.
+    pub(super) fn greet(&mut self) {
+        if self.greeted.is_some_and(|(_, until)| self.now < until) {
+            return;
+        }
+        let last = self.greeted.map(|(index, _)| index);
+        self.stir += 1;
+        let count = GREETINGS.len() as u64;
+        let mut index = (mix(self.seed ^ mix(self.stir)) % count) as usize;
+        if Some(index) == last {
+            index = (index + 1) % GREETINGS.len();
+        }
+        let (act, line) = GREETINGS[index];
         self.react(act);
         if !line.is_empty() {
             self.say(line);
         }
+        let busy = Duration::from_millis(length(reaction(act)) + COOLDOWN);
+        self.greeted = Some((index, self.now + busy));
     }
 
-    /// Yawn, then sleep until something happens.
-    pub(super) fn nap(&mut self) {
-        self.react(Act::Nap);
-        let asleep = Duration::from_millis(SLEEP_AFTER);
-        self.active = self.now.checked_sub(asleep).unwrap_or(self.now);
-        self.say("five more minutes.");
+    pub(super) fn beat(&self) -> Option<u64> {
+        (!self.frozen()).then(|| since(self.now, self.born) / super::avatar::FRAME_MS)
+    }
+
+    pub(super) fn until_beat(&self) -> Duration {
+        let frame = super::avatar::FRAME_MS;
+        Duration::from_millis(frame - since(self.now, self.born) % frame)
     }
 
     pub(super) fn react(&mut self, act: Act) {
@@ -696,36 +709,30 @@ mod tests {
     }
 
     #[test]
-    fn interactions_play_in_full_and_return_to_what_is_true() {
-        let working = Facts {
-            working: true,
-            ..Facts::default()
-        };
-        let acts = [Act::Pat, Act::Feed, Act::Boop, Act::Dance, Act::Nap];
-        for facts in [Facts::default(), working] {
-            let mut pet = Pet::seeded(false, 3);
-            for act in acts.into_iter().chain(acts) {
-                pet.now += Duration::from_secs(5);
-                pet.touch();
-                match act {
-                    Act::Nap => pet.nap(),
-                    act => pet.play(act),
-                }
-                let start = pet.now;
-                let mut offset = 0;
-                for &(length, pose) in reaction(act) {
-                    assert_eq!(at(&mut pet, start, offset, facts).0, pose, "{act:?}");
-                    offset += length;
-                }
-                let after = at(&mut pet, start, offset, facts).0;
-                if act == Act::Nap && !facts.working {
-                    assert_eq!(after, DOZING);
-                }
-                // Exactly what it would show had nobody played with it.
-                pet.act = None;
-                assert_eq!(after, pet.frame(facts).0, "{act:?}");
+    fn greetings_vary_never_queue_and_return_to_what_is_true() {
+        let mut pet = Pet::seeded(false, 7);
+        let mut seen = Vec::new();
+        for _ in 0..60 {
+            pet.now += Duration::from_secs(5);
+            pet.touch();
+            pet.greet();
+            let act = pet.act.map(|(act, _)| act);
+            assert_ne!(seen.last(), Some(&act), "the same reaction twice running");
+            seen.push(act);
+            let (before, started) = (pet.act, pet.stir);
+            for _ in 0..20 {
+                pet.now += Duration::from_millis(5);
+                pet.greet();
             }
+            assert_eq!((pet.act, pet.stir), (before, started));
         }
+        let distinct: std::collections::HashSet<String> =
+            seen.iter().map(|a| format!("{a:?}")).collect();
+        assert!(distinct.len() >= 6, "{distinct:?}");
+        pet.now += Duration::from_secs(5);
+        let facts = Facts::default();
+        let (pose, _) = pet.frame(facts);
+        assert!(pose.mark != Some("<3") && pose.mark != Some("!"));
     }
 
     #[test]
@@ -754,8 +761,8 @@ mod tests {
         pet.react(Act::Bounce);
         pet.now += Duration::from_millis(500);
         assert_eq!(pet.frame(waiting).0, DOZING);
-        pet.play(Act::Feed);
-        assert_eq!(pet.says(), Some("nom nom."));
+        pet.say("hi.");
+        assert_eq!(pet.says(), Some("hi."));
         pet.now += Duration::from_millis(SAID_FOR);
         assert_eq!(pet.says(), None);
     }
@@ -786,11 +793,12 @@ mod tests {
             Act::Bounce,
             Act::Curious,
             Act::Happy,
-            Act::Pat,
-            Act::Feed,
-            Act::Boop,
+            Act::Blink,
+            Act::Stretch,
+            Act::Surprise,
+            Act::Love,
+            Act::Wiggle,
             Act::Dance,
-            Act::Nap,
         ] {
             for (_, pose) in reaction(act) {
                 for row in pixels(*pose).iter().chain(ascii(*pose).iter()) {

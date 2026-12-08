@@ -1,10 +1,10 @@
 use super::{Database, StorageError, parse_id, workspaces::insert_agent};
 use protocol::{
-    AgentName, AgentView, ErrorKind, Purpose, RequestId, WorkspaceId, state::AgentState,
+    AgentName, AgentView, Avatar, ErrorKind, Purpose, RequestId, WorkspaceId, state::AgentState,
 };
 use rusqlite::{OptionalExtension, params};
 
-const SELECT: &str = "SELECT a.id, a.name, c.purpose, a.status FROM agents a
+const SELECT: &str = "SELECT a.id, a.name, c.purpose, a.status, a.avatar FROM agents a
     JOIN agent_config_versions c ON c.agent_id = a.id AND c.version =
         (SELECT max(version) FROM agent_config_versions WHERE agent_id = a.id)
     WHERE a.workspace_id = ?1";
@@ -60,10 +60,37 @@ impl Database {
     }
 
     pub fn list_agents(&self, workspace: WorkspaceId) -> Result<Vec<AgentView>, StorageError> {
+        self.select_agents(workspace, None)
+    }
+
+    /// Case-insensitive lookup by name.
+    pub fn agent(
+        &self,
+        workspace: WorkspaceId,
+        name: &AgentName,
+    ) -> Result<AgentView, StorageError> {
+        self.select_agents(workspace, Some(name))?
+            .pop()
+            .ok_or_else(|| {
+                StorageError::rejected(ErrorKind::UnknownAgent, format!("no agent named `{name}`"))
+            })
+    }
+
+    fn select_agents(
+        &self,
+        workspace: WorkspaceId,
+        named: Option<&AgentName>,
+    ) -> Result<Vec<AgentView>, StorageError> {
+        let filter = if named.is_some() {
+            "AND a.name = ?2"
+        } else {
+            "AND ?2 IS NULL"
+        };
         let mut statement = self
             .connection
-            .prepare(&format!("{SELECT} ORDER BY a.rowid"))?;
-        let mut rows = statement.query([workspace.to_string()])?;
+            .prepare_cached(&format!("{SELECT} {filter} ORDER BY a.rowid"))?;
+        let mut rows =
+            statement.query(params![workspace.to_string(), named.map(AgentName::as_str)])?;
         let mut agents = Vec::new();
         while let Some(row) = rows.next()? {
             let name: String = row.get(1)?;
@@ -73,22 +100,9 @@ impl Database {
                 name: AgentName::try_from(name.clone()).map_err(|_| StorageError::Value(name))?,
                 purpose: row.get(2)?,
                 status: AgentState::parse(&status).ok_or(StorageError::Value(status))?,
+                avatar: Avatar::from_bits(row.get(4)?),
             });
         }
         Ok(agents)
-    }
-
-    /// Case-insensitive lookup by name.
-    pub fn agent(
-        &self,
-        workspace: WorkspaceId,
-        name: &AgentName,
-    ) -> Result<AgentView, StorageError> {
-        self.list_agents(workspace)?
-            .into_iter()
-            .find(|agent| agent.name.as_str().eq_ignore_ascii_case(name.as_str()))
-            .ok_or_else(|| {
-                StorageError::rejected(ErrorKind::UnknownAgent, format!("no agent named `{name}`"))
-            })
     }
 }

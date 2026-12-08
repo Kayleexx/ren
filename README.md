@@ -73,9 +73,11 @@ Without a terminal, a task that needs an answer exits with status 3 and says how
 
 `ren shutdown` (or `/shutdown` in the workspace) stops the daemon. Unfinished tasks resume when it next starts. Upgrading Ren restarts an older daemon automatically and migrates its data; there is no downgrade.
 
-Setup lists installed models and, when Ollama is running, optional downloads that fit your machine. Nothing is downloaded without confirmation, and Ren never installs software. `/settings` changes the theme, mascot, animations and keys; `/model` changes the model.
+Setup lists installed models and, when Ollama is running, optional downloads that fit your machine. Nothing is downloaded without confirmation, and Ren never installs software. `/settings` changes the theme, mascot, animations, keys and mouse; `/model` changes the model.
 
-The workspace respects `NO_COLOR` and falls back to ASCII outside UTF-8 locales. `/quiet`, or `REN_REDUCED_MOTION=1`, keeps the mascot still.
+The workspace respects `NO_COLOR` and falls back to ASCII outside UTF-8 locales. `/quiet`, or `REN_REDUCED_MOTION=1`, keeps the mascot and avatars still.
+
+Answers are shown as rendered Markdown: `ctrl+r` shows them as written, `ctrl+y` copies an answer or a single code block. Each agent has its own little creature. Click Ren, or press `ctrl+g`, to say hi; while a conversation is on screen the mouse is left to your terminal so you can select text.
 
 Data lives in `~/.local/share/ren` (override with `--data-dir` or `REN_DATA_DIR`). An optional `~/.config/ren/config.toml` can hold a `[model]` section, applied with `ren settings --from-config`:
 

@@ -1,14 +1,17 @@
 //! The workspace shell and its three views. Every daemon or model string is cleaned first.
 
 use super::{
-    app::{App, Overlay, SLIDE, View, elapsed, unfinished},
-    attention,
+    app::{Anchor, App, Overlay, SLIDE, View, elapsed, unfinished},
+    attention, avatar,
     layout::{centered, inset, introduction, readable, split},
+    markdown::{self, Block as Part},
     overlay, setup_view,
     tasks::label,
     theme::{Theme, ends, fit, wrap},
 };
-use protocol::{AgentView, ModelSettings, Role, ServerKind, state::AgentState, state::RunState};
+use protocol::{
+    AgentView, ModelSettings, Role, RunId, ServerKind, state::AgentState, state::RunState,
+};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -354,8 +357,13 @@ fn draw_composer(
         area
     };
     let g = theme.glyphs;
+    let mut who = Vec::new();
+    if let Some(face) = app.face(theme, &app.selected) {
+        who.extend([face, Span::raw(" ")]);
+    }
+    who.push(Span::styled(format!("@{}", app.selected), theme.accent));
     let mut lines = vec![ends(
-        vec![Span::styled(format!("@{}", app.selected), theme.accent)],
+        who,
         vec![Span::styled("read-only", theme.muted)],
         inner.width,
     )];
@@ -492,7 +500,12 @@ fn draw_welcome(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
     let mut lines = theme.hero(pose.unwrap_or_default(), title, &subtitle, width);
     lines.push(Line::default());
     lines.extend(suggestions(app, theme, area.width, limit.min(6)));
-    centered(frame, area, lines);
+    // The hero drops the cat when the words would not fit beside it.
+    let seated = pose.is_some() && theme.drew.get();
+    let top = centered(frame, area, lines);
+    if seated {
+        theme.seat(Rect::new(area.x, area.y + top, 13, 5), area);
+    }
 }
 
 fn duration(seconds: u64) -> String {
@@ -547,18 +560,22 @@ fn draw_work(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
         let limit = usize::from(talk.height).saturating_sub(lines.len() + 1);
         lines.extend(suggestions(app, theme, company.width, limit.min(12)));
         frame.render_widget(Paragraph::new(lines), company);
+        if app.prefs.mascot {
+            theme.seat(Rect::new(company.x, company.y, 13, 5), company);
+        }
         talk
     } else if area.height >= 14 && app.prefs.mascot {
         let [talk, company] =
             Layout::vertical([Constraint::Min(0), Constraint::Length(5)]).areas(area);
         frame.render_widget(Paragraph::new(company_lines(app, theme)), company);
+        theme.seat(Rect::new(company.x, company.y, 13, 5), company);
         talk
     } else {
         area
     };
     let area = readable(area);
     let width = usize::from(area.width);
-    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut transcript = Transcript::default();
     let push = |lines: &mut Vec<Line<'static>>, text: &str, prefix: &str, style: Style| {
         let indent = prefix.chars().count();
         for (number, part) in wrap(text, width.saturating_sub(indent))
@@ -578,6 +595,8 @@ fn draw_work(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
     };
     let ask = format!("{} ", g.pointer);
     for (position, message) in app.conversation.iter().enumerate() {
+        let mut lines = Vec::new();
+        transcript.begin(message.run);
         match message.role {
             Role::User => {
                 if position > 0 {
@@ -601,13 +620,16 @@ fn draw_work(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
                     push(&mut lines, &summary, &format!("  {} ", g.sep), theme.muted);
                 }
                 if !message.content.is_empty() {
-                    push(&mut lines, &message.content, "  ", Style::new());
+                    transcript.text(&mut lines);
+                    let inner = width.saturating_sub(2);
+                    transcript.parts(markdown::render(theme, &message.content, inner, app.raw));
                 }
             }
             Role::System | Role::Tool => {}
         }
         let next = app.conversation.get(position + 1);
         if next.is_some_and(|next| next.run == message.run) {
+            transcript.text(&mut lines);
             continue;
         }
         let live = app.live.get(&message.run);
@@ -643,7 +665,9 @@ fn draw_work(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
                 }
                 if let Some(draft) = live.map(|l| &l.draft).filter(|d| !d.is_empty()) {
                     push(&mut lines, "draft, not yet accepted", "  ", theme.attention);
-                    push(&mut lines, draft, "  ", theme.muted);
+                    transcript.text(&mut lines);
+                    let inner = width.saturating_sub(2);
+                    transcript.parts(markdown::render(theme, draft, inner, app.raw));
                 }
                 let doing = match live {
                     Some(l) if !l.draft.is_empty() => "writing",
@@ -665,15 +689,130 @@ fn draw_work(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
                 }
             }
         }
-        let delegated = attention::tree(app, theme, message.run, width);
-        lines.extend(delegated);
+        lines.extend(attention::tree(app, theme, message.run, width));
+        transcript.text(&mut lines);
+    }
+    transcript.draw(app, frame, area);
+}
+
+enum Chunk {
+    Own(Vec<Line<'static>>),
+    Rendered(Part),
+}
+
+impl Chunk {
+    fn len(&self) -> usize {
+        match self {
+            Self::Own(lines) => lines.len(),
+            Self::Rendered(part) => part.len,
+        }
+    }
+}
+
+// Only the lines on screen are copied out; cached answers are shared, not rebuilt.
+#[derive(Default)]
+struct Transcript {
+    chunks: Vec<Chunk>,
+    /// Each message's run, its position within that run and its first line.
+    starts: Vec<(RunId, usize, usize)>,
+    height: usize,
+}
+
+impl Transcript {
+    fn begin(&mut self, run: RunId) {
+        let nth = self.starts.iter().filter(|s| s.0 == run).count();
+        self.starts.push((run, nth, self.height));
     }
 
-    let height = usize::from(area.height);
-    let hidden = lines.len().saturating_sub(height);
-    let top = hidden.saturating_sub(usize::from(app.scroll));
-    let visible: Vec<Line<'_>> = lines.into_iter().skip(top).take(height).collect();
-    frame.render_widget(Paragraph::new(visible), area);
+    fn push(&mut self, chunk: Chunk) {
+        self.height += chunk.len();
+        self.chunks.push(chunk);
+    }
+
+    fn text(&mut self, lines: &mut Vec<Line<'static>>) {
+        if !lines.is_empty() {
+            self.push(Chunk::Own(std::mem::take(lines)));
+        }
+    }
+
+    fn parts(&mut self, parts: Vec<Part>) {
+        for part in parts {
+            self.push(Chunk::Rendered(part));
+        }
+    }
+
+    // The line to show first: the newest page, or where the reader's anchor now falls.
+    fn top(&self, app: &App, rows: usize, width: u16) -> usize {
+        let bottom = self.height.saturating_sub(rows);
+        let anchored = app.reading.anchor.get().and_then(|anchor| {
+            let at = self
+                .starts
+                .iter()
+                .position(|s| s.0 == anchor.run && s.1 == anchor.nth)?;
+            let start = self.starts[at].2;
+            let end = self.starts.get(at + 1).map_or(self.height, |s| s.2);
+            // Text only grows at its end, so lines move only when the width changes.
+            let line = if width == anchor.width {
+                anchor.line
+            } else {
+                anchor.line * (end - start) / anchor.height.max(1)
+            };
+            Some(start + line)
+        });
+        let moved = app.reading.pending.replace(0);
+        let top = anchored
+            .unwrap_or(bottom)
+            .saturating_add_signed(-moved)
+            .min(bottom);
+        // Scrolling to the end follows again; a message that merely grew does not.
+        let follow = top >= bottom && (anchored.is_none() || moved < 0);
+        let anchor = (!follow && self.height > rows).then(|| {
+            let at = self.starts.iter().rposition(|s| s.2 <= top)?;
+            let (run, nth, start) = self.starts[at];
+            let end = self.starts.get(at + 1).map_or(self.height, |s| s.2);
+            Some(Anchor {
+                run,
+                nth,
+                line: top - start,
+                height: end - start,
+                width,
+            })
+        });
+        app.reading.anchor.set(anchor.flatten());
+        top
+    }
+
+    fn draw(&self, app: &App, frame: &mut Frame<'_>, area: Rect) {
+        let rows = usize::from(area.height);
+        let top = self.top(app, rows, area.width);
+        let mut visible: Vec<Line<'static>> = Vec::with_capacity(rows);
+        let mut start = 0;
+        for chunk in &self.chunks {
+            let end = start + chunk.len();
+            if end > top {
+                let from = top.saturating_sub(start);
+                let take = rows - visible.len();
+                match chunk {
+                    Chunk::Own(lines) => {
+                        visible.extend(lines.iter().skip(from).take(take).cloned());
+                    }
+                    Chunk::Rendered(part) => {
+                        let lines = part.lines[..part.len].iter().skip(from).take(take);
+                        visible.extend(lines.map(|line| {
+                            let mut spans = vec![Span::raw("  ")];
+                            spans.extend(line.spans.iter().cloned());
+                            Line::from(spans).style(line.style)
+                        }));
+                    }
+                }
+            }
+            if visible.len() >= rows {
+                break;
+            }
+            start = end;
+        }
+        frame.render_widget(Paragraph::new(visible), area);
+    }
 }
 
 fn draw_team(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
@@ -692,33 +831,47 @@ fn draw_team(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
             (None, _) => "ready",
         }
     };
-    let mut entries: Vec<(String, String)> = app
-        .agents
-        .iter()
-        .map(|agent| {
-            (
-                format!("@{}  {} {}", agent.name, theme.glyphs.sep, status(agent)),
-                agent.purpose.clone(),
-            )
-        })
-        .collect();
-    entries.push(("+ new agent".to_owned(), "A name and a purpose.".to_owned()));
     let parts = split(area);
     let (list, detail) = match parts {
         Some((side, main)) => (side, Some(main)),
         None => (area, None),
     };
     let mut lines = vec![Line::styled("YOUR AGENTS", theme.muted)];
-    // Two rows each, so keep the chosen one on screen.
-    let range = super::theme::window(
-        app.team_index,
-        entries.len(),
-        usize::from(list.height.saturating_sub(2)) / 2,
-    );
-    for (index, (title, description)) in entries.iter().enumerate() {
-        if range.contains(&index) {
-            let selected = index == app.team_index;
-            lines.extend(theme.choice(selected, title, description, list.width));
+    let pictured = app.prefs.mascot && list.width >= 30;
+    let rows = usize::from(list.height.saturating_sub(2));
+    // Sprites get a row of air between them when the whole team still fits.
+    let spaced = pictured && (app.agents.len() + 1) * 3 <= rows;
+    let each = if spaced { 3 } else { 2 };
+    let range = super::theme::window(app.team_index, app.agents.len() + 1, rows / each);
+    let indent = if pictured {
+        avatar::SPRITE_WIDTH + 1
+    } else {
+        0
+    };
+    for index in range {
+        let selected = index == app.team_index;
+        let width = list.width.saturating_sub(indent as u16);
+        let agent = app.agents.get(index);
+        let (title, description) = match agent {
+            Some(agent) => (
+                format!("@{}  {} {}", agent.name, theme.glyphs.sep, status(agent)),
+                agent.purpose.as_str(),
+            ),
+            None => ("+ new agent".to_owned(), "A name and a purpose."),
+        };
+        let mut rows = theme.choice(selected, &title, description, width);
+        if pictured {
+            let sprite = match agent {
+                Some(agent) => theme.sprite(agent.avatar, app.mood(agent), app.pet.beat()),
+                None => [(); 2].map(|()| Span::raw(" ".repeat(avatar::SPRITE_WIDTH))),
+            };
+            for (row, picture) in rows.iter_mut().zip(sprite) {
+                row.spans.splice(0..0, [picture, Span::raw(" ")]);
+            }
+        }
+        lines.extend(rows);
+        if spaced {
+            lines.push(Line::default());
         }
     }
     if app.exploring {
@@ -747,6 +900,7 @@ fn draw_team(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
         let cat = theme.mascot(app.pet.frame(app.pet_facts()).0);
         let seat = Rect::new(list.x, list.y + below, list.width, 5);
         frame.render_widget(Paragraph::new(cat), seat);
+        theme.seat(Rect::new(seat.x, seat.y, 13, 5), seat);
     }
     if let Some(detail) = detail {
         draw_agent(app, theme, frame, readable(detail));
@@ -759,10 +913,16 @@ fn draw_agent(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
         return;
     };
     let width = usize::from(area.width);
-    let mut lines = vec![
+    let mut lines = Vec::new();
+    if app.prefs.mascot && area.height >= 14 {
+        let sprite = theme.sprite(agent.avatar, app.mood(agent), app.pet.beat());
+        lines.extend(sprite.map(Line::from));
+        lines.push(Line::default());
+    }
+    lines.extend([
         Line::styled(format!("@{}", agent.name), theme.accent),
         Line::default(),
-    ];
+    ]);
     lines.extend(wrap(&agent.purpose, width).into_iter().map(Line::from));
     lines.push(Line::default());
     lines.push(Line::styled("own conversation, read-only", theme.muted));

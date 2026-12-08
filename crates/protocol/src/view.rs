@@ -26,6 +26,44 @@ pub struct AgentView {
     pub name: AgentName,
     pub purpose: String,
     pub status: AgentState,
+    pub avatar: Avatar,
+}
+
+/// How an agent is drawn. Cosmetic only: it never reaches a prompt or a permission.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Avatar {
+    pub creature: u8,
+    pub colour: u8,
+    pub face: u8,
+}
+
+impl Avatar {
+    pub const CREATURES: u8 = 8;
+    pub const COLOURS: u8 = 6;
+    pub const FACES: u8 = 3;
+
+    pub fn pick(random: u64) -> Self {
+        let [a, b, c, ..] = random.to_le_bytes();
+        Self {
+            creature: a % Self::CREATURES,
+            colour: b % Self::COLOURS,
+            face: c % Self::FACES,
+        }
+    }
+
+    // Parts are stored as chosen, so adding creatures changes nobody.
+    pub fn bits(self) -> u32 {
+        u32::from_le_bytes([self.creature, self.colour, self.face, 0])
+    }
+
+    pub fn from_bits(bits: u32) -> Self {
+        let [creature, colour, face, _] = bits.to_le_bytes();
+        Self {
+            creature,
+            colour,
+            face,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

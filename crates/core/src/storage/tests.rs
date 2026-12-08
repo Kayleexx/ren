@@ -979,3 +979,72 @@ fn delegation_to_an_agent_with_a_full_queue_is_refused_plainly() -> TestResult {
     assert!(database.inspect_run(run)?.children.is_empty());
     Ok(())
 }
+
+#[test]
+fn agents_made_before_avatars_get_one_and_keep_everything_else() -> TestResult {
+    let (_temp, lock) = data()?;
+    let path = lock.directory().database_path();
+    let mut old = rusqlite::Connection::open(&path)?;
+    migrate::apply(&mut old, &migrate::MIGRATIONS[..4])?;
+    old.execute_batch(
+        "INSERT INTO workspaces (id, root, created_at) VALUES ('w', '/w', 0);
+         INSERT INTO agents (id, workspace_id, name, status, created_at)
+             VALUES ('a', 'w', 'main', 'ready', 7), ('b', 'w', 'sora', 'resting', 8);",
+    )?;
+    drop(old);
+    let read = |database: &Database| -> Result<Vec<(String, String, i64, u32)>, rusqlite::Error> {
+        database
+            .connection
+            .prepare("SELECT name, status, created_at, avatar FROM agents ORDER BY rowid")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect()
+    };
+    let (database, migration) = Database::open(&lock)?;
+    assert_eq!(
+        migration,
+        Migration::Upgraded {
+            from: 4,
+            to: SCHEMA_VERSION
+        }
+    );
+    let upgraded = read(&database)?;
+    let kept: Vec<_> = upgraded
+        .iter()
+        .map(|a| (a.0.as_str(), a.1.as_str(), a.2))
+        .collect();
+    assert_eq!(kept, [("main", "ready", 7), ("sora", "resting", 8)]);
+    for (.., bits) in &upgraded {
+        let look = protocol::Avatar::from_bits(*bits);
+        assert!(look.creature < protocol::Avatar::CREATURES, "{look:?}");
+        assert!(look.colour < protocol::Avatar::COLOURS, "{look:?}");
+        assert!(look.face < protocol::Avatar::FACES, "{look:?}");
+    }
+    drop(database);
+    assert_eq!(read(&Database::open(&lock)?.0)?, upgraded);
+    Ok(())
+}
+
+#[test]
+fn each_new_agent_gets_its_own_stored_look() -> TestResult {
+    let (_temp, _lock, mut database, workspace) = configured()?;
+    for n in 0..24 {
+        database.create_agent(
+            workspace,
+            &name(&format!("a{n}"))?,
+            &protocol::Purpose::try_from("p".to_owned())?,
+            request(100 + n),
+        )?;
+    }
+    let looks: std::collections::HashSet<u32> = database
+        .list_agents(workspace)?
+        .iter()
+        .map(|a| a.avatar.bits())
+        .collect();
+    assert!(looks.len() > 8, "only {} looks", looks.len());
+    let again = database.agent(workspace, &name("a0")?)?;
+    assert_eq!(
+        database.agent(workspace, &name("a0")?)?.avatar,
+        again.avatar
+    );
+    Ok(())
+}

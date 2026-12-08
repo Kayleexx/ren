@@ -1,8 +1,11 @@
 //! UI state and its transitions. No terminal or socket access happens here.
 
+use super::theme::Theme;
 use super::{
     Start,
     attention::{self, Attention},
+    avatar::Mood,
+    markdown,
     permissions::{Ask, Permissions},
     pet::{Act, Facts, Pet},
     prefs::Prefs,
@@ -14,10 +17,12 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use protocol::{
     ActivityView, AgentName, AgentView, Discovery, ErrorKind, EventCursor, HostedProvider,
     MessageView, ModelList, ModelReport, ModelSettings, Permission, PermissionView, PullProgress,
-    Purpose, Request, RequestId, RunId, RunReport, RunView, TaskText, Timestamp, ToolStatus,
-    Update, WorkspaceView, state::RunState,
+    Purpose, Request, RequestId, Role, RunId, RunReport, RunView, TaskText, Timestamp, ToolStatus,
+    Update, WorkspaceView, state::AgentState, state::RunState,
 };
+use ratatui::text::Span;
 use std::{
+    cell::Cell,
     collections::{HashMap, HashSet},
     path::PathBuf,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -58,6 +63,9 @@ pub(super) enum Overlay {
     },
     Task(TaskPage),
     Permissions(Permissions),
+    Copy {
+        index: usize,
+    },
     NewAgent(NewAgent),
     Setup(Box<Setup>),
 }
@@ -93,6 +101,34 @@ pub(super) struct Live {
     pub waiting: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Anchor {
+    pub run: RunId,
+    pub nth: usize,
+    pub line: usize,
+    pub height: usize,
+    pub width: u16,
+}
+
+/// No anchor means following the newest line; only the view, which knows the lines, sets one.
+#[derive(Debug, Default)]
+pub(super) struct Reading {
+    pub anchor: Cell<Option<Anchor>>,
+    /// Lines still to move, positive upwards.
+    pub pending: Cell<isize>,
+}
+
+impl Reading {
+    pub(super) fn scroll(&self, up: isize) {
+        self.pending.set(self.pending.get().saturating_add(up));
+    }
+
+    pub(super) fn follow(&self) {
+        self.anchor.set(None);
+        self.pending.set(0);
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct Snapshot {
     pub agent: AgentName,
@@ -107,6 +143,7 @@ pub(super) enum Msg {
     Listed(Result<(HostedProvider, ModelList), ClientError>),
     Key(KeyEvent),
     Paste(String),
+    Greet,
     Tick,
     Changed(Result<EventCursor, ClientError>),
     Snapshot(Result<Box<Snapshot>, ClientError>),
@@ -157,6 +194,7 @@ pub(super) enum Effect {
     /// Leave setup for another day.
     Later,
     SavePrefs,
+    Copy(String),
     Probe(ModelSettings),
     Setup(ModelSettings),
     Status,
@@ -172,7 +210,7 @@ pub(super) enum Effect {
 /// Palette actions as `(command, description)`.
 const CANCELLING: &str = "cancelling…";
 
-pub(super) const ACTIONS: [(&str, &str); 24] = [
+pub(super) const ACTIONS: [(&str, &str); 21] = [
     ("new", "create an agent: new <name> <purpose>"),
     ("switch", "switch agent"),
     ("conversation", "start a new conversation"),
@@ -190,11 +228,8 @@ pub(super) const ACTIONS: [(&str, &str); 24] = [
     ("status", "daemon, model and this machine"),
     ("help", "keys and commands"),
     ("quiet", "stop or resume mascot motion"),
-    ("pat", "pat ren"),
-    ("feed", "give ren a snack"),
-    ("boop", "boop"),
-    ("dance", "a little dance"),
-    ("sleep", "tuck ren in"),
+    ("copy", "copy an answer or a code block"),
+    ("raw", "show answers as written or rendered"),
     ("detach", "leave; work keeps running"),
     ("shutdown", "stop the background daemon and leave"),
 ];
@@ -207,6 +242,8 @@ pub(super) fn shortcut(action: &str) -> &'static str {
         "approvals" => "ctrl+a",
         "detach" => "ctrl+d",
         "help" => "?",
+        "copy" => "ctrl+y",
+        "raw" => "ctrl+r",
         _ => "",
     }
 }
@@ -241,8 +278,8 @@ pub(super) struct App {
     following: HashSet<RunId>,
     pub notice: Option<String>,
     pub offline: bool,
-    /// Lines scrolled up from the newest.
-    pub scroll: u16,
+    pub reading: Reading,
+    pub raw: bool,
     pub team_index: usize,
     /// A task the user asked to see, and whether to ask about stopping it.
     awaiting: Option<(RunId, bool)>,
@@ -288,7 +325,8 @@ impl App {
             following: HashSet::new(),
             notice: None,
             offline: false,
-            scroll: 0,
+            reading: Reading::default(),
+            raw: false,
             team_index: 0,
             awaiting: None,
             pending: None,
@@ -359,8 +397,79 @@ impl App {
         }
     }
 
+    pub(super) fn reading_text(&self) -> bool {
+        self.view == View::Work && self.overlay.is_none() && !self.conversation.is_empty()
+    }
+
+    pub(super) fn mood(&self, agent: &AgentView) -> Mood {
+        if self
+            .attention
+            .approvals()
+            .iter()
+            .any(|a| a.agent == agent.name)
+        {
+            return Mood::Waiting;
+        }
+        if let Some(run) = self.current_run(&agent.name) {
+            return match run.status {
+                RunState::Running => Mood::Working,
+                _ => Mood::Waiting,
+            };
+        }
+        let latest = self.runs.iter().find(|r| r.agent == agent.name);
+        match latest {
+            Some(run) if run.status == RunState::Failed => Mood::Failed,
+            Some(run)
+                if run.status == RunState::Completed && elapsed(run.created_at) < DONE_FOR =>
+            {
+                Mood::Done
+            }
+            _ if matches!(agent.status, AgentState::Resting | AgentState::Disabled) => {
+                Mood::Sleeping
+            }
+            _ => Mood::Resting,
+        }
+    }
+
+    pub(super) fn face(&self, theme: &Theme, name: &AgentName) -> Option<Span<'static>> {
+        let agent = self.agents.iter().find(|a| a.name == *name)?;
+        self.prefs
+            .mascot
+            .then(|| theme.face(agent.avatar, self.mood(agent), self.pet.beat()))
+    }
+
+    pub(super) fn copyable(&self) -> Vec<(String, String)> {
+        let first = |text: &str| {
+            let line = text.lines().find(|l| !l.trim().is_empty());
+            line.unwrap_or_default().trim().to_owned()
+        };
+        let drafts = self
+            .active_run()
+            .and_then(|run| self.live.get(&run.id))
+            .map(|live| ("draft", live.draft.as_str()));
+        let answers = self
+            .conversation
+            .iter()
+            .rev()
+            .filter(|m| m.role == Role::Assistant)
+            .map(|m| ("answer", m.content.as_str()));
+        let mut found = Vec::new();
+        for (kind, text) in drafts
+            .into_iter()
+            .chain(answers)
+            .filter(|(_, text)| !text.trim().is_empty())
+            .take(COPYABLE)
+        {
+            found.push((format!("{kind}  {}", first(text)), text.to_owned()));
+            for (language, code) in markdown::code_blocks(text) {
+                found.push((format!("  code {language}  {}", first(&code)), code));
+            }
+        }
+        found
+    }
+
     /// When the screen next changes by itself, if ever.
-    pub(super) fn next_frame(&self, mascot_drawn: bool) -> Option<Duration> {
+    pub(super) fn next_frame(&self, mascot_drawn: bool, stirring: bool) -> Option<Duration> {
         let work = self.overlay.is_none() && self.view == View::Work;
         // A speech line expires even where there is no room for the cat.
         let shown = mascot_drawn || self.pet.says().is_some();
@@ -373,7 +482,8 @@ impl App {
             .and_then(|(_, at)| SLIDE.checked_sub(now.saturating_duration_since(at)))
             .filter(|left| !left.is_zero())
             .map(|left| left.min(SLIDE / 3));
-        [pet, clock, slide].into_iter().flatten().min()
+        let avatars = stirring.then(|| self.pet.until_beat());
+        [pet, clock, slide, avatars].into_iter().flatten().min()
     }
 
     pub(super) fn opened(&mut self, workspace: WorkspaceView) {
@@ -471,7 +581,7 @@ impl App {
             self.composer = self.drafts.remove(agent.as_str()).unwrap_or_default();
             self.selected = agent;
             self.conversation.clear();
-            self.scroll = 0;
+            self.reading.follow();
         }
         self.view = View::Work;
         self.refresh().into_iter().collect()
@@ -493,6 +603,11 @@ impl App {
             Msg::Key(key) => {
                 self.pet.touch();
                 self.key(key)
+            }
+            Msg::Greet => {
+                self.pet.touch();
+                self.pet.greet();
+                vec![]
             }
             // Pasted text is inserted literally: it never runs a command or confirms anything.
             Msg::Paste(text) => {
@@ -571,7 +686,7 @@ impl App {
                             self.composer.clear();
                         }
                         self.notice = None;
-                        self.scroll = 0;
+                        self.reading.follow();
                         self.pet.react(Act::Bounce);
                         let mut effects = self.follow(run);
                         effects.extend(self.refresh());
@@ -842,6 +957,10 @@ impl App {
         match key.code {
             KeyCode::Char('z') if control => return vec![Effect::Suspend],
             KeyCode::Char('r') if control && self.offline => return vec![Effect::Reconnect],
+            KeyCode::Char('g') if control => {
+                self.pet.greet();
+                return vec![];
+            }
             _ => {}
         }
         if self.overlay.is_some() && control && key.code == KeyCode::Char('d') {
@@ -876,6 +995,8 @@ impl App {
             return vec![];
         }
         match key.code {
+            KeyCode::Char('r') if control => return self.act("raw", ""),
+            KeyCode::Char('y') if control => return self.act("copy", ""),
             KeyCode::Char('c') if control => return self.interrupt(),
             KeyCode::Char('d') if control && self.composer.is_empty() => self.quit = true,
             KeyCode::Char('k') if control => {
@@ -893,8 +1014,8 @@ impl App {
                 self.notice = None;
                 self.view = View::Work;
             }
-            KeyCode::PageUp => self.scroll = self.scroll.saturating_add(8),
-            KeyCode::PageDown => self.scroll = self.scroll.saturating_sub(8),
+            KeyCode::PageUp => self.reading.scroll(8),
+            KeyCode::PageDown => self.reading.scroll(-8),
             code => {
                 return match self.view {
                     View::Work => self.compose(code, key.modifiers),
@@ -977,8 +1098,8 @@ impl App {
             }
             KeyCode::Enter if modifiers.contains(KeyModifiers::ALT) => self.composer.push('\n'),
             KeyCode::Enter => return self.submit(),
-            KeyCode::Up => self.scroll = self.scroll.saturating_add(1),
-            KeyCode::Down => self.scroll = self.scroll.saturating_sub(1),
+            KeyCode::Up => self.reading.scroll(1),
+            KeyCode::Down => self.reading.scroll(-1),
             _ => {}
         }
         vec![]
@@ -1101,6 +1222,26 @@ impl App {
                     return vec![];
                 }
                 effects
+            }
+            Overlay::Copy { index } => {
+                let found = self.copyable();
+                let last = found.len().saturating_sub(1);
+                let index = match key.code {
+                    _ if cancel => return vec![],
+                    KeyCode::Up => index.saturating_sub(1),
+                    KeyCode::Down => (index + 1).min(last),
+                    KeyCode::Enter => {
+                        return found
+                            .into_iter()
+                            .nth(index)
+                            .map(|(_, text)| Effect::Copy(text))
+                            .into_iter()
+                            .collect();
+                    }
+                    _ => index,
+                };
+                self.overlay = Some(Overlay::Copy { index });
+                vec![]
             }
             Overlay::Task(mut page) => {
                 // Ctrl+C backs out here; it never stops the task being read.
@@ -1317,6 +1458,7 @@ impl App {
                 return vec![];
             }
             6 => return self.permissions(self.selected.clone()),
+            7 => self.prefs.mouse = !self.prefs.mouse,
             _ => {
                 self.onboard();
                 return vec![Effect::Discover { refresh: false }];
@@ -1423,18 +1565,24 @@ impl App {
                 return vec![Effect::Status];
             }
             "help" => self.overlay = Some(Overlay::Help),
+            "copy" => {
+                if self.copyable().is_empty() {
+                    self.notice = Some("nothing to copy yet".to_owned());
+                } else {
+                    self.overlay = Some(Overlay::Copy { index: 0 });
+                }
+            }
+            "raw" => {
+                self.raw = !self.raw;
+                let state = if self.raw { "as written" } else { "rendered" };
+                self.notice = Some(format!("answers shown {state}"));
+            }
             "quiet" => {
                 self.set_motion(!self.prefs.motion);
                 let state = if self.prefs.motion { "on" } else { "off" };
                 self.notice = Some(format!("mascot motion {state}"));
                 return vec![Effect::SavePrefs];
             }
-            // Cosmetic only: nothing here reaches the daemon.
-            "pat" => self.pet.play(Act::Pat),
-            "feed" => self.pet.play(Act::Feed),
-            "boop" => self.pet.play(Act::Boop),
-            "dance" => self.pet.play(Act::Dance),
-            "sleep" => self.pet.nap(),
             "detach" => self.quit = true,
             "shutdown" => self.overlay = Some(Overlay::ConfirmShutdown),
             _ => {}
@@ -1444,7 +1592,10 @@ impl App {
 }
 
 /// Rows of the settings panel that can be changed or opened.
-pub(super) const SETTINGS: usize = 7;
+pub(super) const SETTINGS: usize = 8;
+// Counted from the task's start: runs carry no finish time.
+const DONE_FOR: u64 = 600;
+const COPYABLE: usize = 20;
 /// Silence from the model before Ren gets drowsy.
 const SLOW_AFTER: u64 = 20;
 /// Seconds before a local model is reported as not keeping up.

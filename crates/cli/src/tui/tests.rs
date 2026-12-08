@@ -25,6 +25,7 @@ fn agent(name: &str) -> Result<AgentView, &'static str> {
         name: AgentName::try_from(name.to_owned())?,
         purpose: "General assistant.".into(),
         status: AgentState::Ready,
+        avatar: protocol::Avatar::default(),
     })
 }
 
@@ -642,23 +643,81 @@ fn providers_are_searchable_and_the_key_is_never_shown_or_kept() -> TestResult {
 #[ignore = "benchmark"]
 fn redraw_cost() -> TestResult {
     let mut app = app()?;
-    // As much conversation as the daemon will ever send.
-    app.conversation = (0..50)
-        .map(|n| MessageView {
-            run: RunId::new(Uuid::from_u128(n)),
-            run_status: RunState::Completed,
-            role: Role::Assistant,
-            content: "a line of an answer\n".repeat(380),
-            tools: Vec::new(),
+    // As much conversation as the daemon will ever send, with no two blocks alike.
+    let plain: Vec<String> = (0..50)
+        .map(|n| {
+            (0..380)
+                .map(|l| format!("- answer {n} line {l}\n"))
+                .collect()
         })
         .collect();
-    let start = std::time::Instant::now();
-    for _ in 0..20 {
-        screen(&app, 120, 40)?;
+    let rich: Vec<String> = (0..50)
+        .map(|n| {
+            (0..30)
+                .map(|p| {
+                    format!(
+                        "## part {n}.{p}\n\nsome **words** and `code` here\n\n- one\n- two\n\n\
+                         ```rust\nlet x = {n}{p}; // y\n```\n\n"
+                    )
+                })
+                .collect()
+        })
+        .collect();
+    for (name, contents) in [("plain", plain), ("markdown", rich)] {
+        let contents: Vec<&str> = contents.iter().map(String::as_str).collect();
+        answered(&mut app, &contents);
+        let theme = Theme::detect(app.prefs.theme, false, |_| None);
+        let mut terminal = Terminal::new(TestBackend::new(120, 40))?;
+        let mut time = |app: &App| -> Result<_, Box<dyn std::error::Error>> {
+            let start = std::time::Instant::now();
+            theme.next_frame();
+            terminal.draw(|frame| draw(app, &theme, frame))?;
+            Ok(start.elapsed())
+        };
+        let cold = time(&app)?;
+        let mut warm = std::time::Duration::ZERO;
+        for _ in 0..50 {
+            warm += time(&app)?;
+        }
+        let held = theme.cache.borrow().held();
+        println!(
+            "{name:<9} first draw {cold:?}  later {:?}  cached lines {held}",
+            warm / 50
+        );
+        assert!(warm / 50 < std::time::Duration::from_millis(20));
     }
-    let each = start.elapsed() / 20;
-    println!("redraw with a full conversation  {each:?}");
-    assert!(each < std::time::Duration::from_millis(50));
+
+    app.conversation.truncate(1);
+    app.conversation[0].run_status = RunState::Running;
+    let run = app.conversation[0].run;
+    let theme = Theme::detect(app.prefs.theme, false, |_| None);
+    let mut terminal = Terminal::new(TestBackend::new(120, 40))?;
+    let start = std::time::Instant::now();
+    for n in 0..2_000 {
+        let text = if n % 40 == 39 { "end.\n\n" } else { "word " };
+        app.update(Msg::Update(run, Update::Draft { text: text.into() }));
+        theme.next_frame();
+        terminal.draw(|frame| draw(&app, &theme, frame))?;
+    }
+    let held = theme.cache.borrow().held();
+    println!(
+        "stream    per token {:?}  cached lines {held}",
+        start.elapsed() / 2_000
+    );
+
+    app.conversation.clear();
+    app.show(View::Team);
+    for count in [1, 10, 100, 1_000] {
+        app.agents = (0..count)
+            .map(|n| agent(&format!("a{n}")))
+            .collect::<Result<_, _>>()?;
+        let start = std::time::Instant::now();
+        for _ in 0..100 {
+            theme.next_frame();
+            terminal.draw(|frame| draw(&app, &theme, frame))?;
+        }
+        println!("team      {count:>4} agents {:?}", start.elapsed() / 100);
+    }
     Ok(())
 }
 
@@ -998,5 +1057,132 @@ fn actions_offer_only_what_can_be_done_and_open_from_any_page() -> TestResult {
     control(&mut app, 'k');
     assert!(matches!(app.overlay, Some(Overlay::Palette { .. })));
     assert!(screen(&app, 80, 24)?.contains("what do you want to do?"));
+    Ok(())
+}
+
+fn answered(app: &mut App, answers: &[&str]) {
+    app.conversation = (0u128..)
+        .zip(answers)
+        .map(|(n, content)| MessageView {
+            run: RunId::new(Uuid::from_u128(n)),
+            run_status: RunState::Completed,
+            role: Role::Assistant,
+            content: (*content).to_owned(),
+            tools: Vec::new(),
+        })
+        .collect();
+}
+
+#[test]
+fn reading_older_text_stays_put_while_more_arrives_and_through_a_resize() -> TestResult {
+    let mut app = app()?;
+    let numbered: String = (0..80).map(|n| format!("- line {n:02}\n")).collect();
+    answered(&mut app, &[&numbered]);
+    assert!(screen(&app, 90, 30)?.contains("line 79"));
+    press(&mut app, KeyCode::PageUp);
+    press(&mut app, KeyCode::PageUp);
+    let first_line = |shown: &str| {
+        let at = shown.find("line ").map_or(0, |at| at + 5);
+        shown[at..at + 2].to_owned()
+    };
+    let before = screen(&app, 90, 30)?;
+    assert!(!before.contains("line 79"), "{before}");
+    let top = first_line(&before);
+
+    let more = format!("{numbered}- line 80\n- line 81\n");
+    answered(&mut app, &[&more, "a newer answer"]);
+    let after = screen(&app, 90, 30)?;
+    assert_eq!(first_line(&after), top, "{after}");
+    assert_eq!(first_line(&screen(&app, 60, 30)?), top);
+
+    // Another view and back.
+    press(&mut app, KeyCode::Tab);
+    screen(&app, 90, 30)?;
+    press(&mut app, KeyCode::BackTab);
+    assert_eq!(first_line(&screen(&app, 90, 30)?), top);
+
+    for _ in 0..20 {
+        press(&mut app, KeyCode::PageDown);
+    }
+    assert!(screen(&app, 90, 30)?.contains("a newer answer"));
+    assert!(app.reading.anchor.get().is_none(), "back to following");
+    Ok(())
+}
+
+#[test]
+fn answers_and_code_blocks_are_copied_as_written_and_raw_is_a_toggle() -> TestResult {
+    let mut app = app()?;
+    let answer = "## Run it\n\n```sh\n\tcargo test  \n```\n";
+    answered(&mut app, &["older", answer]);
+    assert!(!screen(&app, 90, 30)?.contains("## Run it"));
+    control(&mut app, 'r');
+    assert!(screen(&app, 90, 30)?.contains("## Run it"));
+    control(&mut app, 'r');
+
+    control(&mut app, 'y');
+    assert!(screen(&app, 90, 30)?.contains("code sh  cargo test"));
+    let whole = press(&mut app, KeyCode::Enter);
+    assert!(matches!(whole.as_slice(), [Effect::Copy(text)] if text == answer));
+    control(&mut app, 'y');
+    press(&mut app, KeyCode::Down);
+    let code = press(&mut app, KeyCode::Enter);
+    assert!(matches!(code.as_slice(), [Effect::Copy(text)] if text == "\tcargo test  \n"));
+    Ok(())
+}
+
+#[test]
+fn ren_is_greeted_by_key_or_click_and_the_mouse_is_left_alone_over_text() -> TestResult {
+    let mut app = app()?;
+    for removed in ["pat", "feed", "boop", "dance", "sleep"] {
+        assert!(app.actions(removed).iter().all(|a| a.0 != removed));
+    }
+    let theme = Theme::detect(app.prefs.theme, true, |_| None);
+    let mut terminal = Terminal::new(TestBackend::new(120, 40))?;
+    terminal.draw(|frame| draw(&app, &theme, frame))?;
+    let seat = theme.seat.get().ok_or("no mascot to click")?;
+    assert!(seat.width > 0 && seat.height > 0 && !app.reading_text());
+
+    answered(&mut app, &["text worth selecting"]);
+    assert!(app.reading_text());
+    app.pet.now += std::time::Duration::from_secs(10);
+    assert!(control(&mut app, 'g').is_empty(), "greeting is cosmetic");
+    Ok(())
+}
+
+#[test]
+fn avatars_follow_records_hide_with_the_mascot_and_idle_ones_need_no_timer() -> TestResult {
+    let mut app = app()?;
+    app.agents = (0..1_000)
+        .map(|n| agent(&format!("a{n}")))
+        .collect::<Result<_, _>>()?;
+    app.show(View::Team);
+    let theme = Theme::detect(app.prefs.theme, true, |_| None);
+    let mut terminal = Terminal::new(TestBackend::new(120, 40))?;
+    theme.next_frame();
+    terminal.draw(|frame| draw(&app, &theme, frame))?;
+    assert!(!theme.stirring.get(), "resting avatars must not animate");
+
+    app.runs = vec![protocol::RunView {
+        id: RunId::new(Uuid::from_u128(1)),
+        agent: app.agents[0].name.clone(),
+        input: "job".into(),
+        status: RunState::Running,
+        result: None,
+        error: None,
+        created_at: protocol::Timestamp(0),
+        parent: None,
+        waiting: None,
+    }];
+    theme.next_frame();
+    terminal.draw(|frame| draw(&app, &theme, frame))?;
+    assert!(theme.stirring.get());
+    app.pet.still = true;
+    theme.next_frame();
+    terminal.draw(|frame| draw(&app, &theme, frame))?;
+    assert!(!theme.stirring.get(), "reduced motion");
+
+    assert!(screen(&app, 120, 40)?.contains("=o.o="));
+    app.prefs.mascot = false;
+    assert!(!screen(&app, 120, 40)?.contains("=o.o="));
     Ok(())
 }

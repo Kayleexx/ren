@@ -2,6 +2,7 @@
 
 use super::{
     app::{App, unfinished},
+    markdown,
     theme::{Theme, fit, window, wrap},
 };
 use crossterm::event::KeyCode;
@@ -153,7 +154,7 @@ fn outcome(status: &str) -> &str {
     }
 }
 
-fn body(page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'static>> {
+fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'static>> {
     let report = &page.report;
     let run = &report.run;
     let g = theme.glyphs;
@@ -168,16 +169,17 @@ fn body(page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'static>> {
     } else {
         String::new()
     };
-    let mut lines = vec![
-        Line::from(vec![
-            Span::styled(format!("@{}", run.agent), theme.accent),
-            Span::styled(
-                format!(" {} {}{helper}", g.sep, label(run.status)),
-                theme.muted,
-            ),
-        ]),
-        Line::default(),
+    let mut head = vec![
+        Span::styled(format!("@{}", run.agent), theme.accent),
+        Span::styled(
+            format!(" {} {}{helper}", g.sep, label(run.status)),
+            theme.muted,
+        ),
     ];
+    if let Some(face) = app.face(theme, &run.agent) {
+        head.splice(0..0, [face, Span::raw(" ")]);
+    }
+    let mut lines = vec![Line::from(head), Line::default()];
     lines.extend(plain(&format!("{} {}", g.pointer, run.input), theme.strong));
     lines.push(Line::default());
     let tools: Vec<&RunStep> = report
@@ -188,7 +190,11 @@ fn body(page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'static>> {
     match page.detail {
         Detail::Summary => {
             match (&run.result, &run.error, &run.waiting) {
-                (Some(result), ..) => lines.extend(plain(result, Style::new())),
+                (Some(result), ..) => {
+                    for part in markdown::render(theme, result, width, app.raw) {
+                        lines.extend_from_slice(&part.lines[..part.len]);
+                    }
+                }
                 (None, Some(error), _) => lines.extend(plain(error, theme.error)),
                 (None, None, Some(why)) => lines.extend(plain(why, theme.attention)),
                 (None, None, None) if unfinished(run.status) => {
@@ -238,7 +244,12 @@ fn body(page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'static>> {
                 child.input
             );
             let style = if chosen { theme.accent } else { Style::new() };
-            lines.push(Line::styled(fit(&text, width, g.ellipsis), style));
+            let mut line = Line::styled(fit(&text, width.saturating_sub(6), g.ellipsis), style);
+            if let Some(face) = app.face(theme, &child.agent) {
+                line.spans.insert(0, Span::raw(" "));
+                line.spans.insert(0, face);
+            }
+            lines.push(line);
         }
     }
     lines
@@ -282,7 +293,13 @@ fn keys(page: &TaskPage, sep: &str) -> String {
 }
 
 /// The task, with its keys pinned to the last rows.
-pub(super) fn draw_page(page: &TaskPage, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
+pub(super) fn draw_page(
+    app: &App,
+    page: &TaskPage,
+    theme: &Theme,
+    frame: &mut Frame<'_>,
+    area: Rect,
+) {
     let width = usize::from(area.width);
     let style = if page.confirming {
         theme.attention
@@ -292,7 +309,7 @@ pub(super) fn draw_page(page: &TaskPage, theme: &Theme, frame: &mut Frame<'_>, a
     let keys = wrap(&keys(page, theme.glyphs.sep), width);
     let pinned = (keys.len() as u16).min(area.height);
     let above = area.height - pinned;
-    let lines = body(page, theme, width);
+    let lines = body(app, page, theme, width);
     // A chosen helper is always on screen; otherwise the user scrolls.
     let skip = if page.report.children.is_empty() {
         usize::from(page.scroll).min(lines.len().saturating_sub(usize::from(above)))

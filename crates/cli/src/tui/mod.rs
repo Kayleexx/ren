@@ -2,7 +2,11 @@
 
 mod app;
 mod attention;
+mod avatar;
+mod clipboard;
+mod highlight;
 mod layout;
+mod markdown;
 mod overlay;
 mod permissions;
 mod pet;
@@ -22,7 +26,10 @@ use crate::{
 };
 use app::{App, Effect, Msg, Snapshot};
 use crossterm::{
-    event::{DisableBracketedPaste, EnableBracketedPaste, Event, EventStream, KeyEventKind},
+    event::{
+        DisableBracketedPaste, EnableBracketedPaste, Event, EventStream, KeyCode, KeyEvent,
+        KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    },
     execute,
 };
 use futures_util::StreamExt;
@@ -30,10 +37,10 @@ use protocol::{
     AgentName, Endpoint, EnvVarName, ErrorBody, ErrorKind, EventCursor, HostedProvider, ModelList,
     Permission, PermissionView, Request, RunId, WorkspaceId,
 };
-use ratatui::DefaultTerminal;
+use ratatui::{DefaultTerminal, layout::Rect};
 use runtime::{credential, secret::Secret};
 use std::{
-    io,
+    io::{self, Write},
     time::{Duration, Instant},
 };
 use tokio::{
@@ -75,8 +82,21 @@ impl Drop for Screen {
     fn drop(&mut self) {
         // Restoration is best effort: the terminal may already be gone.
         let _ = execute!(io::stdout(), DisableBracketedPaste);
+        let _ = mouse(false);
         ratatui::restore();
     }
+}
+
+// Button presses only: motion reporting would wake the loop on every mouse move.
+fn mouse(capture: bool) -> io::Result<()> {
+    let sequence: &[u8] = if capture {
+        b"\x1b[?1000h\x1b[?1006h"
+    } else {
+        b"\x1b[?1006l\x1b[?1000l"
+    };
+    let mut out = io::stdout();
+    out.write_all(sequence)?;
+    out.flush()
 }
 
 pub(crate) async fn run(context: &Context, start: Start) -> Result<(), ClientError> {
@@ -126,6 +146,7 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
     let mut terminate = signal(SignalKind::terminate())?;
     let mut hangup = signal(SignalKind::hangup())?;
     let mut effects = app.initial_effects();
+    let mut clickable = false;
     loop {
         for effect in effects.drain(..) {
             match effect {
@@ -135,6 +156,7 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
                         .map_err(io::Error::from)?;
                     screen = Screen::enter()?;
                     screen.0.clear()?;
+                    clickable = false;
                 }
                 // Aborting closes the connection, which cancels the download.
                 Effect::CancelPull => {
@@ -148,6 +170,9 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
                     }
                 }
                 Effect::Later => {}
+                Effect::Copy(text) => {
+                    app.notice = Some(clipboard::copy(&text, &mut io::stdout()).await);
+                }
                 effect => {
                     let pulling = matches!(effect, Effect::Pull(_));
                     let task = perform(effect, app, context, explicit, &messages);
@@ -172,14 +197,24 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
                 .memory_available
                 .is_some_and(|free| free < LOW_MEMORY);
         }
-        theme.drew.set(false);
+        theme.next_frame();
         screen.0.draw(|frame| view::draw(app, &theme, frame))?;
+        // Capturing the mouse takes over text selection, so never while text worth copying shows.
+        let wanted = app.prefs.mouse && theme.seat.get().is_some() && !app.reading_text();
+        if wanted != clickable {
+            mouse(wanted)?;
+            clickable = wanted;
+        }
         // One deadline: the loop sleeps until something on screen is due to change.
-        let nap = app.next_frame(theme.drew.get());
+        let nap = app.next_frame(theme.drew.get(), theme.stirring.get());
         let message = tokio::select! {
             event = keys.next() => match event {
                 Some(Ok(Event::Key(key))) if key.kind != KeyEventKind::Release => Msg::Key(key),
                 Some(Ok(Event::Paste(text))) => Msg::Paste(text),
+                Some(Ok(Event::Mouse(event))) => match clicked(event, theme.seat.get()) {
+                    Some(message) => message,
+                    None => continue,
+                },
                 Some(Ok(_)) => continue,
                 // The terminal is gone; work continues in the daemon.
                 Some(Err(_)) | None => return Ok(()),
@@ -196,6 +231,18 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
         while let Ok(message) = inbox.try_recv() {
             effects.extend(app.update(message));
         }
+    }
+}
+
+fn clicked(event: MouseEvent, seat: Option<Rect>) -> Option<Msg> {
+    let arrow = |code| Msg::Key(KeyEvent::new(code, KeyModifiers::NONE));
+    match event.kind {
+        MouseEventKind::Down(MouseButton::Left) => seat
+            .is_some_and(|seat| seat.contains((event.column, event.row).into()))
+            .then_some(Msg::Greet),
+        MouseEventKind::ScrollUp => Some(arrow(KeyCode::Up)),
+        MouseEventKind::ScrollDown => Some(arrow(KeyCode::Down)),
+        _ => None,
     }
 }
 
@@ -287,7 +334,11 @@ fn perform(
                 Msg::Permissions(agent, result)
             }
             Effect::Shutdown => Msg::Stopped(client.shutdown().await.map(|_| ())),
-            Effect::Suspend | Effect::CancelPull | Effect::Later | Effect::SavePrefs => return,
+            Effect::Suspend
+            | Effect::CancelPull
+            | Effect::Later
+            | Effect::SavePrefs
+            | Effect::Copy(_) => return,
         };
         // The receiver is gone only when the UI has closed.
         let _ = messages.send(message).await;

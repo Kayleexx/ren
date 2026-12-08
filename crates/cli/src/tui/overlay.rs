@@ -15,7 +15,7 @@ use ratatui::{
     widgets::{Clear, Paragraph},
 };
 
-const KEYS: [(&str, &str); 13] = [
+const KEYS: [(&str, &str); 16] = [
     ("enter", "send or open"),
     ("alt+enter", "new line"),
     ("@", "pick an agent"),
@@ -24,6 +24,9 @@ const KEYS: [(&str, &str); 13] = [
     ("tab", "next view"),
     ("pgup pgdn", "scroll"),
     ("ctrl+o", "show or fold tool steps"),
+    ("ctrl+y", "copy an answer or code block"),
+    ("ctrl+r", "answers rendered or as written"),
+    ("ctrl+g", "say hi to ren, or click it"),
     ("ctrl+a", "answer what an agent is asking"),
     ("t  p  s", "in Team: tasks, permissions, stop"),
     ("esc", "close"),
@@ -33,7 +36,10 @@ const KEYS: [(&str, &str); 13] = [
 
 /// Whether this is a short list that leaves the workspace visible behind it.
 pub(super) fn is_menu(open: &Overlay) -> bool {
-    matches!(open, Overlay::AgentPicker { .. } | Overlay::Palette { .. })
+    matches!(
+        open,
+        Overlay::AgentPicker { .. } | Overlay::Palette { .. } | Overlay::Copy { .. }
+    )
 }
 
 struct Rows<'a> {
@@ -43,18 +49,28 @@ struct Rows<'a> {
 
 impl Rows<'_> {
     fn row(&self, selected: bool, text: &str) -> Line<'static> {
+        self.pictured(selected, None, text)
+    }
+
+    fn pictured(&self, selected: bool, face: Option<Span<'static>>, text: &str) -> Line<'static> {
         let g = self.theme.glyphs;
-        let text = fit(text, self.width.saturating_sub(2), g.ellipsis);
+        let taken = 2 + face.as_ref().map_or(0, |f| f.width() + 1);
+        let text = fit(text, self.width.saturating_sub(taken), g.ellipsis);
         let pad = " ".repeat(
             self.width
-                .saturating_sub(2 + Span::raw(text.as_str()).width()),
+                .saturating_sub(taken + Span::raw(text.as_str()).width()),
         );
         let (mark, style) = if selected {
             (g.pointer, self.theme.accent.patch(self.theme.selected))
         } else {
             (" ", Style::new())
         };
-        Line::styled(format!("{mark} {text}{pad}"), style)
+        let mut spans = vec![Span::raw(format!("{mark} "))];
+        if let Some(face) = face {
+            spans.extend([face, Span::raw(" ")]);
+        }
+        spans.push(Span::raw(format!("{text}{pad}")));
+        Line::from(spans).style(style)
     }
 
     fn prose(&self, text: &str, style: Style) -> Vec<Line<'static>> {
@@ -100,7 +116,7 @@ pub(super) fn menu(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
             lines.extend(window(*index, matches.len(), room).map(|i| {
                 let agent = matches[i];
                 let text = format!("{:<14}{}", agent.name, agent.purpose);
-                rows.row(i == *index, &text)
+                rows.pictured(i == *index, app.face(theme, &agent.name), &text)
             }));
         }
         Overlay::Palette { input, index } => {
@@ -130,6 +146,16 @@ pub(super) fn menu(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
                 };
                 rows.row(i == *index, &text)
             }));
+        }
+        Overlay::Copy { index } => {
+            let found = app.copyable();
+            lines.push(Line::styled(
+                "copy  enter takes it, esc closes",
+                theme.accent,
+            ));
+            lines.extend(
+                window(*index, found.len(), room).map(|i| rows.row(i == *index, &found[i].0)),
+            );
         }
         _ => return,
     }
@@ -167,7 +193,10 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
 
     let (title, lines): (&str, Vec<Line<'static>>) = match open {
         // Setup is its own screen and menus are drawn by `menu`.
-        Overlay::Setup(_) | Overlay::AgentPicker { .. } | Overlay::Palette { .. } => return,
+        Overlay::Setup(_)
+        | Overlay::AgentPicker { .. }
+        | Overlay::Palette { .. }
+        | Overlay::Copy { .. } => return,
         Overlay::Help => (
             "keys",
             KEYS.iter()
@@ -214,6 +243,7 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
                 ("keys", "show all shortcuts".to_owned()),
                 ("provider", model),
                 ("permissions", "what each agent may do".to_owned()),
+                ("mouse", format!("{} (click ren)", on(prefs.mouse))),
             ];
             let mut lines: Vec<Line<'static>> = window(*index, settings.len(), room)
                 .map(|i| {
@@ -283,7 +313,7 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
                 content.width,
                 content.height.saturating_sub(1),
             );
-            tasks::draw_page(task, theme, frame, readable(below));
+            tasks::draw_page(app, task, theme, frame, readable(below));
             return;
         }
     };
