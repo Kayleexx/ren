@@ -41,6 +41,13 @@ impl Avatar {
     pub const CREATURES: u8 = 17;
     pub const COLOURS: u8 = 6;
     pub const FACES: u8 = 3;
+    /// The colour only `main` wears: it looks like Ren, the lime cat.
+    pub const REN: u8 = u8::MAX;
+    pub const MAIN: Self = Self {
+        creature: 0,
+        colour: Self::REN,
+        face: 0,
+    };
 
     pub fn pick(random: u64) -> Self {
         let [a, b, c, ..] = random.to_le_bytes();

@@ -35,7 +35,7 @@ impl Mood {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Eyes {
+pub(super) enum Eyes {
     #[default]
     Open,
     Shut,
@@ -180,13 +180,13 @@ fn at(avatar: Avatar, mood: Mood, ms: u64, changed: Option<u64>) -> (Look, Optio
     (open, Some(period - into))
 }
 
-fn dot(grid: &mut Grid, x: usize, y: usize, ink: Ink) {
+pub(super) fn dot(grid: &mut Grid, x: usize, y: usize, ink: Ink) {
     if let Some(cell) = grid.get_mut(y).and_then(|row| row.get_mut(x)) {
         *cell = ink;
     }
 }
 
-fn assemble(creature: &Creature, sprite: &Sprite, gesture: bool) -> Grid {
+pub(super) fn assemble(creature: &Creature, sprite: &Sprite, gesture: bool) -> Grid {
     sprite
         .art
         .iter()
@@ -223,7 +223,7 @@ fn shape(eyes: Eyes, size: usize) -> Vec<(usize, isize)> {
     }
 }
 
-fn stamp(grid: &mut Grid, sprite: &Sprite, eyes: Eyes, size: usize) {
+pub(super) fn stamp(grid: &mut Grid, sprite: &Sprite, eyes: Eyes, size: usize) {
     let (x, y) = sprite.eye;
     let width = grid.first().map_or(0, Vec::len);
     let aside: isize = match eyes {

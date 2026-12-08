@@ -4,7 +4,7 @@ use super::{
     avatar::{self, Mood},
     creatures, markdown,
     pet::{self, Pose},
-    pixel::{self, Grid, Ink},
+    pixel::{Grid, Ink},
     prefs::ThemeName,
 };
 use crate::output::clean;
@@ -244,6 +244,9 @@ impl Theme {
             let deep = |c: u8| if self.light { c / 4 * 3 } else { c };
             Color::Rgb(deep(r), deep(g), deep(b))
         };
+        if avatar.colour == Avatar::REN {
+            return self.ren();
+        }
         if !self.exact {
             return Palette {
                 coat: creature.named,
@@ -262,13 +265,18 @@ impl Theme {
         }
     }
 
-    // Ren is one colour all over.
+    // Ren's lime, shared with `main`.
     fn ren(&self) -> Palette {
         let coat = self.accent.fg.unwrap_or(Color::Reset);
+        let (shade, light) = match (self.exact, self.light) {
+            (true, false) => (Color::Rgb(0x86, 0xB3, 0x5C), Color::Rgb(0xF0, 0xFB, 0xDF)),
+            (true, true) => (coat, Color::Rgb(0xA8, 0xC8, 0x80)),
+            (false, _) => (coat, Color::White),
+        };
         Palette {
             coat,
-            shade: coat,
-            light: coat,
+            shade,
+            light,
             accent: coat,
         }
     }
@@ -396,18 +404,18 @@ impl Theme {
                 .map(|row| Line::from(Span::styled(row, self.accent)))
                 .collect();
         }
-        let mut lines = self.paint(&pet::pixels(pose), self.ren());
+        let mut lines = self.paint(&pet::pixels(pose, false), self.ren());
         self.mark(&mut lines, pose, 1);
         lines
     }
 
-    /// The mascot at twice the size, for large screens.
+    /// The mascot drawn large, for roomy screens.
     pub(super) fn mascot_large(&self, pose: Pose) -> Vec<Line<'static>> {
         if !self.unicode {
             return self.mascot(pose);
         }
         self.drew.set(true);
-        let mut lines = self.paint(&pixel::doubled(&pet::pixels(pose)), self.ren());
+        let mut lines = self.paint(&pet::pixels(pose, true), self.ren());
         self.mark(&mut lines, pose, 2);
         lines
     }
@@ -461,7 +469,7 @@ impl Theme {
     ) -> Vec<Line<'static>> {
         let title = Line::styled(title.to_owned(), self.strong);
         let subtitle = Line::styled(subtitle.to_owned(), self.muted);
-        if usize::from(width) < 16 + title.width().max(subtitle.width()) {
+        if usize::from(width) < pet::WIDTH + 3 + title.width().max(subtitle.width()) {
             return vec![title, subtitle];
         }
         let mut lines = self.mascot(pose);

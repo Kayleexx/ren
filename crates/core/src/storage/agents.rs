@@ -95,12 +95,18 @@ impl Database {
         while let Some(row) = rows.next()? {
             let name: String = row.get(1)?;
             let status: String = row.get(3)?;
+            let name = AgentName::try_from(name.clone()).map_err(|_| StorageError::Value(name))?;
+            let avatar = if name.is_main() {
+                Avatar::MAIN
+            } else {
+                Avatar::from_bits(row.get(4)?)
+            };
             agents.push(AgentView {
                 id: parse_id(row.get(0)?)?,
-                name: AgentName::try_from(name.clone()).map_err(|_| StorageError::Value(name))?,
+                name,
                 purpose: row.get(2)?,
                 status: AgentState::parse(&status).ok_or(StorageError::Value(status))?,
-                avatar: Avatar::from_bits(row.get(4)?),
+                avatar,
             });
         }
         Ok(agents)

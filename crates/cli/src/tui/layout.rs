@@ -77,8 +77,8 @@ pub(super) fn introduction(
     let mut lines = Vec::new();
     let mut cat = None;
     if let Some(pose) = pose {
-        // The large cat is 26 cells wide and, with its words, 14 rows tall.
-        lines = if area.width >= 30 && area.height >= 16 {
+        // The large cat is 32 cells wide and, with its words, 14 rows tall.
+        lines = if area.width >= 34 && area.height >= 16 {
             theme.mascot_large(pose)
         } else {
             theme.mascot(pose)

@@ -512,7 +512,7 @@ fn draw_welcome(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
     let seated = pose.is_some() && theme.drew.get();
     let top = centered(frame, area, lines);
     if seated {
-        theme.seat(Rect::new(area.x, area.y + top, 13, 5), area);
+        theme.seat(Rect::new(area.x, area.y + top, CAT, 5), area);
     }
 }
 
@@ -571,14 +571,14 @@ fn draw_work(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
         lines.extend(suggestions(app, theme, company.width, limit.min(12)));
         frame.render_widget(Paragraph::new(lines), company);
         if app.prefs.mascot {
-            theme.seat(Rect::new(company.x, company.y, 13, 5), company);
+            theme.seat(Rect::new(company.x, company.y, CAT, 5), company);
         }
         talk
     } else if area.height >= 14 && app.prefs.mascot {
         let [talk, company] =
             Layout::vertical([Constraint::Min(0), Constraint::Length(5)]).areas(area);
         frame.render_widget(Paragraph::new(company_lines(app, theme)), company);
-        theme.seat(Rect::new(company.x, company.y, 13, 5), company);
+        theme.seat(Rect::new(company.x, company.y, CAT, 5), company);
         talk
     } else {
         area
@@ -1013,6 +1013,7 @@ fn access(app: &App, theme: &Theme, agent: &AgentView, width: usize) -> Vec<Line
 }
 
 const LABEL: usize = 9;
+const CAT: u16 = super::pet::WIDTH as u16;
 
 fn field(theme: &Theme, name: &str, value: &str, width: usize) -> Vec<Line<'static>> {
     let rows = wrap(value, width.saturating_sub(LABEL));

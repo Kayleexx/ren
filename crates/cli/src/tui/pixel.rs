@@ -29,13 +29,3 @@ impl Ink {
 }
 
 pub(super) type Grid = Vec<Vec<Ink>>;
-
-/// Each pixel doubled both ways, for large screens.
-pub(super) fn doubled(grid: &Grid) -> Grid {
-    grid.iter()
-        .flat_map(|row| {
-            let wide: Vec<Ink> = row.iter().flat_map(|ink| [*ink, *ink]).collect();
-            [wide.clone(), wide]
-        })
-        .collect()
-}
