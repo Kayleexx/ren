@@ -3,9 +3,13 @@
 mod app;
 mod attention;
 mod avatar;
+mod chats;
 mod clipboard;
+mod composer;
 mod creatures;
+mod finder;
 mod highlight;
+mod inspector;
 mod layout;
 mod markdown;
 mod memory;
@@ -38,12 +42,13 @@ use crossterm::{
 use futures_util::StreamExt;
 use protocol::{
     AgentName, Endpoint, EnvVarName, ErrorBody, ErrorKind, EventCursor, HostedProvider, ModelList,
-    Permission, PermissionView, Request, RunId, WorkspaceId,
+    Permission, PermissionView, Request, RunId, SessionChange, SessionId, SessionView, WorkspaceId,
 };
 use ratatui::{DefaultTerminal, layout::Rect};
 use runtime::{credential, secret::Secret};
 use std::{
     io::{self, Write},
+    path::Path,
     time::{Duration, Instant},
 };
 use tokio::{
@@ -109,6 +114,7 @@ pub(crate) async fn run(context: &Context, start: Start) -> Result<(), ClientErr
     if let Some(workspace) = &app.workspace {
         // Failing to save only repeats the news next time.
         let _ = app.attention.save(context.client.data_dir(), workspace.id);
+        let _ = app.place().save(context.client.data_dir(), workspace.id);
     }
     ended
 }
@@ -138,6 +144,7 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
     match context.resolve().await {
         Ok(workspace) => {
             app.attention.load(&data, workspace.id);
+            app.restore(prefs::Place::load(&data, workspace.id));
             app.opened(workspace);
         }
         Err(ClientError::Refused(body)) if body.kind == ErrorKind::NotSetUp => app.onboard(),
@@ -151,8 +158,17 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
     let mut effects = app.initial_effects();
     let mut clickable = false;
     loop {
+        let mut effects_later = Vec::new();
         for effect in effects.drain(..) {
             match effect {
+                Effect::Edit(text) => {
+                    drop(screen);
+                    let edited = edit(&data, &text).await;
+                    screen = Screen::enter()?;
+                    screen.0.clear()?;
+                    clickable = false;
+                    effects_later.push(app.update(Msg::Edited(edited)));
+                }
                 Effect::Suspend => {
                     drop(screen);
                     rustix::process::kill_current_process_group(rustix::process::Signal::TSTP)
@@ -185,6 +201,7 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
                 }
             }
         }
+        effects.extend(effects_later.into_iter().flatten());
         if app.quit {
             return Ok(());
         }
@@ -328,6 +345,38 @@ fn perform(
                 };
                 Msg::Status([vec![daemon, model], doctor::system_lines()].concat())
             }
+            Effect::Search { query, scope } => {
+                let Some(workspace) = workspace else { return };
+                let request = Request::Search {
+                    workspace,
+                    query: query.clone(),
+                    scope,
+                };
+                Msg::Found(
+                    query,
+                    scope,
+                    expect_reply!(client.call(request).await, Found),
+                )
+            }
+            Effect::Chats {
+                query,
+                archived,
+                change,
+            } => {
+                let Some(workspace) = workspace else { return };
+                Msg::Chats(conversations(&client, workspace, query, archived, change).await)
+            }
+            Effect::Preview(text) => {
+                let Some(workspace) = workspace else { return };
+                let request = Request::Attachments {
+                    workspace,
+                    agent,
+                    text: text.clone(),
+                };
+                let reply = expect_reply!(client.call(request).await, Attachments);
+                Msg::Previewed(text, reply)
+            }
+            Effect::Inspect(run) => Msg::Inspected(inspect(&client, run).await),
             Effect::Context(run, call) => Msg::Context(expect_reply!(
                 client.call(Request::Context { run, call }).await,
                 Context
@@ -350,12 +399,71 @@ fn perform(
             | Effect::CancelPull
             | Effect::Later
             | Effect::SavePrefs
-            | Effect::Copy(_) => return,
+            | Effect::Copy(_)
+            | Effect::Edit(_) => return,
         };
         // The receiver is gone only when the UI has closed.
         let _ = messages.send(message).await;
     })
     .abort_handle()
+}
+
+async fn conversations(
+    client: &Client,
+    workspace: WorkspaceId,
+    query: String,
+    archived: bool,
+    change: Option<(SessionId, SessionChange)>,
+) -> Result<Vec<SessionView>, ClientError> {
+    if let Some((session, change)) = change {
+        let request = Request::ChangeSession {
+            workspace,
+            session,
+            change,
+        };
+        client.call(request).await?;
+    }
+    let request = Request::Sessions {
+        workspace,
+        query: Some(query),
+        archived,
+    };
+    expect_reply!(client.call(request).await, Sessions)
+}
+
+async fn inspect(client: &Client, run: RunId) -> Result<Box<inspector::Inspected>, ClientError> {
+    let report = expect_reply!(client.call(Request::Inspect { run }).await, Report)?;
+    let request = Request::Context { run, call: None };
+    let context = match expect_reply!(client.call(request).await, Context) {
+        Err(ClientError::Refused(_)) => None,
+        other => Some(other?),
+    };
+    Ok(Box::new(inspector::Inspected { report, context }))
+}
+
+async fn edit(data: &Path, text: &str) -> Result<String, String> {
+    let editor = std::env::var("VISUAL")
+        .or_else(|_| std::env::var("EDITOR"))
+        .map_err(|_| "set $EDITOR to write in your editor".to_owned())?;
+    let mut words = editor.split_whitespace();
+    let program = words.next().ok_or("$EDITOR is empty")?;
+    let path = data.join("compose.md");
+    let failed = |error: io::Error| format!("editor: {error}");
+    std::fs::write(&path, text).map_err(failed)?;
+    let status = tokio::process::Command::new(program)
+        .args(words)
+        .arg(&path)
+        .status()
+        .await;
+    let edited = std::fs::read_to_string(&path);
+    let _ = std::fs::remove_file(&path);
+    match status {
+        Ok(status) if status.success() => edited.map_err(failed),
+        Ok(status) => Err(format!(
+            "editor ended with {status}; your draft is unchanged"
+        )),
+        Err(error) => Err(failed(error)),
+    }
 }
 
 /// A typed key goes straight to the keyring; the daemon reads it from there.

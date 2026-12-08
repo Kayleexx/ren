@@ -4,12 +4,15 @@ use super::{
     app::{Anchor, App, Overlay, SLIDE, View, elapsed, unfinished},
     attention,
     avatar::{self, Mood},
+    inspector,
     layout::{centered, inset, introduction, readable, split},
     markdown::{self, Block as Part},
     memory, overlay, permissions, setup_view,
     tasks::label,
+    tasks::{condensed, described},
     theme::{Background, Figure, Theme, ends, fit, wrap},
 };
+use crate::output::clean;
 use protocol::{
     AgentView, ModelSettings, Permission, Role, RunId, ServerKind, state::AgentState,
     state::RunState,
@@ -47,16 +50,16 @@ fn draw_workspace(app: &App, theme: &Theme, frame: &mut Frame<'_>) {
     let width = inner.width;
     let page = app.overlay.as_ref().filter(|o| !overlay::is_menu(o));
 
-    let input = input_lines(app, width);
+    let input = input_lines(app, theme, width);
     let composing = app.view == View::Work && page.is_none();
     // The composer gives up its frame, then its hints, before the input itself.
     let boxed = width >= 44 && inner.height >= 18;
     let airy = boxed && inner.height >= 28;
     let composer_height = match (composing, boxed, inner.height >= 9) {
         (false, ..) => 0,
-        (true, true, _) => input.len() as u16 + if airy { 6 } else { 4 },
-        (true, false, true) => input.len() as u16 + 2,
-        (true, false, false) => input.len() as u16 + 1,
+        (true, true, _) => input.lines.len() as u16 + if airy { 6 } else { 4 },
+        (true, false, true) => input.lines.len() as u16 + 2,
+        (true, false, false) => input.lines.len() as u16 + 1,
     };
     let notice = notice(app, theme, width);
     let spaced = u16::from(inner.height >= 14);
@@ -345,10 +348,75 @@ fn now(app: &App, theme: &Theme, width: u16) -> Vec<Line<'static>> {
     lines
 }
 
-fn input_lines(app: &App, width: u16) -> Vec<String> {
-    let lines = wrap(&app.composer, usize::from(width).saturating_sub(6));
-    let skip = lines.len().saturating_sub(MAX_INPUT_LINES);
-    lines.into_iter().skip(skip).collect()
+struct Input {
+    lines: Vec<Line<'static>>,
+    cursor: (u16, u16),
+}
+
+fn attached(app: &App, theme: &Theme, room: usize) -> Vec<Line<'static>> {
+    let g = theme.glyphs;
+    app.preview
+        .1
+        .iter()
+        .map(|file| {
+            let range = match (file.from, file.to) {
+                (Some(from), Some(to)) if from != to => format!(" lines {from}-{to}"),
+                (Some(from), _) => format!(" line {from}"),
+                _ => String::new(),
+            };
+            let (text, style) = match &file.problem {
+                Some(problem) => (format!("@{}: {problem}", file.path), theme.attention),
+                None => (
+                    format!(
+                        "attaches {}{range} {} {} line(s), {:.1} KB",
+                        file.path,
+                        g.sep,
+                        file.lines,
+                        file.bytes as f64 / 1024.0
+                    ),
+                    theme.muted,
+                ),
+            };
+            Line::styled(fit(&text, room, g.ellipsis), style)
+        })
+        .collect()
+}
+
+fn input_lines(app: &App, theme: &Theme, width: u16) -> Input {
+    let g = theme.glyphs;
+    let room = usize::from(width).saturating_sub(6);
+    let mut lines = attached(app, theme, room);
+    let above = lines.len() as u16;
+    if app.composer.is_empty() {
+        let hint = format!("{PLACEHOLDER}{}", g.ellipsis);
+        lines.push(Line::from(vec![
+            Span::styled(format!("{} ", g.pointer), theme.muted),
+            Span::styled(fit(&hint, room, g.ellipsis), theme.muted),
+        ]));
+        return Input {
+            lines,
+            cursor: (above, 0),
+        };
+    }
+    let (rows, row, column) = app.composer.rows(room);
+    let skip = (row + 1).saturating_sub(MAX_INPUT_LINES);
+    let selection = app.composer.selection().unwrap_or_default();
+    for (number, range) in rows.iter().enumerate().skip(skip).take(MAX_INPUT_LINES) {
+        let mark = if number == 0 { g.pointer } else { " " };
+        let start = selection.start.clamp(range.start, range.end);
+        let end = selection.end.clamp(range.start, range.end);
+        let part = |a: usize, b: usize| clean(&app.composer[a..b]);
+        lines.push(Line::from(vec![
+            Span::styled(format!("{mark} "), theme.muted),
+            Span::raw(part(range.start, start)),
+            Span::styled(part(start, end), theme.selected),
+            Span::raw(part(end, range.end)),
+        ]));
+    }
+    Input {
+        lines,
+        cursor: (above + (row - skip) as u16, column as u16),
+    }
 }
 
 fn draw_composer(
@@ -356,7 +424,7 @@ fn draw_composer(
     theme: &Theme,
     frame: &mut Frame<'_>,
     area: Rect,
-    input: &[String],
+    input: &Input,
     boxed: bool,
 ) {
     let inner = if boxed {
@@ -370,31 +438,34 @@ fn draw_composer(
         who.extend([face, Span::raw(" ")]);
     }
     who.push(Span::styled(format!("@{}", app.selected), theme.accent));
+    let about = match &app.workspace {
+        Some(w) if inner.width >= 60 => {
+            let place = if w.model.is_local() {
+                "local"
+            } else {
+                "hosted"
+            };
+            format!(
+                "{} {} {place} {} read-only",
+                model_name(&w.model),
+                g.sep,
+                g.sep
+            )
+        }
+        _ => "read-only".to_owned(),
+    };
+    let about = fit(
+        &about,
+        usize::from(inner.width).saturating_sub(20),
+        g.ellipsis,
+    );
     let mut lines = vec![ends(
         who,
-        vec![Span::styled("read-only", theme.muted)],
+        vec![Span::styled(about, theme.muted)],
         inner.width,
     )];
-    for (number, text) in input.iter().enumerate() {
-        let mark = if number == 0 { g.pointer } else { " " };
-        let content = if app.composer.is_empty() {
-            Span::styled(
-                fit(
-                    &format!("{PLACEHOLDER}{}", g.ellipsis),
-                    usize::from(inner.width).saturating_sub(2),
-                    g.ellipsis,
-                ),
-                theme.muted,
-            )
-        } else {
-            Span::raw(text.clone())
-        };
-        lines.push(Line::from(vec![
-            Span::styled(format!("{mark} "), theme.muted),
-            content,
-        ]));
-    }
-    let airy = boxed && usize::from(inner.height) >= input.len() + 4;
+    lines.extend(input.lines.iter().cloned());
+    let airy = boxed && usize::from(inner.height) >= input.lines.len() + 4;
     if airy {
         lines.insert(1, Line::default());
         lines.push(Line::default());
@@ -402,10 +473,15 @@ fn draw_composer(
     if usize::from(inner.height) > lines.len() {
         let sep = g.sep;
         let keys = if app.composer.is_empty() {
-            format!("@ agents {sep} / actions")
+            format!("@ agents, files {sep} / actions")
         } else {
-            "alt+enter new line".to_owned()
+            format!("alt+enter new line {sep} ctrl+e editor {sep} ctrl+p previous")
         };
+        let keys = fit(
+            &keys,
+            usize::from(inner.width).saturating_sub(10),
+            g.ellipsis,
+        );
         lines.push(ends(
             vec![Span::styled(keys, theme.muted)],
             vec![Span::styled(format!("enter {}", g.enter), theme.accent)],
@@ -413,13 +489,9 @@ fn draw_composer(
         ));
     }
     if app.overlay.is_none() {
-        let typed = match input.last() {
-            Some(last) if !app.composer.is_empty() => Span::raw(last.as_str()).width() as u16,
-            _ => 0,
-        };
-        let x = inner.x + (2 + typed).min(inner.width.saturating_sub(1));
-        let above = input.len() as u16 + u16::from(airy);
-        let y = inner.y + above.min(inner.height.saturating_sub(1));
+        let (row, column) = input.cursor;
+        let x = inner.x + (2 + column).min(inner.width.saturating_sub(1));
+        let y = inner.y + (1 + row + u16::from(airy)).min(inner.height.saturating_sub(1));
         frame.set_cursor_position((x, y));
     }
     frame.render_widget(Paragraph::new(lines), inner);
@@ -575,6 +647,7 @@ fn draw_work(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
     }
     let g = theme.glyphs;
     // Wide screens put Ren and recent work beside the conversation; narrow ones put Ren under it.
+    app.wide.set(area.width >= SIDEBAR_AT);
     let area = if area.width >= SIDEBAR_AT {
         let side = (area.width / 4).max(40);
         let [talk, _, company] = Layout::horizontal([
@@ -589,8 +662,17 @@ fn draw_work(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
             Vec::new()
         };
         lines.push(Line::default());
-        let limit = usize::from(talk.height).saturating_sub(lines.len() + 1);
-        lines.extend(suggestions(app, theme, company.width, limit.min(12)));
+        let panel = if app.prefs.inspector {
+            inspector::lines(app, theme, usize::from(company.width))
+        } else {
+            Vec::new()
+        };
+        if panel.is_empty() {
+            let limit = usize::from(talk.height).saturating_sub(lines.len() + 1);
+            lines.extend(suggestions(app, theme, company.width, limit.min(12)));
+        } else {
+            lines.extend(panel);
+        }
         frame.render_widget(Paragraph::new(lines), company);
         if app.prefs.mascot {
             theme.seat(Rect::new(company.x, company.y, CAT, 5), company);
@@ -637,18 +719,20 @@ fn draw_work(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
                 push(&mut lines, &message.content, &ask, theme.accent);
             }
             Role::Assistant => {
+                let tools: Vec<(&str, bool)> =
+                    message.tools.iter().map(|t| (t.as_str(), true)).collect();
                 if app.expanded {
                     for tool in &message.tools {
                         let tool = fit(tool, width.saturating_sub(4), g.ellipsis);
                         push(&mut lines, &tool, &format!("  {} ", g.sep), theme.muted);
                     }
-                } else if let Some(first) = message.tools.first() {
-                    let more = match message.tools.len() - 1 {
-                        0 => String::new(),
-                        n => format!(" +{n} more"),
-                    };
-                    let summary = fit(first, width.saturating_sub(24), g.ellipsis);
-                    let summary = format!("{summary}{more} {} ctrl+o", g.sep);
+                } else if !tools.is_empty() {
+                    let summary = condensed(&tools).join(", ");
+                    let summary = format!(
+                        "{} {} ctrl+o",
+                        fit(&summary, width.saturating_sub(16), g.ellipsis),
+                        g.sep
+                    );
                     push(&mut lines, &summary, &format!("  {} ", g.sep), theme.muted);
                 }
                 if !message.content.is_empty() {
@@ -693,7 +777,13 @@ fn draw_work(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
             }
             RunState::Running | RunState::Waiting => {
                 for activity in live.map(|l| l.activity.as_slice()).unwrap_or_default() {
-                    push(&mut lines, activity, "  ", theme.muted);
+                    let activity = match activity.split_once(' ') {
+                        Some((mark @ ("✓" | "✗"), call)) => {
+                            format!("{mark} {}", described(call))
+                        }
+                        _ => activity.clone(),
+                    };
+                    push(&mut lines, &activity, "  ", theme.muted);
                 }
                 if let Some(draft) = live.map(|l| &l.draft).filter(|d| !d.is_empty()) {
                     push(&mut lines, "draft, not yet accepted", "  ", theme.attention);
@@ -872,10 +962,10 @@ fn entry(
     theme: &Theme,
     agent: &AgentView,
     chosen: bool,
+    pictured: bool,
     width: u16,
 ) -> Vec<Line<'static>> {
     let g = theme.glyphs;
-    let pictured = app.prefs.mascot && width >= 34;
     let taken = if pictured { avatar::SMALL_WIDTH + 3 } else { 0 };
     let room = usize::from(width).saturating_sub(taken + 2);
     let (state, style) = status(app, theme, agent);
@@ -942,14 +1032,16 @@ fn draw_team(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
     let mut lines = vec![Line::styled("YOUR AGENTS", theme.muted), Line::default()];
     let rows = usize::from(list.height.saturating_sub(3));
     // A clear row between creatures, so a hop never touches its neighbour.
-    let pictured = app.prefs.mascot && list.width >= 34;
+    let fitting = rows / (avatar::SMALL_ROWS + 1);
+    let pictured =
+        app.prefs.mascot && list.width >= 34 && (fitting >= 3 || app.agents.len() < fitting);
     let each = if pictured { avatar::SMALL_ROWS + 1 } else { 3 };
     let range = super::theme::window(app.team_index, app.agents.len() + 1, rows / each);
     for index in range {
         let chosen = index == app.team_index;
         match app.agents.get(index) {
             Some(agent) => {
-                lines.extend(entry(app, theme, agent, chosen, list.width));
+                lines.extend(entry(app, theme, agent, chosen, pictured, list.width));
                 if pictured {
                     lines.push(Line::default());
                 }
@@ -1056,7 +1148,7 @@ fn labelled(name: &str, style: Style, rows: Vec<String>) -> Vec<Line<'static>> {
 }
 
 // The model by name; a hosted one also says where requests go.
-fn model_name(model: &ModelSettings) -> String {
+pub(super) fn model_name(model: &ModelSettings) -> String {
     match model {
         ModelSettings::OpenaiCompatible { name, .. } if model.is_local() => {
             name.as_str().to_owned()
@@ -1170,9 +1262,13 @@ fn draw_memory(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
         .prefs
         .mascot
         .then(|| Figure::Ren(app.pet.frame(app.pet_facts()).0));
-    // A note being read or written gets the whole width.
+    let empty = app
+        .memory
+        .loaded
+        .as_ref()
+        .is_some_and(|l| l.notes.is_empty() && l.changes.is_empty() && l.query.is_empty());
     let busy = app.memory.open.is_some() || app.memory.typing.is_some();
-    let main = match split(area).filter(|_| !busy) {
+    let main = match split(area).filter(|_| empty && !busy) {
         Some((side, main)) => {
             introduction(
                 theme,
@@ -1184,7 +1280,7 @@ fn draw_memory(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
             );
             readable(main)
         }
-        None => readable(area),
+        None => area,
     };
     memory::draw(&app.memory, theme, frame, main, elapsed);
 }

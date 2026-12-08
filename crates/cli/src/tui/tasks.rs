@@ -149,26 +149,55 @@ impl TaskPage {
     }
 }
 
-/// A recorded step in plain words, or as recorded when it cannot be read.
-fn described(step: &RunStep) -> String {
-    let Some((tool, arguments)) = step.label.split_once(' ') else {
-        return step.label.clone();
+pub(super) fn described(label: &str) -> String {
+    let Some((tool, arguments)) = label.split_once(' ') else {
+        return label.to_owned();
     };
-    let Ok(arguments) = serde_json::from_str::<serde_json::Value>(arguments) else {
-        return step.label.clone();
-    };
+    let arguments: serde_json::Value = serde_json::from_str(arguments).unwrap_or_default();
     let of = |key: &str| arguments[key].as_str().unwrap_or(".").to_owned();
     match tool {
         "read_file" => format!("read {}", of("path")),
+        "list_files" if of("path") == "." => "listed the workspace".to_owned(),
         "list_files" => format!("listed {}", of("path")),
-        "search_files" => format!("searched for \"{}\"", of("query")),
+        "search_files" => format!("searched files for \"{}\"", of("query")),
         "calculate" => format!("calculated {}", of("expression")),
         "sha256" => "hashed a text".to_owned(),
-        "delegate" => format!("asked @{}", of("agent")),
+        "delegate" => format!("asked @{} for help", of("agent")),
         "recall_memory" => format!("searched memory for \"{}\"", of("query")),
         "remember" => format!("noted: {}", of("content")),
-        _ => step.label.clone(),
+        _ => label.to_owned(),
     }
+}
+
+pub(super) fn condensed(tools: &[(&str, bool)]) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut rest = tools;
+    while let Some(&(first, worked)) = rest.first() {
+        let verb = first.split(' ').next().unwrap_or(first);
+        let same = rest
+            .iter()
+            .take_while(|(label, ok)| *ok == worked && label.split(' ').next() == Some(verb))
+            .count();
+        let many = match verb {
+            "read_file" => Some("files read"),
+            "list_files" => Some("folders listed"),
+            "search_files" => Some("file searches"),
+            "recall_memory" => Some("memory searches"),
+            _ => None,
+        };
+        match many.filter(|_| same > 1 && worked) {
+            Some(many) => {
+                lines.push(format!("{same} {many}"));
+                rest = &rest[same..];
+            }
+            None => {
+                let failed = if worked { "" } else { " (failed)" };
+                lines.push(format!("{}{failed}", described(first)));
+                rest = &rest[1..];
+            }
+        }
+    }
+    lines
 }
 
 fn outcome(status: &str) -> &str {
@@ -214,6 +243,11 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
         .collect();
     match page.detail {
         Detail::Summary => {
+            if let Some((text, good)) = super::inspector::validity(report) {
+                let style = if good { theme.muted } else { theme.attention };
+                lines.extend(plain(&format!("context: {text}"), style));
+                lines.push(Line::default());
+            }
             match (&run.result, &run.error, &run.waiting) {
                 (Some(result), ..) => {
                     for part in markdown::render(theme, result, width, app.raw) {
@@ -228,7 +262,7 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
                 (None, None, None) => lines.extend(plain("No answer was recorded.", theme.muted)),
             }
             for step in tools.iter().filter(|s| s.status == "needs_resolution") {
-                let text = format!("May already have happened: {}", described(step));
+                let text = format!("May already have happened: {}", described(&step.label));
                 lines.extend(plain(&text, theme.attention));
             }
         }
@@ -238,7 +272,12 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
                 lines.push(Line::styled("no tools used", theme.muted));
             }
             for step in &tools {
-                let text = format!("{} {} {}", described(step), g.sep, outcome(&step.status));
+                let text = format!(
+                    "{} {} {}",
+                    described(&step.label),
+                    g.sep,
+                    outcome(&step.status)
+                );
                 lines.extend(plain(&text, Style::new()));
             }
         }
@@ -294,6 +333,8 @@ fn lens_body(view: &ContextView, theme: &Theme, width: usize) -> Vec<Line<'stati
             "turn" => "step",
             "change" => "added",
             "summary" => "shortened",
+            "file" => "attached file",
+            "note" | "rule" => "memory",
             other => other,
         };
         let head = format!("{name} {} ~{} {} {}", g.sep, block.tokens, g.sep, block.why);

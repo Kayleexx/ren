@@ -1,7 +1,7 @@
 //! Pages that take over the workspace body, and menus that sit above the composer.
 
 use super::{
-    app::{App, Overlay, shortcut, unfinished},
+    app::{App, Overlay, unfinished},
     attention,
     layout::{introduction, readable, split},
     permissions, tasks,
@@ -15,11 +15,19 @@ use ratatui::{
     widgets::{Clear, Paragraph},
 };
 
-const KEYS: [(&str, &str); 16] = [
+const KEYS: [(&str, &str); 21] = [
     ("enter", "send or open"),
-    ("alt+enter", "new line"),
-    ("@", "pick an agent"),
-    ("/  ctrl+k", "actions"),
+    ("alt+enter", "new line (also ctrl+j)"),
+    ("@", "pick an agent, or attach a file (path#10-40)"),
+    (
+        "/  ctrl+k",
+        "find actions, conversations, tasks, memory, files",
+    ),
+    ("ctrl+left", "move by word; shift selects"),
+    ("ctrl+w ctrl+u", "delete a word or to the line start"),
+    ("ctrl+p ctrl+n", "earlier and later messages you sent"),
+    ("ctrl+e", "write in $EDITOR"),
+    ("ctrl+b", "the latest task beside the conversation"),
     ("\\@  \\/", "send a literal @ or /"),
     ("tab", "next view"),
     ("pgup pgdn", "scroll"),
@@ -38,7 +46,7 @@ const KEYS: [(&str, &str); 16] = [
 pub(super) fn is_menu(open: &Overlay) -> bool {
     matches!(
         open,
-        Overlay::AgentPicker { .. } | Overlay::Palette { .. } | Overlay::Copy { .. }
+        Overlay::AgentPicker { .. } | Overlay::Palette(_) | Overlay::Copy { .. }
     )
 }
 
@@ -104,48 +112,38 @@ pub(super) fn menu(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
         lines.push(theme.rule(area.width));
     }
     match open {
-        Overlay::AgentPicker { filter, index } => {
-            let matches = app.picker_matches(filter);
-            lines.push(Line::styled(
-                format!("switch agent  @{filter}"),
-                theme.accent,
-            ));
-            if matches.is_empty() {
-                lines.push(rows.muted("no agent matches"));
+        Overlay::AgentPicker {
+            filter,
+            index,
+            files,
+            attaching,
+            ..
+        } => {
+            let agents = if *attaching {
+                Vec::new()
+            } else {
+                app.picker_matches(filter)
+            };
+            let title = if *attaching {
+                format!("attach a file  @{filter}")
+            } else {
+                format!("switch agent or attach a file  @{filter}")
+            };
+            lines.push(Line::styled(title, theme.accent));
+            let count = agents.len() + files.len();
+            if count == 0 {
+                lines.push(rows.muted("nothing matches"));
             }
-            lines.extend(window(*index, matches.len(), room).map(|i| {
-                let agent = matches[i];
-                let text = format!("{:<14}{}", agent.name, agent.purpose);
-                rows.pictured(i == *index, app.face(theme, &agent.name), &text)
+            lines.extend(window(*index, count, room).map(|i| match agents.get(i) {
+                Some(agent) => {
+                    let text = format!("{:<14}{}", agent.name, agent.purpose);
+                    rows.pictured(i == *index, app.face(theme, &agent.name), &text)
+                }
+                None => rows.row(i == *index, &files[i - agents.len()]),
             }));
         }
-        Overlay::Palette { input, index } => {
-            let matches = app.actions(input);
-            let typed = if input.is_empty() {
-                Span::styled("what do you want to do?", theme.muted)
-            } else {
-                Span::raw(input.clone())
-            };
-            lines.push(Line::from(vec![
-                Span::styled("actions  /", theme.accent),
-                typed,
-            ]));
-            if matches.is_empty() {
-                lines.push(rows.muted("no action matches"));
-            }
-            lines.extend(window(*index, matches.len(), room).map(|i| {
-                let (name, description) = matches[i];
-                let key = shortcut(name);
-                let text = format!("/{name:<13}{description}");
-                // The key sits at the right edge of the rows that have one.
-                let room = rows.width.saturating_sub(key.len() + 3);
-                let text = if key.is_empty() {
-                    text
-                } else {
-                    format!("{:<room$} {key}", fit(&text, room, theme.glyphs.ellipsis))
-                };
-                rows.row(i == *index, &text)
-            }));
+        Overlay::Palette(finder) => {
+            lines.extend(finder.lines(app, theme, rows.width, room));
         }
         Overlay::Copy { index } => {
             let found = app.copyable();
@@ -198,8 +196,9 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
         // Setup is its own screen and menus are drawn by `menu`.
         Overlay::Setup(_)
         | Overlay::AgentPicker { .. }
-        | Overlay::Palette { .. }
+        | Overlay::Palette(_)
         | Overlay::Copy { .. } => return,
+        Overlay::Chats(chats) => ("find previous work", chats.lines(theme, rows.width, room)),
         Overlay::Help => (
             "keys",
             KEYS.iter()

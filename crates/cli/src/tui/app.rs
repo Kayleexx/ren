@@ -13,6 +13,13 @@ use super::{
     setup::{Hidden, Setup},
     tasks::{self, TaskPage},
 };
+use super::{
+    chats::{self, Chats},
+    composer::{Composer, Move},
+    finder::{Finder, Item},
+    inspector::Inspected,
+    prefs::Place,
+};
 use crate::client::{ClientError, new_request_id};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use protocol::{
@@ -21,6 +28,7 @@ use protocol::{
     PullProgress, Purpose, Request, RequestId, Role, RunId, RunReport, RunView, TaskText,
     Timestamp, ToolStatus, Update, WorkspaceView, state::AgentState, state::RunState,
 };
+use protocol::{AttachmentView, SearchScope, SearchView, SessionChange, SessionId, SessionView};
 use ratatui::text::Span;
 use std::{
     cell::Cell,
@@ -41,11 +49,12 @@ pub(super) enum Overlay {
     AgentPicker {
         filter: String,
         index: usize,
+        files: Vec<String>,
+        asked: Option<String>,
+        attaching: bool,
     },
-    Palette {
-        input: String,
-        index: usize,
-    },
+    Palette(Box<Finder>),
+    Chats(Chats),
     Help,
     Status(Vec<String>),
     Settings {
@@ -141,6 +150,11 @@ pub(super) struct Snapshot {
 
 #[derive(Debug)]
 pub(super) enum Msg {
+    Found(String, SearchScope, Result<Box<SearchView>, ClientError>),
+    Chats(Result<Vec<SessionView>, ClientError>),
+    Previewed(String, Result<Vec<AttachmentView>, ClientError>),
+    Inspected(Result<Box<Inspected>, ClientError>),
+    Edited(Result<String, String>),
     Listed(Result<(HostedProvider, ModelList), ClientError>),
     Key(KeyEvent),
     Paste(String),
@@ -169,6 +183,18 @@ pub(super) enum Msg {
 
 #[derive(Debug)]
 pub(super) enum Effect {
+    Search {
+        query: String,
+        scope: SearchScope,
+    },
+    Chats {
+        query: String,
+        archived: bool,
+        change: Option<(SessionId, SessionChange)>,
+    },
+    Preview(String),
+    Inspect(RunId),
+    Edit(String),
     Refresh,
     Watch(EventCursor),
     Reconnect,
@@ -215,10 +241,18 @@ pub(super) enum Effect {
 /// Palette actions as `(command, description)`.
 const CANCELLING: &str = "cancelling…";
 
-pub(super) const ACTIONS: [(&str, &str); 21] = [
+pub(super) const ACTIONS: [(&str, &str); 26] = [
     ("new", "create an agent: new <name> <purpose>"),
     ("switch", "switch agent"),
     ("conversation", "start a new conversation"),
+    (
+        "sessions",
+        "previous conversations: resume, rename, archive",
+    ),
+    ("context", "what the latest task was given"),
+    ("inspector", "the latest task beside the conversation"),
+    ("attach", "add a workspace file to your message"),
+    ("editor", "write your message in your editor"),
     ("cancel", "stop the running task"),
     ("work", "open Work"),
     ("team", "open Team"),
@@ -249,6 +283,31 @@ pub(super) fn shortcut(action: &str) -> &'static str {
         "help" => "?",
         "copy" => "ctrl+y",
         "raw" => "ctrl+r",
+        "inspector" => "ctrl+b",
+        "editor" => "ctrl+e",
+        "attach" => "@",
+        _ => "",
+    }
+}
+
+fn aliases(action: &str) -> &'static str {
+    match action {
+        "new" => "add agent create",
+        "switch" => "talk agent",
+        "conversation" => "new chat session thread clear",
+        "sessions" => "chats threads history find previous resume rename archive",
+        "context" => "tokens lens what it saw inputs memory files",
+        "inspector" => "task details panel steps helpers",
+        "attach" => "file reference include",
+        "editor" => "long prompt compose vim",
+        "cancel" => "stop interrupt abort",
+        "history" => "tasks find previous work runs",
+        "memory" => "notes knowledge remember correct forget",
+        "model" => "provider change llm",
+        "permissions" => "allow deny access rules",
+        "inbox" => "activity notifications news",
+        "status" => "doctor runtime health",
+        "detach" => "quit exit leave",
         _ => "",
     }
 }
@@ -259,9 +318,9 @@ fn matching_actions(input: &str) -> Vec<(&'static str, &'static str)> {
     let named = ACTIONS
         .into_iter()
         .filter(|(name, _)| name.starts_with(word));
-    let described = ACTIONS
-        .into_iter()
-        .filter(|(name, about)| !name.starts_with(word) && about.contains(word));
+    let described = ACTIONS.into_iter().filter(|(name, about)| {
+        !name.starts_with(word) && (about.contains(word) || aliases(name).contains(word))
+    });
     named.chain(described).collect()
 }
 
@@ -277,8 +336,15 @@ pub(super) struct App {
     pub runs: Vec<RunView>,
     pub conversation: Vec<MessageView>,
     pub attention: Attention,
-    pub composer: String,
-    drafts: HashMap<String, String>,
+    pub composer: Composer,
+    drafts: HashMap<String, Composer>,
+    pub preview: (String, Vec<AttachmentView>),
+    pub inspected: Option<Box<Inspected>>,
+    inspecting: Option<(RunId, RunState)>,
+    searching: String,
+    back: Option<Box<Finder>>,
+    lens_wanted: bool,
+    pub wide: Cell<bool>,
     pub live: HashMap<RunId, Live>,
     following: HashSet<RunId>,
     pub notice: Option<String>,
@@ -333,8 +399,15 @@ impl App {
             runs: Vec::new(),
             conversation: Vec::new(),
             attention: Attention::default(),
-            composer: String::new(),
+            composer: Composer::default(),
             drafts: HashMap::new(),
+            preview: (String::new(), Vec::new()),
+            inspected: None,
+            inspecting: None,
+            searching: String::new(),
+            back: None,
+            lens_wanted: false,
+            wide: Cell::new(false),
             live: HashMap::new(),
             following: HashSet::new(),
             notice: None,
@@ -623,15 +696,66 @@ impl App {
             .find(|run| run.agent == *agent && unfinished(run.status))
     }
 
-    /// Actions that can do something now.
     pub(super) fn actions(&self, input: &str) -> Vec<(&'static str, &'static str)> {
         let mut actions = matching_actions(input);
-        actions.retain(|(name, _)| match *name {
-            "cancel" => self.active_run().is_some(),
-            "approvals" => !self.attention.approvals().is_empty(),
-            _ => true,
-        });
+        actions.retain(|(name, _)| self.refusal(name).is_none());
         actions
+    }
+
+    pub(super) fn unavailable(
+        &self,
+        input: &str,
+    ) -> Vec<(&'static str, &'static str, &'static str)> {
+        matching_actions(input)
+            .into_iter()
+            .filter_map(|(name, about)| Some((name, about, self.refusal(name)?)))
+            .collect()
+    }
+
+    fn refusal(&self, action: &str) -> Option<&'static str> {
+        match action {
+            "cancel" => self.active_run().is_none().then_some("nothing is running"),
+            "approvals" => self
+                .attention
+                .approvals()
+                .is_empty()
+                .then_some("nothing is being asked"),
+            "context" | "inspector" => self.conversation.is_empty().then_some("no task here yet"),
+            _ => None,
+        }
+    }
+
+    fn latest(&self) -> Option<(RunId, RunState)> {
+        self.conversation.last().map(|m| (m.run, m.run_status))
+    }
+
+    pub(super) fn restore(&mut self, place: Place) {
+        if let Ok(agent) = AgentName::try_from(place.agent) {
+            self.selected = agent;
+        }
+        self.drafts = place
+            .drafts
+            .into_iter()
+            .map(|(agent, draft)| (agent, Composer::from(draft.as_str())))
+            .collect();
+        self.composer = self
+            .drafts
+            .remove(self.selected.as_str())
+            .unwrap_or_default();
+    }
+
+    pub(super) fn place(&self) -> Place {
+        let mut drafts: std::collections::BTreeMap<String, String> = self
+            .drafts
+            .iter()
+            .map(|(agent, draft)| (agent.clone(), draft.to_string()))
+            .collect();
+        drafts.insert(self.selected.to_string(), self.composer.to_string());
+        drafts.retain(|_, draft| !draft.is_empty());
+        Place {
+            agent: self.selected.to_string(),
+            drafts,
+        }
     }
 
     fn open(&mut self, run: RunId, stop: bool) -> Vec<Effect> {
@@ -654,6 +778,7 @@ impl App {
             self.composer = self.drafts.remove(agent.as_str()).unwrap_or_default();
             self.selected = agent;
             self.conversation.clear();
+            self.inspected = None;
             self.reading.follow();
         }
         self.view = View::Work;
@@ -680,16 +805,72 @@ impl App {
         }
         effects.extend(self.profile_effect());
         effects.extend(self.memory_effect());
+        effects.extend(self.lookups());
         effects
     }
 
     /// Memory is read only while it is on screen.
     fn memory_effect(&mut self) -> Option<Effect> {
-        let wanted = self.view == View::Memory && self.memory.stale && self.workspace.is_some();
+        let changed = self.memory.stale || self.memory.unpeeked();
+        let wanted = self.view == View::Memory && changed && self.workspace.is_some();
         wanted.then(|| {
             self.memory.stale = false;
+            self.memory.looked();
             Effect::Memory(self.memory.ask(None))
         })
+    }
+
+    fn lookups(&mut self) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        if self.workspace.is_none() {
+            return effects;
+        }
+        let query = match &self.overlay {
+            Some(Overlay::Palette(finder)) => Some(finder.query(self)),
+            _ => None,
+        };
+        if let Some(query) = query
+            && query != self.searching
+        {
+            self.searching.clone_from(&query);
+            if !query.is_empty() {
+                effects.push(Effect::Search {
+                    query,
+                    scope: SearchScope::Everything,
+                });
+            }
+        }
+        if let Some(Overlay::AgentPicker { filter, asked, .. }) = &mut self.overlay {
+            let query = filter.split('#').next().unwrap_or_default().to_owned();
+            if asked.as_ref() != Some(&query) {
+                *asked = Some(query.clone());
+                effects.push(Effect::Search {
+                    query,
+                    scope: SearchScope::FileNames,
+                });
+            }
+        }
+        let references = self.composer.references();
+        if references != self.preview.0 {
+            self.preview = (references.clone(), Vec::new());
+            if !references.is_empty() {
+                effects.push(Effect::Preview(references));
+            }
+        }
+        effects
+    }
+
+    fn inspect(&mut self) -> Option<Effect> {
+        let latest = self.latest();
+        let running = latest.is_some_and(|(_, status)| unfinished(status));
+        if !self.prefs.inspector || latest == self.inspecting && !running {
+            return None;
+        }
+        self.inspecting = latest;
+        if latest.is_none() {
+            self.inspected = None;
+        }
+        latest.map(|(run, _)| Effect::Inspect(run))
     }
 
     fn handle(&mut self, message: Msg) -> Vec<Effect> {
@@ -709,7 +890,7 @@ impl App {
                 let text = text.replace("\r\n", "\n").replace('\r', "\n");
                 match &mut self.overlay {
                     None if self.view == View::Memory => self.memory.paste(&text),
-                    None => self.composer.push_str(&text),
+                    None => self.composer.insert(&text),
                     Some(Overlay::NewAgent(form)) => {
                         let field = if form.on_purpose {
                             &mut form.purpose
@@ -776,10 +957,11 @@ impl App {
                 match result {
                     Ok(run) => {
                         // Only now is the task saved, so only now does it leave the composer.
-                        if let Some((_, _, text)) = self.pending.take()
-                            && self.composer == text
-                        {
-                            self.composer.clear();
+                        if let Some((_, _, text)) = self.pending.take() {
+                            self.composer.remember(&text);
+                            if self.composer == text {
+                                self.composer.set(String::new());
+                            }
                         }
                         self.notice = None;
                         self.reading.follow();
@@ -852,9 +1034,60 @@ impl App {
                             let mut page = TaskPage::new(report);
                             page.confirming = stop && unfinished(page.report.run.status);
                             self.overlay = Some(Overlay::Task(page));
+                            if std::mem::take(&mut self.lens_wanted) {
+                                return vec![Effect::Context(id, None)];
+                            }
                         }
                     }
                 }
+                vec![]
+            }
+            Msg::Found(query, scope, Ok(found)) => {
+                match (&mut self.overlay, scope) {
+                    (Some(Overlay::Palette(finder)), SearchScope::Everything) => {
+                        finder.searched = query;
+                        finder.found = *found;
+                    }
+                    (Some(Overlay::AgentPicker { asked, files, .. }), SearchScope::FileNames)
+                        if asked.as_ref() == Some(&query) =>
+                    {
+                        *files = found.files.into_iter().map(|f| f.path).collect();
+                    }
+                    _ => {}
+                }
+                vec![]
+            }
+            Msg::Chats(Ok(list)) => {
+                if let Some(Overlay::Chats(chats)) = &mut self.overlay {
+                    chats.receive(list);
+                }
+                vec![]
+            }
+            Msg::Previewed(references, Ok(files)) => {
+                if self.preview.0 == references {
+                    self.preview.1 = files;
+                }
+                vec![]
+            }
+            Msg::Inspected(Ok(inspected)) => {
+                if self.inspecting.map(|(run, _)| run) == Some(inspected.report.run.id) {
+                    self.inspected = Some(inspected);
+                }
+                vec![]
+            }
+            Msg::Edited(Ok(text)) => {
+                self.composer.set(text.trim_end().to_owned());
+                vec![]
+            }
+            Msg::Edited(Err(error)) => {
+                self.notice = Some(error);
+                vec![]
+            }
+            Msg::Found(.., Err(error))
+            | Msg::Chats(Err(error))
+            | Msg::Previewed(_, Err(error))
+            | Msg::Inspected(Err(error)) => {
+                self.failed(&error);
                 vec![]
             }
             Msg::Context(Ok(view)) => {
@@ -973,6 +1206,7 @@ impl App {
         // Rules and notes may have changed elsewhere; what shows them asks again.
         self.profile = None;
         self.memory.stale = true;
+
         // The daemon's record replaces any reason heard earlier on a follow stream.
         for run in &self.runs {
             if let Some(live) = self.live.get_mut(&run.id) {
@@ -1012,6 +1246,7 @@ impl App {
             }),
             _ => {}
         }
+        effects.extend(self.inspect());
         if stale {
             effects.extend(self.refresh());
         }
@@ -1102,10 +1337,7 @@ impl App {
             None | Some(Overlay::Setup(_) | Overlay::NewAgent(_))
         );
         if page && control && key.code == KeyCode::Char('k') {
-            self.overlay = Some(Overlay::Palette {
-                input: String::new(),
-                index: 0,
-            });
+            self.overlay = Some(Overlay::Palette(Box::default()));
             return vec![];
         }
         // A held ctrl or alt is a shortcut, never a typed letter or an answer.
@@ -1113,11 +1345,22 @@ impl App {
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
             && matches!(key.code, KeyCode::Char(c) if c != 'c');
-        if shortcut && self.overlay.is_some() {
+        if shortcut
+            && self
+                .overlay
+                .as_ref()
+                .is_some_and(|o| !matches!(o, Overlay::Chats(_)))
+        {
             return vec![];
         }
         if let Some(overlay) = self.overlay.take() {
-            return self.overlay_key(overlay, key);
+            let page = matches!(overlay, Overlay::Task(_));
+            let effects = self.overlay_key(overlay, key);
+            if page && self.overlay.is_none() && effects.is_empty() {
+                self.overlay = self.back.take().map(Overlay::Palette);
+                self.searching.clear();
+            }
+            return effects;
         }
         if self.view == View::Memory {
             let typing = self.memory.typing.is_some() || self.memory.confirming;
@@ -1135,14 +1378,17 @@ impl App {
         }
         match key.code {
             KeyCode::Char('r') if control => return self.act("raw", ""),
-            KeyCode::Char('y') if control => return self.act("copy", ""),
+            KeyCode::Char('y') if control => {
+                return match self.composer.selected() {
+                    Some(text) => vec![Effect::Copy(text.to_owned())],
+                    None => self.act("copy", ""),
+                };
+            }
+            KeyCode::Char('b') if control => return self.act("inspector", ""),
             KeyCode::Char('c') if control => return self.interrupt(),
             KeyCode::Char('d') if control && self.composer.is_empty() => self.quit = true,
             KeyCode::Char('k') if control => {
-                self.overlay = Some(Overlay::Palette {
-                    input: String::new(),
-                    index: 0,
-                });
+                self.overlay = Some(Overlay::Palette(Box::default()));
             }
             KeyCode::Char('a') if control && !self.attention.approvals().is_empty() => {
                 self.overlay = Some(Overlay::Question);
@@ -1177,6 +1423,7 @@ impl App {
         match self.memory.key(code, workspace, &self.selected) {
             memory::Key::Ignored => None,
             memory::Key::Done => Some(vec![]),
+            memory::Key::Open(run) => Some(self.open(run, false)),
             memory::Key::Ask(ask) => {
                 self.notice = None;
                 Some(vec![Effect::Memory(ask)])
@@ -1231,27 +1478,61 @@ impl App {
         vec![]
     }
 
+    fn picker(&mut self, filter: &str, attaching: bool) {
+        self.overlay = Some(Overlay::AgentPicker {
+            filter: filter.to_owned(),
+            index: 0,
+            files: Vec::new(),
+            asked: None,
+            attaching,
+        });
+    }
+
     fn compose(&mut self, code: KeyCode, modifiers: KeyModifiers) -> Vec<Effect> {
+        let control = modifiers.contains(KeyModifiers::CONTROL);
+        let alt = modifiers.contains(KeyModifiers::ALT);
+        let selecting = modifiers.contains(KeyModifiers::SHIFT);
+        let word = control || alt;
+        let tall = self.composer.contains('\n');
+        let before = self
+            .composer
+            .get(..self.composer.cursor())
+            .unwrap_or_default();
+        let starts_word = before.chars().next_back().is_none_or(char::is_whitespace);
         match code {
-            KeyCode::Char('@') if self.composer.is_empty() => {
-                self.overlay = Some(Overlay::AgentPicker {
-                    filter: String::new(),
-                    index: 0,
-                });
+            KeyCode::Char('@') if starts_word && !control => {
+                let attaching = !self.composer.is_empty();
+                self.picker("", attaching);
             }
             KeyCode::Char('/') if self.composer.is_empty() => {
-                self.overlay = Some(Overlay::Palette {
-                    input: String::new(),
-                    index: 0,
-                });
+                self.overlay = Some(Overlay::Palette(Box::default()));
             }
             KeyCode::Char('?') if self.composer.is_empty() => self.overlay = Some(Overlay::Help),
-            KeyCode::Char(c) if !modifiers.contains(KeyModifiers::CONTROL) => self.composer.push(c),
-            KeyCode::Backspace => {
-                self.composer.pop();
+            KeyCode::Char('j') if control => self.composer.insert("\n"),
+            KeyCode::Char('w') if control => self.composer.erase(Move::WordLeft),
+            KeyCode::Char('u') if control => self.composer.erase(Move::LineStart),
+            KeyCode::Char('a') if control => self.composer.go(Move::LineStart, false),
+            KeyCode::Char('e') if control => return self.act("editor", ""),
+            KeyCode::Char('p') if control => self.composer.recall(true),
+            KeyCode::Char('n') if control => self.composer.recall(false),
+            KeyCode::Char('b') if alt => self.composer.go(Move::WordLeft, false),
+            KeyCode::Char('f') if alt => self.composer.go(Move::WordRight, false),
+            KeyCode::Char(c) if !control && !alt => {
+                self.composer.insert(c.encode_utf8(&mut [0; 4]));
             }
-            KeyCode::Enter if modifiers.contains(KeyModifiers::ALT) => self.composer.push('\n'),
+            KeyCode::Backspace if word => self.composer.erase(Move::WordLeft),
+            KeyCode::Backspace => self.composer.erase(Move::Left),
+            KeyCode::Delete => self.composer.erase(Move::Right),
+            KeyCode::Left if word => self.composer.go(Move::WordLeft, selecting),
+            KeyCode::Right if word => self.composer.go(Move::WordRight, selecting),
+            KeyCode::Left => self.composer.go(Move::Left, selecting),
+            KeyCode::Right => self.composer.go(Move::Right, selecting),
+            KeyCode::Home => self.composer.go(Move::LineStart, selecting),
+            KeyCode::End => self.composer.go(Move::LineEnd, selecting),
+            KeyCode::Enter if alt || selecting => self.composer.insert("\n"),
             KeyCode::Enter => return self.submit(),
+            KeyCode::Up if tall => self.composer.go(Move::Up, selecting),
+            KeyCode::Down if tall => self.composer.go(Move::Down, selecting),
             KeyCode::Up => self.reading.scroll(1),
             KeyCode::Down => self.reading.scroll(-1),
             _ => {}
@@ -1274,7 +1555,7 @@ impl App {
             .composer
             .strip_prefix('\\')
             .filter(|rest| rest.starts_with(['@', '/', '?']))
-            .unwrap_or(&self.composer);
+            .unwrap_or(&*self.composer);
         let text = match TaskText::try_from(literal.to_owned()) {
             Ok(text) => text,
             Err(error) => {
@@ -1292,7 +1573,7 @@ impl App {
             Some((id, previous, _)) if *previous == request => *id,
             _ => new_request_id(),
         };
-        self.pending = Some((id, request.clone(), self.composer.clone()));
+        self.pending = Some((id, request.clone(), self.composer.to_string()));
         self.sending = true;
         vec![Effect::Submit { id, request }]
     }
@@ -1488,17 +1769,40 @@ impl App {
             Overlay::AgentPicker {
                 mut filter,
                 mut index,
+                files,
+                asked,
+                attaching,
             } => {
-                let matches = self.picker_matches(&filter);
+                let agents: Vec<AgentName> = if attaching {
+                    Vec::new()
+                } else {
+                    let matches = self.picker_matches(&filter);
+                    matches.into_iter().map(|a| a.name.clone()).collect()
+                };
+                let count = agents.len() + files.len();
                 match key.code {
                     KeyCode::Enter | KeyCode::Tab => {
-                        return match matches.get(index).map(|a| a.name.clone()) {
-                            Some(agent) => self.select(agent),
-                            None => vec![],
-                        };
+                        if let Some(agent) = agents.get(index) {
+                            return self.select(agent.clone());
+                        }
+                        if let Some(path) = files.get(index - agents.len()) {
+                            let range = filter.find('#').map_or("", |at| &filter[at..]);
+                            let path = if path.contains(['.', '/']) {
+                                path.clone()
+                            } else {
+                                format!("./{path}")
+                            };
+                            self.view = View::Work;
+                            self.composer.insert(&format!("@{path}{range} "));
+                        }
+                        return vec![];
+                    }
+                    KeyCode::Char(' ') => {
+                        self.composer.insert(&format!("@{filter} "));
+                        return vec![];
                     }
                     KeyCode::Up => index = index.saturating_sub(1),
-                    KeyCode::Down => index = (index + 1).min(matches.len().saturating_sub(1)),
+                    KeyCode::Down => index = (index + 1).min(count.saturating_sub(1)),
                     KeyCode::Char(c) => {
                         filter.push(c);
                         index = 0;
@@ -1511,8 +1815,41 @@ impl App {
                     }
                     _ => {}
                 }
-                self.overlay = Some(Overlay::AgentPicker { filter, index });
+                self.overlay = Some(Overlay::AgentPicker {
+                    filter,
+                    index,
+                    files,
+                    asked,
+                    attaching,
+                });
                 vec![]
+            }
+            Overlay::Chats(mut chats) => {
+                let act = chats.key(key.code, key.modifiers);
+                let (query, archived) = (chats.query.clone(), chats.archived);
+                self.overlay = Some(Overlay::Chats(chats));
+                match act {
+                    chats::Act::Stay => vec![],
+                    chats::Act::Close => {
+                        self.overlay = None;
+                        vec![]
+                    }
+                    chats::Act::Load => vec![Effect::Chats {
+                        query,
+                        archived,
+                        change: None,
+                    }],
+                    chats::Act::New => {
+                        self.overlay = None;
+                        self.act("conversation", "")
+                    }
+                    chats::Act::Resume(session) => self.resume(&session),
+                    chats::Act::Change(session, change) => vec![Effect::Chats {
+                        query,
+                        archived,
+                        change: Some((session, change)),
+                    }],
+                }
             }
             Overlay::Question => {
                 let Some(approval) = self.attention.approvals().first() else {
@@ -1549,33 +1886,34 @@ impl App {
                     _ => vec![],
                 }
             }
-            Overlay::Palette {
-                mut input,
-                mut index,
-            } => {
-                let matches = self.actions(&input);
+            Overlay::Palette(mut finder) => {
+                let mut items = finder.items(self);
                 match key.code {
                     KeyCode::Enter => {
-                        return match matches.get(index) {
-                            Some((action, _)) => self.act(action, &input),
-                            None => vec![],
-                        };
-                    }
-                    KeyCode::Up => index = index.saturating_sub(1),
-                    KeyCode::Down => index = (index + 1).min(matches.len().saturating_sub(1)),
-                    KeyCode::Char(c) => {
-                        input.push(c);
-                        index = 0;
-                    }
-                    KeyCode::Backspace => {
-                        if input.pop().is_none() {
+                        if finder.index >= items.len() {
                             return vec![];
                         }
-                        index = 0;
+                        let item = items.swap_remove(finder.index);
+                        return self.choose(item, finder);
+                    }
+                    KeyCode::Tab => finder.next_group(),
+                    KeyCode::Up => finder.index = finder.index.saturating_sub(1),
+                    KeyCode::Down => {
+                        finder.index = (finder.index + 1).min(items.len().saturating_sub(1));
+                    }
+                    KeyCode::Char(c) => {
+                        finder.input.push(c);
+                        finder.index = 0;
+                    }
+                    KeyCode::Backspace => {
+                        if finder.input.pop().is_none() {
+                            return vec![];
+                        }
+                        finder.index = 0;
                     }
                     _ => {}
                 }
-                self.overlay = Some(Overlay::Palette { input, index });
+                self.overlay = Some(Overlay::Palette(finder));
                 vec![]
             }
             Overlay::NewAgent(mut form) => {
@@ -1601,6 +1939,58 @@ impl App {
                 effects
             }
         }
+    }
+
+    fn choose(&mut self, item: Item, finder: Box<Finder>) -> Vec<Effect> {
+        match item {
+            Item::Action(_, _, Some(why)) => {
+                self.notice = Some(why.to_owned());
+                vec![]
+            }
+            Item::Action(action, ..) => self.act(action, &finder.input),
+            Item::Agent(agent, _) => self.select(agent),
+            Item::Session(session) => self.resume(&session),
+            Item::Task(run) => {
+                self.overlay = Some(Overlay::Palette(finder));
+                let effects = self.open(run.id, false);
+                if let Some(Overlay::Palette(finder)) = self.overlay.take() {
+                    self.back = Some(finder);
+                }
+                effects
+            }
+            Item::Memory(memory) => {
+                self.show(View::Memory);
+                self.memory.reveal(memory.id);
+                vec![]
+            }
+            Item::File(file) => {
+                let line = file.line.map_or_else(String::new, |n| format!("#{n}"));
+                let path = if file.path.contains(['.', '/']) {
+                    file.path
+                } else {
+                    format!("./{}", file.path)
+                };
+                self.view = View::Work;
+                self.composer.insert(&format!("@{path}{line} "));
+                vec![]
+            }
+        }
+    }
+
+    fn resume(&mut self, session: &SessionView) -> Vec<Effect> {
+        let Some(workspace) = self.workspace.as_ref().map(|w| w.id) else {
+            return vec![];
+        };
+        self.overlay = None;
+        let mut effects = self.select(session.agent.clone());
+        self.conversation.clear();
+        self.reading.follow();
+        effects.push(Effect::Send(Request::ChangeSession {
+            workspace,
+            session: session.id,
+            change: SessionChange::Open,
+        }));
+        effects
     }
 
     fn change_setting(&mut self, index: usize) -> Vec<Effect> {
@@ -1676,11 +2066,44 @@ impl App {
                 self.attention.read = true;
                 self.overlay = Some(Overlay::Inbox { index: 0 });
             }
-            "switch" => {
-                self.overlay = Some(Overlay::AgentPicker {
-                    filter: arguments.next().unwrap_or_default().to_owned(),
-                    index: 0,
-                });
+            "switch" => self.picker(arguments.next().unwrap_or_default(), false),
+            "attach" => {
+                self.view = View::Work;
+                self.picker(arguments.next().unwrap_or_default(), true);
+            }
+            "sessions" => {
+                let query = arguments.collect::<Vec<_>>().join(" ");
+                self.overlay = Some(Overlay::Chats(Chats {
+                    query: query.clone(),
+                    ..Chats::default()
+                }));
+                return vec![Effect::Chats {
+                    query,
+                    archived: false,
+                    change: None,
+                }];
+            }
+            "context" => {
+                if let Some((run, _)) = self.latest() {
+                    self.lens_wanted = true;
+                    return self.open(run, false);
+                }
+            }
+            "inspector" => {
+                if self.wide.get() && self.view == View::Work {
+                    self.prefs.inspector = !self.prefs.inspector;
+                    self.inspecting = None;
+                    let mut effects = vec![Effect::SavePrefs];
+                    effects.extend(self.inspect());
+                    return effects;
+                }
+                if let Some((run, _)) = self.latest() {
+                    return self.open(run, false);
+                }
+            }
+            "editor" => {
+                self.view = View::Work;
+                return vec![Effect::Edit(self.composer.to_string())];
             }
             "conversation" => {
                 if let Some(workspace) = self.workspace.as_ref().map(|w| w.id) {

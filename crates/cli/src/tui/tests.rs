@@ -1060,7 +1060,7 @@ fn actions_offer_only_what_can_be_done_and_open_from_any_page() -> TestResult {
     press(&mut app, KeyCode::Enter);
     control(&mut app, 'k');
     assert!(matches!(app.overlay, Some(Overlay::Palette { .. })));
-    assert!(screen(&app, 80, 24)?.contains("what do you want to do?"));
+    assert!(screen(&app, 80, 24)?.contains("type an action, or anything you want to find"));
     Ok(())
 }
 
@@ -1352,8 +1352,9 @@ fn memory_changes_name_the_revision_on_screen_and_forgetting_needs_enter() -> Te
     // Nothing on screen changes until the daemon has answered.
     assert!(!screen(&app, 100, 30)?.contains("SQLite]0;x!"));
 
-    // Sharing and urgency are one key each.
-    let shared = press(&mut app, KeyCode::Char('p'));
+    let asked = press(&mut app, KeyCode::Char('p'));
+    assert!(change(&asked).is_none(), "sharing is confirmed first");
+    let shared = press(&mut app, KeyCode::Enter);
     assert!(matches!(
         change(&shared),
         Some(Request::Revise { edit, .. }) if edit.owner == Some(None)

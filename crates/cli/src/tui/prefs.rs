@@ -1,7 +1,12 @@
 //! How this machine's workspace looks and moves. Client-only; the daemon never reads it.
 
+use protocol::WorkspaceId;
 use serde::{Deserialize, Serialize};
-use std::{io, path::Path};
+use std::{
+    io::{self, Write},
+    os::unix::fs::OpenOptionsExt,
+    path::Path,
+};
 
 const FILE: &str = "ui.json";
 
@@ -45,6 +50,7 @@ pub(super) struct Prefs {
     /// `j` and `k` also move through lists.
     pub vim: bool,
     pub mouse: bool,
+    pub inspector: bool,
 }
 
 impl Default for Prefs {
@@ -55,6 +61,7 @@ impl Default for Prefs {
             motion: true,
             vim: false,
             mouse: true,
+            inspector: true,
         }
     }
 }
@@ -70,5 +77,41 @@ impl Prefs {
 
     pub(super) fn save(self, directory: &Path) -> io::Result<()> {
         std::fs::write(directory.join(FILE), serde_json::to_vec(&self)?)
+    }
+}
+
+const PLACE: &str = "resume.json";
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct Place {
+    pub agent: String,
+    pub drafts: std::collections::BTreeMap<String, String>,
+}
+
+fn places(directory: &Path) -> std::collections::BTreeMap<String, Place> {
+    std::fs::read(directory.join(PLACE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+impl Place {
+    pub(super) fn load(directory: &Path, workspace: WorkspaceId) -> Self {
+        places(directory)
+            .remove(&workspace.to_string())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn save(self, directory: &Path, workspace: WorkspaceId) -> io::Result<()> {
+        let mut all = places(directory);
+        all.insert(workspace.to_string(), self);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(directory.join(PLACE))?
+            .write_all(&serde_json::to_vec(&all)?)
     }
 }
