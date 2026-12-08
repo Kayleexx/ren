@@ -100,6 +100,7 @@ mod tests {
             messages: vec![Message::new(role, text)],
             tools: Vec::new(),
             max_output_tokens: 100,
+            terse_json: false,
         }
     }
 

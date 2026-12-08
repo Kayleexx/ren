@@ -1,3 +1,5 @@
+mod memory;
+
 use super::{migrate, notice, *};
 use crate::{
     clock::{Clock, ManualClock},
@@ -7,8 +9,9 @@ use crate::{
     tool::{Effect, Tool},
 };
 use protocol::{
-    ActivityKind, AgentName, ApprovalKind, Decision, EventCursor, EventKind, ModelSettings,
-    OperationId, Permission, Purpose, RequestId, Role, RunId, TaskText, Timestamp, WorkspaceId,
+    ActivityKind, AgentName, ApprovalKind, Decision, EventCursor, EventKind, InvocationId,
+    ModelSettings, OperationId, Permission, Purpose, RequestId, Role, RunId, TaskText, Timestamp,
+    WorkspaceId,
     state::{
         AgentState, AttemptState, InvocationState, OperationState, RunState, TaskState, WaitReason,
     },
@@ -244,6 +247,15 @@ fn answer(text: &str, tool_calls: Vec<ToolCall>) -> ModelResponse {
     }
 }
 
+/// Records a model call, without a request to speak of.
+fn begin(
+    database: &mut Database,
+    execution: &Execution,
+) -> Result<Option<InvocationId>, StorageError> {
+    let begun = database.begin_invocation(execution, |_| Ok(((), "{}".to_owned())))?;
+    Ok(begun.map(|(id, ())| id))
+}
+
 fn count(database: &Database, sql: &str) -> Result<i64, rusqlite::Error> {
     database.connection.query_row(sql, [], |row| row.get(0))
 }
@@ -336,11 +348,11 @@ fn recovery_keeps_recorded_steps_and_rejects_the_old_attempt() -> TestResult {
         origin: None,
         extra: None,
     };
-    let invocation = database.begin_invocation(&old, "{}")?.ok_or("revoked")?;
+    let invocation = begin(&mut database, &old)?.ok_or("revoked")?;
     database.record_tool_turn(&old, invocation, &answer("", vec![call.clone()]))?;
     let operation = database.begin_tool(&old, invocation, &call, Effect::ReadOnly)?;
     database.finish_tool(&old, operation.id, "c", true, "contents")?;
-    let interrupted = database.begin_invocation(&old, "{}")?.ok_or("revoked")?;
+    let interrupted = begin(&mut database, &old)?.ok_or("revoked")?;
 
     // The daemon dies here; a new one takes over.
     assert_eq!(database.recover()?, [agent]);
@@ -356,7 +368,7 @@ fn recovery_keeps_recorded_steps_and_rejects_the_old_attempt() -> TestResult {
         .collect();
     assert_eq!(roles, [Role::User, Role::Assistant, Role::Tool]);
 
-    let second = database.begin_invocation(&new, "{}")?.ok_or("revoked")?;
+    let second = begin(&mut database, &new)?.ok_or("revoked")?;
     database.complete(&new, second, &answer("done", Vec::new()))?;
     let view = database.run(run)?;
     assert_eq!(
@@ -374,9 +386,7 @@ fn cancellation_wins_over_a_later_completion_and_history_excludes_it() -> TestRe
     let main = AgentName::main();
     let (run, _) = database.submit(workspace, &main, &task("first")?, request(1))?;
     let execution = database.claim(run)?.ok_or("not started")?;
-    let invocation = database
-        .begin_invocation(&execution, "{}")?
-        .ok_or("revoked")?;
+    let invocation = begin(&mut database, &execution)?.ok_or("revoked")?;
     assert_eq!(database.cancel(run)?.status, RunState::Cancelled);
     assert!(matches!(
         database.complete(&execution, invocation, &answer("late", Vec::new())),
@@ -420,9 +430,7 @@ fn history_loading_is_bounded_and_unfinished_work_is_indexed() -> TestResult {
     for n in 1..=20 {
         let (run, _) = database.submit(workspace, &main, &task(&"q".repeat(100))?, request(n))?;
         let execution = database.claim(run)?.ok_or("not started")?;
-        let invocation = database
-            .begin_invocation(&execution, "{}")?
-            .ok_or("revoked")?;
+        let invocation = begin(&mut database, &execution)?.ok_or("revoked")?;
         database.complete(
             &execution,
             invocation,
@@ -519,9 +527,7 @@ fn turn(
     calls: &[(&ToolCall, Effect)],
 ) -> Result<(Execution, Vec<OperationId>), Box<dyn std::error::Error>> {
     let execution = database.claim(run)?.ok_or("not claimed")?;
-    let invocation = database
-        .begin_invocation(&execution, "{}")?
-        .ok_or("revoked")?;
+    let invocation = begin(database, &execution)?.ok_or("revoked")?;
     let asked = calls.iter().map(|(c, _)| (*c).clone()).collect();
     database.record_tool_turn(&execution, invocation, &answer("", asked))?;
     let mut operations = Vec::new();
@@ -537,9 +543,7 @@ fn turn(
 
 fn finish_run(database: &mut Database, run: RunId, text: &str) -> TestResult {
     let execution = database.claim(run)?.ok_or("not claimed")?;
-    let invocation = database
-        .begin_invocation(&execution, "{}")?
-        .ok_or("revoked")?;
+    let invocation = begin(database, &execution)?.ok_or("revoked")?;
     database.complete(&execution, invocation, &answer(text, Vec::new()))?;
     Ok(())
 }
@@ -558,7 +562,7 @@ fn one_claim_wins_and_an_expired_worker_cannot_write_or_revive() -> TestResult {
     assert!(database.claim(run)?.is_none(), "two owners");
     assert!(matches!(database.next_run(agent)?, Next::Leased(_)));
     assert!(database.heartbeat(&first)?);
-    let invocation = database.begin_invocation(&first, "{}")?.ok_or("revoked")?;
+    let invocation = begin(&mut database, &first)?.ok_or("revoked")?;
 
     // A paused worker, or a clock that jumped forward.
     clock.set(Timestamp(10_000_000));
@@ -774,9 +778,7 @@ fn withdrawing_a_permission_wakes_only_dependents_and_blocks_without_the_notice(
         Authorization::Allowed
     );
     database.finish_tool(&execution, operations[0], &read.id, true, "contents")?;
-    let invocation = database
-        .begin_invocation(&execution, "{}")?
-        .ok_or("revoked")?;
+    let invocation = begin(&mut database, &execution)?.ok_or("revoked")?;
     let bystander = database.claim(other)?.ok_or("not claimed")?;
 
     let affected = database.set_permission(workspace, &main, "read_file", Permission::Deny)?;
@@ -789,7 +791,7 @@ fn withdrawing_a_permission_wakes_only_dependents_and_blocks_without_the_notice(
     assert_eq!(view.status, RunState::Failed);
     assert!(view.result.is_none());
     assert!(view.error.is_some_and(|e| e.contains("read_file")));
-    assert!(database.begin_invocation(&bystander, "{}")?.is_some());
+    assert!(begin(&mut database, &bystander)?.is_some());
 
     // Another tool is not run for a task whose earlier input was withdrawn.
     database.set_permission(workspace, &main, "read_file", Permission::Allow)?;
@@ -944,7 +946,12 @@ fn a_change_names_only_the_unfinished_runs_that_used_that_input() -> TestResult 
             .write(|tx| notice::changed(tx, network))?
             .is_empty()
     );
-    // Only permissions can be judged today; an input nobody can check blocks the run.
+    // A search scope that moved is recorded, not fatal; an input nobody can check blocks the run.
+    assert!(!database.enforce(storage)?);
+    database.write(|tx| {
+        notice::depend(tx, storage, "unknown:input")?;
+        notice::advance(tx, "unknown:input")
+    })?;
     assert!(database.enforce(storage).is_err());
     database.cancel(storage)?;
     assert!(

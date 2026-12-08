@@ -23,6 +23,8 @@ use std::{
 use tokio::sync::{Semaphore, broadcast, mpsc};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
+const DISK_LOW: &str = "less than 100 MiB free where Ren keeps its data; free space and retry";
+
 #[derive(Debug, thiserror::Error)]
 pub enum StartError {
     #[error(transparent)]
@@ -96,6 +98,10 @@ impl Runtime {
         for agent in runtime.inner.store.call(Database::recover).await? {
             runtime.inner.wake(agent);
         }
+        runtime
+            .inner
+            .tasks
+            .spawn(Arc::clone(&runtime.inner).learner());
         Ok(runtime)
     }
 
@@ -233,10 +239,7 @@ impl Runtime {
                 text,
             } => {
                 if resource::disk_is_low(&self.inner.data_dir) {
-                    return Err(refuse(
-                        ErrorKind::Storage,
-                        "less than 100 MiB free where Ren keeps its data; free space and retry",
-                    ));
+                    return Err(refuse(ErrorKind::Storage, DISK_LOW));
                 }
                 let (run, agent) = store
                     .call(move |db| db.submit(workspace, &agent, &text, request_id))
@@ -315,6 +318,86 @@ impl Runtime {
             Request::Conversation { workspace, agent } => Response::Conversation(
                 store
                     .call(move |db| db.conversation(workspace, &agent))
+                    .await
+                    .map_err(storage_error)?,
+            ),
+            Request::Memories {
+                workspace,
+                query,
+                history,
+                limit,
+            } => Response::Memories(
+                store
+                    .call(move |db| db.memories(workspace, query.as_deref(), history, limit))
+                    .await
+                    .map_err(storage_error)?,
+            ),
+            Request::Memory { workspace, memory } => Response::MemoryDetail(Box::new(
+                store
+                    .call(move |db| db.memory(workspace, memory))
+                    .await
+                    .map_err(storage_error)?,
+            )),
+            Request::MemoryTimeline { workspace, limit } => Response::Timeline(
+                store
+                    .call(move |db| db.memory_timeline(workspace, limit))
+                    .await
+                    .map_err(storage_error)?,
+            ),
+            Request::Remember { workspace, draft } => {
+                if resource::disk_is_low(&self.inner.data_dir) {
+                    return Err(refuse(ErrorKind::Storage, DISK_LOW));
+                }
+                let view = store
+                    .call(move |db| db.remember(workspace, &draft, request_id))
+                    .await
+                    .map_err(storage_error)?;
+                Response::Memories(vec![view])
+            }
+            Request::Revise {
+                workspace,
+                memory,
+                expected,
+                edit,
+            } => {
+                let view = store
+                    .call(move |db| db.revise(workspace, memory, expected, &edit))
+                    .await
+                    .map_err(storage_error)?;
+                Response::Memories(vec![view])
+            }
+            Request::Forget {
+                workspace,
+                memory,
+                expected,
+            } => {
+                let derived = store
+                    .call(move |db| db.forget(workspace, memory, expected))
+                    .await
+                    .map_err(storage_error)?;
+                // Runs that held the note have ended; stop them.
+                self.settle().await?;
+                Response::Forgotten(derived)
+            }
+            Request::Review {
+                workspace,
+                memory,
+                accept,
+            } => {
+                store
+                    .call(move |db| db.review(workspace, memory, accept))
+                    .await
+                    .map_err(storage_error)?;
+                Response::Done
+            }
+            Request::Learning { workspace, set } => Response::Learning(
+                store
+                    .call(move |db| {
+                        if let Some(on) = set {
+                            db.set_learning(workspace, on)?;
+                        }
+                        db.learning(workspace)
+                    })
                     .await
                     .map_err(storage_error)?,
             ),

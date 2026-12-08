@@ -256,9 +256,9 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
                 let folder = format!("workspace    {} (read-only)", theme.path(&workspace.root));
                 lines.push(rows.muted(&folder));
                 let privacy = if workspace.model.is_local() {
-                    "privacy      prompts stay on this machine"
+                    "privacy      prompts and notes stay on this machine"
                 } else {
-                    "privacy      prompts and files read go to the provider"
+                    "privacy      prompts, notes and files go to the provider"
                 };
                 lines.push(rows.muted(privacy));
             }

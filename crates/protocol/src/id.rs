@@ -42,4 +42,5 @@ ids!(
     MessageId,
     EventId,
     RequestId,
+    MemoryId,
 );

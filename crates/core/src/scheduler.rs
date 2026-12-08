@@ -7,6 +7,7 @@ use crate::{
     agent::{Inner, key_for, load_mock, lock},
     harness::{Harness, RunError},
     model::{AnthropicModel, OpenAiModel, Provider},
+    secret::Secret,
     storage::{Database, Execution, LEASE, Next, StorageError},
     tool::Sandbox,
 };
@@ -26,6 +27,15 @@ use tokio::{
 
 const RUN_DEADLINE: Duration = Duration::from_secs(20 * 60);
 const FAILURE_PAUSE: Duration = Duration::from_secs(2);
+
+pub(crate) struct Connected {
+    pub provider: Provider,
+    pub key: Option<Secret>,
+    pub use_tools: bool,
+    pub slots: Arc<Semaphore>,
+    /// A real model on this machine, which shares its memory with everything else.
+    pub local: bool,
+}
 
 #[derive(Debug, Default)]
 pub(crate) struct Actor {
@@ -232,12 +242,12 @@ impl Inner {
         Ok(())
     }
 
-    async fn drive(&self, execution: &Execution) -> Result<(), RunError> {
-        let model = &execution.config.model;
-        let key = key_for(model).await.map_err(RunError::Failed)?;
+    /// The provider for `model`, and the limit every user of that server shares.
+    pub(crate) async fn provider(&self, model: &ModelSettings) -> Result<Connected, String> {
+        let key = key_for(model).await?;
         let (provider, use_tools, endpoint) = match model {
             ModelSettings::Mock { script } => {
-                let mock = load_mock(script).map_err(RunError::Failed)?;
+                let mock = load_mock(script)?;
                 (Provider::Mock(mock), true, "mock".to_owned())
             }
             ModelSettings::OpenaiCompatible {
@@ -281,17 +291,30 @@ impl Inner {
                 .entry(endpoint)
                 .or_insert_with(|| Arc::new(Semaphore::new(model.concurrency() as usize))),
         );
+        Ok(Connected {
+            provider,
+            key,
+            use_tools,
+            slots: model_slots,
+            local: matches!(model, ModelSettings::OpenaiCompatible { .. }) && model.is_local(),
+        })
+    }
+
+    async fn drive(&self, execution: &Execution) -> Result<(), RunError> {
+        let connected = self
+            .provider(&execution.config.model)
+            .await
+            .map_err(RunError::Failed)?;
         let harness = Harness {
             store: self.store.clone(),
             hub: Arc::clone(&self.hub),
-            provider,
-            key,
+            provider: connected.provider,
+            key: connected.key,
             sandbox: Sandbox::new(execution.config.root.clone(), self.data_dir.clone()),
-            model_slots,
-            use_tools,
+            model_slots: connected.slots,
+            use_tools: connected.use_tools,
             governor: Arc::clone(&self.governor),
-            local_model: matches!(model, ModelSettings::OpenaiCompatible { .. })
-                && model.is_local(),
+            local_model: connected.local,
         };
         harness.drive(execution).await
     }

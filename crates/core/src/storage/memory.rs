@@ -1,0 +1,527 @@
+//! The one write path for remembered notes, and what the user can do with them.
+//!
+//! A note's head, its immutable revision, the search index, the revisions readers depend on and
+//! the event are written together, so a crash can never leave them disagreeing.
+
+use super::{Database, StorageError, Tx, notice, parse_id, policy::enforce_in};
+use protocol::{
+    AgentName, Author, ErrorKind, EventKind, MAX_MEMORY_CHARS, MAX_TOPICS, MemoryDraft, MemoryEdit,
+    MemoryId, MemoryKind, MemoryStatus, MemoryView, RequestId, RunId, Urgency, WorkspaceId,
+};
+use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::{BTreeSet, HashSet};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Note {
+    pub workspace: String,
+    /// The agent id it is private to; `None` is shared with the project.
+    pub owner: Option<String>,
+    pub kind: MemoryKind,
+    pub urgency: Urgency,
+    pub status: MemoryStatus,
+    pub content: String,
+    pub topics: Vec<String>,
+    pub author: Author,
+    pub replaces: Option<String>,
+}
+
+pub(super) fn private_scope(agent: &str) -> String {
+    format!("a:{agent}")
+}
+
+pub(super) fn shared_scope(workspace: &str) -> String {
+    format!("w:{workspace}")
+}
+
+pub(super) fn normal(text: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    words
+        .join(" ")
+        .to_lowercase()
+        .trim_end_matches(['.', '!', ';', ','])
+        .to_owned()
+}
+
+pub(super) fn invalid(message: impl Into<String>) -> StorageError {
+    StorageError::rejected(ErrorKind::InvalidInput, message)
+}
+
+pub(super) fn checked(
+    content: &str,
+    topics: &[String],
+) -> Result<(String, Vec<String>), StorageError> {
+    let content = content.trim();
+    if content.is_empty() || content.chars().count() > MAX_MEMORY_CHARS {
+        return Err(invalid(format!(
+            "a note needs 1 to {MAX_MEMORY_CHARS} characters"
+        )));
+    }
+    let topics = topics
+        .iter()
+        .map(|text| protocol::topic(text).ok_or_else(|| invalid(format!("bad topic `{text}`"))))
+        .collect::<Result<BTreeSet<_>, _>>()?;
+    if topics.len() > MAX_TOPICS {
+        return Err(invalid(format!("at most {MAX_TOPICS} topics")));
+    }
+    Ok((content.to_owned(), topics.into_iter().collect()))
+}
+
+// Every revision a reader of this note could have depended on.
+fn read_keys(note: &Note, keys: &mut BTreeSet<String>) {
+    if note.status != MemoryStatus::Current {
+        return;
+    }
+    let scope = match &note.owner {
+        Some(agent) => private_scope(agent),
+        None => shared_scope(&note.workspace),
+    };
+    keys.insert(format!("scope:{scope}"));
+    if note.topics.is_empty() {
+        keys.insert(format!("unclassified:{scope}"));
+    }
+    for topic in &note.topics {
+        keys.insert(format!("topic:{scope}:{topic}"));
+    }
+    if note.urgency == Urgency::Rule {
+        keys.insert(format!("rules:{scope}"));
+    }
+}
+
+/// Writes the next revision of a note and returns the unfinished runs that relied on what moved.
+pub(super) fn save(
+    tx: &Tx<'_>,
+    id: &str,
+    previous: Option<(&Note, u32)>,
+    note: &Note,
+    method: Option<&str>,
+    request: Option<RequestId>,
+) -> Result<(u32, Vec<RunId>), StorageError> {
+    let revision = previous.map_or(1, |(_, revision)| revision + 1);
+    let now = tx.now().0;
+    let topics = note.topics.join(" ");
+    let values = params![
+        id,
+        note.workspace,
+        note.owner,
+        note.kind.as_str(),
+        note.urgency.as_str(),
+        note.status.as_str(),
+        revision,
+        note.content,
+        normal(&note.content),
+        topics,
+        note.author.as_str(),
+        note.replaces,
+        now
+    ];
+    if previous.is_none() {
+        tx.execute(
+            "INSERT INTO memories (id, workspace_id, agent_id, kind, urgency, status, revision,
+                 content, normal, topics, author, replaces, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            values,
+        )?;
+        if let Some(request) = request {
+            tx.execute(
+                "UPDATE memories SET request_id = ?2 WHERE id = ?1",
+                params![id, request.to_string()],
+            )?;
+        }
+    } else {
+        tx.execute(
+            "UPDATE memories SET workspace_id = ?2, agent_id = ?3, kind = ?4, urgency = ?5,
+                 status = ?6, revision = ?7, content = ?8, normal = ?9, topics = ?10,
+                 author = ?11, replaces = ?12, updated_at = ?13
+             WHERE id = ?1",
+            values,
+        )?;
+    }
+    tx.execute(
+        "INSERT INTO memory_revisions (memory_id, revision, agent_id, urgency, content, topics,
+             author, method, recorded_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            id,
+            revision,
+            note.owner,
+            note.urgency.as_str(),
+            note.content,
+            topics,
+            note.author.as_str(),
+            method,
+            now
+        ],
+    )?;
+    tx.execute(
+        "INSERT INTO memory_text (rowid, content) VALUES (?1, ?2)",
+        params![tx.last_insert_rowid(), note.content],
+    )?;
+    let mut keys = BTreeSet::new();
+    if let Some((previous, _)) = previous {
+        read_keys(previous, &mut keys);
+        keys.insert(format!("mem:{id}"));
+    }
+    read_keys(note, &mut keys);
+    let mut affected = Vec::new();
+    for key in keys {
+        for run in notice::advance(tx, &key)? {
+            if !affected.contains(&run) {
+                affected.push(run);
+            }
+        }
+    }
+    tx.event(EventKind::MemoryChanged {
+        memory: parse_id(id.to_owned())?,
+    })?;
+    Ok((revision, affected))
+}
+
+pub(super) fn evidence(
+    tx: &Tx<'_>,
+    id: &str,
+    revision: u32,
+    run: Option<&str>,
+    source: &str,
+    quote: Option<&str>,
+) -> Result<(), StorageError> {
+    tx.execute(
+        "INSERT INTO evidence VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![id, revision, run, source, quote, tx.now().0],
+    )?;
+    Ok(())
+}
+
+pub(super) fn load(connection: &Connection, id: &str) -> Result<Option<(Note, u32)>, StorageError> {
+    let row = connection
+        .query_row(
+            "SELECT workspace_id, agent_id, kind, urgency, status, content, topics, author,
+                    replaces, revision FROM memories WHERE id = ?1",
+            [id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, String>(7)?,
+                    row.get::<_, Option<String>>(8)?,
+                    row.get::<_, u32>(9)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((
+        workspace,
+        owner,
+        kind,
+        urgency,
+        status,
+        content,
+        topics,
+        author,
+        replaces,
+        revision,
+    )) = row
+    else {
+        return Ok(None);
+    };
+    let note = Note {
+        workspace,
+        owner,
+        kind: MemoryKind::parse(&kind).ok_or(StorageError::Value(kind))?,
+        urgency: Urgency::parse(&urgency).ok_or(StorageError::Value(urgency))?,
+        status: MemoryStatus::parse(&status).ok_or(StorageError::Value(status))?,
+        content,
+        topics: words(&topics),
+        author: Author::parse(&author).ok_or(StorageError::Value(author))?,
+        replaces,
+    };
+    Ok(Some((note, revision)))
+}
+
+pub(super) fn words(text: &str) -> Vec<String> {
+    text.split_whitespace().map(str::to_owned).collect()
+}
+
+/// A live note in the same scope saying exactly this.
+pub(super) fn duplicate(
+    tx: &Tx<'_>,
+    workspace: &str,
+    owner: Option<&str>,
+    content: &str,
+) -> Result<Option<String>, StorageError> {
+    Ok(tx
+        .query_row(
+            "SELECT id FROM memories WHERE workspace_id = ?1 AND normal = ?2 AND agent_id IS ?3
+             AND status IN ('current', 'proposed') LIMIT 1",
+            params![workspace, normal(content), owner],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+fn owner_id(
+    connection: &Connection,
+    workspace: &str,
+    owner: Option<&AgentName>,
+) -> Result<Option<String>, StorageError> {
+    let Some(name) = owner else {
+        return Ok(None);
+    };
+    connection
+        .query_row(
+            "SELECT id FROM agents WHERE workspace_id = ?1 AND name = ?2",
+            [workspace, name.as_str()],
+            |row| row.get(0),
+        )
+        .optional()?
+        .map(Some)
+        .ok_or_else(|| {
+            StorageError::rejected(ErrorKind::UnknownAgent, format!("no agent named @{name}"))
+        })
+}
+
+// A note of this workspace that has not been forgotten.
+fn mine(
+    connection: &Connection,
+    workspace: WorkspaceId,
+    id: MemoryId,
+) -> Result<(Note, u32), StorageError> {
+    load(connection, &id.to_string())?
+        .filter(|(note, _)| {
+            note.workspace == workspace.to_string() && note.status != MemoryStatus::Forgotten
+        })
+        .ok_or_else(|| invalid("no such note"))
+}
+
+fn expect(revision: u32, expected: u32) -> Result<(), StorageError> {
+    if revision == expected {
+        return Ok(());
+    }
+    Err(StorageError::rejected(
+        ErrorKind::Conflict,
+        "this note changed meanwhile; look at it again",
+    ))
+}
+
+impl Database {
+    /// A note the user wrote.
+    pub fn remember(
+        &mut self,
+        workspace: WorkspaceId,
+        draft: &MemoryDraft,
+        request: RequestId,
+    ) -> Result<MemoryView, StorageError> {
+        let (content, topics) = checked(&draft.content, &draft.topics)?;
+        let workspace_id = workspace.to_string();
+        let id = self.write(|tx| {
+            let repeated: Option<String> = tx
+                .query_row(
+                    "SELECT id FROM memories WHERE request_id = ?1",
+                    [request.to_string()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(id) = repeated {
+                return Ok(id);
+            }
+            let owner = owner_id(tx, &workspace_id, draft.owner.as_ref())?;
+            if duplicate(tx, &workspace_id, owner.as_deref(), &content)?.is_some() {
+                return Err(StorageError::rejected(
+                    ErrorKind::Conflict,
+                    "that is already remembered",
+                ));
+            }
+            let id = MemoryId::new(tx.new_id()).to_string();
+            let note = Note {
+                workspace: workspace_id.clone(),
+                owner,
+                kind: draft.kind,
+                urgency: draft.urgency,
+                status: MemoryStatus::Current,
+                content,
+                topics,
+                author: Author::User,
+                replaces: None,
+            };
+            save(tx, &id, None, &note, None, Some(request))?;
+            evidence(tx, &id, 1, None, "you wrote this", None)?;
+            Ok(id)
+        })?;
+        self.memory_view(&id)
+    }
+
+    /// The user's correction, refused if the note moved since they read it.
+    pub fn revise(
+        &mut self,
+        workspace: WorkspaceId,
+        memory: MemoryId,
+        expected: u32,
+        edit: &MemoryEdit,
+    ) -> Result<MemoryView, StorageError> {
+        let id = memory.to_string();
+        self.write(|tx| {
+            let (before, revision) = mine(tx, workspace, memory)?;
+            expect(revision, expected)?;
+            let mut after = before.clone();
+            let (content, topics) = checked(
+                edit.content.as_ref().unwrap_or(&before.content),
+                edit.topics.as_ref().unwrap_or(&before.topics),
+            )?;
+            (after.content, after.topics) = (content, topics);
+            after.urgency = edit.urgency.unwrap_or(before.urgency);
+            if let Some(owner) = &edit.owner {
+                after.owner = owner_id(tx, &after.workspace, owner.as_ref())?;
+            }
+            if after == before {
+                return Ok(());
+            }
+            // Only new words make it the user's statement; retagging leaves whose it was.
+            let reworded = after.content != before.content;
+            if reworded {
+                after.author = Author::User;
+            }
+            let (next, _) = save(tx, &id, Some((&before, revision)), &after, None, None)?;
+            if reworded {
+                evidence(tx, &id, next, None, "you corrected this", None)?;
+            }
+            Ok(())
+        })?;
+        self.memory_view(&id)
+    }
+
+    /// Accepts or rejects a proposal. Accepting a change revises the note it was about.
+    pub fn review(
+        &mut self,
+        workspace: WorkspaceId,
+        memory: MemoryId,
+        accept: bool,
+    ) -> Result<(), StorageError> {
+        let id = memory.to_string();
+        self.write(|tx| {
+            let (proposal, revision) = mine(tx, workspace, memory)?;
+            if proposal.status != MemoryStatus::Proposed {
+                return Err(invalid("that note is not waiting for review"));
+            }
+            let target = match (&proposal.replaces, accept) {
+                (Some(target), true) => load(tx, target)?
+                    .filter(|(note, _)| note.status == MemoryStatus::Current)
+                    .map(|found| (target.clone(), found)),
+                _ => None,
+            };
+            let mut closed = proposal.clone();
+            closed.status = if accept && target.is_none() {
+                MemoryStatus::Current
+            } else {
+                MemoryStatus::Superseded
+            };
+            save(tx, &id, Some((&proposal, revision)), &closed, None, None)?;
+            let Some((target, (before, at))) = target else {
+                return Ok(());
+            };
+            let mut after = before.clone();
+            after.content.clone_from(&proposal.content);
+            after.author = Author::User;
+            let (next, _) = save(tx, &target, Some((&before, at)), &after, None, None)?;
+            tx.execute(
+                "INSERT INTO evidence SELECT ?1, ?2, run_id, source, quote, observed_at
+                 FROM evidence WHERE memory_id = ?3",
+                params![target, next, id],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Erases a note and what was derived from it; returns how many derived notes went too.
+    pub fn forget(
+        &mut self,
+        workspace: WorkspaceId,
+        memory: MemoryId,
+        expected: u32,
+    ) -> Result<u32, StorageError> {
+        self.write(|tx| {
+            let (_, revision) = mine(tx, workspace, memory)?;
+            expect(revision, expected)?;
+            let mut queue = vec![memory.to_string()];
+            let mut withheld = HashSet::new();
+            let mut affected = Vec::new();
+            let mut forgotten = 0_u32;
+            while let Some(id) = queue.pop() {
+                let Some((note, revision)) = load(tx, &id)? else {
+                    continue;
+                };
+                if note.status == MemoryStatus::Forgotten {
+                    continue;
+                }
+                let runs = carriers(tx, &id)?;
+                let mut gone = note.clone();
+                gone.status = MemoryStatus::Forgotten;
+                gone.content.clear();
+                gone.topics.clear();
+                let (_, hit) = save(tx, &id, Some((&note, revision)), &gone, None, None)?;
+                affected.extend(hit);
+                erase(tx, &id)?;
+                forgotten += 1;
+                for run in runs {
+                    if !withheld.insert(run.clone()) {
+                        continue;
+                    }
+                    tx.execute("UPDATE runs SET withheld = 1 WHERE id = ?1", [&run])?;
+                    let derived =
+                        "SELECT m.id FROM evidence e JOIN memories m ON m.id = e.memory_id
+                         WHERE e.run_id = ?1 AND m.status != 'forgotten'
+                         AND (m.kind = 'experience' OR m.status = 'proposed')";
+                    queue.extend(ids(tx, derived, &run)?);
+                }
+                let proposals =
+                    "SELECT id FROM memories WHERE replaces = ?1 AND status = 'proposed'";
+                queue.extend(ids(tx, proposals, &id)?);
+            }
+            for run in affected {
+                enforce_in(tx, run)?;
+            }
+            Ok(forgotten.saturating_sub(1))
+        })
+    }
+}
+
+fn ids(tx: &Tx<'_>, query: &str, value: &str) -> Result<Vec<String>, StorageError> {
+    let mut statement = tx.prepare_cached(query)?;
+    let ids = statement
+        .query_map([value], |row| row.get(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(ids)
+}
+
+// The runs that stated the note or were given it, and the runs that delegated to those.
+fn carriers(tx: &Tx<'_>, id: &str) -> Result<Vec<String>, StorageError> {
+    ids(
+        tx,
+        "WITH RECURSIVE held (run) AS (
+             SELECT run_id FROM evidence WHERE memory_id = ?1 AND run_id IS NOT NULL
+             UNION SELECT run_id FROM run_dependencies WHERE key = 'mem:' || ?1
+             UNION SELECT r.parent_run FROM runs r JOIN held h ON r.id = h.run
+                   WHERE r.parent_run IS NOT NULL)
+         SELECT run FROM held",
+        id,
+    )
+}
+
+fn erase(tx: &Tx<'_>, id: &str) -> Result<(), StorageError> {
+    tx.execute(
+        "DELETE FROM memory_text WHERE rowid IN
+             (SELECT seq FROM memory_revisions WHERE memory_id = ?1)",
+        [id],
+    )?;
+    tx.execute(
+        "UPDATE memory_revisions SET content = '', topics = '' WHERE memory_id = ?1",
+        [id],
+    )?;
+    tx.execute(
+        "UPDATE evidence SET quote = NULL, source = '' WHERE memory_id = ?1",
+        [id],
+    )?;
+    Ok(())
+}

@@ -361,6 +361,7 @@ mod tests {
                 parameters: json!({ "type": "object" }),
             }],
             max_output_tokens: 100,
+            terse_json: false,
         };
         let body = model.body(&request, true);
         assert_eq!(body["system"], "rules");

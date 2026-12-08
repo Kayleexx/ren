@@ -8,6 +8,7 @@ mod creatures;
 mod highlight;
 mod layout;
 mod markdown;
+mod memory;
 mod overlay;
 mod permissions;
 mod pet;
@@ -335,6 +336,10 @@ fn perform(
                 let Some(workspace) = workspace else { return };
                 let result = rules(&client, workspace, agent.clone(), change).await;
                 Msg::Permissions(agent, result)
+            }
+            Effect::Memory(ask) => {
+                let Some(workspace) = workspace else { return };
+                Msg::Memory(memory::load(&client, workspace, *ask).await)
             }
             Effect::Shutdown => Msg::Stopped(client.shutdown().await.map(|_| ())),
             Effect::Suspend

@@ -430,6 +430,7 @@ pub async fn verify(
             messages: vec![Message::new(Role::User, "Reply with: ok")],
             tools: Vec::new(),
             max_output_tokens: 16,
+            terse_json: false,
         };
         // Any complete response proves generation works; reasoning models may stop at the limit.
         let response = model.generate(&request, &|_| {}).await?;

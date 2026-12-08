@@ -6,6 +6,7 @@ mod event;
 mod id;
 mod input;
 mod local;
+mod memory;
 mod model;
 mod request;
 pub mod state;
@@ -18,13 +19,18 @@ pub use envelope::{
 pub use error::{ErrorBody, ErrorCategory, ErrorKind};
 pub use event::{Event, EventCursor, EventKind, Timestamp};
 pub use id::{
-    AgentId, AttemptId, EventId, InvocationId, MessageId, OperationId, RequestId, RunId, SessionId,
-    TaskId, WorkspaceId,
+    AgentId, AttemptId, EventId, InvocationId, MemoryId, MessageId, OperationId, RequestId, RunId,
+    SessionId, TaskId, WorkspaceId,
 };
 pub use input::{AgentName, MAX_PURPOSE_CHARS, MAX_TASK_BYTES, Purpose, TaskText};
 pub use local::{
     Discovery, Download, Fit, HostedProvider, LocalModel, LocalServer, ModelList, ModelReport,
     Price, PullProgress, RemoteModel,
+};
+pub use memory::{
+    Author, EvidenceView, LearningView, MAX_MEMORY_CHARS, MAX_TOPIC_CHARS, MAX_TOPICS,
+    MemoryChange, MemoryDetail, MemoryDraft, MemoryEdit, MemoryKind, MemoryStatus, MemoryView,
+    RevisionView, Urgency, UseView, topic,
 };
 pub use model::{Endpoint, EnvVarName, ModelName, ModelSettings, ServerKind};
 pub use request::{Request, Response};

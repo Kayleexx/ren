@@ -12,8 +12,8 @@ use super::{
 };
 use crate::tool::Tool;
 use protocol::{
-    AgentId, AgentName, ApprovalKind, Decision, ErrorKind, EventKind, OperationId, Permission,
-    PermissionView, RunId, WorkspaceId, state::RunState,
+    AgentId, AgentName, ApprovalKind, Decision, ErrorKind, EventKind, MemoryStatus, OperationId,
+    Permission, PermissionView, RunId, WorkspaceId, state::RunState,
 };
 use rusqlite::{OptionalExtension, params};
 
@@ -28,11 +28,11 @@ pub enum Authorization {
     Revoked,
 }
 
-fn key(agent: &str, tool: &str) -> String {
+pub(super) fn grant_key(agent: &str, tool: &str) -> String {
     format!("grant:{agent}:{tool}")
 }
 
-fn permission_of(
+pub(super) fn permission_of(
     connection: &rusqlite::Connection,
     agent: &str,
     tool: &str,
@@ -58,8 +58,7 @@ fn agent_of(tx: &Tx<'_>, run: RunId) -> Result<String, StorageError> {
     )?)
 }
 
-/// Compares what the run relied on with what is current. A permission that was taken away ends
-/// the run, whether or not its model ever hears of it. Returns whether it ended.
+/// Ends the run, and says so, if a permission it used or a note it holds is gone.
 pub(super) fn enforce_in(tx: &Tx<'_>, run: RunId) -> Result<bool, StorageError> {
     if super::is_terminal(run_status(tx, run)?) {
         return Ok(true);
@@ -70,7 +69,23 @@ pub(super) fn enforce_in(tx: &Tx<'_>, run: RunId) -> Result<bool, StorageError> 
     }
     let agent = agent_of(tx, run)?;
     for (changed_key, revision) in changed {
-        // Permissions are the only inputs recorded so far; anything else is refused, not guessed.
+        if let Some(memory) = changed_key.strip_prefix("mem:") {
+            if super::memory::load(tx, memory)?
+                .is_some_and(|(note, _)| note.status == MemoryStatus::Forgotten)
+            {
+                let reason = "something this task was given was forgotten while it ran, \
+                              so its result was not accepted";
+                finish(tx, run, RunState::Failed, None, Some(reason))?;
+                return Ok(true);
+            }
+            continue;
+        }
+        // What a search covered stays recorded as it was read; it does not end the run.
+        let searched = ["scope:", "topic:", "unclassified:", "rules:"];
+        if searched.iter().any(|kind| changed_key.starts_with(kind)) {
+            continue;
+        }
+        // Anything unknown is refused, not guessed.
         let Some((_, tool)) = changed_key
             .strip_prefix("grant:")
             .and_then(|rest| rest.split_once(':'))
@@ -128,7 +143,7 @@ impl Database {
                     return Ok(Authorization::Asked);
                 }
             }
-            notice::depend(tx, execution.run, &key(&agent, tool))?;
+            notice::depend(tx, execution.run, &grant_key(&agent, tool))?;
             Ok(Authorization::Allowed)
         })
     }
@@ -146,7 +161,12 @@ impl Database {
         let delegates = self.delegates(execution)?;
         let mut tools = Vec::new();
         for tool in Tool::ALL {
-            let usable = tool != Tool::Delegate || !delegates.is_empty();
+            let usable = match tool {
+                Tool::Delegate => !delegates.is_empty(),
+                // A permission only; there is nothing for a model to call.
+                Tool::SharedMemory => false,
+                _ => true,
+            };
             if usable && permission_of(&self.connection, &agent, tool.name())? != Permission::Deny {
                 tools.push(tool);
             }
@@ -198,6 +218,12 @@ impl Database {
                 format!("no tool named `{tool}`"),
             ));
         };
+        if tool == Tool::SharedMemory && permission == Permission::Ask {
+            return Err(StorageError::rejected(
+                ErrorKind::InvalidInput,
+                "shared notes can only be allowed or denied",
+            ));
+        }
         let agent = self.agent(workspace, agent)?.id;
         self.write(|tx| grant(tx, agent, tool.name(), permission))
     }
@@ -300,5 +326,5 @@ fn grant(
         params![agent.to_string(), tool, permission.as_str()],
     )?;
     tx.event(EventKind::PermissionChanged { agent })?;
-    notice::advance(tx, &key(&agent.to_string(), tool))
+    notice::advance(tx, &grant_key(&agent.to_string(), tool))
 }

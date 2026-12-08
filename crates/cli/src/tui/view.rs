@@ -6,7 +6,7 @@ use super::{
     avatar::{self, Mood},
     layout::{centered, inset, introduction, readable, split},
     markdown::{self, Block as Part},
-    overlay, permissions, setup_view,
+    memory, overlay, permissions, setup_view,
     tasks::label,
     theme::{Theme, ends, fit, wrap},
 };
@@ -283,7 +283,8 @@ fn footer_line(app: &App, theme: &Theme, width: u16) -> Line<'static> {
         View::Work if app.active_run().is_some() => {
             format!("ctrl+c cancel {sep} ctrl+d detach")
         }
-        View::Work | View::Memory => format!("? help {sep} ctrl+d detach"),
+        View::Work => format!("? help {sep} ctrl+d detach"),
+        View::Memory => format!("{} {sep} ? help", app.memory.keys(sep)),
         View::Team if split(inset(Rect::new(0, 0, width, u16::MAX))).is_some() => {
             format!("+ new {sep} ? help {sep} ctrl+d detach")
         }
@@ -1072,7 +1073,9 @@ fn draw_agent(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
 
 fn draw_memory(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
     let pose = app.prefs.mascot.then(|| app.pet.frame(app.pet_facts()).0);
-    let main = match split(area) {
+    // A note being read or written gets the whole width.
+    let busy = app.memory.open.is_some() || app.memory.typing.is_some();
+    let main = match split(area).filter(|_| !busy) {
         Some((side, main)) => {
             introduction(
                 theme,
@@ -1080,25 +1083,11 @@ fn draw_memory(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
                 side,
                 pose,
                 "memory",
-                "What agents will remember.",
+                "What agents remember, and why.",
             );
             readable(main)
         }
-        None => area,
+        None => readable(area),
     };
-    let mut lines = vec![Line::styled("Memory is not available yet.", theme.strong)];
-    lines.extend(
-        wrap(
-            "Each agent keeps its own conversation. Remembering facts across conversations \
-             comes later.",
-            usize::from(main.width),
-        )
-        .into_iter()
-        .map(|line| Line::styled(line, theme.muted)),
-    );
-    if split(area).is_some() {
-        centered(frame, main, lines);
-    } else {
-        frame.render_widget(Paragraph::new(lines), main);
-    }
+    memory::draw(&app.memory, theme, frame, main, elapsed);
 }

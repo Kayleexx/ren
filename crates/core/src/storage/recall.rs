@@ -1,0 +1,414 @@
+//! What an agent is given and what it may note down. An agent reads its own notes, the project's
+//! rules, and other shared notes only when the user allowed it.
+//!
+//! Each read records its dependencies in the same transaction as the data, including searches
+//! that found nothing.
+
+use super::{
+    Database, Execution, StorageError, Tx,
+    execution::owned,
+    finish::answer_call,
+    memory::{Note, checked, duplicate, evidence, private_scope, save, shared_scope},
+    notice,
+    policy::{grant_key, permission_of},
+};
+use crate::tool::Tool;
+use protocol::{
+    Author, MemoryId, MemoryKind, MemoryStatus, OperationId, Permission, RunId, Urgency,
+};
+use rusqlite::params;
+
+const MAX_NOTES: usize = 6;
+const MAX_EXPERIENCES: usize = 2;
+const MAX_DECISIONS: usize = 8;
+const MAX_SEARCHED: usize = 10;
+const MAX_TERMS: usize = 12;
+
+/// Words too common to say what a text is about.
+const COMMON: &str = "the and for are was were with that this from have has had you your our what \
+    which how why when where who does did can could would should will about into than then them \
+    they there here its not but all any some please tell give make use using used want need";
+
+/// A full-text query matching any of the telling words.
+pub(super) fn terms(text: &str) -> Option<String> {
+    let mut found: Vec<String> = Vec::new();
+    for word in text.split(|c: char| !c.is_alphanumeric()) {
+        let word = word.to_lowercase();
+        let telling = word.chars().count() >= 3 && !COMMON.split_whitespace().any(|c| c == word);
+        // A prefix match lets "database" find "databases".
+        let word = format!("\"{word}\"*");
+        if telling && !found.contains(&word) {
+            found.push(word);
+        }
+        if found.len() == MAX_TERMS {
+            break;
+        }
+    }
+    (!found.is_empty()).then(|| found.join(" OR "))
+}
+
+/// One note as a model sees it.
+#[derive(Clone, Debug)]
+pub struct Recalled {
+    pub id: String,
+    pub revision: u32,
+    pub text: String,
+}
+
+/// Rules go with the instructions; everything else is background the model may weigh.
+#[derive(Clone, Debug, Default)]
+pub struct Recall {
+    pub rules: Vec<Recalled>,
+    pub notes: Vec<Recalled>,
+}
+
+struct Reader {
+    agent: String,
+    workspace: String,
+    shared: bool,
+}
+
+struct Found {
+    recalled: Recalled,
+    shared: bool,
+}
+
+fn reader(tx: &Tx<'_>, run: RunId) -> Result<Reader, StorageError> {
+    let (agent, workspace): (String, String) = tx.query_row(
+        "SELECT a.id, a.workspace_id FROM runs r JOIN sessions s ON s.id = r.session_id
+         JOIN agents a ON a.id = s.agent_id WHERE r.id = ?1",
+        [run.to_string()],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let shared = permission_of(tx, &agent, Tool::SharedMemory.name())? == Permission::Allow;
+    Ok(Reader {
+        agent,
+        workspace,
+        shared,
+    })
+}
+
+// `?1` workspace, `?2` agent, `?3` whether shared notes may be read.
+const VISIBLE: &str = "m.workspace_id = ?1 AND m.status = 'current'
+    AND (m.agent_id = ?2 OR (m.agent_id IS NULL AND (?3 OR m.urgency = 'rule')))";
+
+/// The parts of a note query; all fixed text from this module, never input. `?4` is `value`.
+struct Query<'a> {
+    with: &'a str,
+    from: &'a str,
+    condition: &'a str,
+    order: &'a str,
+}
+
+fn query(
+    tx: &Tx<'_>,
+    reader: &Reader,
+    parts: &Query<'_>,
+    value: &str,
+    limit: usize,
+) -> Result<Vec<Found>, StorageError> {
+    let Query {
+        with,
+        from,
+        condition,
+        order,
+    } = parts;
+    let sql = format!(
+        "{with} SELECT m.id, m.revision, m.content, m.kind, m.urgency, m.author,
+                m.agent_id IS NULL
+         FROM {from} WHERE {condition} AND {VISIBLE} ORDER BY {order} LIMIT ?5"
+    );
+    let mut statement = tx.prepare_cached(&sql)?;
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let rows = statement.query_map(
+        params![reader.workspace, reader.agent, reader.shared, value, limit],
+        |row| {
+            let (content, kind, urgency, author): (String, String, String, String) =
+                (row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?);
+            let mut label = match (urgency.as_str(), kind.as_str()) {
+                ("decision", _) => "decision",
+                (_, "experience") => "earlier",
+                (_, kind) => kind,
+            }
+            .to_owned();
+            if kind != "experience" {
+                label.push_str(match author.as_str() {
+                    "user" => ", from the user",
+                    _ => ", noted by an agent",
+                });
+            }
+            Ok(Found {
+                recalled: Recalled {
+                    id: row.get(0)?,
+                    revision: row.get(1)?,
+                    text: format!("[{label}] {}", content.replace('\n', " ")),
+                },
+                shared: row.get(6)?,
+            })
+        },
+    )?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+fn search(
+    tx: &Tx<'_>,
+    reader: &Reader,
+    terms: &str,
+    condition: &str,
+    limit: usize,
+) -> Result<Vec<Found>, StorageError> {
+    let parts = Query {
+        with: "WITH hits AS MATERIALIZED (SELECT rowid, bm25(memory_text) AS score FROM memory_text
+                             WHERE memory_text MATCH ?4)",
+        // `CROSS JOIN` keeps the matches outermost, so cost follows them and not every note.
+        from: "hits CROSS JOIN memory_revisions r ON r.seq = hits.rowid
+               CROSS JOIN memories m ON m.id = r.memory_id AND m.revision = r.revision",
+        condition,
+        order: "hits.score, m.updated_at DESC, m.id DESC",
+    };
+    query(tx, reader, &parts, terms, limit)
+}
+
+fn depend_on(
+    tx: &Tx<'_>,
+    run: RunId,
+    reader: &Reader,
+    found: &[Found],
+) -> Result<(), StorageError> {
+    for entry in found {
+        notice::depend(tx, run, &format!("mem:{}", entry.recalled.id))?;
+    }
+    // Taking access away must end runs that already received shared notes.
+    if reader.shared && found.iter().any(|entry| entry.shared) {
+        let key = grant_key(&reader.agent, Tool::SharedMemory.name());
+        notice::depend(tx, run, &key)?;
+    }
+    Ok(())
+}
+
+/// The rules in force and the notes relevant to this run's request, read in the transaction that
+/// records the model call.
+pub(super) fn recall(tx: &Tx<'_>, execution: &Execution) -> Result<Recall, StorageError> {
+    let run = execution.run;
+    let reader = reader(tx, run)?;
+    let input: String = tx.query_row(
+        "SELECT input FROM runs WHERE id = ?1",
+        [run.to_string()],
+        |row| row.get(0),
+    )?;
+    for scope in [
+        private_scope(&reader.agent),
+        shared_scope(&reader.workspace),
+    ] {
+        notice::depend(tx, run, &format!("rules:{scope}"))?;
+    }
+    notice::depend(tx, run, &format!("scope:{}", private_scope(&reader.agent)))?;
+    if reader.shared {
+        let scope = shared_scope(&reader.workspace);
+        notice::depend(tx, run, &format!("scope:{scope}"))?;
+    }
+    let listed = |condition, order, limit| {
+        let parts = Query {
+            with: "",
+            from: "memories m",
+            condition,
+            order,
+        };
+        query(tx, &reader, &parts, "", limit)
+    };
+    let rules = listed("m.urgency = 'rule'", "m.updated_at, m.id", usize::MAX)?;
+    let mut notes = listed(
+        "m.urgency = 'decision'",
+        "m.updated_at DESC, m.id DESC",
+        MAX_DECISIONS,
+    )?;
+    if let Some(terms) = terms(&input) {
+        let relevant = search(
+            tx,
+            &reader,
+            &terms,
+            "m.urgency != 'rule' AND m.kind != 'experience'",
+            MAX_NOTES,
+        )?;
+        for found in relevant {
+            if !notes.iter().any(|n| n.recalled.id == found.recalled.id) {
+                notes.push(found);
+            }
+        }
+        // This conversation is already in the history; experiences are from others.
+        let elsewhere = format!(
+            "m.kind = 'experience' AND NOT EXISTS (SELECT 1 FROM evidence e
+                 JOIN runs x ON x.id = e.run_id
+                 WHERE e.memory_id = m.id AND x.session_id = '{}')",
+            execution.session
+        );
+        notes.extend(search(tx, &reader, &terms, &elsewhere, MAX_EXPERIENCES)?);
+    }
+    depend_on(tx, run, &reader, &rules)?;
+    depend_on(tx, run, &reader, &notes)?;
+    let plain = |found: Vec<Found>| found.into_iter().map(|f| f.recalled).collect();
+    Ok(Recall {
+        rules: plain(rules),
+        notes: plain(notes),
+    })
+}
+
+impl Database {
+    /// The `recall_memory` tool: an explicit search, optionally within one topic.
+    pub fn recall_tool(
+        &mut self,
+        execution: &Execution,
+        operation: OperationId,
+        call: &str,
+        query: &str,
+        topic: Option<&str>,
+    ) -> Result<(), StorageError> {
+        self.write(|tx| {
+            owned(tx, execution)?;
+            let run = execution.run;
+            let reader = reader(tx, run)?;
+            let topic = topic.and_then(protocol::topic);
+            let mut scopes = vec![private_scope(&reader.agent)];
+            if reader.shared {
+                scopes.push(shared_scope(&reader.workspace));
+            }
+            for scope in scopes {
+                match &topic {
+                    // A note whose topic is unknown could belong to this one.
+                    Some(topic) => {
+                        notice::depend(tx, run, &format!("topic:{scope}:{topic}"))?;
+                        notice::depend(tx, run, &format!("unclassified:{scope}"))?;
+                    }
+                    None => notice::depend(tx, run, &format!("scope:{scope}"))?,
+                }
+            }
+            let condition = match &topic {
+                // `protocol::topic` admits only letters, digits, `-` and `_`.
+                Some(topic) => {
+                    format!("instr(' ' || m.topics || ' ', ' {topic} ') > 0")
+                }
+                None => "1".to_owned(),
+            };
+            let found = match terms(query) {
+                Some(terms) => search(tx, &reader, &terms, &condition, MAX_SEARCHED)?,
+                None => Vec::new(),
+            };
+            depend_on(tx, run, &reader, &found)?;
+            let output = if found.is_empty() {
+                "nothing remembered matches".to_owned()
+            } else {
+                let lines: Vec<&str> = found.iter().map(|f| f.recalled.text.as_str()).collect();
+                lines.join("\n")
+            };
+            answer_call(
+                tx,
+                run,
+                &execution.session.to_string(),
+                &operation.to_string(),
+                call,
+                true,
+                &output,
+            )
+        })
+    }
+
+    /// The `remember` tool. A model can only add a private note of ordinary urgency.
+    pub fn remember_tool(
+        &mut self,
+        execution: &Execution,
+        operation: OperationId,
+        call: &str,
+        kind: MemoryKind,
+        content: &str,
+        topics: &[String],
+    ) -> Result<(), StorageError> {
+        self.write(|tx| {
+            owned(tx, execution)?;
+            let run = execution.run.to_string();
+            let reader = reader(tx, execution.run)?;
+            let (succeeded, output) = match checked(content, topics) {
+                Err(error) => (false, format!("error: {error}")),
+                Ok((content, topics)) => {
+                    let owner = Some(reader.agent.as_str());
+                    match duplicate(tx, &reader.workspace, owner, &content)? {
+                        Some(id) => {
+                            let revision: u32 = tx.query_row(
+                                "SELECT revision FROM memories WHERE id = ?1",
+                                [&id],
+                                |row| row.get(0),
+                            )?;
+                            evidence(tx, &id, revision, Some(&run), "", None)?;
+                            (true, "already remembered".to_owned())
+                        }
+                        None => {
+                            let id = MemoryId::new(tx.new_id()).to_string();
+                            let note = Note {
+                                workspace: reader.workspace.clone(),
+                                owner: Some(reader.agent.clone()),
+                                kind,
+                                urgency: Urgency::Knowledge,
+                                status: MemoryStatus::Current,
+                                content,
+                                topics,
+                                author: Author::Agent,
+                                replaces: None,
+                            };
+                            let model = execution.config.model.identity();
+                            save(tx, &id, None, &note, Some(&model), None)?;
+                            evidence(tx, &id, 1, Some(&run), "", None)?;
+                            (true, "remembered".to_owned())
+                        }
+                    }
+                }
+            };
+            answer_call(
+                tx,
+                execution.run,
+                &execution.session.to_string(),
+                &operation.to_string(),
+                call,
+                succeeded,
+                &output,
+            )
+        })
+    }
+}
+
+fn clip(text: &str, chars: usize) -> String {
+    let mut clipped: String = text.chars().take(chars).collect();
+    if clipped.len() < text.len() {
+        clipped.push('…');
+    }
+    clipped
+}
+
+/// Records what was asked and answered, as part of accepting the answer. No model is involved.
+pub(super) fn experience(tx: &Tx<'_>, run: RunId, answer: &str) -> Result<(), StorageError> {
+    let (input, skipped): (String, bool) = tx.query_row(
+        "SELECT input, parent_run IS NOT NULL OR withheld FROM runs WHERE id = ?1",
+        [run.to_string()],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if skipped {
+        return Ok(());
+    }
+    let reader = reader(tx, run)?;
+    let id = MemoryId::new(tx.new_id()).to_string();
+    let note = Note {
+        workspace: reader.workspace,
+        owner: Some(reader.agent),
+        kind: MemoryKind::Experience,
+        urgency: Urgency::Knowledge,
+        status: MemoryStatus::Current,
+        content: format!(
+            "Asked: {}\nAnswered: {}",
+            clip(&input, 200),
+            clip(answer, 400)
+        ),
+        topics: Vec::new(),
+        author: Author::Agent,
+        replaces: None,
+    };
+    save(tx, &id, None, &note, None, None)?;
+    evidence(tx, &id, 1, Some(&run.to_string()), "", None)
+}

@@ -229,7 +229,7 @@ fn agents_routing_and_reserved_words() -> TestResult {
     ren.ok(&["--", "memory"])?;
     ren.ok(&["run", "main", "--", "--help"])?;
     for command in [
-        &["memory"][..],
+        &["memory", "bogus"][..],
         &["stop", "x"],
         &["approve", "x"],
         &["--bogus"],
@@ -421,6 +421,69 @@ fn a_killed_daemon_resumes_without_repeating_recorded_steps() -> TestResult {
     let history = ren.history()?;
     assert_eq!(history.len(), 3);
     assert_eq!(history[2].1, "all done");
+    Ok(())
+}
+
+#[test]
+fn memory_survives_a_killed_daemon_and_is_managed_from_the_command_line() -> TestResult {
+    let learned = json!({"memories": [{"kind": "fact", "content": "The staging host is marlin",
+        "quote": "staging host is called marlin", "topics": ["deploy"]}]});
+    let (endpoint, requests) = fake_model(vec![
+        Some(json!({"content": "noted"})),
+        Some(json!({"content": learned.to_string()})),
+        Some(json!({"content": "marlin"})),
+    ])?;
+    let ren = Ren::new()?;
+    use_endpoint(&ren, &endpoint)?;
+    ren.ok(&["memory", "add", "--rule", "Always answer briefly"])?;
+
+    ren.ok(&["our staging host is called marlin"])?;
+    let first = requests.recv_timeout(DEADLINE)?;
+    let system = first["messages"][0]["content"].as_str().ok_or("system")?;
+    assert!(system.contains("Always answer briefly"), "{system}");
+    // A local model learns by itself afterwards, with no tools.
+    let extraction = requests.recv_timeout(DEADLINE)?;
+    assert!(extraction["tools"].is_null(), "{extraction}");
+
+    let deadline = Instant::now() + DEADLINE;
+    while !ren.ok(&["memory"])?.contains("The staging host is marlin") {
+        assert!(Instant::now() < deadline, "never learned");
+        thread::sleep(Duration::from_millis(50));
+    }
+    ren.kill_daemon()?;
+    ren.ok(&["which staging host do we use?"])?;
+    let later = requests.recv_timeout(DEADLINE)?;
+    let asked = later["messages"]
+        .as_array()
+        .and_then(|m| m.last())
+        .and_then(|m| m["content"].as_str())
+        .ok_or("no question")?;
+    assert!(
+        asked.contains("[fact, noted by an agent] The staging host is marlin"),
+        "{asked}"
+    );
+
+    let found = ren.json(&["memory", "search", "marlin", "--json"])?;
+    let note = found["memories"]
+        .as_array()
+        .and_then(|notes| notes.iter().find(|n| n["kind"] == "fact"))
+        .ok_or("not found")?;
+    let id = note["id"].as_str().ok_or("no id")?;
+    let short = &id[id.len() - 8..];
+    ren.ok(&["memory", "correct", short, "The staging host is tuna"])?;
+    let detail = ren.ok(&["memory", "inspect", short])?;
+    assert!(detail.contains("staging host is called marlin"), "{detail}");
+    assert!(detail.contains("The staging host is tuna"), "{detail}");
+    // Nothing is erased without being told twice.
+    assert_eq!(ren.code(&["memory", "forget", short])?, Some(2));
+    ren.ok(&["memory", "forget", short, "--yes"])?;
+    let left = ren.ok(&["memory", "search", "tuna marlin", "--history"])?;
+    assert!(!left.contains("staging host is"), "{left}");
+    assert!(ren.ok(&["memory", "learning"])?.starts_with("learning on"));
+    assert!(
+        ren.ok(&["memory", "learning", "off"])?
+            .starts_with("learning off")
+    );
     Ok(())
 }
 

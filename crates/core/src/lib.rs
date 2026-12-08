@@ -7,6 +7,7 @@ mod context;
 pub mod credential;
 mod harness;
 pub mod id;
+mod learn;
 mod live;
 pub mod model;
 pub mod paths;

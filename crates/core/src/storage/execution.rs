@@ -1,14 +1,20 @@
 //! Authoritative writes made while a run executes. Each records one step atomically and is
 //! refused once the attempt no longer owns the run.
 
-use super::{Database, StorageError, Tx, finish::finish, parse_id, policy::enforce_in};
+use super::{
+    Database, StorageError, Tx,
+    finish::finish,
+    learn, parse_id,
+    policy::enforce_in,
+    recall::{Recall, experience, recall},
+};
 use crate::{
     model::{Message, ModelResponse, ToolCall},
     tool::Effect,
 };
 use protocol::{
-    AgentName, AttemptId, EventKind, InvocationId, ModelSettings, OperationId, Role, RunId,
-    SessionId, TaskId,
+    AgentName, AttemptId, ErrorKind, EventKind, InvocationId, ModelSettings, OperationId, Role,
+    RunId, SessionId, TaskId,
     state::{AgentState, InvocationState, OperationState, RunState, TaskState, WaitReason},
 };
 use rusqlite::{OptionalExtension, params};
@@ -74,7 +80,8 @@ impl Database {
             "SELECT m.run_id, m.role, m.content, m.tool_calls_json, m.tool_call_id, m.invocation_id,
                     m.seq
              FROM session_messages m JOIN runs r ON r.id = m.run_id
-             WHERE m.session_id = ?1 AND (r.status = 'completed' OR r.id = ?2)
+             WHERE m.session_id = ?1
+               AND (r.status = 'completed' AND r.withheld = 0 OR r.id = ?2)
              ORDER BY m.seq DESC",
         )?;
         let mut rows = statement.query(params![
@@ -149,28 +156,30 @@ impl Database {
         )?)
     }
 
-    /// `None` if the run just ended because something it relied on is no longer allowed.
-    pub fn begin_invocation(
+    /// Records a model call built from current notes; `None` if the run just lost what it relied on.
+    pub fn begin_invocation<T>(
         &mut self,
         execution: &Execution,
-        request_json: &str,
-    ) -> Result<Option<InvocationId>, StorageError> {
+        prepare: impl FnOnce(&Recall) -> Result<(T, String), String>,
+    ) -> Result<Option<(InvocationId, T)>, StorageError> {
         self.write(|tx| {
             owned(tx, execution)?;
             if enforce_in(tx, execution.run)? {
                 return Ok(None);
             }
+            let (request, record) = prepare(&recall(tx, execution)?)
+                .map_err(|reason| StorageError::rejected(ErrorKind::InvalidInput, reason))?;
             let id = InvocationId::new(tx.new_id());
             tx.execute(
                 "INSERT INTO model_invocations VALUES (?1, ?2, 'intent', ?3, NULL, ?4)",
                 params![
                     id.to_string(),
                     execution.attempt.to_string(),
-                    request_json,
+                    record,
                     tx.now().0
                 ],
             )?;
-            Ok(Some(id))
+            Ok(Some((id, request)))
         })
     }
 
@@ -216,6 +225,8 @@ impl Database {
                 return Ok(());
             }
             accept_response(tx, execution, invocation, response)?;
+            experience(tx, execution.run, &response.content)?;
+            learn::enqueue(tx, execution)?;
             finish(
                 tx,
                 execution.run,

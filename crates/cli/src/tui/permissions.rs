@@ -6,7 +6,13 @@ use protocol::{AgentName, AgentView, Permission, PermissionView};
 use ratatui::text::{Line, Span};
 
 /// Least to most restrictive, as shown from left to right.
-const CHOICES: [Permission; 3] = [Permission::Allow, Permission::Ask, Permission::Deny];
+fn choices(tool: &str) -> &'static [Permission] {
+    match tool {
+        // Notes are read before any model call, so there is no moment to ask.
+        "shared_memory" => &[Permission::Allow, Permission::Deny],
+        _ => &[Permission::Allow, Permission::Ask, Permission::Deny],
+    }
+}
 
 #[derive(Debug)]
 pub(super) struct Permissions {
@@ -65,8 +71,9 @@ impl Permissions {
         let Some(rule) = self.rules.as_ref().and_then(|r| r.get(self.index - 1)) else {
             return Ask::Nothing;
         };
-        let current = CHOICES.iter().position(|c| *c == rule.permission);
-        match current.and_then(|at| CHOICES.get(at.checked_add_signed(step)?)) {
+        let choices = choices(&rule.tool);
+        let current = choices.iter().position(|c| *c == rule.permission);
+        match current.and_then(|at| choices.get(at.checked_add_signed(step)?)) {
             Some(choice) => Ask::Change(rule.tool.clone(), *choice),
             None => Ask::Nothing,
         }
@@ -87,6 +94,15 @@ pub(super) fn explained(tool: &str) -> (&str, &'static str) {
         "delegate" => (
             "Ask other agents",
             "Hand part of a task to another agent in this workspace.",
+        ),
+        "recall_memory" => ("Search its memory", "Look up notes this agent may see."),
+        "remember" => (
+            "Take notes",
+            "Keep facts and methods, private to this agent.",
+        ),
+        "shared_memory" => (
+            "Read shared notes",
+            "Project notes you marked shared. Rules apply either way.",
         ),
         other => (other, ""),
     }
@@ -127,7 +143,7 @@ pub(super) fn lines(
     for at in window(page.index.saturating_sub(1), rules.len(), shown) {
         let (rule, row) = (&rules[at], at + 1);
         let (name, about) = explained(&rule.tool);
-        let choices = CHOICES
+        let choices = choices(&rule.tool)
             .iter()
             .map(|choice| {
                 if *choice == rule.permission {

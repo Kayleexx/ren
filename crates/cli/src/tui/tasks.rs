@@ -142,6 +142,8 @@ fn described(step: &RunStep) -> String {
         "calculate" => format!("calculated {}", of("expression")),
         "sha256" => "hashed a text".to_owned(),
         "delegate" => format!("asked @{}", of("agent")),
+        "recall_memory" => format!("searched memory for \"{}\"", of("query")),
+        "remember" => format!("noted: {}", of("content")),
         _ => step.label.clone(),
     }
 }

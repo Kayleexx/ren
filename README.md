@@ -12,11 +12,12 @@ What works today:
 - Several agents working at once, and delegation to your other agents: an agent asks first, then waits without holding a slot while they work.
 - Detached tasks, cancellation, per-agent tool permissions that take effect immediately, and an inbox of what happened while you were away.
 - A `main` agent in every workspace, plus your own agents (a name and a purpose).
-- A terminal workspace with Work and Team views; press `/` for actions such as history, status and settings.
+- Memory that lasts across conversations: facts, methods and a record of past tasks, each with its source and history, which you can search, correct and forget.
+- A terminal workspace with Work, Memory and Team views; press `/` for actions such as history, status and settings.
 - Read-only tools: list, read and search files inside the workspace, arithmetic and SHA-256. Agents cannot write files, run commands or browse the web.
 - Local inference with Ollama or LM Studio (no API key), or a hosted provider: Anthropic, OpenAI, Google Gemini, DeepSeek, OpenRouter, Groq, Mistral or your own OpenAI-compatible endpoint. Only the wire formats are tested, against a local stand-in; no hosted provider has been exercised with a real key yet.
 
-Not implemented yet: memory and the HTTP API.
+Not implemented yet: checking that an answer is still current before accepting it, connections between notes, and the HTTP API.
 
 ## Quick start
 
@@ -89,6 +90,24 @@ endpoint = "http://localhost:1234/v1"
 server = "lm-studio"
 ```
 
+## Memory
+
+```sh
+ren memory                                   # what is remembered
+ren memory search "staging"                  # add --history for old wording
+ren memory add --rule "Never edit vendor/"   # every agent must follow it
+ren memory inspect <id>                      # sources, history, which tasks got it
+ren memory correct <id> "new wording"
+ren memory forget <id> --yes
+ren memory learning off
+```
+
+Notes are private to one agent unless you share them, and an agent reads shared notes only if you allow it (`ren permissions sora shared_memory allow`). Only you can make a rule. Relevant notes are added to what the model is sent, so with a hosted model they leave your machine.
+
+With a local model, Ren also learns from finished conversations when nothing else is running. This is off for hosted models until you turn it on, since it costs tokens. A note is used only if it quotes words you or a tool actually said; the rest wait for you to accept or reject. Small models sometimes write poor notes, so look now and then.
+
+Forgetting erases the note, its index entry and what was derived from it, and the tasks that carried it are never sent to a model again. Your task history and any backups still hold what was said.
+
 ## Resources
 
 Ren adapts to the machine by itself: it runs fewer things at once when memory is tight and says when a task is waiting for memory. `ren doctor` shows what it sees. It never changes your model server or switches models.
@@ -98,6 +117,8 @@ Ren adapts to the machine by itself: it runs fewer things at once when memory is
 - Hidden files, symlinks and key or credential files are never read.
 - Delegation is at most two levels deep, four tasks per run.
 - Answers are only as good as the model; Ren does not check facts.
+- Memory search matches words, not meaning. Changes to files a note came from are not detected.
+- A rule is an instruction to the model, which can ignore it. Use permissions for anything that must not happen.
 - Process crashes are covered; power loss is untested.
 
 ## Development

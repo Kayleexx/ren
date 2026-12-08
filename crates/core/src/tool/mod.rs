@@ -44,16 +44,24 @@ pub enum Tool {
     Sha256,
     /// Handled by the scheduler rather than `execute`.
     Delegate,
+    /// Handled by storage rather than `execute`, as is `Remember`.
+    RecallMemory,
+    Remember,
+    /// Not callable: whether the agent may read the project's shared notes.
+    SharedMemory,
 }
 
 impl Tool {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 9] = [
         Self::ListFiles,
         Self::ReadFile,
         Self::SearchFiles,
         Self::Calculate,
         Self::Sha256,
         Self::Delegate,
+        Self::RecallMemory,
+        Self::Remember,
+        Self::SharedMemory,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -64,21 +72,30 @@ impl Tool {
             Self::Calculate => "calculate",
             Self::Sha256 => "sha256",
             Self::Delegate => "delegate",
+            Self::RecallMemory => "recall_memory",
+            Self::Remember => "remember",
+            Self::SharedMemory => "shared_memory",
         }
     }
 
     pub const fn effect(self) -> Effect {
         match self {
-            Self::ListFiles | Self::ReadFile | Self::SearchFiles => Effect::ReadOnly,
+            Self::ListFiles
+            | Self::ReadFile
+            | Self::SearchFiles
+            | Self::RecallMemory
+            | Self::SharedMemory => Effect::ReadOnly,
             Self::Calculate | Self::Sha256 => Effect::Pure,
-            Self::Delegate => Effect::Internal,
+            Self::Delegate | Self::Remember => Effect::Internal,
         }
     }
 
-    /// Reading the workspace is allowed; involving another agent is asked about first.
+    /// Reading the workspace and an agent's own notes is allowed; involving another agent is
+    /// asked about first, and shared notes are closed until the user opens them.
     pub const fn default_permission(self) -> Permission {
         match self {
             Self::Delegate => Permission::Ask,
+            Self::SharedMemory => Permission::Deny,
             _ => Permission::Allow,
         }
     }
@@ -119,6 +136,20 @@ impl Tool {
                         "description": "everything the other agent needs to know" } }),
                 json!(["agent", "task"]),
             ),
+            Self::RecallMemory => (
+                "Search what you remember from earlier work.",
+                json!({ "query": { "type": "string" }, "topic": { "type": "string" } }),
+                json!(["query"]),
+            ),
+            Self::Remember => (
+                "Keep a lasting fact or procedure for later conversations. Only what stays true; \
+                 never secrets, guesses, or what you are being asked to do now.",
+                json!({ "content": { "type": "string", "description": "one self-contained note" },
+                        "kind": { "type": "string", "enum": ["fact", "method"] },
+                        "topics": { "type": "array", "items": { "type": "string" } } }),
+                json!(["content"]),
+            ),
+            Self::SharedMemory => ("", json!({}), json!([])),
         };
         ToolSpec {
             name: self.name(),
@@ -142,6 +173,30 @@ pub struct Delegation {
 }
 
 pub fn delegation(call: &ToolCall) -> Result<Delegation, String> {
+    arguments(call)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Recollection {
+    pub query: String,
+    pub topic: Option<String>,
+}
+
+pub fn recollection(call: &ToolCall) -> Result<Recollection, String> {
+    arguments(call)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Remembering {
+    pub content: String,
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub topics: Vec<String>,
+}
+
+pub fn remembering(call: &ToolCall) -> Result<Remembering, String> {
     arguments(call)
 }
 
@@ -196,7 +251,9 @@ pub fn execute(sandbox: &Sandbox, call: &ToolCall, limit: usize) -> Result<Strin
         ));
     };
     let mut output = match tool {
-        Tool::Delegate => return Err("delegation is handled by the scheduler".to_owned()),
+        Tool::Delegate | Tool::RecallMemory | Tool::Remember | Tool::SharedMemory => {
+            return Err(format!("`{}` is not run here", call.name));
+        }
         Tool::ListFiles => {
             let args: List = arguments(call)?;
             sandbox.list(args.path.as_deref().unwrap_or("."))?

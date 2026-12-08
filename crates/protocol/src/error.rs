@@ -33,6 +33,8 @@ pub enum ErrorKind {
     NotSetUp,
     UnknownAgent,
     DuplicateName,
+    /// It changed since the caller read it, or already exists.
+    Conflict,
     NotFound,
     InvalidInput,
     QueueFull,
@@ -46,9 +48,11 @@ impl ErrorKind {
     pub const fn category(self) -> ErrorCategory {
         match self {
             Self::NotSetUp | Self::ModelUnavailable => ErrorCategory::Config,
-            Self::UnknownAgent | Self::DuplicateName | Self::NotFound | Self::InvalidInput => {
-                ErrorCategory::Usage
-            }
+            Self::UnknownAgent
+            | Self::DuplicateName
+            | Self::Conflict
+            | Self::NotFound
+            | Self::InvalidInput => ErrorCategory::Usage,
             Self::QueueFull => ErrorCategory::Blocked,
             Self::Storage => ErrorCategory::Storage,
             Self::Protocol => ErrorCategory::Protocol,

@@ -2,7 +2,7 @@
 //! always continues from storage and never repeats a recorded step.
 
 use crate::{
-    context::{self, ContextRecord},
+    context,
     live::Hub,
     model::{
         FinishReason, ModelError, ModelProvider, ModelRequest, ModelResponse, Provider, ToolCall,
@@ -14,7 +14,8 @@ use crate::{
     tool::{self, Effect, Sandbox, Tool},
 };
 use protocol::{
-    AgentName, InvocationId, OperationId, Role, RunId, ToolStatus, Update, state::OperationState,
+    AgentName, InvocationId, MemoryKind, OperationId, Role, RunId, ToolStatus, Update,
+    state::OperationState,
 };
 use std::{collections::HashSet, sync::Arc, time::Duration};
 use tokio::{sync::Semaphore, time};
@@ -90,11 +91,7 @@ impl Harness {
             } else {
                 Vec::new()
             };
-            let (request, record) =
-                context::build(&execution.config, execution.run, history, tools)
-                    .map_err(RunError::Failed)?;
-            let Some((invocation, mut response)) =
-                self.generate(execution, &request, &record).await?
+            let Some((invocation, mut response)) = self.generate(execution, history, tools).await?
             else {
                 return Ok(());
             };
@@ -134,13 +131,12 @@ impl Harness {
     async fn generate(
         &self,
         execution: &Execution,
-        request: &ModelRequest,
-        record: &ContextRecord,
+        history: Vec<Entry>,
+        tools: Vec<ToolSpec>,
     ) -> Result<Option<(InvocationId, ModelResponse)>, RunError> {
-        let record_json = serde_json::to_string(record).map_err(StorageError::from)?;
         let mut retries = 0;
         loop {
-            let json = record_json.clone();
+            let (history, tools) = (history.clone(), tools.clone());
             let invocation;
             let result = {
                 if self.model_slots.available_permits() == 0 {
@@ -157,9 +153,17 @@ impl Harness {
                 };
                 self.waiting(execution.run, None);
                 let begun = self
-                    .read(execution, move |db, e| db.begin_invocation(e, &json))
+                    .read(execution, move |db, e| {
+                        db.begin_invocation(e, |recall| {
+                            let (request, record) =
+                                context::build(&e.config, e.run, history, tools, recall)?;
+                            let record = serde_json::to_string(&record)
+                                .map_err(|error| error.to_string())?;
+                            Ok((request, record))
+                        })
+                    })
                     .await?;
-                let Some(begun) = begun else {
+                let Some((begun, request)) = begun else {
                     return Ok(None);
                 };
                 invocation = begun;
@@ -168,9 +172,9 @@ impl Harness {
                     self.hub.publish(execution.run, Update::Draft { text });
                 };
                 self.provider
-                    .generate(request, &draft)
+                    .generate(&request, &draft)
                     .await
-                    .and_then(|response| validate(response, request))
+                    .and_then(|response| validate(response, &request))
             };
             let error = match result {
                 Ok(response) => return Ok(Some((invocation, response))),
@@ -242,8 +246,12 @@ impl Harness {
             }
         }
         self.publish_tool(execution.run, &summary, ToolStatus::Started);
-        if known == Some(Tool::Delegate) {
-            return self.delegate(execution, record.id, &call).await;
+        match known {
+            Some(Tool::Delegate) => return self.delegate(execution, record.id, &call).await,
+            Some(tool @ (Tool::RecallMemory | Tool::Remember)) => {
+                return self.memory(execution, record.id, tool, &call).await;
+            }
+            _ => {}
         }
 
         // Replaying an unfinished intent is safe: every tool run here is pure or read-only,
@@ -293,6 +301,51 @@ impl Harness {
             Ok(()) => Ok(()),
             refused => self.refuse(execution, operation, call, refused).await,
         }
+    }
+
+    /// Reads or writes notes; the effect and the answer commit together.
+    async fn memory(
+        &self,
+        execution: &Execution,
+        operation: OperationId,
+        tool: Tool,
+        call: &ToolCall,
+    ) -> Result<(), RunError> {
+        let call_id = call.id.clone();
+        let done = if tool == Tool::RecallMemory {
+            match tool::recollection(call) {
+                Ok(wanted) => {
+                    self.read(execution, move |db, e| {
+                        let topic = wanted.topic.as_deref();
+                        db.recall_tool(e, operation, &call_id, &wanted.query, topic)
+                    })
+                    .await?;
+                    Ok(())
+                }
+                Err(error) => Err(error),
+            }
+        } else {
+            match tool::remembering(call) {
+                Ok(note) => {
+                    let content = self.clean(&note.content);
+                    let kind = match note.kind.as_deref() {
+                        Some("method" | "procedure") => MemoryKind::Method,
+                        _ => MemoryKind::Fact,
+                    };
+                    self.read(execution, move |db, e| {
+                        db.remember_tool(e, operation, &call_id, kind, &content, &note.topics)
+                    })
+                    .await?;
+                    Ok(())
+                }
+                Err(error) => Err(error),
+            }
+        };
+        if done.is_err() {
+            return self.refuse(execution, operation, call, done).await;
+        }
+        self.publish_tool(execution.run, &call.summary(), ToolStatus::Succeeded);
+        Ok(())
     }
 
     /// Answers a call that will not run.

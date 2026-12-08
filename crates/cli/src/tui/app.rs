@@ -6,6 +6,7 @@ use super::{
     attention::{self, Attention},
     avatar::Mood,
     markdown,
+    memory::{self, MemoryPage},
     permissions::{Ask, Permissions},
     pet::{Act, Facts, Pet},
     prefs::Prefs,
@@ -160,6 +161,7 @@ pub(super) enum Msg {
     Probed(Result<ModelReport, ClientError>),
     Status(Vec<String>),
     Opened(Result<Box<RunReport>, ClientError>),
+    Memory(Result<Box<memory::Loaded>, ClientError>),
     Permissions(AgentName, Result<Vec<PermissionView>, ClientError>),
     Stopped(Result<(), ClientError>),
 }
@@ -199,6 +201,7 @@ pub(super) enum Effect {
     Setup(ModelSettings),
     Status,
     Open(RunId),
+    Memory(Box<memory::Ask>),
     Permissions {
         agent: AgentName,
         change: Option<(String, Permission)>,
@@ -285,6 +288,7 @@ pub(super) struct App {
     pub profile: Option<(AgentName, Option<Vec<PermissionView>>)>,
     pub raw: bool,
     pub team_index: usize,
+    pub memory: MemoryPage,
     /// A task the user asked to see, and whether to ask about stopping it.
     awaiting: Option<(RunId, bool)>,
     /// A submission awaiting acknowledgment, and its text.
@@ -334,6 +338,7 @@ impl App {
             profile: None,
             raw: false,
             team_index: 0,
+            memory: MemoryPage::new(),
             awaiting: None,
             pending: None,
             sending: false,
@@ -660,7 +665,17 @@ impl App {
     pub(super) fn update(&mut self, message: Msg) -> Vec<Effect> {
         let mut effects = self.handle(message);
         effects.extend(self.profile_effect());
+        effects.extend(self.memory_effect());
         effects
+    }
+
+    /// Memory is read only while it is on screen.
+    fn memory_effect(&mut self) -> Option<Effect> {
+        let wanted = self.view == View::Memory && self.memory.stale && self.workspace.is_some();
+        wanted.then(|| {
+            self.memory.stale = false;
+            Effect::Memory(self.memory.ask(None))
+        })
     }
 
     fn handle(&mut self, message: Msg) -> Vec<Effect> {
@@ -678,6 +693,7 @@ impl App {
             Msg::Paste(text) => {
                 let text = text.replace("\r\n", "\n").replace('\r', "\n");
                 match &mut self.overlay {
+                    None if self.view == View::Memory => self.memory.paste(&text),
                     None => self.composer.push_str(&text),
                     Some(Overlay::NewAgent(form)) => {
                         let field = if form.on_purpose {
@@ -826,6 +842,16 @@ impl App {
                 }
                 vec![]
             }
+            Msg::Memory(Ok(loaded)) => {
+                self.memory.receive(loaded);
+                vec![]
+            }
+            Msg::Memory(Err(error)) => {
+                // A refused change leaves the screen behind what is stored.
+                self.memory.stale |= matches!(error, ClientError::Refused(_));
+                self.failed(&error);
+                vec![]
+            }
             Msg::Permissions(agent, result) => {
                 match result {
                     Ok(rules) => {
@@ -916,8 +942,9 @@ impl App {
         self.runs = snapshot.runs;
         self.attention.apply(snapshot.activity);
         self.notice_moods();
-        // Rules may have changed elsewhere; the profile asks again.
+        // Rules and notes may have changed elsewhere; what shows them asks again.
         self.profile = None;
+        self.memory.stale = true;
         // The daemon's record replaces any reason heard earlier on a follow stream.
         for run in &self.runs {
             if let Some(live) = self.live.get_mut(&run.id) {
@@ -1063,6 +1090,16 @@ impl App {
         if let Some(overlay) = self.overlay.take() {
             return self.overlay_key(overlay, key);
         }
+        if self.view == View::Memory {
+            let typing = self.memory.typing.is_some() || self.memory.confirming;
+            if control && key.code == KeyCode::Char('c') && typing {
+                self.memory.cancel_input();
+                return vec![];
+            }
+            if !control && let Some(effects) = self.memory_key(key.code) {
+                return effects;
+            }
+        }
         if control && key.code == KeyCode::Char('o') {
             self.expanded = !self.expanded;
             return vec![];
@@ -1105,10 +1142,25 @@ impl App {
         vec![]
     }
 
+    /// `None` leaves the key to the shell.
+    fn memory_key(&mut self, code: KeyCode) -> Option<Vec<Effect>> {
+        let workspace = self.workspace.as_ref().map(|w| w.id)?;
+        match self.memory.key(code, workspace, &self.selected) {
+            memory::Key::Ignored => None,
+            memory::Key::Done => Some(vec![]),
+            memory::Key::Ask(ask) => {
+                self.notice = None;
+                Some(vec![Effect::Memory(ask)])
+            }
+        }
+    }
+
     /// With vim keys on, `j` and `k` move in lists that take no typing.
     fn translated(&self, mut key: KeyEvent) -> KeyEvent {
         let listing = match &self.overlay {
-            None => self.view == View::Team,
+            None => {
+                self.view == View::Team || self.view == View::Memory && self.memory.typing.is_none()
+            }
             Some(Overlay::Settings { .. } | Overlay::Task(_) | Overlay::Permissions(_)) => true,
             Some(Overlay::Setup(setup)) => setup.listing(),
             Some(_) => false,

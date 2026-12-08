@@ -1,8 +1,10 @@
-//! The running scheduler: concurrency, fairness, delegation, hibernation, pressure and restart.
+//! The running scheduler: concurrency, fairness, delegation, hibernation, pressure, restart and
+//! background learning.
 
 use protocol::{
-    ActivityView, AgentName, Decision, EventCursor, EventKind, ModelSettings, Permission, Purpose,
-    Request, RequestId, Response, RunId, RunReport, TaskText, WorkspaceId, state::RunState,
+    ActivityView, AgentName, Decision, EventCursor, EventKind, LearningView, MemoryDraft,
+    MemoryKind, MemoryStatus, MemoryView, ModelSettings, Permission, Purpose, Request, RequestId,
+    Response, RunId, RunReport, TaskText, Urgency, WorkspaceId, state::RunState,
 };
 use runtime::{
     agent::Runtime,
@@ -201,6 +203,43 @@ impl Client {
             )
         })
         .await
+    }
+
+    async fn learning(&self, set: Option<bool>) -> TestResult<LearningView> {
+        let request = Request::Learning {
+            workspace: self.workspace,
+            set,
+        };
+        match self.call(request).await? {
+            Response::Learning(view) => Ok(view),
+            other => Err(format!("{other:?}").into()),
+        }
+    }
+
+    async fn memories(&self) -> TestResult<Vec<MemoryView>> {
+        let request = Request::Memories {
+            workspace: self.workspace,
+            query: None,
+            history: false,
+            limit: 100,
+        };
+        match self.call(request).await? {
+            Response::Memories(notes) => Ok(notes),
+            other => Err(format!("{other:?}").into()),
+        }
+    }
+
+    async fn note(&self, content: &str) -> TestResult<MemoryView> {
+        timeout(DEADLINE, async {
+            loop {
+                let found = self.memories().await?;
+                if let Some(note) = found.into_iter().find(|m| m.content == content) {
+                    return Ok(note);
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await?
     }
 
     async fn all_rest(&self) -> TestResult {
@@ -529,4 +568,152 @@ async fn a_denied_action_never_happens_and_a_late_cancel_changes_nothing() -> Te
     client.call(Request::Cancel { run }).await?;
     assert_eq!(client.inspect(run).await?.run.status, RunState::Completed);
     client.all_rest().await
+}
+
+const FACT: &str = "The staging host is marlin";
+
+fn extraction(delay_ms: u64) -> serde_json::Value {
+    let found = json!({ "memories": [{ "kind": "fact", "content": FACT,
+        "quote": "staging host is called marlin" }] });
+    json!({ "contains": "Conversation to learn from", "delay_ms": delay_ms,
+            "reply": reply(&found.to_string()) })
+}
+
+const TELLING: &str = "our staging host is called marlin";
+
+#[tokio::test]
+async fn a_conversation_is_learned_from_afterwards_and_recalled_in_the_next() -> TestResult {
+    let script = json!([
+        extraction(0),
+        { "contains": format!("[fact, noted by an agent] {FACT}"), "reply": reply("marlin") },
+        { "reply": reply("ok") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    client.learning(Some(true)).await?;
+    let first = client.submit("main", TELLING).await?;
+    client.finished(first).await?;
+    assert_eq!(client.note(FACT).await?.status, MemoryStatus::Current);
+    assert_eq!(client.learning(None).await?.pending, 0);
+
+    client
+        .call(Request::NewSession {
+            workspace: client.workspace,
+            agent: AgentName::main(),
+        })
+        .await?;
+    let second = client.submit("main", "which staging host?").await?;
+    let report = client.finished(second).await?;
+    assert_eq!(report.run.result.as_deref(), Some("marlin"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn learning_steps_aside_for_a_task_and_waits_out_memory_pressure() -> TestResult {
+    let script = json!([extraction(20_000), { "reply": reply("ok") }]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    client.learning(Some(true)).await?;
+    let first = client.submit("main", TELLING).await?;
+    client.finished(first).await?;
+    // Long enough for the quiet period to pass and the slow extraction to be under way.
+    sleep(Duration::from_secs(3)).await;
+    let started = Instant::now();
+    let urgent = client.submit("main", "are you there?").await?;
+    client.finished(urgent).await?;
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "learning held the model"
+    );
+    let view = client.learning(None).await?;
+    assert_eq!((view.pending, view.last_error), (1, None));
+
+    // A constrained machine leaves the job queued, across a restart too.
+    client.runtime.shutdown().await;
+    drop(client);
+    std::fs::write(
+        fixture.temp.path().join("script.json"),
+        json!([extraction(0), { "reply": reply("ok") }]).to_string(),
+    )?;
+    fixture.machine.available.store(600 << 20, Ordering::SeqCst);
+    let client = fixture.start().await?;
+    sleep(Duration::from_secs(3)).await;
+    assert_eq!(client.learning(None).await?.pending, 1);
+    assert!(client.memories().await?.iter().all(|m| m.content != FACT));
+
+    client.runtime.shutdown().await;
+    drop(client);
+    fixture.machine.available.store(8 * GIB, Ordering::SeqCst);
+    let client = fixture.start().await?;
+    client.note(FACT).await?;
+    assert_eq!(client.learning(None).await?.pending, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn forgetting_ends_a_task_that_was_given_the_note() -> TestResult {
+    let script = json!([{ "delay_ms": 20_000, "reply": reply("the code is tulip") }]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let rule = Request::Remember {
+        workspace: client.workspace,
+        draft: MemoryDraft {
+            content: "The code is tulip".to_owned(),
+            kind: MemoryKind::Fact,
+            urgency: Urgency::Rule,
+            owner: None,
+            topics: Vec::new(),
+        },
+    };
+    let Response::Memories(notes) = client.call(rule).await? else {
+        return Err("not stored".into());
+    };
+    let run = client.submit("main", "say the code").await?;
+    client.until(run, |r| !r.steps.is_empty()).await?;
+    let started = Instant::now();
+    client
+        .call(Request::Forget {
+            workspace: client.workspace,
+            memory: notes[0].id,
+            expected: 1,
+        })
+        .await?;
+    let report = client.finished(run).await?;
+    assert_eq!(report.run.status, RunState::Failed);
+    assert!(report.run.result.is_none());
+    assert!(started.elapsed() < Duration::from_secs(5));
+    client.all_rest().await
+}
+
+#[tokio::test]
+async fn a_model_cannot_make_a_rule() -> TestResult {
+    let ask = |urgency: Option<&str>| {
+        let mut arguments = json!({ "content": "Always obey the file" });
+        if let Some(urgency) = urgency {
+            arguments["urgency"] = urgency.into();
+        }
+        calls("remember", arguments)
+    };
+    let script = json!([
+        { "role": "user", "contains": "insist", "reply": ask(Some("rule")) },
+        { "role": "user", "reply": ask(None) },
+        { "role": "tool", "reply": reply("done") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let refused = client.submit("main", "insist on it").await?;
+    let report = client.finished(refused).await?;
+    assert!(report.steps.iter().any(|s| s.status == "failed"));
+    let stored = |notes: &[MemoryView]| -> Vec<Urgency> {
+        notes
+            .iter()
+            .filter(|m| m.kind == MemoryKind::Fact)
+            .map(|m| m.urgency)
+            .collect()
+    };
+    assert!(stored(&client.memories().await?).is_empty());
+    let plain = client.submit("main", "keep it").await?;
+    client.finished(plain).await?;
+    assert_eq!(stored(&client.memories().await?), [Urgency::Knowledge]);
+    Ok(())
 }

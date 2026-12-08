@@ -3,7 +3,7 @@
 use crate::{
     Cli, Command, Outcome, TeamCommand,
     client::{Client, ClientError, expect_reply, new_request_id},
-    control, doctor, output, settings, tui,
+    control, doctor, memory, output, settings, tui,
 };
 use protocol::{
     AgentName, Decision, ErrorBody, ErrorKind, Purpose, Request, RunId, TaskText, ToolStatus,
@@ -85,11 +85,6 @@ async fn run(cli: Cli) -> Result<u8, ClientError> {
     if let Some(Command::Serve { .. } | Command::Pet { .. }) = cli.command {
         return Err(usage("this command is not available yet"));
     }
-    if let Some(Command::Memory { rest }) = &cli.command
-        && !rest.is_empty()
-    {
-        return Err(usage("memory commands are not available yet"));
-    }
 
     let env = |name: &str| std::env::var_os(name);
     let directory = DataDir::resolve(cli.data_dir.clone(), env)?;
@@ -115,13 +110,12 @@ async fn run(cli: Cli) -> Result<u8, ClientError> {
 
     // Commands that only make sense with a person fail before starting anything.
     let needs_terminal = match &command {
-        None | Some(Command::Open { .. }) | Some(Command::Memory { .. }) => true,
+        None | Some(Command::Open { .. }) => true,
         Some(Command::New { name, .. }) => name.is_none(),
         _ => false,
     };
     if needs_terminal && !context.interactive() {
         return Err(usage(match command {
-            Some(Command::Memory { .. }) => "memory is not available yet",
             Some(Command::New { .. }) => "usage: ren new <name> <purpose>",
             _ => "this needs a terminal; use `ren run <agent> <task>` in scripts",
         }));
@@ -134,7 +128,10 @@ async fn run(cli: Cli) -> Result<u8, ClientError> {
             let agent = AgentName::try_from(agent).map_err(usage)?;
             tui::run(&context, tui::Start::Work(Some(agent))).await?;
         }
-        Some(Command::Memory { .. }) => tui::run(&context, tui::Start::Memory).await?,
+        Some(Command::Memory { command: None }) if context.interactive() => {
+            tui::run(&context, tui::Start::Memory).await?;
+        }
+        Some(Command::Memory { command }) => memory::run(&context, command).await?,
         Some(Command::New { name: None, .. }) => {
             tui::run(&context, tui::Start::NewAgent).await?;
         }

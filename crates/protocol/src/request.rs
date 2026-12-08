@@ -1,6 +1,7 @@
 use crate::EventCursor;
 use crate::{
     ActivityView, AgentName, AgentView, DaemonStatus, Decision, Discovery, HostedProvider,
+    LearningView, MemoryChange, MemoryDetail, MemoryDraft, MemoryEdit, MemoryId, MemoryView,
     MessageView, ModelList, ModelReport, ModelSettings, OperationId, Permission, PermissionView,
     PullProgress, Purpose, RunId, RunReport, RunView, TaskText, Update, WorkspaceId, WorkspaceView,
 };
@@ -103,6 +104,48 @@ pub enum Request {
     Inspect {
         run: RunId,
     },
+    /// Current notes, or those matching `query`; `history` also searches replaced revisions.
+    Memories {
+        workspace: WorkspaceId,
+        query: Option<String>,
+        history: bool,
+        limit: u32,
+    },
+    Memory {
+        workspace: WorkspaceId,
+        memory: MemoryId,
+    },
+    MemoryTimeline {
+        workspace: WorkspaceId,
+        limit: u32,
+    },
+    Remember {
+        workspace: WorkspaceId,
+        draft: MemoryDraft,
+    },
+    /// Refused if the note is no longer at revision `expected`.
+    Revise {
+        workspace: WorkspaceId,
+        memory: MemoryId,
+        expected: u32,
+        edit: MemoryEdit,
+    },
+    Forget {
+        workspace: WorkspaceId,
+        memory: MemoryId,
+        expected: u32,
+    },
+    /// Accepts or rejects a proposed note.
+    Review {
+        workspace: WorkspaceId,
+        memory: MemoryId,
+        accept: bool,
+    },
+    /// Reads, and with `set` changes, whether finished conversations are learned from.
+    Learning {
+        workspace: WorkspaceId,
+        set: Option<bool>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,5 +171,11 @@ pub enum Response {
     Activity(ActivityView),
     Permissions(Vec<PermissionView>),
     Report(Box<RunReport>),
+    Memories(Vec<MemoryView>),
+    MemoryDetail(Box<MemoryDetail>),
+    Timeline(Vec<MemoryChange>),
+    Learning(LearningView),
+    /// A note was forgotten, along with this many experiences derived from it.
+    Forgotten(u32),
     Done,
 }

@@ -252,7 +252,7 @@ impl Governor {
         (sample, state.pressure)
     }
 
-    fn pressure(&self) -> Pressure {
+    pub(crate) fn pressure(&self) -> Pressure {
         self.with_state(|state| self.observe(state).1)
     }
 

@@ -5,6 +5,7 @@ mod commands;
 mod control;
 mod doctor;
 mod grammar;
+mod memory;
 mod output;
 mod settings;
 mod tui;
@@ -71,10 +72,10 @@ pub(crate) enum Command {
     Settings(settings::Args),
     /// Check the installation without changing anything
     Doctor,
-    /// Remembered knowledge (not available yet)
+    /// What agents remember: browse, add, correct and forget
     Memory {
-        #[arg(hide = true, allow_hyphen_values = true)]
-        rest: Vec<String>,
+        #[command(subcommand)]
+        command: Option<memory::MemoryCommand>,
     },
     /// Attach to an unfinished task
     Resume { run: Option<String> },

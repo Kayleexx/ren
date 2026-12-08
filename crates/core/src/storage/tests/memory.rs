@@ -1,0 +1,596 @@
+//! Remembered notes: scopes, revisions, privacy, forgetting and learning.
+
+use super::*;
+use protocol::{
+    ErrorKind, MemoryDraft, MemoryEdit, MemoryId, MemoryKind, MemoryStatus, MemoryView, Urgency,
+};
+
+type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn draft(content: &str) -> MemoryDraft {
+    MemoryDraft {
+        content: content.to_owned(),
+        kind: MemoryKind::Fact,
+        urgency: Urgency::Knowledge,
+        owner: None,
+        topics: Vec::new(),
+    }
+}
+
+fn private(content: &str, agent: &str) -> Outcome<MemoryDraft> {
+    Ok(MemoryDraft {
+        owner: Some(name(agent)?),
+        ..draft(content)
+    })
+}
+
+fn edit(content: &str) -> MemoryEdit {
+    MemoryEdit {
+        content: Some(content.to_owned()),
+        ..MemoryEdit::default()
+    }
+}
+
+/// A claimed run asking `text`, as the model would see it.
+fn started(
+    database: &mut Database,
+    workspace: WorkspaceId,
+    agent: &str,
+    text: &str,
+    id: u128,
+) -> Outcome<Execution> {
+    let (run, _) = database.submit(workspace, &name(agent)?, &task(text)?, request(id))?;
+    Ok(database.claim(run)?.ok_or("not claimed")?)
+}
+
+fn answered(database: &mut Database, execution: &Execution, text: &str) -> Outcome {
+    let invocation = begin(database, execution)?.ok_or("revoked")?;
+    database.complete(execution, invocation, &answer(text, Vec::new()))?;
+    Ok(())
+}
+
+/// What a model call made now would be given.
+fn recalled(database: &mut Database, execution: &Execution) -> Outcome<String> {
+    let begun = database.begin_invocation(execution, |recall| {
+        let texts: Vec<&str> = recall
+            .rules
+            .iter()
+            .chain(&recall.notes)
+            .map(|note| note.text.as_str())
+            .collect();
+        Ok((texts.join("\n"), "{}".to_owned()))
+    })?;
+    Ok(begun.ok_or("revoked")?.1)
+}
+
+fn kind(error: StorageError) -> Option<ErrorKind> {
+    match error {
+        StorageError::Rejected { kind, .. } => Some(kind),
+        _ => None,
+    }
+}
+
+fn listed(database: &Database, workspace: WorkspaceId) -> Outcome<Vec<MemoryView>> {
+    Ok(database.memories(workspace, None, false, 100)?)
+}
+
+fn revision(database: &Database, key: &str) -> Outcome<i64> {
+    Ok(database.connection.query_row(
+        "SELECT coalesce((SELECT revision FROM revisions WHERE key = ?1), 0)",
+        [key],
+        |row| row.get(0),
+    )?)
+}
+
+#[test]
+fn a_note_is_recalled_in_a_new_conversation_with_its_evidence() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    let first = started(&mut db, workspace, "main", "we deploy with make ship", 1)?;
+    let call = call("remember", serde_json::json!({}));
+    let invocation = begin(&mut db, &first)?.ok_or("revoked")?;
+    db.record_tool_turn(&first, invocation, &answer("", vec![call.clone()]))?;
+    let operation = db
+        .begin_tool(&first, invocation, &call, Effect::Internal)?
+        .id;
+    db.remember_tool(
+        &first,
+        operation,
+        &call.id,
+        MemoryKind::Method,
+        "Deploy with `make ship`",
+        &["deploy".to_owned()],
+    )?;
+    answered(&mut db, &first, "noted")?;
+
+    db.new_session(workspace, &name("main")?)?;
+    let later = started(&mut db, workspace, "main", "how do we deploy", 2)?;
+    let seen = recalled(&mut db, &later)?;
+    assert!(
+        seen.contains("[method, noted by an agent] Deploy with"),
+        "{seen}"
+    );
+    assert!(seen.contains("[earlier] Asked: we deploy"), "{seen}");
+
+    let note = listed(&db, workspace)?
+        .into_iter()
+        .find(|m| m.kind == MemoryKind::Method)
+        .ok_or("not listed")?;
+    assert_eq!(note.urgency, Urgency::Knowledge);
+    let detail = db.memory(workspace, note.id)?;
+    assert_eq!(detail.evidence[0].run, Some(first.run));
+    assert_eq!(detail.evidence[0].source, "we deploy with make ship");
+    assert_eq!(detail.used_by[0].run, later.run);
+    Ok(())
+}
+
+#[test]
+fn private_notes_stay_private_and_shared_ones_need_permission() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    another(&mut db, workspace, "sora", 90)?;
+    db.remember(
+        workspace,
+        &private("the vault code is tulip", "main")?,
+        request(1),
+    )?;
+    db.remember(workspace, &draft("the vault is on floor two"), request(2))?;
+    let rule = MemoryDraft {
+        urgency: Urgency::Rule,
+        ..draft("never mention the vault outside")
+    };
+    db.remember(workspace, &rule, request(3))?;
+
+    let other = started(&mut db, workspace, "sora", "where is the vault code", 4)?;
+    let seen = recalled(&mut db, &other)?;
+    // Rules bind every agent; other shared notes are closed until the user opens them.
+    assert!(seen.contains("never mention the vault"), "{seen}");
+    assert!(
+        !seen.contains("tulip") && !seen.contains("floor two"),
+        "{seen}"
+    );
+    answered(&mut db, &other, "I do not know")?;
+
+    db.set_permission(
+        workspace,
+        &name("sora")?,
+        "shared_memory",
+        Permission::Allow,
+    )?;
+    let allowed = started(&mut db, workspace, "sora", "where is the vault code", 5)?;
+    let seen = recalled(&mut db, &allowed)?;
+    assert!(
+        seen.contains("floor two") && !seen.contains("tulip"),
+        "{seen}"
+    );
+
+    // Taking it back ends the run that already holds shared notes.
+    let affected =
+        db.set_permission(workspace, &name("sora")?, "shared_memory", Permission::Deny)?;
+    assert_eq!(affected, [allowed.run]);
+    assert!(db.enforce(allowed.run)?);
+    assert_eq!(db.run(allowed.run)?.status, RunState::Failed);
+    Ok(())
+}
+
+#[test]
+fn a_correction_keeps_history_and_a_conflicting_write_is_refused() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    let note = db.remember(workspace, &draft("the database is Postgres"), request(1))?;
+    let repeated = db.remember(workspace, &draft("the database is Postgres"), request(1))?;
+    assert_eq!(repeated.id, note.id);
+    let again = db.remember(workspace, &draft("The database is  Postgres."), request(2));
+    assert_eq!(again.err().and_then(kind), Some(ErrorKind::Conflict));
+
+    // Two people read revision 1; only the first write lands.
+    let first = db.revise(workspace, note.id, 1, &edit("the database is SQLite"))?;
+    assert_eq!(first.revision, 2);
+    let second = db.revise(workspace, note.id, 1, &edit("the database is MySQL"));
+    assert_eq!(second.err().and_then(kind), Some(ErrorKind::Conflict));
+
+    let detail = db.memory(workspace, note.id)?;
+    assert_eq!(detail.memory.content, "the database is SQLite");
+    assert_eq!(detail.revisions[1].content, "the database is Postgres");
+    assert!(
+        db.memories(workspace, Some("Postgres"), false, 10)?
+            .is_empty()
+    );
+    assert_eq!(db.memories(workspace, Some("Postgres"), true, 10)?.len(), 1);
+    let timeline = db.memory_timeline(workspace, 10)?;
+    assert_eq!(
+        timeline[0].previous.as_deref(),
+        Some("the database is Postgres")
+    );
+
+    // The same words again are not a change, and retagging is not a correction.
+    let same = db.revise(workspace, note.id, 2, &edit("the database is SQLite"))?;
+    assert_eq!(same.revision, 2);
+    let tag = MemoryEdit {
+        topics: Some(vec!["storage".to_owned()]),
+        ..MemoryEdit::default()
+    };
+    assert_eq!(db.revise(workspace, note.id, 2, &tag)?.revision, 3);
+    let after = db.memory(workspace, note.id)?;
+    assert_eq!(after.evidence.len(), detail.evidence.len());
+    Ok(())
+}
+
+#[test]
+fn every_revision_a_reader_could_depend_on_advances_together() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    let scope = format!("w:{workspace}");
+    let keys = ["scope", "unclassified"].map(|k| format!("{k}:{scope}"));
+    let topics = ["a", "b", "c"].map(|t| format!("topic:{scope}:{t}"));
+    let all = |db: &Database| -> Outcome<Vec<i64>> {
+        keys.iter()
+            .chain(&topics)
+            .map(|key| revision(db, key))
+            .collect()
+    };
+
+    let two = MemoryDraft {
+        topics: vec!["a".to_owned(), "b".to_owned()],
+        ..draft("in two topics")
+    };
+    let note = db.remember(workspace, &two, request(1))?;
+    assert_eq!(all(&db)?, [1, 0, 1, 1, 0]);
+    // Moving it advances what it left and what it joined.
+    let moved = MemoryEdit {
+        topics: Some(vec!["c".to_owned()]),
+        ..MemoryEdit::default()
+    };
+    db.revise(workspace, note.id, 1, &moved)?;
+    assert_eq!(all(&db)?, [2, 0, 2, 2, 1]);
+    let unclassified = MemoryEdit {
+        topics: Some(Vec::new()),
+        ..MemoryEdit::default()
+    };
+    db.revise(workspace, note.id, 2, &unclassified)?;
+    assert_eq!(all(&db)?, [3, 1, 2, 2, 2]);
+
+    // A write that cannot complete leaves no revision, text or notice behind.
+    db.connection.execute_batch(
+        "CREATE TEMP TRIGGER cut BEFORE INSERT ON evidence BEGIN SELECT RAISE(ABORT, 'cut'); END",
+    )?;
+    assert!(
+        db.revise(workspace, note.id, 3, &edit("half written"))
+            .is_err()
+    );
+    db.connection.execute_batch("DROP TRIGGER cut")?;
+    assert_eq!(all(&db)?, [3, 1, 2, 2, 2]);
+    assert_eq!(db.memory(workspace, note.id)?.memory.revision, 3);
+    assert!(
+        db.memories(workspace, Some("written"), true, 10)?
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[test]
+fn a_topic_search_depends_on_that_topic_and_on_unclassified_notes() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    let run = started(&mut db, workspace, "main", "q", 1)?;
+    let call = call("recall_memory", serde_json::json!({}));
+    let invocation = begin(&mut db, &run)?.ok_or("revoked")?;
+    db.record_tool_turn(&run, invocation, &answer("", vec![call.clone()]))?;
+    let operation = db.begin_tool(&run, invocation, &call, Effect::ReadOnly)?.id;
+    db.recall_tool(&run, operation, &call.id, "storage", Some("storage"))?;
+    let agent: String =
+        db.connection
+            .query_row("SELECT id FROM agents WHERE name = 'main'", [], |r| {
+                r.get(0)
+            })?;
+    let changed = |db: &mut Database| -> Result<Vec<String>, StorageError> {
+        db.write(|tx| {
+            Ok(notice::changed(tx, run.run)?
+                .into_iter()
+                .map(|(key, _)| key)
+                .collect())
+        })
+    };
+
+    let about = |topic: &str, text: &str| -> Outcome<MemoryDraft> {
+        Ok(MemoryDraft {
+            topics: vec![topic.to_owned()],
+            ..private(text, "main")?
+        })
+    };
+    // Automatic recall searched everything, so the whole scope is recorded too.
+    let whole = format!("scope:a:{agent}");
+    db.remember(workspace, &about("network", "ports")?, request(2))?;
+    assert_eq!(
+        changed(&mut db)?,
+        std::slice::from_ref(&whole),
+        "another topic woke it"
+    );
+    db.remember(workspace, &private("somewhere", "main")?, request(3))?;
+    let mut moved = changed(&mut db)?;
+    moved.sort();
+    assert_eq!(moved, [whole, format!("unclassified:a:{agent}")]);
+    Ok(())
+}
+
+#[test]
+fn forgetting_erases_the_text_and_everything_that_carried_it() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    let note = db.remember(
+        workspace,
+        &private("my pin is saffron", "main")?,
+        request(1),
+    )?;
+    let told = started(&mut db, workspace, "main", "what is my pin", 2)?;
+    assert!(recalled(&mut db, &told)?.contains("saffron"));
+    answered(&mut db, &told, "your pin is saffron")?;
+    let running = started(&mut db, workspace, "main", "repeat my pin", 3)?;
+    assert!(recalled(&mut db, &running)?.contains("saffron"));
+
+    let derived = db.forget(workspace, note.id, 1)?;
+    assert_eq!(derived, 1, "the experience that repeated it");
+    assert_eq!(db.run(running.run)?.status, RunState::Failed);
+    assert!(db.memory(workspace, note.id).is_err());
+    assert!(
+        db.memories(workspace, Some("saffron"), true, 10)?
+            .is_empty()
+    );
+    let leftovers = "SELECT (SELECT count(*) FROM memory_revisions WHERE content LIKE '%saffron%')
+        + (SELECT count(*) FROM memories WHERE content LIKE '%saffron%' OR normal LIKE '%saffron%')
+        + (SELECT count(*) FROM memory_text WHERE memory_text MATCH 'saffron')";
+    assert_eq!(count(&db, leftovers)?, 0);
+
+    // The old exchange is no longer replayed to a model, in this conversation or any other.
+    let next = started(&mut db, workspace, "main", "anything about a pin", 4)?;
+    let history = db.transcript(&next, usize::MAX)?;
+    assert!(
+        history
+            .iter()
+            .all(|e| !e.message.content.contains("saffron"))
+    );
+    assert!(!recalled(&mut db, &next)?.contains("saffron"));
+    Ok(())
+}
+
+/// A local run that is worth learning from, with learning switched on.
+fn spoke(db: &mut Database, workspace: WorkspaceId, text: &str, id: u128) -> Outcome<Execution> {
+    db.set_learning(workspace, true)?;
+    let run = started(db, workspace, "main", text, id)?;
+    answered(db, &run, "understood")?;
+    Ok(run)
+}
+
+fn candidate(content: &str, quote: &str, replaces: Option<usize>) -> Candidate {
+    Candidate {
+        kind: MemoryKind::Fact,
+        content: content.to_owned(),
+        quote: quote.to_owned(),
+        topics: Vec::new(),
+        replaces,
+    }
+}
+
+#[test]
+fn learning_publishes_once_and_only_quoted_claims_become_current() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    let run = spoke(&mut db, workspace, "our staging host is called marlin", 1)?;
+    let job = db.next_learn_job()?.ok_or("nothing queued")?;
+    let found = [
+        candidate(
+            "The staging host is marlin",
+            "staging host is called marlin",
+            None,
+        ),
+        candidate("The team likes Fridays", "we love fridays", None),
+    ];
+    assert_eq!(db.publish_learned(&job, &found)?, Published::Done(2));
+    // The same job again, as after a crash before it was marked done in memory.
+    assert_eq!(db.publish_learned(&job, &found)?, Published::Stale);
+    assert!(db.next_learn_job()?.is_none());
+
+    let notes = listed(&db, workspace)?;
+    let status = |text: &str| notes.iter().find(|m| m.content == text).map(|m| m.status);
+    assert_eq!(
+        status("The staging host is marlin"),
+        Some(MemoryStatus::Current)
+    );
+    // Nothing said it, so it waits for the user.
+    assert_eq!(
+        status("The team likes Fridays"),
+        Some(MemoryStatus::Proposed)
+    );
+    let learned = notes.iter().find(|m| m.status == MemoryStatus::Current);
+    let detail = db.memory(workspace, learned.ok_or("none")?.id)?;
+    assert!(notes.iter().all(|m| m.urgency == Urgency::Knowledge));
+    assert!(detail.memory.owner.is_some(), "learned notes are private");
+    assert!(
+        detail.evidence.iter().all(|e| e.run == Some(run.run)),
+        "{detail:?}"
+    );
+
+    // Saying it again adds evidence, not a second note.
+    spoke(
+        &mut db,
+        workspace,
+        "remember the staging host is called marlin",
+        2,
+    )?;
+    let job = db.next_learn_job()?.ok_or("nothing queued")?;
+    assert_eq!(db.publish_learned(&job, &found[..1])?, Published::Done(0));
+    Ok(())
+}
+
+#[test]
+fn a_late_or_overreaching_job_cannot_overwrite_what_the_user_holds() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    spoke(&mut db, workspace, "the api listens on port 8000", 1)?;
+    let job = db.next_learn_job()?.ok_or("nothing queued")?;
+    db.publish_learned(
+        &job,
+        &[candidate(
+            "The API port is 8000",
+            "listens on port 8000",
+            None,
+        )],
+    )?;
+
+    spoke(&mut db, workspace, "the api now listens on port 9000", 2)?;
+    let slow = db.next_learn_job()?.ok_or("nothing queued")?;
+    let note: MemoryId = parse_id(slow.known[0].id.clone())?;
+    // The user corrects it while the model is still thinking.
+    db.revise(workspace, note, 1, &edit("The API port is 9443"))?;
+    let update = [candidate("The API port is 9000", "port 9000", Some(0))];
+    assert_eq!(db.publish_learned(&slow, &update)?, Published::Stale);
+    assert_eq!(
+        db.memory(workspace, note)?.memory.content,
+        "The API port is 9443"
+    );
+
+    // Even on the current revision, a model only proposes a change to the user's words.
+    let fresh = db.next_learn_job()?.ok_or("nothing queued")?;
+    assert_eq!(db.publish_learned(&fresh, &update)?, Published::Done(1));
+    assert_eq!(
+        db.memory(workspace, note)?.memory.content,
+        "The API port is 9443"
+    );
+    let proposal = listed(&db, workspace)?
+        .into_iter()
+        .find(|m| m.status == MemoryStatus::Proposed)
+        .ok_or("no proposal")?;
+    assert_eq!(proposal.replaces, Some(note));
+    db.review(workspace, proposal.id, true)?;
+    let now = db.memory(workspace, note)?;
+    assert_eq!(now.memory.content, "The API port is 9000");
+    assert_eq!(now.revisions.len(), 3);
+    Ok(())
+}
+
+#[test]
+fn learning_is_off_unless_asked_and_skips_questions() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    let off = started(&mut db, workspace, "main", "our staging host is marlin", 1)?;
+    answered(&mut db, &off, "ok")?;
+    assert!(
+        !db.learning(workspace)?.enabled,
+        "a mock never learns by itself"
+    );
+    assert!(db.next_learn_job()?.is_none());
+
+    spoke(&mut db, workspace, "what is the staging host?", 2)?;
+    spoke(&mut db, workspace, "thanks a lot", 3)?;
+    assert!(db.next_learn_job()?.is_none());
+
+    // Switching it off drops what was waiting.
+    spoke(&mut db, workspace, "the staging host is marlin", 4)?;
+    assert_eq!(db.learning(workspace)?.pending, 1);
+    db.set_learning(workspace, false)?;
+    assert_eq!(db.learning(workspace)?.pending, 0);
+    Ok(())
+}
+
+#[test]
+fn upgrading_keeps_conversations_and_starts_with_no_notes() -> Outcome {
+    let (_temp, lock) = data()?;
+    let mut old = rusqlite::Connection::open(lock.directory().database_path())?;
+    migrate::apply(&mut old, &migrate::MIGRATIONS[..5])?;
+    old.execute_batch("INSERT INTO workspaces (id, root, created_at) VALUES ('w', '/w', 0);")?;
+    drop(old);
+    let (database, migration) = Database::open(&lock)?;
+    assert_eq!(
+        migration,
+        Migration::Upgraded {
+            from: 5,
+            to: SCHEMA_VERSION
+        }
+    );
+    assert_eq!(count(&database, "SELECT count(*) FROM workspaces")?, 1);
+    assert_eq!(count(&database, "SELECT count(*) FROM memories")?, 0);
+    Ok(())
+}
+
+/// Not a check: what remembering costs as it grows. Run in release with `--ignored --nocapture`.
+#[test]
+#[ignore = "benchmark; run in release before a release gate"]
+fn memory_cost() -> Outcome {
+    // On the build disk, so a commit costs what it really costs.
+    let temp = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target"))?;
+    let lock = DataDir::resolve(Some(temp.path().join("data")), |_| None)?.lock()?;
+    let (mut db, _) = Database::open(&lock)?;
+    let model = ModelSettings::Mock {
+        script: "/s".into(),
+    };
+    let workspace = db.setup(temp.path(), &model, false)?.id;
+    let words = [
+        "storage", "network", "deploy", "billing", "search", "cache", "auth", "queue",
+    ];
+    let timed = |label: &str, work: &mut dyn FnMut(u128) -> Outcome| -> Outcome {
+        let mut samples = Vec::new();
+        for n in 0..21 {
+            let start = std::time::Instant::now();
+            work(n)?;
+            samples.push(start.elapsed());
+        }
+        samples.sort();
+        println!("  {label:<34} {:?}", samples[samples.len() / 2]);
+        Ok(())
+    };
+    let mut made = 0;
+    for size in [100, 1_000, 10_000] {
+        while made < size {
+            let text = format!(
+                "note {made}: the {} service uses the {} layer for project {}",
+                words[made % 8],
+                words[(made / 8) % 8],
+                made % 97
+            );
+            db.remember(workspace, &private(&text, "main")?, request(made as u128))?;
+            made += 1;
+        }
+        println!("{size} notes");
+        let run = started(
+            &mut db,
+            workspace,
+            "main",
+            "how does the cache layer work",
+            size as u128 + 1_000_000,
+        )?;
+        timed("recall, every note matches a word", &mut |_| {
+            recalled(&mut db, &run).map(drop)
+        })?;
+        answered(&mut db, &run, "done")?;
+        let run = started(
+            &mut db,
+            workspace,
+            "main",
+            "zebra migration",
+            size as u128 + 2_000_000,
+        )?;
+        timed("recall, nothing matches", &mut |_| {
+            recalled(&mut db, &run).map(drop)
+        })?;
+        answered(&mut db, &run, "done")?;
+        timed("search from the Memory view", &mut |_| {
+            db.memories(workspace, Some("billing"), false, 100)?;
+            Ok(())
+        })?;
+        timed("list from the Memory view", &mut |_| {
+            db.memories(workspace, None, false, 100)?;
+            Ok(())
+        })?;
+        timed("write one note", &mut |n| {
+            let text = format!("extra {size} {n} about deploy");
+            db.remember(
+                workspace,
+                &private(&text, "main")?,
+                request(3_000_000 + size as u128 * 100 + n),
+            )?;
+            Ok(())
+        })?;
+    }
+    let pages: i64 = db
+        .connection
+        .query_row("PRAGMA page_count", [], |r| r.get(0))?;
+    let size: i64 = db
+        .connection
+        .query_row("PRAGMA page_size", [], |r| r.get(0))?;
+    println!(
+        "database {} KiB for about {made} notes",
+        pages * size / 1024
+    );
+    Ok(())
+}
