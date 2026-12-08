@@ -564,20 +564,21 @@ pub(super) fn pixels(pose: Pose) -> Grid {
         .collect();
     let holes: &[(usize, usize)] = match pose.eyes {
         Eyes::Open => &[(3, 2), (3, 7)],
-        Eyes::Shut => &[],
-        Eyes::Asleep => &[(3, 2), (3, 3), (3, 6), (3, 7)],
+        // A flat line for each: with no eyes at all the face looks broken.
+        Eyes::Shut | Eyes::Asleep => &[(3, 2), (3, 3), (3, 6), (3, 7)],
         Eyes::Left => &[(3, 1), (3, 6)],
         Eyes::Right => &[(3, 3), (3, 8)],
-        Eyes::Wide => &[(2, 2), (3, 2), (2, 7), (3, 7)],
-        Eyes::Puzzled => &[(2, 2), (3, 7)],
-        Eyes::Happy => &[(3, 1), (2, 2), (3, 3), (3, 6), (2, 7), (3, 8)],
+        // Eyes stay below the top of the head and clear of the mouth, or they merge into either.
+        Eyes::Wide => &[(3, 1), (4, 1), (3, 8), (4, 8)],
+        Eyes::Puzzled => &[(3, 2), (3, 8), (4, 8)],
+        Eyes::Happy => &[(3, 1), (4, 2), (3, 3), (3, 6), (4, 7), (3, 8)],
     };
     for &(y, x) in holes {
         rows[y][x] = Ink::Empty;
     }
     if pose.blush {
         for x in [1, 2, 7, 8] {
-            rows[4][x] = Ink::Pink;
+            rows[5][x] = Ink::Pink;
         }
     }
     if pose.ear_down {
@@ -703,6 +704,31 @@ fn mark_corner(row: &mut String, mark: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expressions_stay_clear_of_the_head_outline_and_the_mouth() {
+        let head = |face| pixels(eyes(face))[4].clone();
+        for face in [
+            Eyes::Shut,
+            Eyes::Asleep,
+            Eyes::Left,
+            Eyes::Right,
+            Eyes::Wide,
+            Eyes::Puzzled,
+            Eyes::Happy,
+        ] {
+            assert_eq!(head(face), head(Eyes::Open), "{face:?}");
+            // The row above the mouth never has a hole directly over it.
+            let grid = pixels(eyes(face));
+            for x in [4, 7] {
+                assert!(
+                    grid[6][x] != Ink::Empty,
+                    "{face:?} runs into the mouth at {x}"
+                );
+            }
+            assert_ne!(pixels(eyes(face)), pixels(eyes(Eyes::Open)), "{face:?}");
+        }
+    }
 
     fn at(pet: &mut Pet, start: Instant, millis: u64, facts: Facts) -> (Pose, Option<Duration>) {
         pet.now = start + Duration::from_millis(millis);

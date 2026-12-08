@@ -6,7 +6,9 @@ use super::{
 };
 use protocol::Avatar;
 
-pub(super) const SMALL_WIDTH: usize = 9;
+const ART_WIDTH: usize = 9;
+// A clear column each side, which a glancing creature leans into.
+pub(super) const SMALL_WIDTH: usize = ART_WIDTH + 2;
 pub(super) const LARGE_WIDTH: usize = 2 * SMALL_WIDTH;
 // Changes land on a shared grid so many avatars wake the screen together.
 const BUSY_TICK: u64 = 100;
@@ -143,7 +145,15 @@ fn dot(grid: &mut Grid, x: usize, y: usize, ink: Ink) {
     }
 }
 
-// Eyes are holes in the coat, so an expression moves, fills or lengthens them.
+// Whether an eye moved there would still be a hole in the coat, not a notch in the outline.
+fn enclosed(creature: &Creature, x: usize, y: usize) -> bool {
+    creature.art.get(y).is_some_and(|row| {
+        let coat = |at: usize| row.as_bytes().get(at) == Some(&b'o');
+        x > 0 && coat(x - 1) && coat(x + 1)
+    })
+}
+
+// Eyes are holes in the coat, so an expression moves, flattens or lengthens them.
 fn eyes(grid: &mut Grid, creature: &Creature, eyes: Eyes) {
     for (x, y) in creature.eyes {
         let tall = creature
@@ -152,29 +162,61 @@ fn eyes(grid: &mut Grid, creature: &Creature, eyes: Eyes) {
             .and_then(|row| row.as_bytes().get(x))
             == Some(&b'.');
         let height = 1 + usize::from(tall);
-        let inward = |to: usize| (1..SMALL_WIDTH - 1).contains(&to);
-        let (to_x, to_y, to_height) = match eyes {
-            Eyes::Open | Eyes::Sad => continue,
-            Eyes::Shut => {
-                for row in y..y + height {
-                    dot(grid, x, row, Ink::Shade);
-                }
-                continue;
+        let inward = if x < ART_WIDTH / 2 { x + 1 } else { x - 1 };
+        let holes: [Option<(usize, usize)>; 4] = match eyes {
+            Eyes::Open | Eyes::Left | Eyes::Right => continue,
+            // A short flat line reads as closed where a dimmed pixel looks like a smudge.
+            Eyes::Shut => [
+                Some((x, y + height - 1)),
+                Some((inward, y + height - 1)),
+                None,
+                None,
+            ],
+            Eyes::Happy => [Some((x, y - 1)), tall.then_some((x, y)), None, None],
+            // Eyes that are already tall widen instead.
+            Eyes::Wide => [
+                Some((x, y)),
+                Some((x, y + 1)),
+                tall.then_some((inward, y)),
+                tall.then_some((inward, y + 1)),
+            ],
+            Eyes::Sad if enclosed(creature, x, y + height) => {
+                [Some((x, y + 1)), tall.then_some((x, y + 2)), None, None]
             }
-            Eyes::Happy => (x, y - 1, height),
-            Eyes::Wide => (x, y, 2),
-            // Eyes by the edge stay put: moving them would notch the outline.
-            Eyes::Left if inward(x - 1) && inward(x) => (x - 1, y, height),
-            Eyes::Right if inward(x + 1) && inward(x) => (x + 1, y, height),
-            Eyes::Left | Eyes::Right => continue,
+            Eyes::Sad => continue,
         };
         for row in y..y + height {
             dot(grid, x, row, Ink::Coat);
         }
-        for row in to_y..to_y + to_height {
-            dot(grid, to_x, row, Ink::Empty);
+        for (x, y) in holes.into_iter().flatten() {
+            dot(grid, x, y, Ink::Empty);
         }
     }
+}
+
+// Moves both eyes aside, or says the whole creature has to lean instead.
+fn glance(grid: &mut Grid, creature: &Creature, to: isize) -> isize {
+    let moved = |x: usize| x.checked_add_signed(to);
+    let free = creature.eyes.iter().all(|&(x, y)| {
+        moved(x).is_some_and(|x| (1..ART_WIDTH - 1).contains(&x) && creature.art.get(y).is_some())
+    });
+    if !free {
+        return to;
+    }
+    for (x, y) in creature.eyes {
+        let tall = creature
+            .art
+            .get(y + 1)
+            .and_then(|row| row.as_bytes().get(x))
+            == Some(&b'.');
+        for row in y..=y + usize::from(tall) {
+            dot(grid, x, row, Ink::Coat);
+            if let Some(x) = moved(x) {
+                dot(grid, x, row, Ink::Empty);
+            }
+        }
+    }
+    0
 }
 
 // The ghost sways its hem; everyone else flicks an ear.
@@ -185,7 +227,7 @@ fn gesture(grid: &mut Grid, creature: u8) {
         }
         return;
     }
-    for x in SMALL_WIDTH / 2 + 1..SMALL_WIDTH {
+    for x in ART_WIDTH / 2 + 1..ART_WIDTH {
         dot(grid, x, 0, Ink::Empty);
     }
 }
@@ -198,12 +240,25 @@ fn draw(avatar: Avatar, shown: Look, large: bool) -> Grid {
         .map(|row| row.chars().map(Ink::from_art).collect())
         .collect();
     eyes(&mut grid, creature, shown.eyes);
+    let lean = match shown.eyes {
+        Eyes::Left => glance(&mut grid, creature, -1),
+        Eyes::Right => glance(&mut grid, creature, 1),
+        _ => 0,
+    };
     if shown.tear > 0 {
         let (x, y) = creature.eyes[0];
-        dot(&mut grid, x, y + usize::from(shown.tear), Ink::Tear);
+        dot(&mut grid, x, y + 1 + usize::from(shown.tear), Ink::Tear);
     }
     if shown.gesture {
         gesture(&mut grid, avatar.creature);
+    }
+    let left = 1_usize.saturating_add_signed(lean);
+    for row in &mut grid {
+        let mut wide = vec![Ink::Empty; SMALL_WIDTH];
+        for (to, ink) in wide.iter_mut().skip(left).zip(row.iter()) {
+            *to = *ink;
+        }
+        *row = wide;
     }
     // One spare row, so a bob moves the creature without cutting it.
     let at = if shown.crouch { 0 } else { grid.len() };
@@ -307,7 +362,7 @@ mod tests {
     fn art_is_complete_and_keeps_its_size_through_every_expression() {
         assert_eq!(ALL.len(), usize::from(Avatar::CREATURES));
         for creature in ALL {
-            assert!(creature.art.iter().all(|r| r.len() == SMALL_WIDTH));
+            assert!(creature.art.iter().all(|r| r.len() == ART_WIDTH));
             for (x, y) in creature.eyes {
                 assert_eq!(creature.art[y].as_bytes()[x], b'.');
             }
@@ -330,6 +385,22 @@ mod tests {
             .map(|a| format!("{:?}", portrait(a, Mood::Resting, None, None, false).grid))
             .collect();
         assert_eq!(looks.len(), usize::from(Avatar::CREATURES));
+    }
+
+    #[test]
+    fn every_creature_visibly_blinks_glances_and_widens_its_eyes() {
+        for creature in 0..Avatar::CREATURES {
+            let avatar = Avatar {
+                creature,
+                ..Avatar::default()
+            };
+            let shown = |eyes| draw(avatar, look(eyes, ' '), false);
+            let open = shown(Eyes::Open);
+            for eyes in [Eyes::Shut, Eyes::Left, Eyes::Right, Eyes::Wide] {
+                let changed = shown(eyes);
+                assert_ne!(changed, open, "{creature} {eyes:?}");
+            }
+        }
     }
 
     #[test]

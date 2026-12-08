@@ -915,17 +915,24 @@ fn draw_team(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
         None => (area, None),
     };
     let mut lines = vec![Line::styled("YOUR AGENTS", theme.muted), Line::default()];
+    let rows = usize::from(list.height.saturating_sub(3));
+    // Creatures get a clear row between them when the whole team still fits that way.
+    let gap = app.prefs.mascot && list.width >= 34 && app.agents.len() * 5 < rows;
     let each = if app.prefs.mascot && list.width >= 34 {
-        4
+        4 + usize::from(gap)
     } else {
         3
     };
-    let rows = usize::from(list.height.saturating_sub(3));
     let range = super::theme::window(app.team_index, app.agents.len() + 1, rows / each);
     for index in range {
         let chosen = index == app.team_index;
         match app.agents.get(index) {
-            Some(agent) => lines.extend(entry(app, theme, agent, chosen, list.width)),
+            Some(agent) => {
+                lines.extend(entry(app, theme, agent, chosen, list.width));
+                if gap {
+                    lines.push(Line::default());
+                }
+            }
             None => {
                 let (mark, style) = if chosen {
                     (theme.glyphs.pointer, theme.accent)

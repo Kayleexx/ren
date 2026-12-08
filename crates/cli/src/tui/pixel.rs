@@ -5,7 +5,6 @@ pub(super) enum Ink {
     #[default]
     Empty,
     Coat,
-    Shade,
     Pink,
     Tear,
 }

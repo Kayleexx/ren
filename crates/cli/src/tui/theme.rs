@@ -253,13 +253,6 @@ impl Theme {
         Some(match ink {
             Ink::Empty => return None,
             Ink::Coat => coat,
-            Ink::Shade => match coat {
-                Color::Rgb(r, g, b) => {
-                    let dim = |v: u8| (u16::from(v) * 3 / 5) as u8;
-                    Color::Rgb(dim(r), dim(g), dim(b))
-                }
-                _ => Color::DarkGray,
-            },
             Ink::Pink => pick((0xE8, 0x8F, 0xA8), Color::LightRed),
             Ink::Tear => pick((0x7F, 0xB8, 0xF5), Color::LightBlue),
         })
