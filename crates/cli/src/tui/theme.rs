@@ -2,7 +2,7 @@
 
 use super::{
     avatar::{self, Mood},
-    markdown,
+    creatures, markdown,
     pet::{self, Pose},
     pixel::{self, Grid, Ink},
     prefs::ThemeName,
@@ -79,6 +79,14 @@ const ASCII: Glyphs = Glyphs {
     },
 };
 
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Palette {
+    coat: Color,
+    shade: Color,
+    light: Color,
+    accent: Color,
+}
+
 #[derive(Debug)]
 pub(super) struct Theme {
     pub base: Style,
@@ -101,7 +109,7 @@ pub(super) struct Theme {
     pub due: Cell<Option<u64>>,
     mono: bool,
     exact: bool,
-    coats: [Style; Avatar::CREATURES as usize],
+    light: bool,
     pub cache: RefCell<markdown::Cache>,
 }
 
@@ -141,7 +149,7 @@ impl Theme {
                 due: Cell::new(None),
                 mono: true,
                 exact: false,
-                coats: [bold; Avatar::CREATURES as usize],
+                light: false,
                 cache: RefCell::default(),
             };
         }
@@ -205,7 +213,7 @@ impl Theme {
             due: Cell::new(None),
             mono: false,
             exact,
-            coats: coats(name == ThemeName::Light, exact).map(|colour| plain.fg(colour)),
+            light: name == ThemeName::Light,
             cache: RefCell::default(),
         }
     }
@@ -228,8 +236,41 @@ impl Theme {
         self.cache.borrow_mut().next_frame();
     }
 
-    fn coat(&self, avatar: Avatar) -> Style {
-        self.coats[usize::from(avatar.creature % Avatar::CREATURES)]
+    fn palette(&self, avatar: Avatar) -> Palette {
+        let creature = creatures::ALL[usize::from(avatar.creature) % creatures::ALL.len()];
+        let rgb = |value: u32| {
+            let [_, r, g, b] = value.to_be_bytes();
+            // Pastels are deepened to stay readable on a light screen.
+            let deep = |c: u8| if self.light { c / 4 * 3 } else { c };
+            Color::Rgb(deep(r), deep(g), deep(b))
+        };
+        if !self.exact {
+            return Palette {
+                coat: creature.named,
+                shade: creature.named,
+                light: Color::White,
+                accent: Color::Yellow,
+            };
+        }
+        let [coat, shade, light] =
+            creature.colours[usize::from(avatar.colour) % creature.colours.len()];
+        Palette {
+            coat: rgb(coat),
+            shade: rgb(shade),
+            light: rgb(light),
+            accent: rgb(creature.accent),
+        }
+    }
+
+    // Ren is one colour all over.
+    fn ren(&self) -> Palette {
+        let coat = self.accent.fg.unwrap_or(Color::Reset);
+        Palette {
+            coat,
+            shade: coat,
+            light: coat,
+            accent: coat,
+        }
     }
 
     fn soon(&self, due: Option<u64>) {
@@ -237,9 +278,8 @@ impl Theme {
             .set([self.due.get(), due].into_iter().flatten().min());
     }
 
-    // Without colour everything drawn is solid and holes stay holes.
-    fn tint(&self, ink: Ink, coat: Style) -> Option<Color> {
-        let coat = coat.fg.unwrap_or(Color::Reset);
+    // Without colour everything drawn is solid except eyes and noses, which stay holes.
+    fn tint(&self, ink: Ink, palette: Palette) -> Option<Color> {
         let pick = |rgb: (u8, u8, u8), named: Color| {
             if self.exact {
                 Color::Rgb(rgb.0, rgb.1, rgb.2)
@@ -248,23 +288,28 @@ impl Theme {
             }
         };
         if self.mono {
-            return (ink != Ink::Empty).then_some(Color::Reset);
+            return (!matches!(ink, Ink::Empty | Ink::Dark | Ink::White)).then_some(Color::Reset);
         }
         Some(match ink {
             Ink::Empty => return None,
-            Ink::Coat => coat,
-            Ink::Pink => pick((0xE8, 0x8F, 0xA8), Color::LightRed),
+            Ink::Coat => palette.coat,
+            Ink::Shade => palette.shade,
+            Ink::Light => palette.light,
+            Ink::Accent => palette.accent,
+            Ink::Pink => pick((0xF0, 0x8C, 0xA5), Color::LightRed),
+            Ink::Dark => pick((0x23, 0x20, 0x2C), Color::Black),
+            Ink::White => pick((0xFF, 0xFF, 0xFF), Color::White),
             Ink::Tear => pick((0x7F, 0xB8, 0xF5), Color::LightBlue),
         })
     }
 
-    pub(super) fn paint(&self, grid: &Grid, coat: Style) -> Vec<Line<'static>> {
+    pub(super) fn paint(&self, grid: &Grid, palette: Palette) -> Vec<Line<'static>> {
         grid.chunks(2)
             .map(|pair| {
                 let spans = (0..pair[0].len())
                     .map(|x| {
-                        let top = self.tint(pair[0][x], coat);
-                        let bottom = pair.get(1).and_then(|row| self.tint(row[x], coat));
+                        let top = self.tint(pair[0][x], palette);
+                        let bottom = pair.get(1).and_then(|row| self.tint(row[x], palette));
                         let plain = Style::new();
                         match (top, bottom) {
                             (None, None) => Span::raw(" "),
@@ -284,39 +329,47 @@ impl Theme {
             .collect()
     }
 
+    fn face_colour(&self, avatar: Avatar) -> Color {
+        match self.mono {
+            true => Color::Reset,
+            false => self.palette(avatar).coat,
+        }
+    }
+
     pub(super) fn face(&self, avatar: Avatar, mood: Mood, clock: Option<u64>) -> Span<'static> {
         let (text, due) = avatar::face(avatar, mood, clock, self.unicode);
         self.soon(due);
-        Span::styled(text, self.coat(avatar))
+        Span::styled(text, Style::new().fg(self.face_colour(avatar)))
     }
 
-    // Four rows when small, eight when large, with the state mark beside the first.
+    // The creature in its fixed canvas, with the state mark beside the second row.
     pub(super) fn portrait(
         &self,
         avatar: Avatar,
         mood: Mood,
         clock: Option<u64>,
         changed: Option<u64>,
+        greeted: Option<u64>,
         large: bool,
     ) -> Vec<Line<'static>> {
-        let width = if large {
-            avatar::LARGE_WIDTH
+        let (width, rows) = if large {
+            (avatar::LARGE_WIDTH, avatar::LARGE_ROWS)
         } else {
-            avatar::SMALL_WIDTH
+            (avatar::SMALL_WIDTH, avatar::SMALL_ROWS)
         };
         if !self.unicode {
             let blank = || Line::raw(" ".repeat(width + 2));
             let face = self.face(avatar, mood, clock);
             let pad = Span::raw(" ".repeat(width + 2 - face.width()));
             let mut lines = vec![Line::from(vec![face, pad])];
-            lines.resize_with(if large { 8 } else { 4 }, blank);
+            lines.resize_with(rows, blank);
             return lines;
         }
-        let portrait = avatar::portrait(avatar, mood, clock, changed, large);
+        let portrait = avatar::portrait(avatar, mood, clock, changed, greeted, large);
         self.soon(portrait.due);
-        let mut lines = self.paint(&portrait.grid, self.coat(avatar));
+        let mut lines = self.paint(&portrait.grid, self.palette(avatar));
         for (number, line) in lines.iter_mut().enumerate() {
-            let mark = if number == 0 { portrait.mark } else { ' ' };
+            let mark = if number == 1 { portrait.mark } else { ' ' };
             line.spans
                 .push(Span::styled(format!(" {mark}"), self.muted));
         }
@@ -343,7 +396,7 @@ impl Theme {
                 .map(|row| Line::from(Span::styled(row, self.accent)))
                 .collect();
         }
-        let mut lines = self.paint(&pet::pixels(pose), self.accent);
+        let mut lines = self.paint(&pet::pixels(pose), self.ren());
         self.mark(&mut lines, pose, 1);
         lines
     }
@@ -354,7 +407,7 @@ impl Theme {
             return self.mascot(pose);
         }
         self.drew.set(true);
-        let mut lines = self.paint(&pixel::doubled(&pet::pixels(pose)), self.accent);
+        let mut lines = self.paint(&pixel::doubled(&pet::pixels(pose)), self.ren());
         self.mark(&mut lines, pose, 2);
         lines
     }
@@ -363,7 +416,7 @@ impl Theme {
     fn mark(&self, lines: &mut [Line<'static>], pose: Pose, scale: usize) {
         for (row, column, text) in pet::marks(pose) {
             let style = match text {
-                "♥" => Style::new().fg(self.tint(Ink::Pink, self.accent).unwrap_or(Color::Reset)),
+                "♥" => Style::new().fg(self.tint(Ink::Pink, self.ren()).unwrap_or(Color::Reset)),
                 _ => self.accent,
             };
             let Some(line) = lines.get_mut(row * scale) else {
@@ -450,35 +503,6 @@ impl Theme {
         }
         lines
     }
-}
-
-// One per creature, in the order of `creatures::ALL`.
-fn coats(light: bool, exact: bool) -> [Color; Avatar::CREATURES as usize] {
-    if !exact {
-        return [
-            Color::Green,
-            Color::Magenta,
-            Color::Yellow,
-            Color::Cyan,
-            Color::Yellow,
-            Color::Blue,
-            Color::Red,
-            Color::Magenta,
-        ];
-    }
-    let hex: [u32; 8] = if light {
-        [
-            0x3F_6B1F, 0x7A_4A88, 0x7A_5530, 0x0F_6B5E, 0x6E_5F10, 0x2F_5488, 0x99_5200, 0xA3_3A62,
-        ]
-    } else {
-        [
-            0xC8_F49A, 0xD3_B5DA, 0xD5_B89A, 0x8E_D4C7, 0xD3_C68D, 0xB3_C8E6, 0xE4_B07A, 0xE4_A4B9,
-        ]
-    };
-    hex.map(|value| {
-        let [_, r, g, b] = value.to_be_bytes();
-        Color::Rgb(r, g, b)
-    })
 }
 
 pub(super) trait Background {

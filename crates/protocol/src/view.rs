@@ -38,7 +38,7 @@ pub struct Avatar {
 }
 
 impl Avatar {
-    pub const CREATURES: u8 = 8;
+    pub const CREATURES: u8 = 17;
     pub const COLOURS: u8 = 6;
     pub const FACES: u8 = 3;
 

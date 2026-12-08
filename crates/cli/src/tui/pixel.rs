@@ -5,7 +5,12 @@ pub(super) enum Ink {
     #[default]
     Empty,
     Coat,
+    Shade,
+    Light,
     Pink,
+    Dark,
+    Accent,
+    White,
     Tear,
 }
 
@@ -13,6 +18,11 @@ impl Ink {
     pub(super) const fn from_art(c: char) -> Self {
         match c {
             'o' => Self::Coat,
+            's' => Self::Shade,
+            'l' => Self::Light,
+            'p' => Self::Pink,
+            'd' => Self::Dark,
+            'a' => Self::Accent,
             _ => Self::Empty,
         }
     }

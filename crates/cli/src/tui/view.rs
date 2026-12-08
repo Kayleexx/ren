@@ -889,12 +889,15 @@ fn entry(
         return text;
     }
     tint(&mut text);
+    // Level with the middle of the creature.
+    text.insert(0, Line::default());
     text.push(Line::default());
     let portrait = theme.portrait(
         agent.avatar,
         app.mood(agent),
         app.avatar_clock(app.mood(agent)),
         app.mood_began(&agent.name),
+        None,
         false,
     );
     portrait
@@ -916,20 +919,16 @@ fn draw_team(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
     };
     let mut lines = vec![Line::styled("YOUR AGENTS", theme.muted), Line::default()];
     let rows = usize::from(list.height.saturating_sub(3));
-    // Creatures get a clear row between them when the whole team still fits that way.
-    let gap = app.prefs.mascot && list.width >= 34 && app.agents.len() * 5 < rows;
-    let each = if app.prefs.mascot && list.width >= 34 {
-        4 + usize::from(gap)
-    } else {
-        3
-    };
+    // A clear row between creatures, so a hop never touches its neighbour.
+    let pictured = app.prefs.mascot && list.width >= 34;
+    let each = if pictured { avatar::SMALL_ROWS + 1 } else { 3 };
     let range = super::theme::window(app.team_index, app.agents.len() + 1, rows / each);
     for index in range {
         let chosen = index == app.team_index;
         match app.agents.get(index) {
             Some(agent) => {
                 lines.extend(entry(app, theme, agent, chosen, list.width));
-                if gap {
+                if pictured {
                     lines.push(Line::default());
                 }
             }
@@ -1053,7 +1052,7 @@ fn draw_agent(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
     };
     let width = usize::from(area.width);
     let g = theme.glyphs;
-    let pictured = app.prefs.mascot && area.height >= 20 && width >= 44;
+    let pictured = app.prefs.mascot && area.height >= 22 && width >= 48;
     let beside = if pictured {
         width.saturating_sub(avatar::LARGE_WIDTH + 5)
     } else {
@@ -1077,9 +1076,10 @@ fn draw_agent(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
             app.mood(agent),
             app.avatar_clock(app.mood(agent)),
             app.mood_began(&agent.name),
+            app.greeted,
             true,
         );
-        for (row, words) in portrait.iter_mut().zip(about) {
+        for (row, words) in portrait.iter_mut().skip(2).zip(about) {
             row.spans.push(Span::raw("   "));
             row.spans.extend(words.spans.into_iter().map(|s| Span {
                 style: words.style.patch(s.style),

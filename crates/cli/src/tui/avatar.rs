@@ -1,15 +1,16 @@
 //! Agent avatars: expressions and motion over the art in `creatures`.
 
 use super::{
-    creatures::{ALL, Creature},
-    pixel::{self, Grid, Ink},
+    creatures::{ALL, Creature, Sprite},
+    pixel::{Grid, Ink},
 };
 use protocol::Avatar;
 
-const ART_WIDTH: usize = 9;
-// A clear column each side, which a glancing creature leans into.
-pub(super) const SMALL_WIDTH: usize = ART_WIDTH + 2;
-pub(super) const LARGE_WIDTH: usize = 2 * SMALL_WIDTH;
+pub(super) const SMALL_WIDTH: usize = 13;
+pub(super) const LARGE_WIDTH: usize = 23;
+// Terminal rows; a pixel is half a cell, so close to square.
+pub(super) const SMALL_ROWS: usize = 5;
+pub(super) const LARGE_ROWS: usize = 9;
 // Changes land on a shared grid so many avatars wake the screen together.
 const BUSY_TICK: u64 = 100;
 const CALM_TICK: u64 = 500;
@@ -45,11 +46,21 @@ enum Eyes {
     Sad,
 }
 
+// How the body sits in its canvas. The feet stay put except in a hop.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Body {
+    #[default]
+    Still,
+    Hop,
+    Stretch,
+    Squash,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Look {
     eyes: Eyes,
-    crouch: bool,
-    // The creature's own gesture: an ear, a hem, a puff.
+    body: Body,
+    // The creature's own gesture: an ear, a wing, a beak.
     gesture: bool,
     tear: u8,
     mark: char,
@@ -58,10 +69,17 @@ struct Look {
 const fn look(eyes: Eyes, mark: char) -> Look {
     Look {
         eyes,
-        crouch: false,
+        body: Body::Still,
         gesture: false,
         tear: 0,
         mark,
+    }
+}
+
+const fn posed(body: Body, eyes: Eyes, mark: char) -> Look {
+    Look {
+        body,
+        ..look(eyes, mark)
     }
 }
 
@@ -70,15 +88,36 @@ fn creature(avatar: Avatar) -> &'static Creature {
     ALL[usize::from(avatar.creature) % ALL.len()]
 }
 
+// A hello when someone picks the agent: shorter than two seconds and never looped.
+fn greeting(age: u64) -> Option<(Look, u64)> {
+    let wave = Look {
+        gesture: true,
+        ..look(Eyes::Happy, '♥')
+    };
+    let mut end = 0;
+    for (length, shown) in [
+        (200, posed(Body::Hop, Eyes::Happy, '✦')),
+        (200, posed(Body::Squash, Eyes::Happy, '✦')),
+        (300, posed(Body::Hop, Eyes::Wide, '♥')),
+        (300, posed(Body::Stretch, Eyes::Happy, '♥')),
+        (600, wave),
+    ] {
+        end += length;
+        if age < end {
+            return Some((shown, end - age));
+        }
+    }
+    None
+}
+
 // The look at `ms` and how long until it changes; `changed` is when this mood began.
 fn at(avatar: Avatar, mood: Mood, ms: u64, changed: Option<u64>) -> (Look, Option<u64>) {
     let age = changed.map(|then| ms.saturating_sub(then));
-    let hop = |l: Look| Look { crouch: true, ..l };
     let gesture = |l: Look| Look { gesture: true, ..l };
     // Personality: calm blinks, bouncy hops, curious looks about.
     let (tempo, habit) = match avatar.face % Avatar::FACES {
         0 => (140, look(Eyes::Shut, ' ')),
-        1 => (80, hop(look(Eyes::Happy, ' '))),
+        1 => (80, posed(Body::Hop, Eyes::Happy, ' ')),
         _ => (100, look(Eyes::Right, ' ')),
     };
     let open = look(Eyes::Open, ' ');
@@ -91,9 +130,11 @@ fn at(avatar: Avatar, mood: Mood, ms: u64, changed: Option<u64>) -> (Look, Optio
             (600, habit),
             (1_800, open),
             (500, gesture(open)),
+            (2_000, open),
+            (500, posed(Body::Stretch, Eyes::Shut, ' ')),
         ],
         Mood::Sleeping => vec![
-            (2_000, look(Eyes::Shut, 'z')),
+            (2_000, posed(Body::Squash, Eyes::Shut, 'z')),
             (2_000, look(Eyes::Shut, ' ')),
         ],
         Mood::Working => vec![
@@ -110,13 +151,13 @@ fn at(avatar: Avatar, mood: Mood, ms: u64, changed: Option<u64>) -> (Look, Optio
         ],
         Mood::Waiting => vec![
             (900, look(Eyes::Open, '?')),
-            (600, look(Eyes::Wide, ' ')),
+            (600, posed(Body::Stretch, Eyes::Wide, ' ')),
             (900, look(Eyes::Open, '?')),
             (500, gesture(look(Eyes::Open, '?'))),
         ],
         Mood::Done if age.is_some_and(|age| age < CELEBRATES_FOR) => vec![
-            (300, hop(look(Eyes::Happy, '✦'))),
-            (300, look(Eyes::Happy, '✓')),
+            (300, posed(Body::Hop, Eyes::Happy, '✦')),
+            (300, posed(Body::Squash, Eyes::Happy, '✓')),
         ],
         Mood::Done => return (look(Eyes::Happy, '✓'), None),
         Mood::Failed if age.is_some_and(|age| age < CRIES_FOR) => {
@@ -145,125 +186,105 @@ fn dot(grid: &mut Grid, x: usize, y: usize, ink: Ink) {
     }
 }
 
-// Whether an eye moved there would still be a hole in the coat, not a notch in the outline.
-fn enclosed(creature: &Creature, x: usize, y: usize) -> bool {
-    creature.art.get(y).is_some_and(|row| {
-        let coat = |at: usize| row.as_bytes().get(at) == Some(&b'o');
-        x > 0 && coat(x - 1) && coat(x + 1)
-    })
+fn assemble(creature: &Creature, sprite: &Sprite, gesture: bool) -> Grid {
+    sprite
+        .art
+        .iter()
+        .enumerate()
+        .map(|(y, row)| {
+            let moved = sprite
+                .gesture
+                .iter()
+                .find(|(at, _)| gesture && *at == y)
+                .map(|(_, moved)| *moved);
+            let right = moved.unwrap_or(row);
+            let left = if creature.one_sided { row } else { right };
+            left.chars()
+                .chain(right.chars().rev().skip(1))
+                .map(Ink::from_art)
+                .collect()
+        })
+        .collect()
 }
 
-// Eyes are holes in the coat, so an expression moves, flattens or lengthens them.
-fn eyes(grid: &mut Grid, creature: &Creature, eyes: Eyes) {
-    for (x, y) in creature.eyes {
-        let tall = creature
-            .art
-            .get(y + 1)
-            .and_then(|row| row.as_bytes().get(x))
-            == Some(&b'.');
-        let height = 1 + usize::from(tall);
-        let inward = if x < ART_WIDTH / 2 { x + 1 } else { x - 1 };
-        let holes: [Option<(usize, usize)>; 4] = match eyes {
-            Eyes::Open | Eyes::Left | Eyes::Right => continue,
-            // A short flat line reads as closed where a dimmed pixel looks like a smudge.
-            Eyes::Shut => [
-                Some((x, y + height - 1)),
-                Some((inward, y + height - 1)),
-                None,
-                None,
-            ],
-            Eyes::Happy => [Some((x, y - 1)), tall.then_some((x, y)), None, None],
-            // Eyes that are already tall widen instead.
-            Eyes::Wide => [
-                Some((x, y)),
-                Some((x, y + 1)),
-                tall.then_some((inward, y)),
-                tall.then_some((inward, y + 1)),
-            ],
-            Eyes::Sad if enclosed(creature, x, y + height) => {
-                [Some((x, y + 1)), tall.then_some((x, y + 2)), None, None]
-            }
-            Eyes::Sad => continue,
+// Pixels of one eye, counted from its outer edge so both mirror each other.
+fn shape(eyes: Eyes, size: usize) -> Vec<(usize, isize)> {
+    let rows =
+        |from: isize, to: isize| (from..to).flat_map(move |y| (0..size).map(move |x| (x, y)));
+    let full = size as isize;
+    match eyes {
+        Eyes::Open | Eyes::Left | Eyes::Right => rows(0, full).collect(),
+        Eyes::Wide => rows(-1, full).collect(),
+        Eyes::Shut => rows(full - 1, full).collect(),
+        // A raised line when small, an arch when there is room for one.
+        Eyes::Happy if size < 3 => rows(0, 1).collect(),
+        Eyes::Happy => vec![(1, 0), (0, 1), (2, 1)],
+        Eyes::Sad => (0..size).map(|y| (size - 1 - y, y as isize)).collect(),
+    }
+}
+
+fn stamp(grid: &mut Grid, sprite: &Sprite, eyes: Eyes, size: usize) {
+    let (x, y) = sprite.eye;
+    let width = grid.first().map_or(0, Vec::len);
+    let aside: isize = match eyes {
+        Eyes::Left => -1,
+        Eyes::Right => 1,
+        _ => 0,
+    };
+    for (outer, mirrored) in [(x, false), (width.saturating_sub(x + size), true)] {
+        let left = outer.saturating_add_signed(aside);
+        // On a dark patch a closed eye is a light line, or it would vanish.
+        let patched = grid.get(y).and_then(|row| row.get(left)) == Some(&Ink::Shade);
+        let closed = matches!(eyes, Eyes::Shut | Eyes::Happy | Eyes::Sad);
+        let ink = if patched && closed {
+            Ink::White
+        } else {
+            Ink::Dark
         };
-        for row in y..y + height {
-            dot(grid, x, row, Ink::Coat);
+        for (dx, dy) in shape(eyes, size) {
+            let dx = if mirrored { size - 1 - dx } else { dx };
+            dot(grid, left + dx, y.saturating_add_signed(dy), ink);
         }
-        for (x, y) in holes.into_iter().flatten() {
-            dot(grid, x, y, Ink::Empty);
+        // The same glint on both, as from one lamp.
+        let open = matches!(eyes, Eyes::Open | Eyes::Left | Eyes::Right | Eyes::Wide);
+        if (size > 2 || patched) && open {
+            let top = y - usize::from(eyes == Eyes::Wide);
+            dot(grid, left, top, Ink::White);
         }
-    }
-}
-
-// Moves both eyes aside, or says the whole creature has to lean instead.
-fn glance(grid: &mut Grid, creature: &Creature, to: isize) -> isize {
-    let moved = |x: usize| x.checked_add_signed(to);
-    let free = creature.eyes.iter().all(|&(x, y)| {
-        moved(x).is_some_and(|x| (1..ART_WIDTH - 1).contains(&x) && creature.art.get(y).is_some())
-    });
-    if !free {
-        return to;
-    }
-    for (x, y) in creature.eyes {
-        let tall = creature
-            .art
-            .get(y + 1)
-            .and_then(|row| row.as_bytes().get(x))
-            == Some(&b'.');
-        for row in y..=y + usize::from(tall) {
-            dot(grid, x, row, Ink::Coat);
-            if let Some(x) = moved(x) {
-                dot(grid, x, row, Ink::Empty);
-            }
-        }
-    }
-    0
-}
-
-// The ghost sways its hem; everyone else flicks an ear.
-fn gesture(grid: &mut Grid, creature: u8) {
-    if creature % Avatar::CREATURES == 5 {
-        if let Some(hem) = grid.last_mut() {
-            hem.rotate_right(1);
-        }
-        return;
-    }
-    for x in ART_WIDTH / 2 + 1..ART_WIDTH {
-        dot(grid, x, 0, Ink::Empty);
     }
 }
 
 fn draw(avatar: Avatar, shown: Look, large: bool) -> Grid {
     let creature = creature(avatar);
-    let mut grid: Grid = creature
-        .art
-        .iter()
-        .map(|row| row.chars().map(Ink::from_art).collect())
-        .collect();
-    eyes(&mut grid, creature, shown.eyes);
-    let lean = match shown.eyes {
-        Eyes::Left => glance(&mut grid, creature, -1),
-        Eyes::Right => glance(&mut grid, creature, 1),
-        _ => 0,
+    let (sprite, size) = if large {
+        (&creature.large, 3)
+    } else {
+        (&creature.small, 2)
     };
+    let mut grid = assemble(creature, sprite, shown.gesture);
+    stamp(&mut grid, sprite, shown.eyes, size);
     if shown.tear > 0 {
-        let (x, y) = creature.eyes[0];
-        dot(&mut grid, x, y + 1 + usize::from(shown.tear), Ink::Tear);
+        let (x, y) = sprite.eye;
+        dot(
+            &mut grid,
+            x,
+            y + size - 1 + usize::from(shown.tear),
+            Ink::Tear,
+        );
     }
-    if shown.gesture {
-        gesture(&mut grid, avatar.creature);
-    }
-    let left = 1_usize.saturating_add_signed(lean);
-    for row in &mut grid {
-        let mut wide = vec![Ink::Empty; SMALL_WIDTH];
-        for (to, ink) in wide.iter_mut().skip(left).zip(row.iter()) {
-            *to = *ink;
+    // One spare row above, so a hop or stretch is never cut off.
+    let blank = vec![Ink::Empty; grid.first().map_or(0, Vec::len)];
+    let waist = sprite.eye.1.saturating_sub(2);
+    match shown.body {
+        Body::Still => grid.insert(0, blank),
+        Body::Hop => grid.push(blank),
+        Body::Stretch => grid.insert(waist, grid[waist].clone()),
+        Body::Squash => {
+            grid.remove(waist);
+            grid.splice(0..0, [blank.clone(), blank]);
         }
-        *row = wide;
     }
-    // One spare row, so a bob moves the creature without cutting it.
-    let at = if shown.crouch { 0 } else { grid.len() };
-    grid.insert(at, vec![Ink::Empty; SMALL_WIDTH]);
-    if large { pixel::doubled(&grid) } else { grid }
+    grid
 }
 
 #[derive(Debug)]
@@ -294,10 +315,14 @@ pub(super) fn portrait(
     mood: Mood,
     clock: Option<u64>,
     changed: Option<u64>,
+    greeted: Option<u64>,
     large: bool,
 ) -> Portrait {
     let (shown, due) = match clock {
-        Some(ms) => at(avatar, mood, ms, changed),
+        Some(ms) => match greeted.and_then(|then| greeting(ms.saturating_sub(then))) {
+            Some((shown, due)) => (shown, Some(due)),
+            None => at(avatar, mood, ms, changed),
+        },
         None => (still(mood), None),
     };
     Portrait {
@@ -347,85 +372,121 @@ mod tests {
         Mood::Done,
         Mood::Failed,
     ];
+    const EYES: [Eyes; 7] = [
+        Eyes::Open,
+        Eyes::Shut,
+        Eyes::Happy,
+        Eyes::Wide,
+        Eyes::Left,
+        Eyes::Right,
+        Eyes::Sad,
+    ];
 
     fn all() -> impl Iterator<Item = Avatar> {
-        (0..Avatar::CREATURES).flat_map(|creature| {
-            (0..Avatar::FACES).map(move |face| Avatar {
-                creature,
-                colour: 0,
-                face,
-            })
+        (0..Avatar::CREATURES).map(|creature| Avatar {
+            creature,
+            ..Avatar::default()
         })
     }
 
     #[test]
-    fn art_is_complete_and_keeps_its_size_through_every_expression() {
+    fn art_is_complete_and_every_eye_stays_on_the_face() {
         assert_eq!(ALL.len(), usize::from(Avatar::CREATURES));
         for creature in ALL {
-            assert!(creature.art.iter().all(|r| r.len() == ART_WIDTH));
-            for (x, y) in creature.eyes {
-                assert_eq!(creature.art[y].as_bytes()[x], b'.');
+            for (sprite, size, width) in [
+                (&creature.small, 2, SMALL_WIDTH),
+                (&creature.large, 3, LARGE_WIDTH),
+            ] {
+                let half = width / 2 + 1;
+                let patches = sprite.gesture.iter().map(|(_, row)| row);
+                assert!(sprite.art.iter().chain(patches).all(|r| r.len() == half));
+                assert!(sprite.gesture.iter().all(|(y, row)| sprite.art[*y] != *row));
+                for gesture in [false, true] {
+                    let bare = assemble(creature, sprite, gesture);
+                    for eyes in EYES {
+                        let mut faced = bare.clone();
+                        stamp(&mut faced, sprite, eyes, size);
+                        for (before, after) in bare.iter().zip(&faced) {
+                            for (before, after) in before.iter().zip(after) {
+                                assert!(before == after || *before != Ink::Empty, "{eyes:?}");
+                            }
+                        }
+                    }
+                }
             }
         }
+    }
+
+    #[test]
+    fn every_frame_keeps_its_size_and_every_creature_its_own_shape() {
         for avatar in all() {
             for mood in MOODS {
-                for ms in (0..12_000).step_by(300) {
-                    for (large, width, height) in [(false, SMALL_WIDTH, 8), (true, LARGE_WIDTH, 16)]
-                    {
-                        let grid = portrait(avatar, mood, Some(ms), Some(0), large).grid;
-                        assert_eq!(grid.len(), height);
-                        assert!(grid.iter().all(|row| row.len() == width));
+                for ms in (0..14_000).step_by(300) {
+                    for (large, width, rows) in [
+                        (false, SMALL_WIDTH, SMALL_ROWS),
+                        (true, LARGE_WIDTH, LARGE_ROWS),
+                    ] {
+                        for greeted in [None, Some(0)] {
+                            let grid =
+                                portrait(avatar, mood, Some(ms), Some(0), greeted, large).grid;
+                            assert_eq!(grid.len(), rows * 2);
+                            assert!(grid.iter().all(|row| row.len() == width));
+                        }
                     }
                 }
                 assert_eq!(face(avatar, mood, Some(7), false).0.len(), 5);
             }
-        }
-        let looks: HashSet<String> = all()
-            .filter(|a| a.face == 0)
-            .map(|a| format!("{:?}", portrait(a, Mood::Resting, None, None, false).grid))
-            .collect();
-        assert_eq!(looks.len(), usize::from(Avatar::CREATURES));
-    }
-
-    #[test]
-    fn every_creature_visibly_blinks_glances_and_widens_its_eyes() {
-        for creature in 0..Avatar::CREATURES {
-            let avatar = Avatar {
-                creature,
-                ..Avatar::default()
-            };
-            let shown = |eyes| draw(avatar, look(eyes, ' '), false);
-            let open = shown(Eyes::Open);
-            for eyes in [Eyes::Shut, Eyes::Left, Eyes::Right, Eyes::Wide] {
-                let changed = shown(eyes);
-                assert_ne!(changed, open, "{creature} {eyes:?}");
+            for large in [false, true] {
+                let shown = |eyes| draw(avatar, look(eyes, ' '), large);
+                for eyes in &EYES[1..] {
+                    assert_ne!(shown(*eyes), shown(Eyes::Open), "{avatar:?} {eyes:?}");
+                }
+                let gesture = Look {
+                    gesture: true,
+                    ..look(Eyes::Open, ' ')
+                };
+                assert_ne!(draw(avatar, gesture, large), shown(Eyes::Open));
             }
         }
+        for large in [false, true] {
+            let shapes: HashSet<String> = all()
+                .map(|a| format!("{:?}", draw(a, look(Eyes::Open, ' '), large)))
+                .collect();
+            assert_eq!(shapes.len(), usize::from(Avatar::CREATURES));
+        }
     }
 
     #[test]
-    fn moods_move_in_their_own_ways_and_finishing_settles() {
+    fn moods_move_in_their_own_ways_and_reactions_end() {
         let cat = Avatar::default();
+        let shown =
+            |mood, ms, changed, greeted| portrait(cat, mood, Some(ms), changed, greeted, true);
         let frames = |mood| -> HashSet<String> {
             (0..20_000)
                 .step_by(100)
-                .map(|ms| format!("{:?}", portrait(cat, mood, Some(ms), None, true).grid))
+                .map(|ms| format!("{:?}", shown(mood, ms, None, None).grid))
                 .collect()
         };
         for mood in [Mood::Resting, Mood::Working, Mood::Waiting] {
             assert!(frames(mood).len() > 2, "{mood:?}");
         }
         for mood in [Mood::Done, Mood::Failed] {
-            assert!(
-                portrait(cat, mood, Some(100), Some(0), true).due.is_some(),
-                "{mood:?}"
-            );
-            let settled = portrait(cat, mood, Some(60_000), Some(0), true);
-            assert!(settled.due.is_none(), "{mood:?}");
+            assert!(shown(mood, 100, Some(0), None).due.is_some(), "{mood:?}");
+            assert!(shown(mood, 60_000, Some(0), None).due.is_none(), "{mood:?}");
         }
-        assert!(portrait(cat, Mood::Working, None, None, true).due.is_none());
+        assert_ne!(
+            shown(Mood::Resting, 0, None, Some(0)).grid,
+            shown(Mood::Resting, 0, None, None).grid
+        );
+        let over = shown(Mood::Resting, 5_000, None, Some(0));
+        assert_eq!(over.grid, shown(Mood::Resting, 5_000, None, None).grid);
+        assert!(
+            portrait(cat, Mood::Working, None, None, Some(0), true)
+                .due
+                .is_none()
+        );
         let bouncy = Avatar { face: 1, ..cat };
-        let due = |a, ms| portrait(a, Mood::Resting, Some(ms), None, true).due;
+        let due = |a, ms| portrait(a, Mood::Resting, Some(ms), None, None, true).due;
         assert!(
             (0..9_000)
                 .step_by(100)

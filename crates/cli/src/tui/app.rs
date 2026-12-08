@@ -286,6 +286,8 @@ pub(super) struct App {
     moods: HashMap<String, (Mood, Option<u64>)>,
     /// The rules of the agent whose profile Team shows.
     pub profile: Option<(AgentName, Option<Vec<PermissionView>>)>,
+    /// When the shown creature was last said hello to.
+    pub greeted: Option<u64>,
     pub raw: bool,
     pub team_index: usize,
     /// Whether Team spells out the model's endpoint.
@@ -338,6 +340,7 @@ impl App {
             reading: Reading::default(),
             moods: HashMap::new(),
             profile: None,
+            greeted: None,
             raw: false,
             team_index: 0,
             model_details: false,
@@ -455,6 +458,7 @@ impl App {
         }
         self.workspace.as_ref()?;
         self.profile = Some((agent.clone(), None));
+        self.greeted = self.pet.clock();
         Some(Effect::Permissions {
             agent,
             change: None,
@@ -1062,6 +1066,7 @@ impl App {
             KeyCode::Char('r') if control && self.offline => return vec![Effect::Reconnect],
             KeyCode::Char('g') if control => {
                 self.pet.greet();
+                self.greeted = self.pet.clock();
                 return vec![];
             }
             _ => {}
