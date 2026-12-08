@@ -45,7 +45,7 @@ fn version_help_and_usage_errors() -> TestResult {
     assert!(help.status.success());
     assert!(text(&help)?.contains("doctor"));
 
-    for arguments in [&[][..], &["--bogus"], &["memory"]] {
+    for arguments in [&[][..], &["--bogus"], &["memory", "bogus"]] {
         assert_eq!(ren(home.path(), arguments)?.status.code(), Some(2));
     }
     Ok(())
