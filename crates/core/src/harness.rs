@@ -2,15 +2,15 @@
 //! always continues from storage and never repeats a recorded step.
 
 use crate::{
-    context,
+    context::{self, Shape},
     live::Hub,
     model::{
         FinishReason, ModelError, ModelProvider, ModelRequest, ModelResponse, Provider, ToolCall,
         ToolSpec,
     },
-    resource::Governor,
+    resource::{Governor, Pressure},
     secret::{Secret, redact},
-    storage::{Authorization, Entry, Execution, StorageError, Store},
+    storage::{Authorization, Committed, Entry, Execution, StorageError, Store},
     tool::{self, Effect, Sandbox, Tool},
 };
 use protocol::{
@@ -29,6 +29,7 @@ const MAX_CALLS_PER_TURN: usize = 8;
 const MAX_ANSWER_BYTES: usize = 256 * 1024;
 const MAX_TOOL_OUTPUT: usize = 32 * 1024;
 const TOOL_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_TIGHTENING: u32 = 2;
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
 
 #[derive(Debug, thiserror::Error)]
@@ -63,7 +64,9 @@ impl Harness {
             let pending = pending_calls(&history, execution.run);
             if let Some((invocation, calls)) = pending {
                 for call in calls {
-                    self.tool(execution, invocation, call).await?;
+                    if !self.tool(execution, invocation, call).await? {
+                        break;
+                    }
                 }
                 // Calls left unanswered wait for another agent or for the user.
                 if self.read(execution, |db, e| db.suspend(e)).await? {
@@ -91,8 +94,7 @@ impl Harness {
             } else {
                 Vec::new()
             };
-            let Some((invocation, mut response)) = self.generate(execution, history, tools).await?
-            else {
+            let Some((invocation, mut response)) = self.generate(execution, tools).await? else {
                 return Ok(());
             };
             let origin = execution.config.model.identity();
@@ -100,11 +102,25 @@ impl Harness {
                 call.origin = Some(origin.clone());
             }
             if response.tool_calls.is_empty() {
-                self.read(execution, move |db, e| {
-                    db.complete(e, invocation, &response)
-                })
-                .await?;
-                return Ok(());
+                if self.files_changed(execution).await? {
+                    let reason = "a file it read has changed";
+                    self.read(execution, move |db, e| db.start_over(e, reason))
+                        .await?;
+                    self.outdated(execution.run, reason);
+                    continue;
+                }
+                let committed = self
+                    .read(execution, move |db, e| {
+                        db.complete(e, invocation, &response)
+                    })
+                    .await?;
+                match committed {
+                    Committed::Outdated(reason) => {
+                        self.outdated(execution.run, reason);
+                        continue;
+                    }
+                    Committed::Accepted | Committed::Ended => return Ok(()),
+                }
             }
             self.read(execution, move |db, e| {
                 db.record_tool_turn(e, invocation, &response)
@@ -131,12 +147,12 @@ impl Harness {
     async fn generate(
         &self,
         execution: &Execution,
-        history: Vec<Entry>,
         tools: Vec<ToolSpec>,
     ) -> Result<Option<(InvocationId, ModelResponse)>, RunError> {
         let mut retries = 0;
+        let mut tight = u32::from(self.local_model && self.governor.pressure() > Pressure::Normal);
         loop {
-            let (history, tools) = (history.clone(), tools.clone());
+            let tools = tools.clone();
             let invocation;
             let result = {
                 if self.model_slots.available_permits() == 0 {
@@ -152,14 +168,19 @@ impl Harness {
                     false => None,
                 };
                 self.waiting(execution.run, None);
+                let shape = Shape {
+                    tight,
+                    appends: self.provider.appends(),
+                };
+                let limit = context::history_bytes(&execution.config);
                 let begun = self
                     .read(execution, move |db, e| {
-                        db.begin_invocation(e, |recall| {
-                            let (request, record) =
-                                context::build(&e.config, e.run, history, tools, recall)?;
+                        db.begin_invocation(e, limit, |snapshot| {
+                            let (request, record, blocks) =
+                                context::build(&e.config, e.run, snapshot, tools, shape)?;
                             let record = serde_json::to_string(&record)
                                 .map_err(|error| error.to_string())?;
-                            Ok((request, record))
+                            Ok((request, record, blocks))
                         })
                     })
                     .await?;
@@ -197,6 +218,7 @@ impl Harness {
                 ModelError::Transient { .. } => {
                     return failed(format!("{reason} (gave up after {MAX_RETRIES} retries)"));
                 }
+                ModelError::ContextOverflow(_) if tight < MAX_TIGHTENING => tight += 1,
                 ModelError::Terminal(_) | ModelError::ContextOverflow(_) => return failed(reason),
             }
         }
@@ -207,7 +229,7 @@ impl Harness {
         execution: &Execution,
         invocation: InvocationId,
         call: ToolCall,
-    ) -> Result<(), RunError> {
+    ) -> Result<bool, RunError> {
         let known = Tool::named(&call.name);
         // An unregistered name is never run, so replaying it can do nothing.
         let effect = known.map_or(Effect::Pure, Tool::effect);
@@ -237,19 +259,29 @@ impl Harness {
                 .await?;
             match authorization {
                 Authorization::Allowed => {}
-                Authorization::Asked => return Ok(()),
+                Authorization::Asked => return Ok(true),
+                Authorization::Outdated(reason) => {
+                    self.outdated(execution.run, reason);
+                    return Ok(false);
+                }
                 Authorization::Revoked => return Err(StorageError::Superseded.into()),
                 Authorization::Denied => {
                     let refusal = format!("this agent is not allowed to use {}", tool.name());
-                    return self.refuse(execution, record.id, &call, Err(refusal)).await;
+                    self.refuse(execution, record.id, &call, Err(refusal))
+                        .await?;
+                    return Ok(true);
                 }
             }
         }
         self.publish_tool(execution.run, &summary, ToolStatus::Started);
         match known {
-            Some(Tool::Delegate) => return self.delegate(execution, record.id, &call).await,
+            Some(Tool::Delegate) => {
+                self.delegate(execution, record.id, &call).await?;
+                return Ok(true);
+            }
             Some(tool @ (Tool::RecallMemory | Tool::Remember)) => {
-                return self.memory(execution, record.id, tool, &call).await;
+                self.memory(execution, record.id, tool, &call).await?;
+                return Ok(true);
             }
             _ => {}
         }
@@ -278,7 +310,44 @@ impl Harness {
             ToolStatus::Failed
         };
         self.publish_tool(execution.run, &summary, status);
-        Ok(())
+        Ok(true)
+    }
+
+    fn outdated(&self, run: RunId, reason: &str) {
+        let reason = format!("{reason}; starting over with current information");
+        self.hub.publish(run, Update::DraftDiscarded { reason });
+    }
+
+    async fn files_changed(&self, execution: &Execution) -> Result<bool, RunError> {
+        let run = execution.run;
+        let seen = self
+            .read(execution, move |db, _| db.observations(run))
+            .await?;
+        if seen.is_empty() {
+            return Ok(false);
+        }
+        let limit = output_limit(execution);
+        let sandbox = self.sandbox.clone();
+        let keys: Vec<String> = self.key.iter().map(|k| k.expose().to_owned()).collect();
+        let _permit = self.governor.tool().await;
+        let work = tokio::task::spawn_blocking(move || {
+            seen.into_iter().any(|(name, arguments, before)| {
+                let call = ToolCall {
+                    id: String::new(),
+                    name,
+                    arguments: serde_json::from_str(&arguments).unwrap_or_default(),
+                    origin: None,
+                    extra: None,
+                };
+                let now = tool::execute(&sandbox, &call, limit);
+                let now = now.unwrap_or_else(|error| format!("error: {error}"));
+                redact(&now, keys.iter().map(String::as_str)) != before
+            })
+        });
+        Ok(!matches!(
+            time::timeout(TOOL_TIMEOUT, work).await,
+            Ok(Ok(false))
+        ))
     }
 
     /// Queues the other agent's task. The call is answered when that run ends.

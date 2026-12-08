@@ -106,7 +106,7 @@ impl Ren {
         if let Some(pid) = self.pid()? {
             Command::new("kill").args(["-KILL", &pid]).status()?;
             let deadline = Instant::now() + DEADLINE;
-            while self.pid()?.is_some() {
+            while self.pid()?.as_ref() == Some(&pid) {
                 assert!(Instant::now() < deadline, "daemon survived");
                 thread::sleep(Duration::from_millis(20));
             }
@@ -381,8 +381,13 @@ fn use_endpoint(ren: &Ren, endpoint: &str) -> TestResult {
 fn a_killed_daemon_resumes_without_repeating_recorded_steps() -> TestResult {
     let call = json!({"tool_calls": [{"index": 0, "id": "c1", "type": "function",
         "function": {"name": "read_file", "arguments": "{\"path\":\"note.toml\"}"}}]});
-    let (endpoint, requests) =
-        fake_model(vec![Some(call), None, Some(json!({"content": "all done"}))])?;
+    let (endpoint, requests) = fake_model(vec![
+        Some(call.clone()),
+        None,
+        Some(json!({"content": "from the old file"})),
+        Some(call),
+        Some(json!({"content": "all done"})),
+    ])?;
     let ren = Ren::new()?;
     fs::write(ren.work().join("note.toml"), "value = \"original\"")?;
     use_endpoint(&ren, &endpoint)?;
@@ -405,6 +410,10 @@ fn a_killed_daemon_resumes_without_repeating_recorded_steps() -> TestResult {
     assert_eq!(first["messages"].as_array().map(Vec::len), Some(2));
     assert_eq!(third["messages"], second["messages"]);
     assert!(third.to_string().contains("original"));
+    let fourth = requests.recv_timeout(DEADLINE)?;
+    assert_eq!(fourth["messages"], first["messages"]);
+    let fifth = requests.recv_timeout(DEADLINE)?;
+    assert!(fifth.to_string().contains("changed"));
     let deadline = Instant::now() + DEADLINE;
     loop {
         let work = ren.json(&["work", "--json"])?;
@@ -487,6 +496,49 @@ fn simultaneous_writers_and_a_killed_daemon_lose_no_acknowledged_note() -> TestR
         let sql = format!("SELECT revision FROM revisions WHERE key LIKE '{key}'");
         assert_eq!(count(&sql)?, written, "{key}");
     }
+    Ok(())
+}
+
+#[test]
+fn the_context_of_a_task_is_shown_as_recorded_until_forgotten() -> TestResult {
+    let (endpoint, requests) = fake_model(vec![Some(json!({"content": "marlin"}))])?;
+    let ren = Ren::new()?;
+    use_endpoint(&ren, &endpoint)?;
+    ren.ok(&["memory", "learning", "off"])?;
+    ren.ok(&["memory", "add", "The staging host is marlin"])?;
+    ren.ok(&["which staging host do we use?"])?;
+    let sent = requests.recv_timeout(DEADLINE)?;
+    let run = ren.json(&["work", "--json"])?["runs"][0]["id"]
+        .as_str()
+        .ok_or("no run")?
+        .to_owned();
+
+    let view = ren.json(&["inspect", &run, "--context", "--json"])?["context"].clone();
+    assert_eq!(view["call"], 1);
+    assert_eq!(view["reserved_output"], sent["max_tokens"]);
+    let kinds: Vec<&str> = view["blocks"]
+        .as_array()
+        .ok_or("no blocks")?
+        .iter()
+        .filter_map(|block| block["kind"].as_str())
+        .collect();
+    assert_eq!(kinds, ["instructions", "tools", "note", "request"]);
+    assert_eq!(view["blocks"][2]["why"], "shares words with the request");
+    assert!(
+        ren.ok(&["inspect", &run, "--context"])?
+            .contains("host is marlin")
+    );
+
+    let found = ren.json(&["memory", "search", "marlin", "--json"])?;
+    let id = found["memories"]
+        .as_array()
+        .and_then(|notes| notes.iter().find(|n| n["kind"] == "fact"))
+        .and_then(|note| note["id"].as_str())
+        .ok_or("not found")?;
+    ren.ok(&["memory", "forget", &id[id.len() - 8..], "--yes"])?;
+    let after = ren.json(&["inspect", &run, "--context", "--json"])?["context"].clone();
+    assert_eq!(after["blocks"][2]["state"], "withdrawn");
+    assert!(!after.to_string().contains("host is marlin"), "{after}");
     Ok(())
 }
 

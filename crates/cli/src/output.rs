@@ -1,7 +1,7 @@
 //! Terminal-safe text and machine output.
 
 use crate::client::ClientError;
-use protocol::{ErrorKind, RunView};
+use protocol::{BlockState, ContextView, ErrorKind, RunView};
 use serde::Serialize;
 
 const JSON_VERSION: u32 = 1;
@@ -71,6 +71,34 @@ pub(crate) fn run_line(run: &RunView) -> String {
         run.agent,
         line(&run.input, 60)
     )
+}
+
+pub(crate) fn context_summary(view: &ContextView) -> String {
+    let mut text = format!(
+        "@{} · model call {} of {} · about {} of {} input tokens · {} kept for the answer",
+        view.agent, view.call, view.calls, view.estimated, view.budget, view.reserved_output
+    );
+    if let Some(reported) = view.reported_input {
+        text.push_str(&format!("\nthe provider counted {reported} input tokens"));
+        if let Some(cached) = view.cached_input {
+            text.push_str(&format!(", {cached} from its cache"));
+        }
+    }
+    if view.redone > 0 {
+        text.push_str(&format!(
+            "\nstarted over {} time(s) because information changed",
+            view.redone
+        ));
+    }
+    text
+}
+
+pub(crate) fn block_state(state: BlockState) -> &'static str {
+    match state {
+        BlockState::Current => "",
+        BlockState::Changed => "  [changed since]",
+        BlockState::Withdrawn => "  [withdrawn]",
+    }
 }
 
 #[cfg(test)]

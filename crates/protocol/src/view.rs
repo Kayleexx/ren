@@ -243,6 +243,38 @@ pub struct RunStep {
     pub status: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockState {
+    Current,
+    Changed,
+    Withdrawn,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockView {
+    pub kind: String,
+    pub text: String,
+    pub why: String,
+    pub tokens: u32,
+    pub state: BlockState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextView {
+    pub run: RunId,
+    pub agent: AgentName,
+    pub call: u32,
+    pub calls: u32,
+    pub redone: u32,
+    pub budget: u64,
+    pub reserved_output: u64,
+    pub estimated: u64,
+    pub reported_input: Option<u64>,
+    pub cached_input: Option<u64>,
+    pub blocks: Vec<BlockView>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunReport {
     pub run: RunView,

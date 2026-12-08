@@ -1,0 +1,396 @@
+use super::*;
+use protocol::{
+    MemoryDraft, MemoryEdit, MemoryId, MemoryKind, MemoryStatus, Urgency, state::RunState,
+};
+
+type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
+type Db = Database;
+
+fn draft(content: &str, urgency: Urgency, owner: Option<&str>) -> Outcome<MemoryDraft> {
+    Ok(MemoryDraft {
+        content: content.to_owned(),
+        kind: MemoryKind::Fact,
+        urgency,
+        owner: owner.map(name).transpose()?,
+        topics: Vec::new(),
+    })
+}
+
+fn note(
+    db: &mut Db,
+    ws: WorkspaceId,
+    content: &str,
+    urgency: Urgency,
+    id: u128,
+) -> Outcome<MemoryId> {
+    let owner = (urgency != Urgency::Rule).then_some("main");
+    Ok(db
+        .remember(ws, &draft(content, urgency, owner)?, request(id))?
+        .id)
+}
+
+fn correct(db: &mut Db, ws: WorkspaceId, memory: MemoryId, revision: u32, text: &str) -> Outcome {
+    let edit = MemoryEdit {
+        content: Some(text.to_owned()),
+        ..MemoryEdit::default()
+    };
+    db.revise(ws, memory, revision, &edit)?;
+    Ok(())
+}
+
+fn start(db: &mut Db, ws: WorkspaceId, text: &str, id: u128) -> Outcome<(RunId, Execution)> {
+    let (run, _) = db.submit(ws, &AgentName::main(), &task(text)?, request(id))?;
+    Ok((run, db.claim(run)?.ok_or("not claimed")?))
+}
+
+fn call_model(db: &mut Db, execution: &Execution) -> Outcome<(InvocationId, Vec<String>)> {
+    let begun = db.begin_invocation(execution, usize::MAX, |snapshot| {
+        let recall = &snapshot.recall;
+        let shown: Vec<String> = recall
+            .rules
+            .iter()
+            .chain(&recall.notes)
+            .chain(snapshot.changes.iter().map(|(_, note)| note))
+            .map(|note| note.text.clone())
+            .collect();
+        let blocks = recall
+            .notes
+            .iter()
+            .map(|n| (n, None))
+            .chain(snapshot.changes.iter().map(|(after, n)| (n, Some(*after))))
+            .map(|(n, after_seq)| Block {
+                kind: if after_seq.is_some() {
+                    "change"
+                } else {
+                    "note"
+                },
+                source: n.id.clone(),
+                revision: n.revision,
+                tokens: 1,
+                why: "",
+                after_seq,
+            })
+            .collect();
+        Ok((shown, "{}".to_owned(), blocks))
+    })?;
+    Ok(begun.ok_or("the run ended")?)
+}
+
+fn finish_with(db: &mut Db, execution: &Execution, invocation: InvocationId) -> Outcome<Committed> {
+    Ok(db.complete(execution, invocation, &answer("done", Vec::new()))?)
+}
+
+fn step(db: &mut Db, execution: &Execution, invocation: InvocationId, id: &str) -> Outcome {
+    let call = ToolCall {
+        id: id.to_owned(),
+        ..call("calculate", serde_json::json!({ "n": id }))
+    };
+    db.record_tool_turn(execution, invocation, &answer("", vec![call.clone()]))?;
+    let operation = db.begin_tool(execution, invocation, &call, Effect::Pure)?;
+    db.finish_tool(execution, operation.id, id, true, "4")?;
+    Ok(())
+}
+
+fn roles(db: &Db, execution: &Execution) -> Outcome<Vec<Role>> {
+    let history = db.transcript(execution, usize::MAX)?;
+    Ok(history.iter().map(|e| e.message.role).collect())
+}
+
+fn outdated(committed: Committed) -> bool {
+    matches!(committed, Committed::Outdated(_))
+}
+
+#[test]
+fn a_correction_during_the_call_rejects_the_answer() -> Outcome {
+    let (_temp, _lock, mut db, ws) = configured()?;
+    let fact = note(
+        &mut db,
+        ws,
+        "The database is PostgreSQL",
+        Urgency::Knowledge,
+        1,
+    )?;
+    let (_, execution) = start(&mut db, ws, "which database do we use", 2)?;
+    let (first, shown) = call_model(&mut db, &execution)?;
+    assert!(shown.iter().any(|n| n.contains("PostgreSQL")));
+    correct(&mut db, ws, fact, 1, "The database is SQLite")?;
+
+    assert!(outdated(finish_with(&mut db, &execution, first)?));
+    assert_eq!(roles(&db, &execution)?, [Role::User]);
+    let (second, shown) = call_model(&mut db, &execution)?;
+    assert!(shown.iter().any(|n| n.contains("SQLite")), "{shown:?}");
+    assert!(!shown.iter().any(|n| n.contains("PostgreSQL")), "{shown:?}");
+    assert_eq!(
+        finish_with(&mut db, &execution, second)?,
+        Committed::Accepted
+    );
+    Ok(())
+}
+
+#[test]
+fn knowledge_that_did_not_exist_when_a_search_found_nothing_counts() -> Outcome {
+    let (_temp, _lock, mut db, ws) = configured()?;
+    let (_, execution) = start(&mut db, ws, "which database do we use", 1)?;
+    let (first, shown) = call_model(&mut db, &execution)?;
+    assert!(shown.is_empty());
+    note(
+        &mut db,
+        ws,
+        "Storage moved to SQLite",
+        Urgency::Knowledge,
+        2,
+    )?;
+    assert!(outdated(finish_with(&mut db, &execution, first)?));
+    Ok(())
+}
+
+#[test]
+fn what_a_run_could_not_have_read_does_not_unsettle_it() -> Outcome {
+    let (_temp, _lock, mut db, ws) = configured()?;
+    another(&mut db, ws, "sora", 100).map_err(|e| e.to_string())?;
+    let (_, execution) = start(&mut db, ws, "keep going", 1)?;
+    let (first, _) = call_model(&mut db, &execution)?;
+    let theirs = draft("sora likes tabs", Urgency::Knowledge, Some("sora"))?;
+    db.remember(ws, &theirs, request(2))?;
+    db.remember(ws, &draft("shared", Urgency::Knowledge, None)?, request(3))?;
+    let remember = call("remember", serde_json::json!({}));
+    db.record_tool_turn(&execution, first, &answer("", vec![remember.clone()]))?;
+    let operation = db.begin_tool(&execution, first, &remember, Effect::Internal)?;
+    db.remember_tool(
+        &execution,
+        operation.id,
+        &remember.id,
+        MemoryKind::Fact,
+        "Noted by this very task",
+        &[],
+    )?;
+    let (second, _) = call_model(&mut db, &execution)?;
+    assert_eq!(roles(&db, &execution)?.len(), 3, "kept its own steps");
+    assert_eq!(
+        finish_with(&mut db, &execution, second)?,
+        Committed::Accepted
+    );
+    Ok(())
+}
+
+#[test]
+fn a_topic_search_is_unsettled_by_a_note_nobody_classified() -> Outcome {
+    let (_temp, _lock, mut db, ws) = configured()?;
+    let (_, execution) = start(&mut db, ws, "go", 1)?;
+    let (first, _) = call_model(&mut db, &execution)?;
+    let search = call("recall_memory", serde_json::json!({}));
+    db.record_tool_turn(&execution, first, &answer("", vec![search.clone()]))?;
+    let operation = db.begin_tool(&execution, first, &search, Effect::ReadOnly)?;
+    db.recall_tool(
+        &execution,
+        operation.id,
+        &search.id,
+        "storage",
+        Some("database"),
+    )?;
+    let (second, _) = call_model(&mut db, &execution)?;
+    note(&mut db, ws, "no topic given", Urgency::Knowledge, 2)?;
+    assert!(outdated(finish_with(&mut db, &execution, second)?));
+    Ok(())
+}
+
+#[test]
+fn a_new_decision_is_appended_and_a_changed_note_starts_the_run_over() -> Outcome {
+    let (_temp, _lock, mut db, ws) = configured()?;
+    let fact = note(
+        &mut db,
+        ws,
+        "The release branch is stable",
+        Urgency::Knowledge,
+        1,
+    )?;
+    let (_, execution) = start(&mut db, ws, "prepare the release branch", 2)?;
+    let (first, before) = call_model(&mut db, &execution)?;
+    step(&mut db, &execution, first, "a")?;
+
+    note(&mut db, ws, "Ship on Fridays", Urgency::Decision, 3)?;
+    let (second, shown) = call_model(&mut db, &execution)?;
+    assert_eq!(
+        shown[..before.len()],
+        before[..],
+        "what was sent stays as it was"
+    );
+    assert!(shown.last().is_some_and(|n| n.contains("Fridays")));
+    assert_eq!(roles(&db, &execution)?.len(), 3);
+    step(&mut db, &execution, second, "b")?;
+
+    correct(&mut db, ws, fact, 1, "The release branch is main")?;
+    let (third, shown) = call_model(&mut db, &execution)?;
+    assert_eq!(roles(&db, &execution)?, [Role::User]);
+    assert!(
+        shown.iter().any(|n| n.contains("branch is main")),
+        "{shown:?}"
+    );
+    assert_eq!(
+        finish_with(&mut db, &execution, third)?,
+        Committed::Accepted
+    );
+    Ok(())
+}
+
+#[test]
+fn a_rule_added_during_the_last_call_is_not_missed() -> Outcome {
+    let (_temp, _lock, mut db, ws) = configured()?;
+    let (_, execution) = start(&mut db, ws, "write it", 1)?;
+    let (first, _) = call_model(&mut db, &execution)?;
+    note(&mut db, ws, "Always answer in French", Urgency::Rule, 2)?;
+    assert!(outdated(finish_with(&mut db, &execution, first)?));
+    let (_, shown) = call_model(&mut db, &execution)?;
+    assert!(shown.iter().any(|n| n.contains("French")));
+    Ok(())
+}
+
+#[test]
+fn too_many_late_decisions_rebuild_the_context_with_all_of_them() -> Outcome {
+    let (_temp, _lock, mut db, ws) = configured()?;
+    let (_, execution) = start(&mut db, ws, "plan", 1)?;
+    let (first, _) = call_model(&mut db, &execution)?;
+    step(&mut db, &execution, first, "a")?;
+    for n in 0..9 {
+        note(
+            &mut db,
+            ws,
+            &format!("decision {n}"),
+            Urgency::Decision,
+            10 + n,
+        )?;
+    }
+    call_model(&mut db, &execution)?;
+    assert_eq!(roles(&db, &execution)?, [Role::User]);
+    Ok(())
+}
+
+#[test]
+fn information_that_keeps_changing_ends_the_run_instead_of_looping() -> Outcome {
+    let (_temp, _lock, mut db, ws) = configured()?;
+    let fact = note(&mut db, ws, "value 0", Urgency::Knowledge, 1)?;
+    let (run, execution) = start(&mut db, ws, "report the value", 2)?;
+    for round in 1..=MAX_REDOS + 1 {
+        let (invocation, _) = call_model(&mut db, &execution)?;
+        correct(&mut db, ws, fact, round, &format!("value {round}"))?;
+        assert!(outdated(finish_with(&mut db, &execution, invocation)?));
+    }
+    let report = db.inspect_run(run)?;
+    assert_eq!(report.run.status, RunState::Failed);
+    assert!(
+        report
+            .run
+            .error
+            .is_some_and(|e| e.contains("kept changing"))
+    );
+    Ok(())
+}
+
+#[test]
+fn a_change_made_while_the_daemon_was_down_is_found() -> Outcome {
+    let (_temp, _lock, mut db, ws) = configured()?;
+    let fact = note(&mut db, ws, "port is 80", Urgency::Knowledge, 1)?;
+    let (run, execution) = start(&mut db, ws, "which port", 2)?;
+    let (first, _) = call_model(&mut db, &execution)?;
+    step(&mut db, &execution, first, "a")?;
+    db.recover()?;
+    correct(&mut db, ws, fact, 1, "port is 443")?;
+    let resumed = db.claim(run)?.ok_or("not recovered")?;
+    let (_, shown) = call_model(&mut db, &resumed)?;
+    assert_eq!(roles(&db, &resumed)?, [Role::User]);
+    assert!(shown.iter().any(|n| n.contains("443")));
+    Ok(())
+}
+
+#[test]
+fn an_outdated_run_does_not_act_and_never_repeats_an_outside_action() -> Outcome {
+    let (_temp, _lock, mut db, ws) = configured()?;
+    let (_, execution) = start(&mut db, ws, "save it", 1)?;
+    let (first, _) = call_model(&mut db, &execution)?;
+    let remember = call("remember", serde_json::json!({}));
+    db.record_tool_turn(&execution, first, &answer("", vec![remember.clone()]))?;
+    let operation = db.begin_tool(&execution, first, &remember, Effect::Internal)?;
+    note(&mut db, ws, "changed meanwhile", Urgency::Knowledge, 2)?;
+    assert!(matches!(
+        db.authorize(&execution, operation.id, "remember")?,
+        Authorization::Outdated(_)
+    ));
+
+    let (second, _) = call_model(&mut db, &execution)?;
+    let send = call("send", serde_json::json!({}));
+    db.record_tool_turn(&execution, second, &answer("", vec![send.clone()]))?;
+    let sent = db.begin_tool(&execution, second, &send, Effect::External)?;
+    db.finish_tool(&execution, sent.id, &send.id, true, "sent")?;
+    note(&mut db, ws, "changed again", Urgency::Knowledge, 3)?;
+    let begun = db.begin_invocation(&execution, usize::MAX, |_| {
+        Ok(((), "{}".to_owned(), Vec::new()))
+    })?;
+    assert!(begun.is_none());
+    let report = db.inspect_run(execution.run)?;
+    assert_eq!(report.run.status, RunState::Failed);
+    assert!(
+        report
+            .run
+            .error
+            .is_some_and(|e| e.contains("must not be repeated"))
+    );
+    Ok(())
+}
+
+#[test]
+fn a_helpers_answer_stops_holding_when_what_it_read_changes() -> Outcome {
+    let (_temp, _lock, mut db, ws) = configured()?;
+    another(&mut db, ws, "sora", 100).map_err(|e| e.to_string())?;
+    let theirs = draft("the limit is 10", Urgency::Knowledge, Some("sora"))?;
+    let fact = db.remember(ws, &theirs, request(1))?.id;
+    let (parent, _) = db.submit(ws, &AgentName::main(), &task("ask sora")?, request(2))?;
+    let ask = call("delegate", serde_json::json!({}));
+    let (execution, operations) =
+        turn(&mut db, parent, &[(&ask, Effect::Internal)]).map_err(|e| e.to_string())?;
+    db.delegate(&execution, operations[0], "sora", "what is the limit")??;
+    db.suspend(&execution)?;
+    let child = db.inspect_run(parent)?.children[0].id;
+    let helper = db.claim(child)?.ok_or("no child")?;
+    let (invocation, _) = call_model(&mut db, &helper)?;
+    assert_eq!(
+        finish_with(&mut db, &helper, invocation)?,
+        Committed::Accepted
+    );
+
+    let resumed = db.claim(parent)?.ok_or("not resumed")?;
+    let (invocation, _) = call_model(&mut db, &resumed)?;
+    correct(&mut db, ws, fact, 1, "the limit is 20")?;
+    assert!(outdated(finish_with(&mut db, &resumed, invocation)?));
+    assert_eq!(roles(&db, &resumed)?, [Role::User]);
+    Ok(())
+}
+
+#[test]
+fn learning_from_notes_that_changed_meanwhile_publishes_nothing() -> Outcome {
+    let (_temp, _lock, mut db, ws) = configured()?;
+    db.set_learning(ws, true)?;
+    let (_, execution) = start(&mut db, ws, "our staging host is called marlin", 1)?;
+    let (invocation, _) = call_model(&mut db, &execution)?;
+    finish_with(&mut db, &execution, invocation)?;
+    let job = db.next_learn_job()?.ok_or("nothing queued")?;
+    note(
+        &mut db,
+        ws,
+        "Staging runs on tuna now",
+        Urgency::Knowledge,
+        2,
+    )?;
+    let found = [Candidate {
+        kind: MemoryKind::Fact,
+        content: "The staging host is marlin".to_owned(),
+        quote: "staging host is called marlin".to_owned(),
+        topics: Vec::new(),
+        replaces: None,
+    }];
+    assert_eq!(db.publish_learned(&job, &found)?, Published::Stale);
+    let notes = db.memories(ws, None, false, 100)?;
+    assert!(!notes.iter().any(|n| n.content.contains("host is marlin")
+        && n.status == MemoryStatus::Current
+        && n.kind == MemoryKind::Fact));
+    Ok(())
+}

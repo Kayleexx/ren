@@ -82,7 +82,17 @@ pub(crate) enum Command {
     /// Cancel a task and anything it delegated
     Stop { run: String },
     /// Show what a task did and what it is waiting for
-    Inspect { run: String },
+    Inspect {
+        run: String,
+        #[arg(long, help = "What the model was given, instead of what the task did")]
+        context: bool,
+        #[arg(
+            long,
+            requires = "context",
+            help = "Which model call, counting from 1 [default: the latest]"
+        )]
+        call: Option<u32>,
+    },
     /// Allow an action an agent asked for
     Approve {
         question: String,

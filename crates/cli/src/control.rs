@@ -94,6 +94,32 @@ pub(crate) async fn inspect(context: &Context, run: String) -> Result<(), Client
     Ok(())
 }
 
+pub(crate) async fn lens(
+    context: &Context,
+    run: String,
+    call: Option<u32>,
+) -> Result<(), ClientError> {
+    let run = run_id(&run)?;
+    let reply = context.client.call(Request::Context { run, call }).await;
+    let view = expect_reply!(reply, Context)?;
+    if context.cli.json {
+        output::json("context", &view);
+        return Ok(());
+    }
+    println!("{}", output::context_summary(&view));
+    for block in &view.blocks {
+        println!(
+            "  {:<12} {:>6}  {}{}",
+            block.kind,
+            block.tokens,
+            output::line(&block.text, 90),
+            output::block_state(block.state)
+        );
+        println!("{:23}{}", "", block.why);
+    }
+    Ok(())
+}
+
 /// Exactly what is being asked, and how to answer it.
 pub(crate) fn question(approval: &ApprovalView) -> String {
     let id = approval.operation;

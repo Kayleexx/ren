@@ -9,13 +9,16 @@ mod delegate;
 mod events;
 mod execution;
 mod finish;
+mod freshness;
 mod learn;
+mod lens;
 mod memory;
 mod migrate;
 mod notice;
 mod policy;
 mod recall;
 mod runs;
+mod snapshot;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -23,13 +26,15 @@ mod workspaces;
 
 pub use claim::{LEASE, Next};
 pub use delegate::{MAX_CHILDREN, MAX_DEPTH};
-pub use execution::{Entry, Execution, RunConfig, ToolRecord, Usage};
+pub use execution::{Committed, Entry, Execution, RunConfig, ToolRecord, Usage};
+pub use freshness::MAX_REDOS;
 pub use learn::{Candidate, Known, LearnJob, Published};
 pub use migrate::{Migration, SCHEMA_VERSION};
 pub use policy::Authorization;
 pub use recall::{Recall, Recalled};
 pub use runs::MAX_PENDING_RUNS;
 pub(crate) use runs::is_terminal;
+pub use snapshot::{Block, Earlier, Snapshot};
 pub use store::Store;
 
 use crate::{

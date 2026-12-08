@@ -5,8 +5,9 @@ use super::{
     markdown,
     theme::{Theme, fit, window, wrap},
 };
+use crate::output;
 use crossterm::event::KeyCode;
-use protocol::{RunId, RunReport, RunStep, RunView, state::RunState};
+use protocol::{ContextView, RunId, RunReport, RunStep, RunView, state::RunState};
 use ratatui::{
     Frame,
     layout::Rect,
@@ -61,6 +62,7 @@ pub(super) struct TaskPage {
     pub helper: usize,
     /// Asked to stop; only Enter goes through with it.
     pub confirming: bool,
+    pub lens: Option<Box<ContextView>>,
 }
 
 /// What a key on a task page asks the app to do.
@@ -72,6 +74,7 @@ pub(super) enum Act {
     Talk,
     Answer,
     Stop(RunId),
+    Context(Option<u32>),
 }
 
 impl TaskPage {
@@ -82,6 +85,7 @@ impl TaskPage {
             scroll: 0,
             helper: 0,
             confirming: false,
+            lens: None,
         }
     }
 
@@ -92,6 +96,24 @@ impl TaskPage {
                 KeyCode::Enter => Act::Stop(self.report.run.id),
                 _ => Act::Stay,
             };
+        }
+        if let Some(lens) = &self.lens {
+            match code {
+                KeyCode::Esc | KeyCode::Char('c') => {
+                    self.lens = None;
+                    self.scroll = 0;
+                }
+                KeyCode::Left if lens.call > 1 => return Act::Context(Some(lens.call - 1)),
+                KeyCode::Right if lens.call < lens.calls => {
+                    return Act::Context(Some(lens.call + 1));
+                }
+                KeyCode::Up => self.scroll = self.scroll.saturating_sub(1),
+                KeyCode::Down => self.scroll = self.scroll.saturating_add(1),
+                KeyCode::PageUp => self.scroll = self.scroll.saturating_sub(8),
+                KeyCode::PageDown => self.scroll = self.scroll.saturating_add(8),
+                _ => {}
+            }
+            return Act::Stay;
         }
         let helpers = self.report.children.len();
         let run = &self.report.run;
@@ -108,6 +130,7 @@ impl TaskPage {
                     return Act::Open(child.id);
                 }
             }
+            KeyCode::Char('c') => return Act::Context(None),
             KeyCode::Char('d') => {
                 self.detail = match self.detail {
                     Detail::Summary => Detail::Steps,
@@ -257,6 +280,32 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
     lines
 }
 
+fn lens_body(view: &ContextView, theme: &Theme, width: usize) -> Vec<Line<'static>> {
+    let g = theme.glyphs;
+    let mut lines: Vec<Line<'static>> = output::context_summary(view)
+        .lines()
+        .flat_map(|line| wrap(line, width))
+        .map(|line| Line::styled(line, theme.muted))
+        .collect();
+    lines.push(Line::default());
+    for block in &view.blocks {
+        let name = match block.kind.as_str() {
+            "tools" => "tools",
+            "turn" => "step",
+            "change" => "added",
+            "summary" => "shortened",
+            other => other,
+        };
+        let head = format!("{name} {} ~{} {} {}", g.sep, block.tokens, g.sep, block.why);
+        lines.push(Line::styled(fit(&head, width, g.ellipsis), theme.accent));
+        let state = output::block_state(block.state);
+        for line in wrap(&format!("{}{state}", block.text), width.saturating_sub(2)) {
+            lines.push(Line::raw(format!("  {line}")));
+        }
+    }
+    lines
+}
+
 /// Only the keys that do something for this task.
 fn keys(page: &TaskPage, sep: &str) -> String {
     if page.confirming {
@@ -264,8 +313,11 @@ fn keys(page: &TaskPage, sep: &str) -> String {
             "stop this task and its helpers? finished steps stay done {sep} enter stop {sep} esc keep"
         );
     }
+    if page.lens.is_some() {
+        return format!("left/right call {sep} up/down scroll {sep} esc back");
+    }
     let run = &page.report.run;
-    let mut keys = Vec::new();
+    let mut keys = vec!["c context".to_owned()];
     if !page.report.approvals.is_empty() {
         keys.push("a answer".to_owned());
     }
@@ -311,9 +363,12 @@ pub(super) fn draw_page(
     let keys = wrap(&keys(page, theme.glyphs.sep), width);
     let pinned = (keys.len() as u16).min(area.height);
     let above = area.height - pinned;
-    let lines = body(app, page, theme, width);
+    let lines = match &page.lens {
+        Some(view) => lens_body(view, theme, width),
+        None => body(app, page, theme, width),
+    };
     // A chosen helper is always on screen; otherwise the user scrolls.
-    let skip = if page.report.children.is_empty() {
+    let skip = if page.lens.is_some() || page.report.children.is_empty() {
         usize::from(page.scroll).min(lines.len().saturating_sub(usize::from(above)))
     } else {
         let chosen = lines.len() - page.report.children.len() + page.helper;

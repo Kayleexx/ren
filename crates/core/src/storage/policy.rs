@@ -8,9 +8,10 @@ use super::{
     Database, Execution, StorageError, Tx,
     execution::{owned, run_status},
     finish::{answer_call, finish, unblock},
+    freshness::{self, Freshness},
     notice, parse_id,
 };
-use crate::tool::Tool;
+use crate::tool::{Effect, Tool};
 use protocol::{
     AgentId, AgentName, ApprovalKind, Decision, ErrorKind, EventKind, MemoryStatus, OperationId,
     Permission, PermissionView, RunId, WorkspaceId, state::RunState,
@@ -26,6 +27,7 @@ pub enum Authorization {
     Asked,
     /// Something the run already relied on was withdrawn; it has ended.
     Revoked,
+    Outdated(&'static str),
 }
 
 pub(super) fn grant_key(agent: &str, tool: &str) -> String {
@@ -123,6 +125,19 @@ impl Database {
             // Before any tool: whatever the run relied on earlier must still hold.
             if enforce_in(tx, execution.run)? {
                 return Ok(Authorization::Revoked);
+            }
+            let acts = Tool::named(tool)
+                .is_some_and(|tool| matches!(tool.effect(), Effect::Internal | Effect::External));
+            if acts {
+                let reason = match freshness::assess(tx, execution.run)? {
+                    Freshness::Fresh => None,
+                    Freshness::Added(_) => Some("a new rule or decision arrived"),
+                    Freshness::Stale(reason) => Some(reason),
+                };
+                if let Some(reason) = reason {
+                    freshness::rewind(tx, execution.run, reason)?;
+                    return Ok(Authorization::Outdated(reason));
+                }
             }
             let agent = agent_of(tx, execution.run)?;
             let permission = permission_of(tx, &agent, tool)?;

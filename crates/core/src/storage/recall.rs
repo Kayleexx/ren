@@ -53,6 +53,7 @@ pub struct Recalled {
     pub id: String,
     pub revision: u32,
     pub text: String,
+    pub why: &'static str,
 }
 
 /// Rules go with the instructions; everything else is background the model may weigh.
@@ -142,6 +143,7 @@ fn query(
                     id: row.get(0)?,
                     revision: row.get(1)?,
                     text: format!("[{label}] {}", content.replace('\n', " ")),
+                    why: "",
                 },
                 shared: row.get(6)?,
             })
@@ -216,20 +218,23 @@ pub(super) fn recall(tx: &Tx<'_>, execution: &Execution) -> Result<Recall, Stora
         };
         query(tx, &reader, &parts, "", limit)
     };
-    let rules = listed("m.urgency = 'rule'", "m.updated_at, m.id", usize::MAX)?;
+    let mut rules = listed("m.urgency = 'rule'", "m.updated_at, m.id", usize::MAX)?;
+    because(&mut rules, "a rule in force");
     let mut notes = listed(
         "m.urgency = 'decision'",
         "m.updated_at DESC, m.id DESC",
         MAX_DECISIONS,
     )?;
+    because(&mut notes, "a current project decision");
     if let Some(terms) = terms(&input) {
-        let relevant = search(
+        let mut relevant = search(
             tx,
             &reader,
             &terms,
             "m.urgency != 'rule' AND m.kind != 'experience'",
             MAX_NOTES,
         )?;
+        because(&mut relevant, "shares words with the request");
         for found in relevant {
             if !notes.iter().any(|n| n.recalled.id == found.recalled.id) {
                 notes.push(found);
@@ -242,7 +247,9 @@ pub(super) fn recall(tx: &Tx<'_>, execution: &Execution) -> Result<Recall, Stora
                  WHERE e.memory_id = m.id AND x.session_id = '{}')",
             execution.session
         );
-        notes.extend(search(tx, &reader, &terms, &elsewhere, MAX_EXPERIENCES)?);
+        let mut similar = search(tx, &reader, &terms, &elsewhere, MAX_EXPERIENCES)?;
+        because(&mut similar, "an earlier task with similar words");
+        notes.extend(similar);
     }
     depend_on(tx, run, &reader, &rules)?;
     depend_on(tx, run, &reader, &notes)?;
@@ -251,6 +258,31 @@ pub(super) fn recall(tx: &Tx<'_>, execution: &Execution) -> Result<Recall, Stora
         rules: plain(rules),
         notes: plain(notes),
     })
+}
+
+fn because(found: &mut [Found], why: &'static str) {
+    for entry in found {
+        entry.recalled.why = why;
+    }
+}
+
+pub(super) fn held(
+    tx: &Tx<'_>,
+    run: RunId,
+    id: &str,
+    why: &'static str,
+) -> Result<Option<Recalled>, StorageError> {
+    let reader = reader(tx, run)?;
+    let parts = Query {
+        with: "",
+        from: "memories m",
+        condition: "m.id = ?4",
+        order: "m.id",
+    };
+    let mut found = query(tx, &reader, &parts, id, 1)?;
+    because(&mut found, why);
+    depend_on(tx, run, &reader, &found)?;
+    Ok(found.pop().map(|entry| entry.recalled))
 }
 
 impl Database {

@@ -16,10 +16,10 @@ use super::{
 use crate::client::{ClientError, new_request_id};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use protocol::{
-    ActivityView, AgentName, AgentView, Discovery, ErrorKind, EventCursor, HostedProvider,
-    MessageView, ModelList, ModelReport, ModelSettings, Permission, PermissionView, PullProgress,
-    Purpose, Request, RequestId, Role, RunId, RunReport, RunView, TaskText, Timestamp, ToolStatus,
-    Update, WorkspaceView, state::AgentState, state::RunState,
+    ActivityView, AgentName, AgentView, ContextView, Discovery, ErrorKind, EventCursor,
+    HostedProvider, MessageView, ModelList, ModelReport, ModelSettings, Permission, PermissionView,
+    PullProgress, Purpose, Request, RequestId, Role, RunId, RunReport, RunView, TaskText,
+    Timestamp, ToolStatus, Update, WorkspaceView, state::AgentState, state::RunState,
 };
 use ratatui::text::Span;
 use std::{
@@ -161,6 +161,7 @@ pub(super) enum Msg {
     Probed(Result<ModelReport, ClientError>),
     Status(Vec<String>),
     Opened(Result<Box<RunReport>, ClientError>),
+    Context(Result<Box<ContextView>, ClientError>),
     Memory(Result<Box<memory::Loaded>, ClientError>),
     Permissions(AgentName, Result<Vec<PermissionView>, ClientError>),
     Stopped(Result<(), ClientError>),
@@ -201,6 +202,7 @@ pub(super) enum Effect {
     Setup(ModelSettings),
     Status,
     Open(RunId),
+    Context(RunId, Option<u32>),
     Memory(Box<memory::Ask>),
     Permissions {
         agent: AgentName,
@@ -855,6 +857,15 @@ impl App {
                 }
                 vec![]
             }
+            Msg::Context(Ok(view)) => {
+                if let Some(Overlay::Task(page)) = &mut self.overlay
+                    && page.report.run.id == view.run
+                {
+                    page.lens = Some(view);
+                    page.scroll = 0;
+                }
+                vec![]
+            }
             Msg::Memory(Ok(loaded)) => {
                 self.memory.receive(loaded);
                 vec![]
@@ -881,6 +892,10 @@ impl App {
                     }
                     Err(error) => self.failed(&error),
                 }
+                vec![]
+            }
+            Msg::Context(Err(error)) => {
+                self.failed(&error);
                 vec![]
             }
             Msg::Opened(Err(error)) => {
@@ -1388,9 +1403,11 @@ impl App {
                 let code = if cancel { KeyCode::Esc } else { key.code };
                 let act = page.key(code);
                 let agent = page.report.run.agent.clone();
+                let run = page.report.run.id;
                 self.overlay = Some(Overlay::Task(page));
                 match act {
                     tasks::Act::Stay => vec![],
+                    tasks::Act::Context(call) => vec![Effect::Context(run, call)],
                     tasks::Act::Close => {
                         self.overlay = None;
                         vec![]

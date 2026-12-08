@@ -216,7 +216,7 @@ impl Database {
                 (SELECT id FROM runs WHERE session_id IN current ORDER BY rowid DESC LIMIT 50)
              SELECT r.id, r.status, m.role, m.content, m.tool_calls_json, r.rowid, m.seq
                 FROM session_messages m JOIN runs r ON r.id = m.run_id
-                WHERE m.run_id IN recent AND m.role != 'tool'
+                WHERE m.run_id IN recent AND m.role != 'tool' AND m.superseded = 0
              UNION ALL
              SELECT r.id, r.status, 'user', r.input, NULL, r.rowid, 0 FROM runs r
                 WHERE r.id IN recent

@@ -156,7 +156,17 @@ async fn run(cli: Cli) -> Result<u8, ClientError> {
         }
         Some(Command::Resume { run }) => return control::resume(&context, run).await,
         Some(Command::Stop { run }) => control::stop(&context, run).await?,
-        Some(Command::Inspect { run }) => control::inspect(&context, run).await?,
+        Some(Command::Inspect {
+            run,
+            context: lens,
+            call,
+        }) => {
+            if lens {
+                control::lens(&context, run, call).await?
+            } else {
+                control::inspect(&context, run).await?
+            }
+        }
         Some(Command::Approve { question, always }) => {
             let decision = if always {
                 Decision::AllowAlways

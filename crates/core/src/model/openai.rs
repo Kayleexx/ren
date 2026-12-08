@@ -24,6 +24,10 @@ pub struct OpenAiModel {
 }
 
 impl OpenAiModel {
+    pub(crate) fn appends(&self) -> bool {
+        self.endpoint.url().host_str() != Some("api.mistral.ai")
+    }
+
     fn body(&self, request: &ModelRequest) -> Value {
         let mut body = json!({
             "model": self.name,
@@ -149,6 +153,16 @@ struct WireUsage {
     prompt_tokens: u64,
     #[serde(default)]
     completion_tokens: u64,
+    #[serde(default)]
+    prompt_tokens_details: Option<PromptDetails>,
+    #[serde(default)]
+    prompt_cache_hit_tokens: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct PromptDetails {
+    #[serde(default)]
+    cached_tokens: Option<u64>,
 }
 
 impl From<WireUsage> for Usage {
@@ -156,6 +170,10 @@ impl From<WireUsage> for Usage {
         Self {
             input_tokens: usage.prompt_tokens,
             output_tokens: usage.completion_tokens,
+            cached_input_tokens: usage
+                .prompt_tokens_details
+                .and_then(|details| details.cached_tokens)
+                .or(usage.prompt_cache_hit_tokens),
         }
     }
 }

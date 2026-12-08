@@ -189,6 +189,8 @@ impl Stream {
                 .iter()
                 .filter_map(|field| message["usage"][field].as_u64())
                 .sum();
+                self.usage.cached_input_tokens =
+                    message["usage"]["cache_read_input_tokens"].as_u64();
             }
             "content_block_start" => {
                 let block = &event["content_block"];

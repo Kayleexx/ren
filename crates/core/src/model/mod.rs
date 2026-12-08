@@ -89,6 +89,8 @@ pub enum FinishReason {
 pub struct Usage {
     pub input_tokens: u64,
     pub output_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_input_tokens: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -142,6 +144,15 @@ pub enum Provider {
     Mock(MockModel),
     OpenAi(OpenAiModel),
     Anthropic(AnthropicModel),
+}
+
+impl Provider {
+    pub(crate) fn appends(&self) -> bool {
+        match self {
+            Self::OpenAi(model) => model.appends(),
+            Self::Mock(_) | Self::Anthropic(_) => true,
+        }
+    }
 }
 
 impl ModelProvider for Provider {

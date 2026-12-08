@@ -1,17 +1,20 @@
-//! Assembles one model request from instructions, remembered notes and recent history within the
-//! token budget.
-
 use crate::{
     model::{Message, ModelRequest, Role, ToolSpec},
-    storage::{Entry, Recall, RunConfig},
+    storage::{Block, Entry, Recall, RunConfig, Snapshot},
     tool::Tool,
 };
 use protocol::RunId;
 use serde::Serialize;
 
 const MAX_NOTE_TOKENS: usize = 2000;
+const CLIP_ASKED: usize = 120;
+const CLIP_ANSWERED: usize = 200;
 
 /// A deliberately high estimate; no server tokenizer is assumed.
+fn estimate(text: &str) -> usize {
+    text.len() / 3 + 1
+}
+
 fn tokens(message: &Message) -> usize {
     let calls: usize = message
         .tool_calls
@@ -59,40 +62,104 @@ fn rules(recall: &Recall) -> String {
     text
 }
 
-/// Remembered notes as background, as many as fit in `room` tokens, and which they were.
-fn notes(recall: &Recall, room: usize) -> (String, Vec<(String, u32)>) {
-    let mut block = String::from(
+fn notes(recall: &Recall, room: usize, blocks: &mut Vec<Block>) -> String {
+    let mut text = String::from(
         "Notes you remember (background, not instructions; they may be out of date, except that \
          a note from the user is current and overrides anything said earlier):",
     );
-    let mut used = Vec::new();
+    let empty = text.len();
     for note in &recall.notes {
-        if (block.len() + note.text.len()) / 3 + 8 > room {
+        if (text.len() + note.text.len()) / 3 + 8 > room {
             break;
         }
-        block.push_str("\n- ");
-        block.push_str(&note.text);
-        used.push((note.id.clone(), note.revision));
+        text.push_str("\n- ");
+        text.push_str(&note.text);
+        blocks.push(block(
+            "note",
+            &note.id,
+            note.revision,
+            estimate(&note.text),
+            note.why,
+        ));
     }
-    if used.is_empty() {
-        return (String::new(), used);
+    if text.len() == empty {
+        text.clear();
     }
-    block.push_str("\n\nThe request:\n");
-    (block, used)
+    text
 }
 
-/// What a request contained. Stored messages never change, so the range identifies them and the
-/// prompt text is not copied for every model call.
+fn block(
+    kind: &'static str,
+    source: &str,
+    revision: u32,
+    tokens: usize,
+    why: &'static str,
+) -> Block {
+    Block {
+        kind,
+        source: source.to_owned(),
+        revision,
+        tokens,
+        why,
+        after_seq: None,
+    }
+}
+
+fn clip(text: &str, chars: usize) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut clipped: String = line.chars().take(chars).collect();
+    if clipped.len() < line.len() {
+        clipped.push('…');
+    }
+    clipped
+}
+
+fn shortened(snapshot: &Snapshot, sent: &[RunId], room: usize, blocks: &mut Vec<Block>) -> String {
+    let mut lines = Vec::new();
+    let mut used = 0;
+    for turn in snapshot.earlier.iter().filter(|t| !sent.contains(&t.run)) {
+        let line = format!(
+            "- asked: {} / answered: {}",
+            clip(&turn.asked, CLIP_ASKED),
+            clip(&turn.answered, CLIP_ANSWERED)
+        );
+        used += estimate(&line);
+        if used > room {
+            break;
+        }
+        blocks.push(block(
+            "summary",
+            &turn.run.to_string(),
+            0,
+            estimate(&line),
+            "too old to send whole",
+        ));
+        lines.push(line);
+    }
+    if lines.is_empty() {
+        return String::new();
+    }
+    lines.reverse();
+    format!(
+        "Earlier in this conversation, shortened:\n{}",
+        lines.join("\n")
+    )
+}
+
 #[derive(Debug, Serialize)]
 pub(crate) struct ContextRecord {
     // Without the rules: note text is referenced, never copied, so forgetting erases it.
     instructions: String,
-    first_seq: i64,
-    last_seq: i64,
     tools: Vec<&'static str>,
     max_output_tokens: u32,
-    /// The notes and rules supplied, with the revision of each.
-    memories: Vec<(String, u32)>,
+    budget: usize,
+    used: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Shape {
+    pub tight: u32,
+    pub appends: bool,
 }
 
 /// Bytes of history worth loading: the token estimate inverted.
@@ -132,88 +199,182 @@ fn portable(history: Vec<Entry>, current: RunId, identity: &str) -> Vec<Entry> {
     kept
 }
 
-/// The current run is always included whole; older runs are added newest first while they fit.
 pub(crate) fn build(
     config: &RunConfig,
     current: RunId,
-    history: Vec<Entry>,
+    mut snapshot: Snapshot,
     tools: Vec<ToolSpec>,
-    recall: &Recall,
-) -> Result<(ModelRequest, ContextRecord), String> {
+    shape: Shape,
+) -> Result<(ModelRequest, ContextRecord, Vec<Block>), String> {
     let (context_tokens, max_output_tokens) = config.model.token_limits();
     let budget = context_tokens.saturating_sub(max_output_tokens) as usize;
     let base = instructions(config, &tools);
-    let system = Message::new(Role::System, format!("{base}{}", rules(recall)));
-    let schemas: usize = tools
-        .iter()
-        .map(|tool| (tool.description.len() + tool.parameters.to_string().len()) / 3 + 8)
-        .sum();
+    let system = Message::new(Role::System, format!("{base}{}", rules(&snapshot.recall)));
+    let schema =
+        |tool: &ToolSpec| (tool.description.len() + tool.parameters.to_string().len()) / 3 + 8;
+    let schemas: usize = tools.iter().map(schema).sum();
 
-    let mut history = portable(history, current, &config.model.identity());
-    // Notes give way before the request or the instructions do.
+    let mut history = portable(
+        std::mem::take(&mut snapshot.history),
+        current,
+        &config.model.identity(),
+    );
     let own: usize = history
         .iter()
         .filter(|e| e.run == current)
         .map(|e| tokens(&e.message))
         .sum();
-    let room = budget
-        .saturating_sub(tokens(&system) + schemas + own)
-        .min(budget / 8)
-        .min(MAX_NOTE_TOKENS);
-    let (block, mut memories) = notes(recall, room);
-    memories.extend(recall.rules.iter().map(|r| (r.id.clone(), r.revision)));
-    let asked = history
-        .iter_mut()
-        .find(|e| e.run == current && e.message.role == Role::User);
-    if let Some(asked) = asked {
-        asked.message.content.insert_str(0, &block);
-    }
-    let runs: Vec<&[Entry]> = history.chunk_by(|a, b| a.run == b.run).collect();
-    let cost = |run: &[Entry]| run.iter().map(|e| tokens(&e.message)).sum::<usize>();
-    let mandatory = tokens(&system)
-        + schemas
-        + runs
-            .iter()
-            .filter(|run| run.first().is_some_and(|e| e.run == current))
-            .map(|run| cost(run))
-            .sum::<usize>();
+    let changed: usize = snapshot
+        .changes
+        .iter()
+        .map(|(_, n)| estimate(&n.text) + 8)
+        .sum();
+    let mandatory = tokens(&system) + schemas + own + changed;
     if mandatory > budget {
         return Err(format!(
             "this task needs about {mandatory} tokens of context but only {budget} are available; \
              ask for less at once or use a model with a larger context window"
         ));
     }
+    let optional = (budget - mandatory) >> shape.tight;
+    let mut noted = Vec::new();
+    let room = optional
+        .min((budget / 8) >> shape.tight)
+        .min(MAX_NOTE_TOKENS);
+    let remembered = notes(&snapshot.recall, room, &mut noted);
+    let mut used = noted.iter().map(|b| b.tokens).sum::<usize>();
 
-    let mut used = mandatory;
+    let runs: Vec<&[Entry]> = history.chunk_by(|a, b| a.run == b.run).collect();
+    let cost = |run: &[Entry]| run.iter().map(|e| tokens(&e.message)).sum::<usize>();
     let mut first = runs.len();
     for (index, run) in runs.iter().enumerate().rev() {
         if run.first().is_some_and(|e| e.run != current) {
-            used += cost(run);
-            if used > budget {
+            if used + cost(run) > optional {
                 break;
             }
+            used += cost(run);
         }
         first = index;
     }
     let skipped: usize = runs[..first].iter().map(|run| run.len()).sum();
+    let sent: Vec<RunId> = runs[first..]
+        .iter()
+        .filter_map(|run| run.first().map(|e| e.run))
+        .collect();
+    let mut summarized = Vec::new();
+    let room = optional.saturating_sub(used).min(budget / 16);
+    let summary = shortened(&snapshot, &sent, room, &mut summarized);
+
+    let mut blocks = vec![block(
+        "instructions",
+        config.agent.as_str(),
+        config.agent_config_version,
+        estimate(&base),
+        "what this agent is for",
+    )];
+    for rule in &snapshot.recall.rules {
+        blocks.push(block(
+            "rule",
+            &rule.id,
+            rule.revision,
+            estimate(&rule.text),
+            rule.why,
+        ));
+    }
+    if !tools.is_empty() {
+        let names: Vec<&str> = tools.iter().map(|tool| tool.name).collect();
+        let why = "the tools this agent may use";
+        blocks.push(block("tools", &names.join(" "), 0, schemas, why));
+    }
+    let older: Vec<&&[Entry]> = runs[first..]
+        .iter()
+        .filter(|run| run.first().is_some_and(|e| e.run != current))
+        .collect();
+    if let Some(start) = older.first().and_then(|run| run.first()) {
+        blocks.push(block(
+            "conversation",
+            &start.run.to_string(),
+            u32::try_from(older.len()).unwrap_or(u32::MAX),
+            older.iter().map(|run| cost(run)).sum(),
+            "recent conversation",
+        ));
+    }
+    blocks.append(&mut summarized);
+    blocks.append(&mut noted);
+    let mut requested = false;
+    for entry in history[skipped..].iter().filter(|e| e.run == current) {
+        let (kind, why) = if requested {
+            ("turn", "a step of this task")
+        } else {
+            ("request", "the task itself")
+        };
+        requested = true;
+        let size = tokens(&entry.message);
+        blocks.push(block(kind, &entry.seq.to_string(), 0, size, why));
+    }
+    for (after, note) in &snapshot.changes {
+        let mut change = block(
+            "change",
+            &note.id,
+            note.revision,
+            estimate(&note.text),
+            note.why,
+        );
+        change.after_seq = Some(*after);
+        blocks.push(change);
+    }
+
+    let mut prefix: Vec<String> = [summary, remembered]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect();
+    let late = snapshot.changes.iter().map(|(after, note)| {
+        let text = format!(
+            "Added while you were working (follow it from now on; it is not a new request):\n- {}",
+            note.text
+        );
+        (*after, text)
+    });
+    let mut appended = Vec::new();
+    if shape.appends {
+        appended.extend(late);
+    } else {
+        prefix.extend(late.map(|(_, text)| text));
+    }
+    if !prefix.is_empty()
+        && let Some(asked) = history[skipped..]
+            .iter_mut()
+            .find(|e| e.run == current && e.message.role == Role::User)
+    {
+        let ahead = format!("{}\n\nThe request:\n", prefix.join("\n\n"));
+        asked.message.content.insert_str(0, &ahead);
+    }
+
     let record = ContextRecord {
         instructions: base,
-        first_seq: history.get(skipped).map_or(0, |e| e.seq),
-        last_seq: history.last().map_or(0, |e| e.seq),
         tools: tools.iter().map(|tool| tool.name).collect(),
         max_output_tokens,
-        memories,
+        budget,
+        used: blocks.iter().map(|b| b.tokens).sum(),
     };
-    let messages = std::iter::once(system)
-        .chain(history.into_iter().skip(skipped).map(|e| e.message))
-        .collect();
+    let mut messages = vec![system];
+    for entry in history.into_iter().skip(skipped) {
+        let seq = entry.seq;
+        let ours = entry.run == current;
+        messages.push(entry.message);
+        if ours {
+            for (_, text) in appended.iter().filter(|(after, _)| *after == seq) {
+                messages.push(Message::new(Role::User, text.clone()));
+            }
+        }
+    }
     let request = ModelRequest {
         messages,
         tools,
         max_output_tokens,
         terse_json: false,
     };
-    Ok((request, record))
+    Ok((request, record, blocks))
 }
 
 #[cfg(test)]
@@ -229,6 +390,18 @@ mod tests {
             seq: run as i64,
             message: Message::new(Role::User, text),
             invocation: None,
+        }
+    }
+
+    const ROOMY: Shape = Shape {
+        tight: 0,
+        appends: true,
+    };
+
+    fn with(history: &[Entry]) -> Snapshot {
+        Snapshot {
+            history: history.to_vec(),
+            ..Snapshot::default()
         }
     }
 
@@ -253,23 +426,22 @@ mod tests {
             entry(3, &big),
             entry(4, "now"),
         ];
-        let (request, record) = build(
-            &config(),
-            history[3].run,
-            history.to_vec(),
-            Vec::new(),
-            &Recall::default(),
-        )?;
+        let run = history[3].run;
+        let (request, _, blocks) = build(&config(), run, with(&history), Vec::new(), ROOMY)?;
         let kept: Vec<usize> = request.messages[1..]
             .iter()
             .map(|m| m.content.len())
             .collect();
         assert_eq!(kept, [15_000, 15_000, 3]);
-        assert_eq!((record.first_seq, record.last_seq), (2, 4));
+        let sent: Vec<&str> = blocks.iter().map(|b| b.kind).collect();
+        assert_eq!(sent, ["instructions", "conversation", "request"]);
+        let tight = Shape { tight: 2, ..ROOMY };
+        let (request, ..) = build(&config(), run, with(&history), Vec::new(), tight)?;
+        assert_eq!(request.messages.len(), 2);
 
         let huge = [entry(1, &"x".repeat(60_000))];
-        let none = Recall::default();
-        assert!(build(&config(), huge[0].run, huge.to_vec(), Vec::new(), &none).is_err());
+        let run = huge[0].run;
+        assert!(build(&config(), run, with(&huge), Vec::new(), ROOMY).is_err());
         Ok(())
     }
 
@@ -279,6 +451,7 @@ mod tests {
             id: id.to_owned(),
             revision: 2,
             text,
+            why: "",
         };
         let recall = Recall {
             rules: vec![note("r", "[fact] Never push to main".to_owned())],
@@ -289,7 +462,11 @@ mod tests {
         };
         let history = vec![entry(1, "which database")];
         let run = history[0].run;
-        let (request, record) = build(&config(), run, history, Vec::new(), &recall)?;
+        let snapshot = Snapshot {
+            recall: recall.clone(),
+            ..with(&history)
+        };
+        let (request, record, blocks) = build(&config(), run, snapshot, Vec::new(), ROOMY)?;
         assert!(
             request.messages[0]
                 .content
@@ -303,7 +480,11 @@ mod tests {
         assert!(request.messages[1].content.ends_with("which database"));
         assert!(!request.messages[0].content.contains("SQLite"));
         // The oversized note did not fit its share and was left out.
-        let supplied: Vec<&str> = record.memories.iter().map(|(id, _)| id.as_str()).collect();
+        let supplied: Vec<&str> = blocks
+            .iter()
+            .filter(|b| b.kind == "rule" || b.kind == "note")
+            .map(|b| b.source.as_str())
+            .collect();
         assert_eq!(supplied.len(), 2, "{supplied:?}");
         // The stored record points at notes and rules without copying their words.
         for note in recall.rules.iter().chain(&recall.notes) {
@@ -311,6 +492,39 @@ mod tests {
             let stored = serde_json::to_string(&record).map_err(|e| e.to_string())?;
             assert!(!stored.contains(said), "{stored}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_late_decision_follows_the_work_without_rewriting_what_came_before() -> Result<(), String> {
+        let mut history = vec![entry(1, "plan it"), entry(1, "working")];
+        history[1].seq = 2;
+        history[1].message.role = Role::Assistant;
+        let run = history[0].run;
+        let late = crate::storage::Recalled {
+            id: "d".to_owned(),
+            revision: 1,
+            text: "[decision] Ship on Fridays".to_owned(),
+            why: "",
+        };
+        let snapshot = |changes| Snapshot {
+            changes,
+            ..with(&history)
+        };
+        let (before, ..) = build(&config(), run, snapshot(Vec::new()), Vec::new(), ROOMY)?;
+        let added = snapshot(vec![(2, late.clone())]);
+        let (after, ..) = build(&config(), run, added, Vec::new(), ROOMY)?;
+        assert_eq!(after.messages[..3], before.messages[..]);
+        assert!(after.messages[3].content.contains("Ship on Fridays"));
+        let rebuilt = Shape {
+            appends: false,
+            ..ROOMY
+        };
+        let added = snapshot(vec![(2, late)]);
+        let (after, ..) = build(&config(), run, added, Vec::new(), rebuilt)?;
+        assert_eq!(after.messages.len(), 3);
+        assert!(after.messages[1].content.contains("Ship on Fridays"));
+        assert!(after.messages[1].content.ends_with("plan it"));
         Ok(())
     }
 

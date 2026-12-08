@@ -328,6 +328,10 @@ fn perform(
                 };
                 Msg::Status([vec![daemon, model], doctor::system_lines()].concat())
             }
+            Effect::Context(run, call) => Msg::Context(expect_reply!(
+                client.call(Request::Context { run, call }).await,
+                Context
+            )),
             Effect::Open(run) => Msg::Opened(expect_reply!(
                 client.call(Request::Inspect { run }).await,
                 Report

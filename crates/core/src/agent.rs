@@ -279,6 +279,12 @@ impl Runtime {
                 self.explain_wait(&mut report.run);
                 Response::Report(Box::new(report))
             }
+            Request::Context { run, call } => Response::Context(Box::new(
+                store
+                    .call(move |db| db.context(run, call))
+                    .await
+                    .map_err(storage_error)?,
+            )),
             Request::Decide {
                 operation,
                 decision,

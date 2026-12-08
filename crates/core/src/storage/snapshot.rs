@@ -1,0 +1,224 @@
+use super::{
+    Database, Entry, Execution, Recall, Recalled, StorageError, Tx,
+    execution::{owned, transcript},
+    freshness::{self, Freshness},
+    policy::enforce_in,
+    recall::{held, recall},
+};
+use protocol::{ErrorKind, InvocationId, RunId};
+use rusqlite::{OptionalExtension, params};
+
+const MAX_CHANGES: usize = 8;
+const MAX_EARLIER: usize = 20;
+
+#[derive(Debug, Default)]
+pub struct Snapshot {
+    pub history: Vec<Entry>,
+    pub recall: Recall,
+    pub changes: Vec<(i64, Recalled)>,
+    pub earlier: Vec<Earlier>,
+}
+
+#[derive(Debug)]
+pub struct Earlier {
+    pub run: RunId,
+    pub asked: String,
+    pub answered: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Block {
+    pub kind: &'static str,
+    pub source: String,
+    pub revision: u32,
+    pub tokens: usize,
+    pub why: &'static str,
+    pub after_seq: Option<i64>,
+}
+
+fn carried(tx: &Tx<'_>, run: RunId) -> Result<Vec<(String, String, Option<i64>)>, StorageError> {
+    let mut statement = tx.prepare_cached(
+        "SELECT b.kind, b.source, b.after_seq FROM context_blocks b
+         WHERE b.invocation_id = (
+             SELECT i.id FROM model_invocations i JOIN attempts a ON a.id = i.attempt_id
+             JOIN tasks t ON t.id = a.task_id JOIN runs r ON r.id = t.run_id
+             WHERE r.id = ?1 AND i.generation = r.generation
+             ORDER BY i.rowid DESC LIMIT 1)
+           AND b.kind IN ('note', 'change')
+         ORDER BY b.position",
+    )?;
+    let blocks = statement
+        .query_map([run.to_string()], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(blocks)
+}
+
+fn earlier(tx: &Tx<'_>, execution: &Execution) -> Result<Vec<Earlier>, StorageError> {
+    let mut statement = tx.prepare_cached(
+        "SELECT id, input, coalesce(result, '') FROM runs
+         WHERE session_id = ?1 AND status = 'completed' AND withheld = 0 AND id != ?2
+         ORDER BY rowid DESC LIMIT ?3",
+    )?;
+    let rows = statement
+        .query_map(
+            params![
+                execution.session.to_string(),
+                execution.run.to_string(),
+                MAX_EARLIER as i64
+            ],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            },
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.into_iter()
+        .map(|(run, asked, answered)| {
+            Ok(Earlier {
+                run: super::parse_id(run)?,
+                asked,
+                answered,
+            })
+        })
+        .collect()
+}
+
+fn gather(
+    tx: &Tx<'_>,
+    execution: &Execution,
+    history_bytes: usize,
+) -> Result<Option<Snapshot>, StorageError> {
+    let run = execution.run;
+    let (read, turns, last): (bool, bool, i64) = tx.query_row(
+        "SELECT r.read_seq IS NOT NULL,
+             EXISTS (SELECT 1 FROM session_messages m
+                 WHERE m.run_id = r.id AND m.role = 'assistant' AND m.superseded = 0),
+             (SELECT coalesce(max(seq), 0) FROM session_messages m
+                 WHERE m.run_id = r.id AND m.superseded = 0)
+         FROM runs r WHERE r.id = ?1",
+        [run.to_string()],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    let mut continuing = read && turns;
+    let mut added = Vec::new();
+    if continuing {
+        match freshness::assess(tx, run)? {
+            Freshness::Fresh => {}
+            Freshness::Added(decisions) => added = decisions,
+            Freshness::Stale(reason) => {
+                if !freshness::rewind(tx, run, reason)? {
+                    return Ok(None);
+                }
+                continuing = false;
+            }
+        }
+    }
+    let mut before = if continuing {
+        carried(tx, run)?
+    } else {
+        Vec::new()
+    };
+    let appended = before.iter().filter(|(kind, ..)| kind == "change").count();
+    if appended + added.len() > MAX_CHANGES {
+        if !freshness::rewind(tx, run, "too much changed to append")? {
+            return Ok(None);
+        }
+        continuing = false;
+        added.clear();
+        before.clear();
+    }
+    let mut recall = recall(tx, execution)?;
+    let mut changes = Vec::new();
+    if continuing {
+        recall.notes.clear();
+        for (kind, id, after) in before {
+            let why = if kind == "note" {
+                "kept from the first call"
+            } else {
+                "added while the task ran"
+            };
+            if let Some(note) = held(tx, run, &id, why)? {
+                match after {
+                    Some(after) => changes.push((after, note)),
+                    None => recall.notes.push(note),
+                }
+            }
+        }
+        for id in added {
+            if let Some(note) = held(tx, run, &id, "added while the task ran")? {
+                changes.push((last, note));
+            }
+        }
+    }
+    Ok(Some(Snapshot {
+        history: transcript(tx, execution, history_bytes)?,
+        recall,
+        changes,
+        earlier: earlier(tx, execution)?,
+    }))
+}
+
+impl Database {
+    pub fn begin_invocation<T>(
+        &mut self,
+        execution: &Execution,
+        history_bytes: usize,
+        prepare: impl FnOnce(Snapshot) -> Result<(T, String, Vec<Block>), String>,
+    ) -> Result<Option<(InvocationId, T)>, StorageError> {
+        self.write(|tx| {
+            owned(tx, execution)?;
+            if enforce_in(tx, execution.run)? {
+                return Ok(None);
+            }
+            let Some(snapshot) = gather(tx, execution, history_bytes)? else {
+                return Ok(None);
+            };
+            let (request, record, blocks) = prepare(snapshot)
+                .map_err(|reason| StorageError::rejected(ErrorKind::InvalidInput, reason))?;
+            let id = InvocationId::new(tx.new_id());
+            let run = execution.run.to_string();
+            let generation: Option<u32> = tx
+                .query_row("SELECT generation FROM runs WHERE id = ?1", [&run], |row| {
+                    row.get(0)
+                })
+                .optional()?;
+            tx.execute(
+                "INSERT INTO model_invocations (id, attempt_id, status, request_json,
+                     created_at, generation) VALUES (?1, ?2, 'intent', ?3, ?4, ?5)",
+                params![
+                    id.to_string(),
+                    execution.attempt.to_string(),
+                    record,
+                    tx.now().0,
+                    generation.unwrap_or(0)
+                ],
+            )?;
+            let mut insert = tx.prepare_cached(
+                "INSERT INTO context_blocks VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            )?;
+            for (position, block) in blocks.iter().enumerate() {
+                insert.execute(params![
+                    id.to_string(),
+                    position as i64,
+                    block.kind,
+                    block.source,
+                    block.revision,
+                    block.tokens as i64,
+                    block.why,
+                    block.after_seq
+                ])?;
+            }
+            drop(insert);
+            tx.execute(
+                "UPDATE runs SET read_seq = ?2 WHERE id = ?1",
+                params![run, freshness::log_position(tx)?],
+            )?;
+            Ok(Some((id, request)))
+        })
+    }
+}

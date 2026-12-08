@@ -51,14 +51,15 @@ fn answered(database: &mut Database, execution: &Execution, text: &str) -> Outco
 
 /// What a model call made now would be given.
 fn recalled(database: &mut Database, execution: &Execution) -> Outcome<String> {
-    let begun = database.begin_invocation(execution, |recall| {
-        let texts: Vec<&str> = recall
+    let begun = database.begin_invocation(execution, usize::MAX, |snapshot| {
+        let texts: Vec<&str> = snapshot
+            .recall
             .rules
             .iter()
-            .chain(&recall.notes)
+            .chain(&snapshot.recall.notes)
             .map(|note| note.text.as_str())
             .collect();
-        Ok((texts.join("\n"), "{}".to_owned()))
+        Ok((texts.join("\n"), "{}".to_owned(), Vec::new()))
     })?;
     Ok(begun.ok_or("revoked")?.1)
 }
@@ -564,6 +565,31 @@ fn memory_cost() -> Outcome {
             recalled(&mut db, &run).map(drop)
         })?;
         answered(&mut db, &run, "done")?;
+        let run = started(
+            &mut db,
+            workspace,
+            "main",
+            "check the cache layer",
+            size as u128 + 4_000_000,
+        )?;
+        recalled(&mut db, &run)?;
+        timed("commit check, nothing changed", &mut |_| {
+            db.write(|tx| crate::storage::freshness::assess(tx, run.run))?;
+            Ok(())
+        })?;
+        for n in 0..100 {
+            let text = format!("late {size} {n}");
+            db.remember(
+                workspace,
+                &private(&text, "main")?,
+                request(5_000_000 + size as u128 * 1_000 + n),
+            )?;
+        }
+        timed("commit check, 100 writes since", &mut |_| {
+            db.write(|tx| crate::storage::freshness::assess(tx, run.run))?;
+            Ok(())
+        })?;
+        db.cancel(run.run)?;
         timed("search from the Memory view", &mut |_| {
             db.memories(workspace, Some("billing"), false, 100)?;
             Ok(())

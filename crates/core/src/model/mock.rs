@@ -28,6 +28,7 @@ enum Reply {
     Response(ModelResponse),
     TransientError(String),
     TerminalError(String),
+    ContextOverflow(String),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -83,6 +84,7 @@ impl ModelProvider for MockModel {
             }
             Reply::TransientError(message) => Err(ModelError::transient(message.clone())),
             Reply::TerminalError(message) => Err(ModelError::Terminal(message.clone())),
+            Reply::ContextOverflow(message) => Err(ModelError::ContextOverflow(message.clone())),
         }
     }
 }

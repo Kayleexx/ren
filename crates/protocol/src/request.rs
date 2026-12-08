@@ -1,9 +1,10 @@
 use crate::EventCursor;
 use crate::{
-    ActivityView, AgentName, AgentView, DaemonStatus, Decision, Discovery, HostedProvider,
-    LearningView, MemoryChange, MemoryDetail, MemoryDraft, MemoryEdit, MemoryId, MemoryView,
-    MessageView, ModelList, ModelReport, ModelSettings, OperationId, Permission, PermissionView,
-    PullProgress, Purpose, RunId, RunReport, RunView, TaskText, Update, WorkspaceId, WorkspaceView,
+    ActivityView, AgentName, AgentView, ContextView, DaemonStatus, Decision, Discovery,
+    HostedProvider, LearningView, MemoryChange, MemoryDetail, MemoryDraft, MemoryEdit, MemoryId,
+    MemoryView, MessageView, ModelList, ModelReport, ModelSettings, OperationId, Permission,
+    PermissionView, PullProgress, Purpose, RunId, RunReport, RunView, TaskText, Update,
+    WorkspaceId, WorkspaceView,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -104,6 +105,10 @@ pub enum Request {
     Inspect {
         run: RunId,
     },
+    Context {
+        run: RunId,
+        call: Option<u32>,
+    },
     /// Current notes, or those matching `query`; `history` also searches replaced revisions.
     Memories {
         workspace: WorkspaceId,
@@ -171,6 +176,7 @@ pub enum Response {
     Activity(ActivityView),
     Permissions(Vec<PermissionView>),
     Report(Box<RunReport>),
+    Context(Box<ContextView>),
     Memories(Vec<MemoryView>),
     MemoryDetail(Box<MemoryDetail>),
     Timeline(Vec<MemoryChange>),

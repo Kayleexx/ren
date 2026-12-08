@@ -65,6 +65,7 @@ ren "which database does the design use?"
 ren run sora "survey the docs" --detach   # prints the task id once saved
 ren resume <id>                           # attach to it; nothing is repeated
 ren inspect <id>                          # steps, delegated work, open questions
+ren inspect <id> --context                # what the model was given, why, and what has changed since
 ren stop <id>                             # cancels it and what it delegated
 ren approve <question>                    # or: deny, resolve <question> happened
 ren permissions main read_file deny       # allow, ask or deny, per agent and tool
@@ -107,6 +108,8 @@ Notes are private to one agent unless you share them, and an agent reads shared 
 With a local model, Ren also learns from finished conversations when nothing else is running. This is off for hosted models until you turn it on, since it costs tokens. A note is used only if it quotes words you or a tool actually said; the rest wait for you to accept or reject. Small models sometimes write poor notes, so look now and then.
 
 Forgetting erases the note, its index entry and what was derived from it, and the tasks that carried it are never sent to a model again. Your task history and any backups still hold what was said.
+
+If something a task was given changes before its answer is accepted (a note it could read, a file it read, or what a helper relied on), the task starts over with current information, at most three times. This checks that the answer used current information, not that it is correct.
 
 ## Resources
 

@@ -2,7 +2,7 @@
 //! every turn since the last one, published at most once.
 
 use super::{
-    Database, Execution, StorageError, Tx,
+    Database, Execution, StorageError, Tx, freshness,
     memory::{Note, checked, duplicate, evidence, load, normal, save},
     parse_id,
     policy::permission_of,
@@ -33,6 +33,7 @@ pub struct LearnJob {
     agent: String,
     done: i64,
     upto: i64,
+    read: i64,
     /// What the user and tools said; a quote must come from here.
     sources: String,
     runs: Vec<(String, String)>,
@@ -218,7 +219,7 @@ impl Database {
                 "SELECT m.role, m.content, r.id, r.input FROM session_messages m
                  JOIN runs r ON r.id = m.run_id
                  WHERE m.session_id = ?1 AND m.seq > ?2 AND m.seq <= ?3
-                   AND r.status = 'completed' AND r.withheld = 0
+                   AND r.status = 'completed' AND r.withheld = 0 AND m.superseded = 0
                  ORDER BY m.seq",
             )?;
             let mut rows = statement.query(params![session, done, upto])?;
@@ -281,6 +282,7 @@ impl Database {
                 agent,
                 done,
                 upto,
+                read: freshness::log_position(tx)?,
                 sources,
                 runs,
             }))
@@ -334,6 +336,9 @@ impl Database {
                 if !current {
                     return Ok(Published::Stale);
                 }
+            }
+            if !freshness::changes(tx, &job.workspace, &job.agent, None, job.read)?.is_empty() {
+                return Ok(Published::Stale);
             }
             let mut written = 0;
             for candidate in candidates {

@@ -4,17 +4,18 @@
 use super::{
     Database, StorageError, Tx,
     finish::finish,
+    freshness::{self, Freshness},
     learn, parse_id,
     policy::enforce_in,
-    recall::{Recall, experience, recall},
+    recall::experience,
 };
 use crate::{
     model::{Message, ModelResponse, ToolCall},
     tool::Effect,
 };
 use protocol::{
-    AgentName, AttemptId, ErrorKind, EventKind, InvocationId, ModelSettings, OperationId, Role,
-    RunId, SessionId, TaskId,
+    AgentName, AttemptId, EventKind, InvocationId, ModelSettings, OperationId, Role, RunId,
+    SessionId, TaskId,
     state::{AgentState, InvocationState, OperationState, RunState, TaskState, WaitReason},
 };
 use rusqlite::{OptionalExtension, params};
@@ -44,6 +45,13 @@ pub struct Execution {
     pub config: RunConfig,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Committed {
+    Accepted,
+    Outdated(&'static str),
+    Ended,
+}
+
 /// A transcript message and where it came from.
 #[derive(Clone, Debug)]
 pub struct Entry {
@@ -69,55 +77,12 @@ pub struct Usage {
 }
 
 impl Database {
-    /// This run preceded by recent completed ones, oldest first. Older runs are not loaded once
-    /// `max_bytes` is exceeded, so the cost does not grow with the length of the session.
     pub fn transcript(
         &self,
         execution: &Execution,
         max_bytes: usize,
     ) -> Result<Vec<Entry>, StorageError> {
-        let mut statement = self.connection.prepare(
-            "SELECT m.run_id, m.role, m.content, m.tool_calls_json, m.tool_call_id, m.invocation_id,
-                    m.seq
-             FROM session_messages m JOIN runs r ON r.id = m.run_id
-             WHERE m.session_id = ?1
-               AND (r.status = 'completed' AND r.withheld = 0 OR r.id = ?2)
-             ORDER BY m.seq DESC",
-        )?;
-        let mut rows = statement.query(params![
-            execution.session.to_string(),
-            execution.run.to_string()
-        ])?;
-        let mut entries: Vec<Entry> = Vec::new();
-        let mut bytes = 0;
-        while let Some(row) = rows.next()? {
-            let run: RunId = parse_id(row.get(0)?)?;
-            // Stop only between runs. The current run is the newest, so it is always whole.
-            if bytes > max_bytes && entries.last().is_some_and(|e| e.run != run) {
-                break;
-            }
-            let role: String = row.get(1)?;
-            let calls: Option<String> = row.get(3)?;
-            let invocation: Option<String> = row.get(5)?;
-            let content: String = row.get(2)?;
-            bytes += content.len() + calls.as_ref().map_or(0, String::len);
-            entries.push(Entry {
-                run,
-                seq: row.get(6)?,
-                message: Message {
-                    role: Role::parse(&role).ok_or(StorageError::Value(role))?,
-                    content,
-                    tool_calls: calls
-                        .map(|json| serde_json::from_str(&json))
-                        .transpose()?
-                        .unwrap_or_default(),
-                    tool_call_id: row.get(4)?,
-                },
-                invocation: invocation.map(parse_id).transpose()?,
-            });
-        }
-        entries.reverse();
-        Ok(entries)
+        transcript(&self.connection, execution, max_bytes)
     }
 
     pub fn usage(&self, execution: &Execution) -> Result<Usage, StorageError> {
@@ -145,8 +110,10 @@ impl Database {
     /// How many times this exact call has been recorded in the run.
     pub fn repeats(&self, execution: &Execution, call: &ToolCall) -> Result<u32, StorageError> {
         Ok(self.connection.query_row(
-            "SELECT count(*) FROM tool_operations
-             WHERE task_id = ?1 AND tool = ?2 AND arguments_json = ?3",
+            "SELECT count(*) FROM tool_operations o
+             WHERE o.task_id = ?1 AND o.tool = ?2 AND o.arguments_json = ?3
+             AND NOT EXISTS (SELECT 1 FROM session_messages m
+                 WHERE m.invocation_id = o.invocation_id AND m.superseded = 1)",
             params![
                 execution.task.to_string(),
                 call.name,
@@ -154,33 +121,6 @@ impl Database {
             ],
             |row| row.get(0),
         )?)
-    }
-
-    /// Records a model call built from current notes; `None` if the run just lost what it relied on.
-    pub fn begin_invocation<T>(
-        &mut self,
-        execution: &Execution,
-        prepare: impl FnOnce(&Recall) -> Result<(T, String), String>,
-    ) -> Result<Option<(InvocationId, T)>, StorageError> {
-        self.write(|tx| {
-            owned(tx, execution)?;
-            if enforce_in(tx, execution.run)? {
-                return Ok(None);
-            }
-            let (request, record) = prepare(&recall(tx, execution)?)
-                .map_err(|reason| StorageError::rejected(ErrorKind::InvalidInput, reason))?;
-            let id = InvocationId::new(tx.new_id());
-            tx.execute(
-                "INSERT INTO model_invocations VALUES (?1, ?2, 'intent', ?3, NULL, ?4)",
-                params![
-                    id.to_string(),
-                    execution.attempt.to_string(),
-                    record,
-                    tx.now().0
-                ],
-            )?;
-            Ok(Some((id, request)))
-        })
     }
 
     pub fn fail_invocation(
@@ -218,11 +158,21 @@ impl Database {
         execution: &Execution,
         invocation: InvocationId,
         response: &ModelResponse,
-    ) -> Result<(), StorageError> {
+    ) -> Result<Committed, StorageError> {
         self.write(|tx| {
             owned(tx, execution)?;
             if enforce_in(tx, execution.run)? {
-                return Ok(());
+                return Ok(Committed::Ended);
+            }
+            let reason = match freshness::assess(tx, execution.run)? {
+                Freshness::Fresh => None,
+                Freshness::Added(_) => Some("a new rule or decision arrived"),
+                Freshness::Stale(reason) => Some(reason),
+            };
+            if let Some(reason) = reason {
+                record_response(tx, invocation, response)?;
+                freshness::rewind(tx, execution.run, reason)?;
+                return Ok(Committed::Outdated(reason));
             }
             accept_response(tx, execution, invocation, response)?;
             experience(tx, execution.run, &response.content)?;
@@ -233,7 +183,8 @@ impl Database {
                 RunState::Completed,
                 Some(&response.content),
                 None,
-            )
+            )?;
+            Ok(Committed::Accepted)
         })
     }
 
@@ -508,9 +459,8 @@ pub(super) fn append(
     Ok(())
 }
 
-fn accept_response(
+fn record_response(
     tx: &Tx<'_>,
-    execution: &Execution,
     invocation: InvocationId,
     response: &ModelResponse,
 ) -> Result<(), StorageError> {
@@ -527,6 +477,16 @@ fn accept_response(
     if changed != 1 {
         return Err(StorageError::Superseded);
     }
+    Ok(())
+}
+
+fn accept_response(
+    tx: &Tx<'_>,
+    execution: &Execution,
+    invocation: InvocationId,
+    response: &ModelResponse,
+) -> Result<(), StorageError> {
+    record_response(tx, invocation, response)?;
     let message = Message {
         tool_calls: response.tool_calls.clone(),
         ..Message::new(Role::Assistant, response.content.clone())
@@ -538,4 +498,53 @@ fn accept_response(
         &message,
         Some(invocation),
     )
+}
+
+pub(super) fn transcript(
+    connection: &rusqlite::Connection,
+    execution: &Execution,
+    max_bytes: usize,
+) -> Result<Vec<Entry>, StorageError> {
+    let mut statement = connection.prepare(
+        "SELECT m.run_id, m.role, m.content, m.tool_calls_json, m.tool_call_id, m.invocation_id,
+                m.seq
+         FROM session_messages m JOIN runs r ON r.id = m.run_id
+         WHERE m.session_id = ?1 AND m.superseded = 0
+           AND (r.status = 'completed' AND r.withheld = 0 OR r.id = ?2)
+         ORDER BY m.seq DESC",
+    )?;
+    let mut rows = statement.query(params![
+        execution.session.to_string(),
+        execution.run.to_string()
+    ])?;
+    let mut entries: Vec<Entry> = Vec::new();
+    let mut bytes = 0;
+    while let Some(row) = rows.next()? {
+        let run: RunId = parse_id(row.get(0)?)?;
+        // Stop only between runs. The current run is the newest, so it is always whole.
+        if bytes > max_bytes && entries.last().is_some_and(|e| e.run != run) {
+            break;
+        }
+        let role: String = row.get(1)?;
+        let calls: Option<String> = row.get(3)?;
+        let invocation: Option<String> = row.get(5)?;
+        let content: String = row.get(2)?;
+        bytes += content.len() + calls.as_ref().map_or(0, String::len);
+        entries.push(Entry {
+            run,
+            seq: row.get(6)?,
+            message: Message {
+                role: Role::parse(&role).ok_or(StorageError::Value(role))?,
+                content,
+                tool_calls: calls
+                    .map(|json| serde_json::from_str(&json))
+                    .transpose()?
+                    .unwrap_or_default(),
+                tool_call_id: row.get(4)?,
+            },
+            invocation: invocation.map(parse_id).transpose()?,
+        });
+    }
+    entries.reverse();
+    Ok(entries)
 }

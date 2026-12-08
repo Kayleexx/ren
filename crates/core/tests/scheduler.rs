@@ -717,3 +717,35 @@ async fn a_model_cannot_make_a_rule() -> TestResult {
     assert_eq!(stored(&client.memories().await?), [Urgency::Knowledge]);
     Ok(())
 }
+
+#[tokio::test]
+async fn an_answer_built_on_a_file_that_changed_is_redone() -> TestResult {
+    let script = json!([
+        { "role": "user", "reply": calls("read_file", json!({ "path": "note.txt" })) },
+        { "role": "tool", "contains": "heliotrope", "delay_ms": 600, "reply": reply("heliotrope") },
+        { "role": "tool", "contains": "violet", "reply": reply("violet") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client.submit("main", "what colour").await?;
+    client.until(run, |r| r.steps.len() == 1).await?;
+    sleep(Duration::from_millis(200)).await;
+    std::fs::write(fixture.temp.path().join("work/note.txt"), "violet")?;
+    let report = client.finished(run).await?;
+    assert_eq!(report.run.result.as_deref(), Some("violet"));
+    client.all_rest().await
+}
+
+#[tokio::test]
+async fn a_provider_that_refuses_the_length_is_sent_less() -> TestResult {
+    let script = json!([
+        { "times": 2, "reply": { "context_overflow": "too long" } },
+        { "reply": reply("fits now") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client.submit("main", "a question").await?;
+    let report = client.finished(run).await?;
+    assert_eq!(report.run.result.as_deref(), Some("fits now"));
+    client.all_rest().await
+}
