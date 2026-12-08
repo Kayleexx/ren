@@ -425,6 +425,72 @@ fn a_killed_daemon_resumes_without_repeating_recorded_steps() -> TestResult {
 }
 
 #[test]
+fn simultaneous_writers_and_a_killed_daemon_lose_no_acknowledged_note() -> TestResult {
+    let ren = Ren::new()?;
+    use_mock(&ren)?;
+    let add = |text: &str| {
+        let mut command = ren.command(&[
+            "memory", "add", "--shared", "--topic", "deploy", "--topic", "db",
+        ]);
+        command.arg(text);
+        command
+    };
+    assert!(add("contested").output()?.status.success());
+    let found = ren.json(&["memory", "search", "contested", "--json"])?;
+    let id = found["memories"][0]["id"].as_str().ok_or("no id")?;
+    let short = id[id.len() - 8..].to_owned();
+
+    // Writers race each other, and the daemon dies while they are at it.
+    let (done, acknowledged) = mpsc::channel();
+    let mut writers = Vec::new();
+    for number in 0..48 {
+        let text = format!("note{number:02}");
+        let mut command = if number % 4 == 0 {
+            ren.command(&["memory", "correct", &short, &text])
+        } else {
+            add(&text)
+        };
+        let done = done.clone();
+        writers.push(thread::spawn(move || {
+            if command.output().is_ok_and(|o| o.status.success()) {
+                let _ = done.send(text);
+            }
+        }));
+    }
+    drop(done);
+    let mut kept = Vec::new();
+    for _ in 0..12 {
+        kept.push(acknowledged.recv_timeout(DEADLINE)?);
+    }
+    ren.kill_daemon()?;
+    kept.extend(acknowledged.iter());
+    for writer in writers {
+        writer.join().map_err(|_| "writer panicked")?;
+    }
+    // A restarted daemon recovers the database before it is inspected.
+    ren.ok(&["memory"])?;
+
+    let db = rusqlite::Connection::open(ren.data().join("ren.db"))?;
+    let count = |sql: &str| db.query_row(sql, [], |row| row.get::<_, i64>(0));
+    for text in &kept {
+        let sql = format!("SELECT count(*) FROM memory_revisions WHERE content = '{text}'");
+        assert_eq!(count(&sql)?, 1, "{text}");
+    }
+    // No revision is half written, and each counter moved once per committed write.
+    let torn = "SELECT count(*) FROM memories m WHERE m.revision !=
+        (SELECT count(*) FROM memory_revisions r WHERE r.memory_id = m.id)
+        OR m.revision != (SELECT max(revision) FROM memory_revisions r WHERE r.memory_id = m.id)
+        OR NOT EXISTS (SELECT 1 FROM evidence e WHERE e.memory_id = m.id)";
+    assert_eq!(count(torn)?, 0);
+    let written = count("SELECT count(*) FROM memory_revisions")?;
+    for key in ["scope:%", "topic:%:deploy", "topic:%:db"] {
+        let sql = format!("SELECT revision FROM revisions WHERE key LIKE '{key}'");
+        assert_eq!(count(&sql)?, written, "{key}");
+    }
+    Ok(())
+}
+
+#[test]
 fn memory_survives_a_killed_daemon_and_is_managed_from_the_command_line() -> TestResult {
     let learned = json!({"memories": [{"kind": "fact", "content": "The staging host is marlin",
         "quote": "staging host is called marlin", "topics": ["deploy"]}]});

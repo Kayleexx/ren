@@ -296,6 +296,7 @@ dependencies = [
  "pulldown-cmark",
  "ratatui",
  "runtime",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_json",

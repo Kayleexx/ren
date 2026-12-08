@@ -28,5 +28,6 @@ name = "ren"
 path = "src/main.rs"
 
 [dev-dependencies]
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 tempfile = "3.27.0"
 uuid = "1.29.3"
