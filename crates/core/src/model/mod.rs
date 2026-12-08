@@ -71,7 +71,16 @@ pub struct ToolCall {
 impl ToolCall {
     /// A short, single-line description for people.
     pub fn summary(&self) -> String {
-        let arguments: String = self.arguments.to_string().chars().take(120).collect();
+        let mut arguments = self.arguments.clone();
+        if let Some(fields) = arguments.as_object_mut() {
+            for value in fields.values_mut() {
+                if let serde_json::Value::String(text) = value
+                    && text.chars().count() > 60
+                {
+                    *text = text.chars().take(59).chain(['…']).collect();
+                }
+            }
+        }
         format!("{} {arguments}", self.name)
     }
 }
@@ -166,5 +175,26 @@ impl ModelProvider for Provider {
             Self::OpenAi(model) => model.generate(request, draft).await,
             Self::Anthropic(model) => model.generate(request, draft).await,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_argument_is_clipped_without_breaking_the_rest() {
+        let call = ToolCall {
+            id: "1".to_owned(),
+            name: "delegate".to_owned(),
+            arguments: serde_json::json!({"task": "x".repeat(500), "agent": "sora"}),
+            origin: None,
+            extra: None,
+        };
+        let summary = call.summary();
+        let arguments = summary.split_once(' ').map_or("", |(_, rest)| rest);
+        let read: serde_json::Value = serde_json::from_str(arguments).unwrap_or_default();
+        assert_eq!(read["agent"], "sora");
+        assert!(arguments.chars().count() < 120);
     }
 }
