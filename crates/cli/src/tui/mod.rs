@@ -4,12 +4,14 @@ mod app;
 mod attention;
 mod avatar;
 mod clipboard;
+mod creatures;
 mod highlight;
 mod layout;
 mod markdown;
 mod overlay;
 mod permissions;
 mod pet;
+mod pixel;
 mod prefs;
 mod setup;
 mod setup_view;
@@ -206,7 +208,8 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
             clickable = wanted;
         }
         // One deadline: the loop sleeps until something on screen is due to change.
-        let nap = app.next_frame(theme.drew.get(), theme.stirring.get());
+        let avatars = theme.due.get().map(Duration::from_millis);
+        let nap = app.next_frame(theme.drew.get(), avatars);
         let message = tokio::select! {
             event = keys.next() => match event {
                 Some(Ok(Event::Key(key))) if key.kind != KeyEventKind::Release => Msg::Key(key),

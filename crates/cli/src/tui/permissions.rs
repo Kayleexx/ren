@@ -74,7 +74,7 @@ impl Permissions {
 }
 
 /// A tool's name and what allowing it means.
-fn explained(tool: &str) -> (&str, &'static str) {
+pub(super) fn explained(tool: &str) -> (&str, &'static str) {
     match tool {
         "list_files" => ("List folders", "See file names inside this project."),
         "read_file" => (

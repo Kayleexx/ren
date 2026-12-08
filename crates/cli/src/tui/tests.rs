@@ -1150,17 +1150,24 @@ fn ren_is_greeted_by_key_or_click_and_the_mouse_is_left_alone_over_text() -> Tes
 }
 
 #[test]
-fn avatars_follow_records_hide_with_the_mascot_and_idle_ones_need_no_timer() -> TestResult {
+fn avatars_follow_records_hide_with_the_mascot_and_stop_for_reduced_motion() -> TestResult {
     let mut app = app()?;
     app.agents = (0..1_000)
         .map(|n| agent(&format!("a{n}")))
         .collect::<Result<_, _>>()?;
     app.show(View::Team);
-    let theme = Theme::detect(app.prefs.theme, true, |_| None);
+    let theme = Theme::detect(app.prefs.theme, true, |name| {
+        (name == "LANG").then(|| "C.UTF-8".to_owned())
+    });
     let mut terminal = Terminal::new(TestBackend::new(120, 40))?;
     theme.next_frame();
     terminal.draw(|frame| draw(&app, &theme, frame))?;
-    assert!(!theme.stirring.get(), "resting avatars must not animate");
+    let idle = theme.due.get().ok_or("resting avatars still blink")?;
+    assert!(idle >= 100, "{idle}");
+    app.pet.now += std::time::Duration::from_secs(3_600);
+    theme.next_frame();
+    terminal.draw(|frame| draw(&app, &theme, frame))?;
+    assert!(theme.due.get().is_none(), "nobody there: nothing moves");
 
     app.runs = vec![protocol::RunView {
         id: RunId::new(Uuid::from_u128(1)),
@@ -1175,14 +1182,65 @@ fn avatars_follow_records_hide_with_the_mascot_and_idle_ones_need_no_timer() -> 
     }];
     theme.next_frame();
     terminal.draw(|frame| draw(&app, &theme, frame))?;
-    assert!(theme.stirring.get());
+    assert!(theme.due.get().is_some());
     app.pet.still = true;
     theme.next_frame();
     terminal.draw(|frame| draw(&app, &theme, frame))?;
-    assert!(!theme.stirring.get(), "reduced motion");
+    assert!(theme.due.get().is_none(), "reduced motion");
 
+    // Without a UTF-8 locale the creatures are drawn as text faces.
     assert!(screen(&app, 120, 40)?.contains("=o.o="));
     app.prefs.mascot = false;
     assert!(!screen(&app, 120, 40)?.contains("=o.o="));
+    Ok(())
+}
+
+#[test]
+fn the_team_profile_shows_model_access_and_only_its_own_actions() -> TestResult {
+    let mut app = app()?;
+    let effects = press(&mut app, KeyCode::BackTab);
+    assert!(
+        matches!(effects.as_slice(), [Effect::Permissions { agent, change: None }] if agent.as_str() == "main")
+    );
+    assert!(press(&mut app, KeyCode::Char('x')).is_empty(), "asked once");
+    let rule = |tool: &str, permission| protocol::PermissionView {
+        tool: tool.into(),
+        permission,
+    };
+    app.update(Msg::Permissions(
+        AgentName::main(),
+        Ok(vec![
+            rule("read_file", protocol::Permission::Allow),
+            rule("delegate", protocol::Permission::Ask),
+        ]),
+    ));
+    let shown = screen(&app, 120, 40)?;
+    for expected in [
+        "allows   read files",
+        "asks     ask other agents",
+        "model    ",
+        "enter talk",
+    ] {
+        assert!(shown.contains(expected), "{expected}\n{shown}");
+    }
+    assert_eq!(shown.matches("enter talk").count(), 1, "{shown}");
+    let next = press(&mut app, KeyCode::Down);
+    assert!(
+        matches!(next.as_slice(), [Effect::Permissions { agent, .. }] if agent.as_str() == "sora")
+    );
+    for (width, height) in [(44, 18), (80, 24), (200, 60)] {
+        assert!(screen(&app, width, height)?.contains("@sora"));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_conversation_names_the_greeting_key_until_it_is_used() -> TestResult {
+    let mut app = app()?;
+    answered(&mut app, &["hello there"]);
+    assert!(screen(&app, 140, 40)?.contains("ctrl+g says hi"));
+    control(&mut app, 'g');
+    app.pet.now += std::time::Duration::from_secs(60);
+    assert!(!screen(&app, 140, 40)?.contains("ctrl+g says hi"));
     Ok(())
 }

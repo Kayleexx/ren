@@ -279,6 +279,10 @@ pub(super) struct App {
     pub notice: Option<String>,
     pub offline: bool,
     pub reading: Reading,
+    // Each agent's mood and when it was seen to change.
+    moods: HashMap<String, (Mood, Option<u64>)>,
+    /// The rules of the agent whose profile Team shows.
+    pub profile: Option<(AgentName, Option<Vec<PermissionView>>)>,
     pub raw: bool,
     pub team_index: usize,
     /// A task the user asked to see, and whether to ask about stopping it.
@@ -326,6 +330,8 @@ impl App {
             notice: None,
             offline: false,
             reading: Reading::default(),
+            moods: HashMap::new(),
+            profile: None,
             raw: false,
             team_index: 0,
             awaiting: None,
@@ -397,6 +403,56 @@ impl App {
         }
     }
 
+    // Idle creatures hold still once the user has been away a while.
+    pub(super) fn avatar_clock(&self, mood: Mood) -> Option<u64> {
+        self.pet
+            .clock()
+            .filter(|_| mood.busy() || !self.pet.dozing())
+    }
+
+    pub(super) fn mood_began(&self, name: &AgentName) -> Option<u64> {
+        self.moods.get(name.as_str()).and_then(|(_, at)| *at)
+    }
+
+    fn notice_moods(&mut self) {
+        let now = self.pet.clock();
+        let current: Vec<(AgentName, Mood)> = self
+            .agents
+            .iter()
+            .map(|agent| (agent.name.clone(), self.mood(agent)))
+            .collect();
+        for (name, mood) in current {
+            let seen = self
+                .moods
+                .entry(name.as_str().to_owned())
+                .or_insert((mood, None));
+            if seen.0 != mood {
+                *seen = (mood, now);
+            }
+        }
+    }
+
+    // Asked for when the shown profile changes, never on a timer.
+    fn profile_effect(&mut self) -> Option<Effect> {
+        if self.view != View::Team || self.overlay.is_some() {
+            return None;
+        }
+        let agent = self.agents.get(self.team_index)?.name.clone();
+        if self
+            .profile
+            .as_ref()
+            .is_some_and(|(shown, _)| *shown == agent)
+        {
+            return None;
+        }
+        self.workspace.as_ref()?;
+        self.profile = Some((agent.clone(), None));
+        Some(Effect::Permissions {
+            agent,
+            change: None,
+        })
+    }
+
     pub(super) fn reading_text(&self) -> bool {
         self.view == View::Work && self.overlay.is_none() && !self.conversation.is_empty()
     }
@@ -435,7 +491,7 @@ impl App {
         let agent = self.agents.iter().find(|a| a.name == *name)?;
         self.prefs
             .mascot
-            .then(|| theme.face(agent.avatar, self.mood(agent), self.pet.beat()))
+            .then(|| theme.face(agent.avatar, self.mood(agent), self.pet.clock()))
     }
 
     pub(super) fn copyable(&self) -> Vec<(String, String)> {
@@ -469,7 +525,11 @@ impl App {
     }
 
     /// When the screen next changes by itself, if ever.
-    pub(super) fn next_frame(&self, mascot_drawn: bool, stirring: bool) -> Option<Duration> {
+    pub(super) fn next_frame(
+        &self,
+        mascot_drawn: bool,
+        avatars: Option<Duration>,
+    ) -> Option<Duration> {
         let work = self.overlay.is_none() && self.view == View::Work;
         // A speech line expires even where there is no room for the cat.
         let shown = mascot_drawn || self.pet.says().is_some();
@@ -482,7 +542,6 @@ impl App {
             .and_then(|(_, at)| SLIDE.checked_sub(now.saturating_duration_since(at)))
             .filter(|left| !left.is_zero())
             .map(|left| left.min(SLIDE / 3));
-        let avatars = stirring.then(|| self.pet.until_beat());
         [pet, clock, slide, avatars].into_iter().flatten().min()
     }
 
@@ -599,6 +658,12 @@ impl App {
     }
 
     pub(super) fn update(&mut self, message: Msg) -> Vec<Effect> {
+        let mut effects = self.handle(message);
+        effects.extend(self.profile_effect());
+        effects
+    }
+
+    fn handle(&mut self, message: Msg) -> Vec<Effect> {
         match message {
             Msg::Key(key) => {
                 self.pet.touch();
@@ -764,6 +829,11 @@ impl App {
             Msg::Permissions(agent, result) => {
                 match result {
                     Ok(rules) => {
+                        if let Some((shown, held)) = &mut self.profile
+                            && *shown == agent
+                        {
+                            *held = Some(rules.clone());
+                        }
                         if let Some(Overlay::Permissions(page)) = &mut self.overlay
                             && page.agent == agent
                         {
@@ -845,6 +915,9 @@ impl App {
         self.agents = snapshot.agents;
         self.runs = snapshot.runs;
         self.attention.apply(snapshot.activity);
+        self.notice_moods();
+        // Rules may have changed elsewhere; the profile asks again.
+        self.profile = None;
         // The daemon's record replaces any reason heard earlier on a follow stream.
         for run in &self.runs {
             if let Some(live) = self.live.get_mut(&run.id) {

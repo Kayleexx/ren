@@ -2,15 +2,17 @@
 
 use super::{
     app::{Anchor, App, Overlay, SLIDE, View, elapsed, unfinished},
-    attention, avatar,
+    attention,
+    avatar::{self, Mood},
     layout::{centered, inset, introduction, readable, split},
     markdown::{self, Block as Part},
-    overlay, setup_view,
+    overlay, permissions, setup_view,
     tasks::label,
     theme::{Theme, ends, fit, wrap},
 };
 use protocol::{
-    AgentView, ModelSettings, Role, RunId, ServerKind, state::AgentState, state::RunState,
+    AgentView, ModelSettings, Permission, Role, RunId, ServerKind, state::AgentState,
+    state::RunState,
 };
 use ratatui::{
     Frame,
@@ -282,6 +284,9 @@ fn footer_line(app: &App, theme: &Theme, width: u16) -> Line<'static> {
             format!("ctrl+c cancel {sep} ctrl+d detach")
         }
         View::Work | View::Memory => format!("? help {sep} ctrl+d detach"),
+        View::Team if split(inset(Rect::new(0, 0, width, u16::MAX))).is_some() => {
+            format!("+ new {sep} ? help {sep} ctrl+d detach")
+        }
         View::Team => team_keys(app, sep),
     };
     let used = left.chars().count() + keys.chars().count();
@@ -527,7 +532,9 @@ fn company_lines(app: &App, theme: &Theme) -> Vec<Line<'static>> {
             "still thinking out there."
         }
     });
-    if let Some(said) = app.pet.says().or(slow) {
+    // The mouse is left to text selection here, so name the key instead.
+    let hint = app.pet.unmet().then_some("ctrl+g says hi");
+    if let Some(said) = app.pet.says().or(slow).or(hint) {
         cat[2].spans.push(Span::raw("   "));
         cat[2]
             .spans
@@ -815,63 +822,104 @@ impl Transcript {
     }
 }
 
+fn status(app: &App, theme: &Theme, agent: &AgentView) -> (&'static str, Style) {
+    if app
+        .attention
+        .approvals()
+        .iter()
+        .any(|a| a.agent == agent.name)
+    {
+        return ("needs you", theme.attention);
+    }
+    match (app.current_run(&agent.name), app.mood(agent)) {
+        _ if agent.status == AgentState::Disabled => ("disabled", theme.muted),
+        (Some(run), _) => (label(run.status), theme.accent),
+        (None, Mood::Failed) => ("last task failed", theme.error),
+        (None, Mood::Done) => ("just finished", theme.accent),
+        (None, Mood::Sleeping) => ("resting", theme.muted),
+        (None, _) => ("ready", theme.muted),
+    }
+}
+
+// One agent in the list: its creature beside name, state and purpose.
+fn entry(
+    app: &App,
+    theme: &Theme,
+    agent: &AgentView,
+    chosen: bool,
+    width: u16,
+) -> Vec<Line<'static>> {
+    let g = theme.glyphs;
+    let pictured = app.prefs.mascot && width >= 34;
+    let taken = if pictured { avatar::SMALL_WIDTH + 3 } else { 0 };
+    let room = usize::from(width).saturating_sub(taken + 2);
+    let (state, style) = status(app, theme, agent);
+    let mark = if chosen { g.pointer } else { " " };
+    let name = Span::styled(
+        fit(&format!("@{}", agent.name), room, g.ellipsis),
+        if chosen { theme.accent } else { theme.strong },
+    );
+    let mut text = vec![
+        Line::from(vec![Span::styled(format!("{mark} "), theme.accent), name]),
+        Line::from(vec![Span::raw("  "), Span::styled(state, style)]),
+        Line::from(vec![
+            Span::raw("  "),
+            Span::styled(fit(&agent.purpose, room, g.ellipsis), theme.muted),
+        ]),
+    ];
+    if !pictured {
+        if let Some(face) = app.face(theme, &agent.name) {
+            text[0].spans.splice(1..1, [face, Span::raw(" ")]);
+        }
+        text.pop();
+        text.push(Line::default());
+        return text;
+    }
+    text.push(Line::default());
+    let portrait = theme.portrait(
+        agent.avatar,
+        app.mood(agent),
+        app.avatar_clock(app.mood(agent)),
+        app.mood_began(&agent.name),
+        false,
+    );
+    portrait
+        .into_iter()
+        .zip(text)
+        .map(|(mut picture, words)| {
+            picture.spans.push(Span::raw(" "));
+            picture.spans.extend(words.spans);
+            picture
+        })
+        .collect()
+}
+
 fn draw_team(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
-    let status = |agent: &AgentView| {
-        if app
-            .attention
-            .approvals()
-            .iter()
-            .any(|a| a.agent == agent.name)
-        {
-            return "needs you";
-        }
-        match (app.current_run(&agent.name), agent.status) {
-            (_, AgentState::Disabled) => "disabled",
-            (Some(run), _) => label(run.status),
-            (None, _) => "ready",
-        }
-    };
     let parts = split(area);
     let (list, detail) = match parts {
         Some((side, main)) => (side, Some(main)),
         None => (area, None),
     };
-    let mut lines = vec![Line::styled("YOUR AGENTS", theme.muted)];
-    let pictured = app.prefs.mascot && list.width >= 30;
-    let rows = usize::from(list.height.saturating_sub(2));
-    // Sprites get a row of air between them when the whole team still fits.
-    let spaced = pictured && (app.agents.len() + 1) * 3 <= rows;
-    let each = if spaced { 3 } else { 2 };
-    let range = super::theme::window(app.team_index, app.agents.len() + 1, rows / each);
-    let indent = if pictured {
-        avatar::SPRITE_WIDTH + 1
+    let mut lines = vec![Line::styled("YOUR AGENTS", theme.muted), Line::default()];
+    let each = if app.prefs.mascot && list.width >= 34 {
+        4
     } else {
-        0
+        3
     };
+    let rows = usize::from(list.height.saturating_sub(3));
+    let range = super::theme::window(app.team_index, app.agents.len() + 1, rows / each);
     for index in range {
-        let selected = index == app.team_index;
-        let width = list.width.saturating_sub(indent as u16);
-        let agent = app.agents.get(index);
-        let (title, description) = match agent {
-            Some(agent) => (
-                format!("@{}  {} {}", agent.name, theme.glyphs.sep, status(agent)),
-                agent.purpose.as_str(),
-            ),
-            None => ("+ new agent".to_owned(), "A name and a purpose."),
-        };
-        let mut rows = theme.choice(selected, &title, description, width);
-        if pictured {
-            let sprite = match agent {
-                Some(agent) => theme.sprite(agent.avatar, app.mood(agent), app.pet.beat()),
-                None => [(); 2].map(|()| Span::raw(" ".repeat(avatar::SPRITE_WIDTH))),
-            };
-            for (row, picture) in rows.iter_mut().zip(sprite) {
-                row.spans.splice(0..0, [picture, Span::raw(" ")]);
+        let chosen = index == app.team_index;
+        match app.agents.get(index) {
+            Some(agent) => lines.extend(entry(app, theme, agent, chosen, list.width)),
+            None => {
+                let (mark, style) = if chosen {
+                    (theme.glyphs.pointer, theme.accent)
+                } else {
+                    (" ", theme.muted)
+                };
+                lines.push(Line::styled(format!("{mark} + new agent"), style));
             }
-        }
-        lines.extend(rows);
-        if spaced {
-            lines.push(Line::default());
         }
     }
     if app.exploring {
@@ -886,68 +934,139 @@ fn draw_team(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
     }
     // Without a side column the current task goes under the list.
     if detail.is_none() {
-        let work = now(app, theme, list.width);
-        if !work.is_empty() {
-            lines.push(Line::default());
-            lines.extend(work);
-        }
+        lines.extend(now(app, theme, list.width));
     }
-    // Ren sits under the list only where rows are left over, so nothing moves for it.
-    let below = list.height.saturating_sub(5);
-    let free = app.prefs.mascot && usize::from(below) > lines.len();
     frame.render_widget(Paragraph::new(lines), list);
-    if free {
-        let cat = theme.mascot(app.pet.frame(app.pet_facts()).0);
-        let seat = Rect::new(list.x, list.y + below, list.width, 5);
-        frame.render_widget(Paragraph::new(cat), seat);
-        theme.seat(Rect::new(seat.x, seat.y, 13, 5), seat);
-    }
     if let Some(detail) = detail {
         draw_agent(app, theme, frame, readable(detail));
     }
 }
 
-/// The chosen agent in full, with what it has done lately.
+// What the agent may do, grouped by rule, from the daemon's answer.
+fn access(app: &App, theme: &Theme, agent: &AgentView, width: usize) -> Vec<Line<'static>> {
+    let rules = app
+        .profile
+        .as_ref()
+        .filter(|(shown, _)| *shown == agent.name)
+        .and_then(|(_, rules)| rules.as_ref());
+    let Some(rules) = rules else {
+        return field(theme, "access", "asking the daemon", width);
+    };
+    let mut lines = Vec::new();
+    for (permission, name) in [
+        (Permission::Allow, "allows"),
+        (Permission::Ask, "asks"),
+        (Permission::Deny, "denies"),
+    ] {
+        let tools: Vec<&str> = rules
+            .iter()
+            .filter(|rule| rule.permission == permission)
+            .map(|rule| permissions::explained(&rule.tool).0)
+            .collect();
+        if !tools.is_empty() {
+            lines.extend(field(theme, name, &tools.join(", ").to_lowercase(), width));
+        }
+    }
+    lines
+}
+
+fn field(theme: &Theme, name: &str, value: &str, width: usize) -> Vec<Line<'static>> {
+    wrap(value, width.saturating_sub(9))
+        .into_iter()
+        .enumerate()
+        .map(|(number, part)| {
+            let name = if number == 0 { name } else { "" };
+            Line::from(vec![
+                Span::styled(format!("{name:<9}"), theme.muted),
+                Span::raw(part),
+            ])
+        })
+        .collect()
+}
+
+/// The chosen agent in full: who it is, what it may do and what it has done.
 fn draw_agent(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
     let Some(agent) = app.agents.get(app.team_index) else {
         return;
     };
     let width = usize::from(area.width);
-    let mut lines = Vec::new();
-    if app.prefs.mascot && area.height >= 14 {
-        let sprite = theme.sprite(agent.avatar, app.mood(agent), app.pet.beat());
-        lines.extend(sprite.map(Line::from));
-        lines.push(Line::default());
-    }
-    lines.extend([
+    let g = theme.glyphs;
+    let pictured = app.prefs.mascot && area.height >= 20 && width >= 44;
+    let beside = if pictured {
+        width.saturating_sub(avatar::LARGE_WIDTH + 5)
+    } else {
+        width
+    };
+    let (state, style) = status(app, theme, agent);
+    let mut about = vec![
         Line::styled(format!("@{}", agent.name), theme.accent),
+        Line::styled(state, style),
         Line::default(),
-    ]);
-    lines.extend(wrap(&agent.purpose, width).into_iter().map(Line::from));
+    ];
+    about.extend(
+        wrap(&agent.purpose, beside)
+            .into_iter()
+            .take(3)
+            .map(Line::from),
+    );
+    let mut lines = if pictured {
+        let mut portrait = theme.portrait(
+            agent.avatar,
+            app.mood(agent),
+            app.avatar_clock(app.mood(agent)),
+            app.mood_began(&agent.name),
+            true,
+        );
+        for (row, words) in portrait.iter_mut().zip(about) {
+            row.spans.push(Span::raw("   "));
+            row.spans.extend(words.spans.into_iter().map(|s| Span {
+                style: words.style.patch(s.style),
+                ..s
+            }));
+        }
+        portrait
+    } else {
+        about
+    };
     lines.push(Line::default());
-    lines.push(Line::styled("own conversation, read-only", theme.muted));
+    if let Some(workspace) = &app.workspace {
+        lines.extend(field(theme, "model", &workspace.model.describe(), width));
+    }
+    lines.extend(access(app, theme, agent, width));
     lines.push(Line::default());
     let work = now(app, theme, area.width);
-    if !work.is_empty() {
+    let busy = !work.is_empty();
+    if busy {
         lines.extend(work);
         lines.push(Line::default());
     }
-    lines.push(Line::styled("RECENT", theme.muted));
-    let own = app.runs.iter().filter(|r| r.agent == agent.name);
-    let mut any = false;
-    for run in own.take(usize::from(area.height).saturating_sub(lines.len())) {
-        any = true;
-        let state = label(run.status);
-        let room = width.saturating_sub(state.len() + 2);
-        lines.push(ends(
-            vec![Span::raw(fit(&run.input, room, theme.glyphs.ellipsis))],
-            vec![Span::styled(state, theme.muted)],
-            area.width,
-        ));
+    // The actions keep the last row; recent tasks take what is left above it.
+    let room = usize::from(area.height).saturating_sub(lines.len() + 3);
+    let own = app
+        .runs
+        .iter()
+        .filter(|r| r.agent == agent.name && !unfinished(r.status));
+    let recent: Vec<Line<'static>> = own
+        .take(room.min(5))
+        .map(|run| {
+            let state = label(run.status);
+            let space = width.saturating_sub(state.len() + 2);
+            ends(
+                vec![Span::raw(fit(&run.input, space, g.ellipsis))],
+                vec![Span::styled(state, theme.muted)],
+                area.width,
+            )
+        })
+        .collect();
+    if !recent.is_empty() {
+        lines.push(Line::styled("RECENT", theme.muted));
+        lines.extend(recent);
+        lines.push(Line::default());
     }
-    if !any {
-        lines.push(Line::styled("nothing yet", theme.muted));
-    }
+    lines.push(Line::styled(
+        fit(&team_keys(app, g.sep), width, g.ellipsis),
+        theme.muted,
+    ));
     frame.render_widget(Paragraph::new(lines), area);
 }
 

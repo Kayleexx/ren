@@ -77,7 +77,7 @@ Setup lists installed models and, when Ollama is running, optional downloads tha
 
 The workspace respects `NO_COLOR` and falls back to ASCII outside UTF-8 locales. `/quiet`, or `REN_REDUCED_MOTION=1`, keeps the mascot and avatars still.
 
-Answers are shown as rendered Markdown: `ctrl+r` shows them as written, `ctrl+y` copies an answer or a single code block. Each agent has its own little creature. Click Ren, or press `ctrl+g`, to say hi; while a conversation is on screen the mouse is left to your terminal so you can select text.
+Answers are shown as rendered Markdown: `ctrl+r` shows them as written, `ctrl+y` copies an answer or a single code block. Each agent has its own little creature, and Team shows what the selected one may do and has done. Click Ren, or press `ctrl+g`, to say hi; while a conversation is on screen the mouse is left to your terminal so you can select text.
 
 Data lives in `~/.local/share/ren` (override with `--data-dir` or `REN_DATA_DIR`). An optional `~/.config/ren/config.toml` can hold a `[model]` section, applied with `ren settings --from-config`:
 

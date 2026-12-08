@@ -1,5 +1,7 @@
 //! Ren's moods and sprites. Poses follow real events; time only plays them out.
 
+use super::pixel::{Grid, Ink};
+
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const SLEEP_AFTER: u64 = 90_000;
@@ -19,6 +21,7 @@ pub(super) enum Eyes {
     Right,
     Wide,
     Puzzled,
+    Happy,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -26,7 +29,13 @@ pub(super) struct Pose {
     pub eyes: Eyes,
     pub ear_down: bool,
     pub lifted: bool,
-    pub tilted: bool,
+    /// -1 leans the head left, 1 right.
+    pub tilt: i8,
+    pub blush: bool,
+    /// Quarter turns of a roll.
+    pub turn: u8,
+    /// Which step of the rising hearts is shown; 0 is none.
+    pub hearts: u8,
     pub stretched: bool,
     /// 0 is hidden; 1 and 2 are the two ends of a wag.
     pub tail: u8,
@@ -42,28 +51,27 @@ pub(super) enum Act {
     Bounce,
     Curious,
     Happy,
-    Blink,
-    Stretch,
-    Surprise,
+    Hop,
+    Blush,
     Love,
-    Wiggle,
-    Dance,
+    Tilt,
+    Roll,
+    Yawn,
+    Surprise,
     /// Lasts until the user does something.
     Confused,
 }
 
-const GREETINGS: [(Act, &str); 9] = [
-    (Act::Blink, ""),
-    (Act::Bounce, "boing."),
-    (Act::Stretch, ""),
-    (Act::Curious, "hm?"),
-    (Act::Surprise, "oh!"),
-    (Act::Happy, ""),
+const GREETINGS: [(Act, &str); 7] = [
+    (Act::Hop, "boing!"),
+    (Act::Blush, "hehe."),
     (Act::Love, "purr."),
-    (Act::Wiggle, ""),
-    (Act::Dance, "wiggle wiggle."),
+    (Act::Tilt, "hm?"),
+    (Act::Roll, "wheee!"),
+    (Act::Yawn, "mmmh."),
+    (Act::Surprise, "oh!"),
 ];
-const COOLDOWN: u64 = 250;
+const COOLDOWN: u64 = 100;
 
 /// What is true right now.
 #[derive(Clone, Copy, Debug, Default)]
@@ -85,6 +93,7 @@ pub(super) struct Pet {
     pub strained: bool,
     said: Option<(String, Instant)>,
     greeted: Option<(usize, Instant)>,
+    greeting: Option<(Act, Instant)>,
     act: Option<(Act, Instant)>,
     active: Instant,
     born: Instant,
@@ -98,7 +107,10 @@ const fn eyes(eyes: Eyes) -> Pose {
         eyes,
         ear_down: false,
         lifted: false,
-        tilted: false,
+        tilt: 0,
+        blush: false,
+        turn: 0,
+        hearts: 0,
         stretched: false,
         tail: 0,
         mark: None,
@@ -112,10 +124,7 @@ const UP: Pose = Pose {
     lifted: true,
     ..OPEN
 };
-const TILTED: Pose = Pose {
-    tilted: true,
-    ..OPEN
-};
+const TILTED: Pose = Pose { tilt: -1, ..OPEN };
 const CURIOUS: Pose = eyes(Eyes::Wide);
 const LEFT: Pose = eyes(Eyes::Left);
 const RIGHT: Pose = eyes(Eyes::Right);
@@ -138,6 +147,10 @@ const STARTLED: Pose = Pose {
     lifted: true,
     ..eyes(Eyes::Wide)
 };
+const GASP: Pose = Pose {
+    mark: Some("!"),
+    ..eyes(Eyes::Wide)
+};
 const BUILDING: Pose = Pose {
     unbuilt: 3,
     ..STRETCH
@@ -146,10 +159,40 @@ const BUILT: Pose = Pose {
     unbuilt: 2,
     ..STRETCH
 };
-const HEART: Pose = Pose {
-    mark: Some("<3"),
-    ..SHUT
+const GLAD: Pose = eyes(Eyes::Happy);
+const LEAP: Pose = Pose {
+    lifted: true,
+    ..GLAD
 };
+const SHY: Pose = Pose {
+    blush: true,
+    ..OPEN
+};
+const BLUSHING: Pose = Pose {
+    blush: true,
+    ..GLAD
+};
+const LOVE_LOW: Pose = Pose {
+    hearts: 1,
+    ..BLUSHING
+};
+const LOVE_MID: Pose = Pose {
+    hearts: 2,
+    ..BLUSHING
+};
+const LOVE_HIGH: Pose = Pose {
+    hearts: 3,
+    ..BLUSHING
+};
+const PONDER: Pose = Pose {
+    tilt: -1,
+    mark: Some("?"),
+    ..eyes(Eyes::Wide)
+};
+const PONDER_RIGHT: Pose = Pose { tilt: 1, ..PONDER };
+const ROLL_SIDE: Pose = Pose { turn: 1, ..GLAD };
+const ROLL_OVER: Pose = Pose { turn: 2, ..GLAD };
+const ROLL_BACK: Pose = Pose { turn: 3, ..GLAD };
 
 const fn asleep(mark: &'static str) -> Pose {
     Pose {
@@ -256,19 +299,36 @@ fn reaction(act: Act) -> Clip {
         Act::Wake => &[(70, BUILDING), (70, BUILT), (600, STRETCH), (200, SHUT)],
         Act::Bounce => &[(180, UP), (140, OPEN), (180, UP)],
         Act::Curious => &[(500, CURIOUS), (500, LEFT), (500, RIGHT)],
-        Act::Blink => &[(150, SHUT), (200, OPEN), (150, SHUT)],
-        Act::Stretch => &[(250, SHUT), (700, STRETCH), (200, SHUT)],
-        Act::Surprise => &[(200, STARTLED), (140, OPEN), (500, CURIOUS)],
-        Act::Love => &[(500, HEART), (250, SHUT), (600, HEART)],
-        Act::Wiggle => &[(220, WAG_OUT), (220, WAG_IN), (220, WAG_OUT), (220, WAG_IN)],
-        Act::Dance => &[
-            (220, WAG_OUT),
-            (220, TILTED),
-            (220, UP),
-            (220, WAG_IN),
-            (220, TILTED),
-            (220, UP),
+        Act::Hop => &[
+            (200, LEAP),
+            (160, GLAD),
+            (200, LEAP),
+            (160, GLAD),
+            (200, LEAP),
+            (500, BLUSHING),
         ],
+        Act::Blush => &[(250, SHY), (1_100, BLUSHING), (300, SHY)],
+        Act::Love => &[
+            (260, LOVE_LOW),
+            (260, LOVE_MID),
+            (260, LOVE_HIGH),
+            (260, LOVE_LOW),
+            (260, LOVE_MID),
+            (260, LOVE_HIGH),
+        ],
+        Act::Tilt => &[(700, PONDER), (150, OPEN), (700, PONDER_RIGHT)],
+        Act::Roll => &[
+            (170, ROLL_SIDE),
+            (170, ROLL_OVER),
+            (170, ROLL_BACK),
+            (130, GLAD),
+            (170, ROLL_SIDE),
+            (170, ROLL_OVER),
+            (170, ROLL_BACK),
+            (450, BLUSHING),
+        ],
+        Act::Yawn => &[(300, SHUT), (1_000, YAWN), (200, SHUT), (250, OPEN)],
+        Act::Surprise => &[(450, STARTLED), (200, GASP), (200, STARTLED), (500, GASP)],
         Act::Happy => &[(220, SPARKLE), (160, OPEN), (220, SPARKLE), (600, SHUT)],
         Act::Confused => &[],
     }
@@ -294,6 +354,7 @@ impl Pet {
             strained: false,
             said: None,
             greeted: None,
+            greeting: None,
             // Arriving counts as the user coming back.
             act: Some((Act::Wake, now)),
             active: now,
@@ -317,7 +378,7 @@ impl Pet {
         (since(self.now, *at) < SAID_FOR).then_some(line.as_str())
     }
 
-    // Dropped while a reaction plays, so clicks never queue.
+    // Dropped while one is playing, so rapid clicks never queue.
     pub(super) fn greet(&mut self) {
         if self.greeted.is_some_and(|(_, until)| self.now < until) {
             return;
@@ -330,21 +391,26 @@ impl Pet {
             index = (index + 1) % GREETINGS.len();
         }
         let (act, line) = GREETINGS[index];
-        self.react(act);
-        if !line.is_empty() {
-            self.say(line);
-        }
+        self.greeting = Some((act, self.now));
+        // Whatever was playing is over: afterwards Ren shows what is true now.
+        self.act = None;
+        self.active = self.now;
+        self.say(line);
         let busy = Duration::from_millis(length(reaction(act)) + COOLDOWN);
         self.greeted = Some((index, self.now + busy));
     }
 
-    pub(super) fn beat(&self) -> Option<u64> {
-        (!self.frozen()).then(|| since(self.now, self.born) / super::avatar::FRAME_MS)
+    /// Nobody has done anything for long enough that Ren has fallen asleep.
+    pub(super) fn dozing(&self) -> bool {
+        since(self.now, self.active) >= SLEEP_AFTER
     }
 
-    pub(super) fn until_beat(&self) -> Duration {
-        let frame = super::avatar::FRAME_MS;
-        Duration::from_millis(frame - since(self.now, self.born) % frame)
+    pub(super) fn unmet(&self) -> bool {
+        self.greeted.is_none()
+    }
+
+    pub(super) fn clock(&self) -> Option<u64> {
+        (!self.frozen()).then(|| since(self.now, self.born))
     }
 
     pub(super) fn react(&mut self, act: Act) {
@@ -367,6 +433,12 @@ impl Pet {
     /// The pose to draw and when it next changes by itself.
     pub(super) fn frame(&self, facts: Facts) -> (Pose, Option<Duration>) {
         let (pose, wait) = self.timed(facts);
+        let greeting = self
+            .greeting
+            .is_some_and(|(act, at)| since(self.now, at) < length(reaction(act)));
+        if greeting && self.frozen() {
+            return (pose, wait.map(Duration::from_millis));
+        }
         if self.still {
             return (pose, None);
         }
@@ -383,6 +455,19 @@ impl Pet {
     }
 
     fn timed(&self, facts: Facts) -> (Pose, Option<u64>) {
+        // The user asked for this, so it comes before moods and habits.
+        if let Some((act, at)) = self.greeting {
+            let clip = reaction(act);
+            if let Some((pose, wait)) = playing(clip, since(self.now, at)) {
+                if !self.frozen() {
+                    return (pose, Some(wait));
+                }
+                // Without motion: its most telling picture, held for as long.
+                let held = clip.iter().max_by_key(|(length, _)| *length);
+                let left = length(clip) - since(self.now, at);
+                return (held.map_or(pose, |(_, held)| *held), Some(left));
+            }
+        }
         let idle = since(self.now, self.active);
         if facts.lost || matches!(self.act, Some((Act::Confused, _))) {
             if self.frozen() {
@@ -453,7 +538,8 @@ impl Pet {
     }
 }
 
-const WIDTH: usize = 13;
+pub(super) const WIDTH: usize = 13;
+const HEIGHT: usize = 10;
 /// Head, face and feet. Eyes are cut out per pose.
 const BODY: [&str; 8] = [
     "#........#",
@@ -466,11 +552,15 @@ const BODY: [&str; 8] = [
     ".##....##.",
 ];
 
-/// The cat as five rows of half-block characters; the top row is headroom for jumps.
-pub(super) fn pixels(pose: Pose) -> [String; 5] {
-    let mut rows: Vec<[bool; 10]> = BODY
+/// The cat as ten rows of pixels; the top two are headroom for jumps.
+pub(super) fn pixels(pose: Pose) -> Grid {
+    let mut rows: Grid = BODY
         .iter()
-        .map(|row| std::array::from_fn(|x| row.as_bytes().get(x) == Some(&b'#')))
+        .map(|row| {
+            row.chars()
+                .map(|c| if c == '#' { Ink::Coat } else { Ink::Empty })
+                .collect()
+        })
         .collect();
     let holes: &[(usize, usize)] = match pose.eyes {
         Eyes::Open => &[(3, 2), (3, 7)],
@@ -480,26 +570,39 @@ pub(super) fn pixels(pose: Pose) -> [String; 5] {
         Eyes::Right => &[(3, 3), (3, 8)],
         Eyes::Wide => &[(2, 2), (3, 2), (2, 7), (3, 7)],
         Eyes::Puzzled => &[(2, 2), (3, 7)],
+        Eyes::Happy => &[(3, 1), (2, 2), (3, 3), (3, 6), (2, 7), (3, 8)],
     };
     for &(y, x) in holes {
-        rows[y][x] = false;
+        rows[y][x] = Ink::Empty;
+    }
+    if pose.blush {
+        for x in [1, 2, 7, 8] {
+            rows[4][x] = Ink::Pink;
+        }
     }
     if pose.ear_down {
-        rows[0][0] = false;
+        rows[0][0] = Ink::Empty;
     }
     if pose.stretched {
-        rows.insert(4, rows[4]);
+        rows.insert(4, rows[4].clone());
     }
-    let top = match (pose.lifted, pose.stretched) {
-        (true, _) => 0,
-        (false, true) => 1,
-        (false, false) => 2,
+    rows = turned(rows, pose.turn);
+    let top = match (pose.lifted, rows.len()) {
+        (true, _) | (false, 10..) => 0,
+        (false, 9) => 1,
+        (false, _) => 2,
     };
-    let mut canvas = [[false; WIDTH]; 10];
-    for (y, row) in rows.iter().enumerate() {
-        let left = usize::from(!(pose.tilted && y < 3));
-        for (x, on) in row.iter().enumerate() {
-            canvas[top + y][left + x] |= *on;
+    let mut canvas = vec![vec![Ink::Empty; WIDTH]; HEIGHT];
+    for (y, row) in rows.iter().enumerate().take(HEIGHT - top) {
+        let left = match pose.tilt {
+            -1 if y < 3 => 0,
+            1 if y < 3 => 2,
+            _ => 1,
+        };
+        for (x, ink) in row.iter().enumerate() {
+            if *ink != Ink::Empty {
+                canvas[top + y][left + x] = *ink;
+            }
         }
     }
     let tail: &[(usize, usize)] = match pose.tail {
@@ -508,25 +611,35 @@ pub(super) fn pixels(pose: Pose) -> [String; 5] {
         _ => &[],
     };
     for &(y, x) in tail {
-        canvas[top + y][x] = true;
+        canvas[top + y][x] = Ink::Coat;
     }
-    let mut out: [String; 5] = std::array::from_fn(|row| {
-        (0..WIDTH)
-            .map(|x| match (canvas[row * 2][x], canvas[row * 2 + 1][x]) {
-                (true, true) => '█',
-                (true, false) => '▀',
-                (false, true) => '▄',
-                (false, false) => ' ',
-            })
+    for row in canvas.iter_mut().take(usize::from(pose.unbuilt) * 2) {
+        row.fill(Ink::Empty);
+    }
+    canvas
+}
+
+fn turned(rows: Grid, turns: u8) -> Grid {
+    (0..turns % 4).fold(rows, |rows, _| {
+        let width = rows.first().map_or(0, Vec::len);
+        (0..width)
+            .map(|x| rows.iter().rev().map(|row| row[x]).collect())
             .collect()
-    });
-    for row in out.iter_mut().take(usize::from(pose.unbuilt)) {
-        *row = " ".repeat(WIDTH);
-    }
+    })
+}
+
+/// Characters drawn over the picture, as (row, column, text).
+pub(super) fn marks(pose: Pose) -> Vec<(usize, usize, &'static str)> {
+    let mut marks: Vec<_> = match pose.hearts {
+        1 => vec![(3, 0, "♥"), (2, 12, "♥")],
+        2 => vec![(2, 0, "♥"), (1, 12, "♥")],
+        3 => vec![(0, 0, "♥"), (0, 12, "♥"), (3, 12, "♥")],
+        _ => Vec::new(),
+    };
     if let Some(mark) = pose.mark {
-        mark_corner(&mut out[0], mark);
+        marks.push((0, WIDTH - mark.chars().count(), mark));
     }
-    out
+    marks
 }
 
 /// The same cat for terminals without block characters.
@@ -536,13 +649,14 @@ pub(super) fn ascii(pose: Pose) -> [String; 5] {
         Eyes::Shut | Eyes::Asleep => "-.-",
         Eyes::Wide => "O.O",
         Eyes::Puzzled => "o.O",
+        Eyes::Happy => "^.^",
     };
     let (before, after) = match pose.eyes {
         Eyes::Left => ("(", "  )"),
         Eyes::Right => ("(  ", ")"),
         _ => ("( ", " )"),
     };
-    let lean = usize::from(pose.tilted);
+    let lean = usize::from(pose.tilt < 0);
     let ears = if pose.ear_down { "_/\\" } else { "/\\_/\\" };
     let indent = if pose.ear_down { "     " } else { "   " };
     let paws = if pose.stretched {
@@ -572,7 +686,8 @@ pub(super) fn ascii(pose: Pose) -> [String; 5] {
     for row in out.iter_mut().take(usize::from(pose.unbuilt)) {
         *row = " ".repeat(WIDTH);
     }
-    if let Some(mark) = pose.mark {
+    let hearts = (pose.hearts > 0).then_some("<3");
+    if let Some(mark) = pose.mark.or(hearts) {
         let mark = if mark == "✦" { "*" } else { mark };
         mark_corner(&mut out[0], mark);
     }
@@ -674,17 +789,17 @@ mod tests {
             for pair in seen.windows(2) {
                 let held = pair[1].0 - pair[0].0;
                 assert!(
-                    !pair[0].1.tilted || held <= 1_000,
+                    pair[0].1.tilt == 0 || held <= 1_000,
                     "{facts:?} stuck {held} ms"
                 );
             }
-            assert_eq!(seen.iter().any(|(_, pose)| pose.tilted), !facts.lost);
+            assert_eq!(seen.iter().any(|(_, pose)| pose.tilt != 0), !facts.lost);
         }
         // The top of the head moves left; the feet stay where they are.
         let (upright, tilted) = (pixels(OPEN), pixels(TILTED));
-        let edge = |row: &String| row.chars().position(|c| c != ' ');
-        assert!(edge(&tilted[1]) < edge(&upright[1]), "{tilted:?}");
-        assert_eq!(tilted[4], upright[4]);
+        let edge = |row: &[Ink]| row.iter().position(|ink| *ink != Ink::Empty);
+        assert!(edge(&tilted[2]) < edge(&upright[2]), "{tilted:?}");
+        assert_eq!(tilted[8], upright[8]);
     }
 
     #[test]
@@ -716,23 +831,23 @@ mod tests {
             pet.now += Duration::from_secs(5);
             pet.touch();
             pet.greet();
-            let act = pet.act.map(|(act, _)| act);
+            let act = pet.greeting.map(|(act, _)| act);
             assert_ne!(seen.last(), Some(&act), "the same reaction twice running");
             seen.push(act);
-            let (before, started) = (pet.act, pet.stir);
+            let (before, started) = (pet.greeting, pet.stir);
             for _ in 0..20 {
                 pet.now += Duration::from_millis(5);
                 pet.greet();
             }
-            assert_eq!((pet.act, pet.stir), (before, started));
+            assert_eq!((pet.greeting, pet.stir), (before, started));
         }
         let distinct: std::collections::HashSet<String> =
             seen.iter().map(|a| format!("{a:?}")).collect();
-        assert!(distinct.len() >= 6, "{distinct:?}");
+        assert_eq!(distinct.len(), GREETINGS.len(), "{distinct:?}");
         pet.now += Duration::from_secs(5);
         let facts = Facts::default();
         let (pose, _) = pet.frame(facts);
-        assert!(pose.mark != Some("<3") && pose.mark != Some("!"));
+        assert!(pose.hearts == 0 && !pose.blush && pose.turn == 0);
     }
 
     #[test]
@@ -786,33 +901,80 @@ mod tests {
         assert_eq!(strained.frame(Facts::default()), (OPEN, Some(recheck)));
     }
 
+    fn sized(pose: Pose) {
+        let grid = pixels(pose);
+        assert_eq!(grid.len(), HEIGHT, "{pose:?}");
+        assert!(grid.iter().all(|row| row.len() == WIDTH), "{pose:?}");
+        for row in ascii(pose) {
+            assert_eq!(row.chars().count(), WIDTH, "{pose:?} {row:?}");
+        }
+        assert!(marks(pose).iter().all(|(y, x, _)| *y < 5 && *x < WIDTH));
+    }
+
     #[test]
     fn sprites_keep_one_size_in_every_pose() {
-        for act in [
-            Act::Wake,
-            Act::Bounce,
-            Act::Curious,
-            Act::Happy,
-            Act::Blink,
-            Act::Stretch,
-            Act::Surprise,
-            Act::Love,
-            Act::Wiggle,
-            Act::Dance,
-        ] {
+        let events = [Act::Wake, Act::Bounce, Act::Curious, Act::Happy];
+        let greetings = GREETINGS.map(|(act, _)| act);
+        for act in events.into_iter().chain(greetings) {
             for (_, pose) in reaction(act) {
-                for row in pixels(*pose).iter().chain(ascii(*pose).iter()) {
-                    assert_eq!(row.chars().count(), WIDTH, "{pose:?} {row:?}");
-                }
+                sized(*pose);
             }
         }
-        let habits = [&IDLE, &SLEEPY, &ASLEEP, &BUSY, &PUZZLING];
+        let habits = [&IDLE, &SLEEPY, &ASLEEP, &BUSY, &PUZZLING, &LISTENING];
         let fidgets = habits.iter().flat_map(|h| h.clips).flat_map(|c| c.iter());
         let rests = [CONFUSED, DOZING, OPEN];
         for pose in fidgets.map(|(_, pose)| *pose).chain(rests) {
-            for row in pixels(pose).iter().chain(ascii(pose).iter()) {
-                assert_eq!(row.chars().count(), WIDTH, "{pose:?} {row:?}");
+            sized(pose);
+        }
+    }
+
+    #[test]
+    fn every_greeting_shows_in_full_whatever_ren_was_doing() {
+        let idle = Facts::default();
+        let states = [
+            idle,
+            Facts {
+                working: true,
+                ..idle
+            },
+            Facts {
+                working: true,
+                slow: true,
+                ..idle
+            },
+            Facts {
+                listening: true,
+                ..idle
+            },
+            Facts { lost: true, ..idle },
+        ];
+        for (act, line) in GREETINGS {
+            for facts in states {
+                for asleep in [false, true] {
+                    let mut pet = Pet::seeded(false, 3);
+                    pet.now += Duration::from_secs(if asleep { 3_600 } else { 1 });
+                    pet.greeting = Some((act, pet.now));
+                    let start = pet.now;
+                    for &(length, pose) in reaction(act) {
+                        assert_eq!(pet.frame(facts).0, pose, "{line} {facts:?}");
+                        // Things happening meanwhile do not cut it short.
+                        pet.react(Act::Bounce);
+                        pet.touch();
+                        pet.now += Duration::from_millis(length);
+                    }
+                    assert!(pet.now - start >= Duration::from_millis(1_200), "{line}");
+                    pet.now += Duration::from_secs(1);
+                    assert_ne!(pet.frame(facts).0.hearts, 1);
+                }
             }
+            // Without motion there is still one visible reaction, and one timer to end it.
+            let mut still = Pet::seeded(true, 3);
+            still.greeting = Some((act, still.now));
+            let (pose, wait) = still.frame(idle);
+            assert_ne!(pose, OPEN, "{line}");
+            assert_eq!(wait, Some(Duration::from_millis(length(reaction(act)))));
+            still.now += Duration::from_millis(length(reaction(act)));
+            assert_eq!(still.frame(idle), (OPEN, None));
         }
     }
 }
