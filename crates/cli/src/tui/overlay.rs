@@ -5,7 +5,7 @@ use super::{
     attention,
     layout::{introduction, readable, split},
     permissions, tasks,
-    theme::{Theme, fit, window, wrap},
+    theme::{Figure, Theme, fit, window, wrap},
 };
 use ratatui::{
     Frame,
@@ -167,7 +167,10 @@ pub(super) fn menu(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
 
 /// A full page in place of the view and composer.
 pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
-    let pose = app.prefs.mascot.then(|| app.pet.frame(app.pet_facts()).0);
+    let pose = app
+        .prefs
+        .mascot
+        .then(|| Figure::Ren(app.pet.frame(app.pet_facts()).0));
     let beside = match open {
         Overlay::NewAgent(_) => Some(("let's make a new friend.", "A name and a purpose.")),
         Overlay::Settings { .. } => Some((

@@ -87,6 +87,19 @@ pub(super) struct Palette {
     accent: Color,
 }
 
+/// Who keeps the user company: Ren, or the creature of the agent being talked to.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Figure {
+    Ren(Pose),
+    Agent {
+        avatar: Avatar,
+        mood: Mood,
+        clock: Option<u64>,
+        changed: Option<u64>,
+        greeted: Option<u64>,
+    },
+}
+
 #[derive(Debug)]
 pub(super) struct Theme {
     pub base: Style,
@@ -439,6 +452,20 @@ impl Theme {
         }
     }
 
+    pub(super) fn figure(&self, figure: Figure, large: bool) -> Vec<Line<'static>> {
+        match figure {
+            Figure::Ren(pose) if large => self.mascot_large(pose),
+            Figure::Ren(pose) => self.mascot(pose),
+            Figure::Agent {
+                avatar,
+                mood,
+                clock,
+                changed,
+                greeted,
+            } => self.portrait(avatar, mood, clock, changed, greeted, large),
+        }
+    }
+
     /// A rounded frame; returns the area inside it, padded by one column.
     pub(super) fn panel(&self, frame: &mut Frame<'_>, area: Rect, style: Style) -> Rect {
         let block = Block::bordered()
@@ -459,10 +486,10 @@ impl Theme {
         Line::styled(self.glyphs.rule.repeat(usize::from(width)), self.border)
     }
 
-    /// A headline beside the mascot, or alone when there is no room for it.
+    /// A headline beside the creature, or alone when there is no room for it.
     pub(super) fn hero(
         &self,
-        pose: Pose,
+        figure: Figure,
         title: &str,
         subtitle: &str,
         width: u16,
@@ -472,7 +499,7 @@ impl Theme {
         if usize::from(width) < pet::WIDTH + 3 + title.width().max(subtitle.width()) {
             return vec![title, subtitle];
         }
-        let mut lines = self.mascot(pose);
+        let mut lines = self.figure(figure, false);
         for (line, text) in lines.iter_mut().skip(2).zip([title, subtitle]) {
             line.spans.push(Span::raw("   "));
             line.spans.push(Span::styled(text.to_string(), text.style));

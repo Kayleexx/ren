@@ -7,7 +7,7 @@ use super::{
         Cost, FIELDS, Item, PLACES, PROVIDERS, Setup, Step, matching_models, matching_providers,
         server_name,
     },
-    theme::{Theme, ends, fit, window, wrap},
+    theme::{Figure, Theme, ends, fit, window, wrap},
 };
 use protocol::{Price, RemoteModel};
 use ratatui::{
@@ -48,7 +48,10 @@ pub(super) fn draw(app: &App, setup: &Setup, theme: &Theme, frame: &mut Frame<'_
     let first = app.workspace.is_none() && !app.exploring;
     frame.render_widget(Paragraph::new(footer(setup, theme, width, first)), foot);
 
-    let pose = app.prefs.mascot.then(|| app.pet.frame(app.pet_facts()).0);
+    let pose = app
+        .prefs
+        .mascot
+        .then(|| Figure::Ren(app.pet.frame(app.pet_facts()).0));
     let greeting = "a little home for your agents.";
     let parts = split(body);
     let main = match parts {

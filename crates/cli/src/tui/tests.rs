@@ -1410,3 +1410,29 @@ fn memory_search_and_review_stay_in_the_view() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn work_shows_the_creature_of_the_agent_being_talked_to() -> TestResult {
+    let mut app = app()?;
+    app.agents = vec![agent("main")?, agent("sky")?];
+    app.agents[1].avatar.creature = 5;
+    app.pet.still = true;
+    let theme = Theme::detect(app.prefs.theme, true, |name| {
+        (name == "LANG").then(|| "C.UTF-8".to_owned())
+    });
+    let mut terminal = Terminal::new(TestBackend::new(120, 40))?;
+    let mut shown = |app: &App| -> Result<_, Box<dyn std::error::Error>> {
+        theme.next_frame();
+        terminal.draw(|frame| draw(app, &theme, frame))?;
+        let cells = terminal.backend().buffer().content.clone();
+        // The upper rows hold the creature, not the composer that names the agent.
+        Ok(cells[..120 * 25]
+            .iter()
+            .map(|c| c.symbol())
+            .collect::<String>())
+    };
+    let ren = shown(&app)?;
+    app.selected = app.agents[1].name.clone();
+    assert_ne!(shown(&app)?, ren);
+    Ok(())
+}

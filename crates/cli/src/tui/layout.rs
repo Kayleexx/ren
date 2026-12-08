@@ -1,9 +1,6 @@
 //! How screens use the terminal: all of it, split in two when there is room.
 
-use super::{
-    pet::Pose,
-    theme::{Theme, wrap},
-};
+use super::theme::{Figure, Theme, wrap};
 use ratatui::{Frame, layout::Rect, style::Style, text::Line, widgets::Paragraph};
 
 /// Longest comfortable line of prose.
@@ -70,19 +67,15 @@ pub(super) fn introduction(
     theme: &Theme,
     frame: &mut Frame<'_>,
     area: Rect,
-    pose: Option<Pose>,
+    figure: Option<Figure>,
     title: &str,
     subtitle: &str,
 ) {
     let mut lines = Vec::new();
     let mut cat = None;
-    if let Some(pose) = pose {
+    if let Some(figure) = figure {
         // The large cat is 32 cells wide and, with its words, 14 rows tall.
-        lines = if area.width >= 34 && area.height >= 16 {
-            theme.mascot_large(pose)
-        } else {
-            theme.mascot(pose)
-        };
+        lines = theme.figure(figure, area.width >= 34 && area.height >= 16);
         let width = lines.iter().map(Line::width).max().unwrap_or(0) as u16;
         cat = Some((width, lines.len() as u16));
         lines.push(Line::default());

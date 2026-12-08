@@ -670,7 +670,12 @@ impl App {
     }
 
     pub(super) fn update(&mut self, message: Msg) -> Vec<Effect> {
+        let talking = self.selected.clone();
         let mut effects = self.handle(message);
+        // A creature says hello when you turn to it.
+        if self.selected != talking {
+            self.greeted = self.pet.clock();
+        }
         effects.extend(self.profile_effect());
         effects.extend(self.memory_effect());
         effects
@@ -694,6 +699,7 @@ impl App {
             Msg::Greet => {
                 self.pet.touch();
                 self.pet.greet();
+                self.greeted = self.pet.clock();
                 vec![]
             }
             // Pasted text is inserted literally: it never runs a command or confirms anything.

@@ -8,7 +8,7 @@ use super::{
     markdown::{self, Block as Part},
     memory, overlay, permissions, setup_view,
     tasks::label,
-    theme::{Background, Theme, ends, fit, wrap},
+    theme::{Background, Figure, Theme, ends, fit, wrap},
 };
 use protocol::{
     AgentView, ModelSettings, Permission, Role, RunId, ServerKind, state::AgentState,
@@ -491,25 +491,26 @@ fn suggestions(app: &App, theme: &Theme, width: u16, limit: usize) -> Vec<Line<'
 
 fn draw_welcome(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
     let (title, subtitle) = greeting(app, theme);
-    let pose = app.prefs.mascot.then(|| app.pet.frame(app.pet_facts()).0);
+    let figure = app.prefs.mascot.then(|| companion(app));
     let limit = usize::from(area.height).saturating_sub(2).clamp(3, 12);
     if let Some((side, main)) = split(area) {
-        introduction(theme, frame, side, pose, title, &subtitle);
+        introduction(theme, frame, side, figure, title, &subtitle);
         let main = readable(main);
         centered(frame, main, suggestions(app, theme, main.width, limit));
         return;
     }
     // The mascot is the first thing to give way when space is short.
-    let width = if area.height >= 10 && pose.is_some() {
+    let width = if area.height >= 10 && figure.is_some() {
         area.width
     } else {
         0
     };
-    let mut lines = theme.hero(pose.unwrap_or_default(), title, &subtitle, width);
+    let figure = figure.unwrap_or(Figure::Ren(Default::default()));
+    let mut lines = theme.hero(figure, title, &subtitle, width);
+    // The hero drops the creature when the words would not fit beside it.
+    let seated = lines.len() > 2;
     lines.push(Line::default());
     lines.extend(suggestions(app, theme, area.width, limit.min(6)));
-    // The hero drops the cat when the words would not fit beside it.
-    let seated = pose.is_some() && theme.drew.get();
     let top = centered(frame, area, lines);
     if seated {
         theme.seat(Rect::new(area.x, area.y + top, CAT, 5), area);
@@ -524,10 +525,31 @@ fn duration(seconds: u64) -> String {
     }
 }
 
-/// Ren during a conversation, with whatever it has to say.
+// `main` is Ren itself; any other agent brings its own creature.
+fn companion(app: &App) -> Figure {
+    let other = app
+        .agents
+        .iter()
+        .find(|a| a.name == app.selected && !a.name.is_main());
+    match other {
+        Some(agent) => {
+            let mood = app.mood(agent);
+            Figure::Agent {
+                avatar: agent.avatar,
+                mood,
+                clock: app.avatar_clock(mood),
+                changed: app.mood_began(&agent.name),
+                greeted: app.greeted,
+            }
+        }
+        None => Figure::Ren(app.pet.frame(app.pet_facts()).0),
+    }
+}
+
+/// Company during a conversation, with whatever it has to say.
 fn company_lines(app: &App, theme: &Theme) -> Vec<Line<'static>> {
     let facts = app.pet_facts();
-    let mut cat = theme.mascot(app.pet.frame(facts).0);
+    let mut cat = theme.figure(companion(app), false);
     let slow = facts.slow.then(|| {
         if app.workspace.as_ref().is_some_and(|w| w.model.is_local()) {
             "the gpu is having a moment."
@@ -1144,7 +1166,10 @@ fn draw_agent(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
 }
 
 fn draw_memory(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
-    let pose = app.prefs.mascot.then(|| app.pet.frame(app.pet_facts()).0);
+    let pose = app
+        .prefs
+        .mascot
+        .then(|| Figure::Ren(app.pet.frame(app.pet_facts()).0));
     // A note being read or written gets the whole width.
     let busy = app.memory.open.is_some() || app.memory.typing.is_some();
     let main = match split(area).filter(|_| !busy) {
