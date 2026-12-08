@@ -324,8 +324,6 @@ fn onboarding_is_its_own_screen_with_one_step_per_choice() -> TestResult {
 
     press(&mut app, KeyCode::Enter);
     assert!(screen(&app, 90, 30)?.contains("which local model?"));
-    // The installed model is too large, so a download that fits is listed above it.
-    press(&mut app, KeyCode::Down);
     let effects = press(&mut app, KeyCode::Enter);
     assert!(matches!(effects.as_slice(), [Effect::Probe(_)]));
     app.update(Msg::Probed(Err(ClientError::Timeout)));
@@ -380,14 +378,24 @@ fn downloads_ask_first_can_be_cancelled_and_never_offer_what_cannot_run() -> Tes
     let mut app = App::new(Start::Work(None), "/work".into());
     app.onboard();
     app.update(Msg::Discovered(Ok(found(None))));
-    press(&mut app, KeyCode::Enter);
+    let quick = press(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(quick.as_slice(), [Effect::Probe(_)]),
+        "an installed model is checked at once"
+    );
+    press(&mut app, KeyCode::Esc);
     app.update(Msg::Discovered(Err(ClientError::Timeout)));
     let list = screen(&app, 100, 32)?;
     assert!(
         list.contains("did not answer") || list.contains("time"),
         "{list}"
     );
-    for expected in ["installed", "small:3b", "download 2.0 GB", "won't run here"] {
+    for expected in [
+        "INSTALLED",
+        "small:3b",
+        "CAN BE DOWNLOADED",
+        "won't run here",
+    ] {
         assert!(list.contains(expected), "{expected}\n{list}");
     }
     press(&mut app, KeyCode::End);
@@ -396,7 +404,13 @@ fn downloads_ask_first_can_be_cancelled_and_never_offer_what_cannot_run() -> Tes
     assert!(screen(&app, 100, 32)?.contains("Pick one marked recommended"));
 
     press(&mut app, KeyCode::Home);
-    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char('/'));
+    type_text(&mut app, "small");
+    let narrowed = screen(&app, 100, 32)?;
+    assert!(
+        narrowed.contains("license") && !narrowed.contains("huge:70b"),
+        "{narrowed}"
+    );
     assert!(press(&mut app, KeyCode::Enter).is_empty());
     assert!(screen(&app, 100, 32)?.contains("download small:3b?"));
     let started = press(&mut app, KeyCode::Enter);

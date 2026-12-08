@@ -169,6 +169,8 @@ pub(super) struct LocalChoice {
     pub model: String,
     pub size_bytes: Option<u64>,
     pub recommended: bool,
+    pub tools: Option<bool>,
+    pub loaded: bool,
     /// Why this model may disappoint, if there is a reason.
     pub warning: Option<String>,
 }
@@ -189,13 +191,30 @@ impl Item {
         matches!(download.fit, Fit::Comfortable | Fit::Tight | Fit::Unknown)
     }
 
+    fn name(&self) -> &str {
+        match self {
+            Self::Installed(c) | Self::Remote(c) => &c.model,
+            Self::Download(d) => &d.name,
+            Self::Custom => "custom endpoint",
+        }
+    }
+
+    pub(super) fn group(&self) -> &'static str {
+        match self {
+            Self::Installed(_) => "INSTALLED",
+            Self::Download(d) if Self::usable_download(d) => "CAN BE DOWNLOADED",
+            Self::Download(_) => "TOO LARGE FOR THIS MACHINE",
+            Self::Remote(_) | Self::Custom => "ELSEWHERE",
+        }
+    }
+
     /// Lower sorts first: installed, then downloads that fit, then the rest.
     fn rank(&self) -> u8 {
         match self {
             Self::Installed(c) if c.recommended => 0,
             Self::Installed(c) if c.warning.is_none() => 1,
-            Self::Download(d) if d.recommended => 2,
-            Self::Installed(_) => 3,
+            Self::Installed(_) => 2,
+            Self::Download(d) if d.recommended => 3,
             Self::Download(d) if Self::usable_download(d) => 4,
             Self::Download(_) => 5,
             Self::Remote(_) => 6,
@@ -266,6 +285,8 @@ pub(super) struct Setup {
     pub error: Option<String>,
     /// What brought the user here, when they were doing something else.
     pub why: Option<&'static str>,
+    pub search: Option<String>,
+    pub details: bool,
 }
 
 impl Setup {
@@ -278,7 +299,24 @@ impl Setup {
             discovering: true,
             error: None,
             why: None,
+            search: None,
+            details: false,
         }
+    }
+
+    pub(super) fn shown(&self) -> Vec<&Item> {
+        let wanted = self.search.as_deref().unwrap_or_default().to_lowercase();
+        self.items
+            .iter()
+            .filter(|item| item.name().to_lowercase().contains(&wanted))
+            .collect()
+    }
+
+    pub(super) fn quickest(&self) -> Option<&LocalChoice> {
+        self.items.iter().find_map(|item| match item {
+            Item::Installed(choice) if choice.recommended => Some(choice),
+            _ => None,
+        })
     }
 
     pub(super) fn discovered(&mut self, found: Discovery) {
@@ -294,6 +332,8 @@ impl Setup {
                     model: m.name,
                     size_bytes: m.size_bytes,
                     recommended: m.recommended,
+                    tools: m.tools,
+                    loaded: m.loaded,
                     warning: m.note,
                 };
                 if m.remote {
@@ -379,6 +419,9 @@ impl Setup {
 
     /// Returns false when there is no earlier step.
     pub(super) fn back(&mut self) -> bool {
+        if matches!(self.step, Step::Models { .. }) && self.search.take().is_some() {
+            return true;
+        }
         match self.earlier.pop() {
             Some(step) => {
                 self.step = step;
@@ -400,10 +443,11 @@ impl Setup {
 
     /// Whether the current step is a list rather than a form.
     pub(super) fn listing(&self) -> bool {
-        !matches!(
-            self.step,
-            Step::Form { .. } | Step::Providers { .. } | Step::Key { .. } | Step::Hosted { .. }
-        )
+        self.search.is_none()
+            && !matches!(
+                self.step,
+                Step::Form { .. } | Step::Providers { .. } | Step::Key { .. } | Step::Hosted { .. }
+            )
     }
 
     pub(super) fn paste(&mut self, text: &str) {
@@ -432,10 +476,32 @@ impl Setup {
                     },
                     _ => return vec![Effect::Later],
                 };
+                let local = *index == 0;
+                self.search = None;
                 self.forward(next);
+                if local && let Some(choice) = self.quickest().cloned() {
+                    return self.choose(Item::Installed(choice));
+                }
             }
             Step::Models { index } => {
-                if move_in(index, code, self.items.len()) {
+                let wanted = self.search.as_deref().unwrap_or_default().to_lowercase();
+                let found: Vec<Item> = self
+                    .items
+                    .iter()
+                    .filter(|item| item.name().to_lowercase().contains(&wanted))
+                    .cloned()
+                    .collect();
+                if let Some(typed) = &mut self.search
+                    && search(typed, index, code)
+                {
+                    return vec![];
+                }
+                if code == KeyCode::Char('/') {
+                    self.search = Some(String::new());
+                    *index = 0;
+                    return vec![];
+                }
+                if move_in(index, code, found.len()) {
                     self.error = None;
                     return vec![];
                 }
@@ -446,7 +512,7 @@ impl Setup {
                     return vec![Effect::Discover { refresh: c == 'f' }];
                 }
                 if code == KeyCode::Enter
-                    && let Some(item) = self.items.get(*index).cloned()
+                    && let Some(item) = found.get(*index).cloned()
                 {
                     return self.choose(item);
                 }
@@ -549,6 +615,9 @@ impl Setup {
                 }
             }
             Step::Confirm(report) => {
+                if code == KeyCode::Char('d') {
+                    self.details = !self.details;
+                }
                 if code == KeyCode::Enter {
                     let settings = report.settings.clone();
                     // A failed save returns to this confirmation.

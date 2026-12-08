@@ -9,7 +9,7 @@ use super::{
     },
     theme::{Figure, Theme, ends, fit, window, wrap},
 };
-use protocol::{Price, RemoteModel};
+use protocol::{ModelSettings, Price, RemoteModel};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout},
@@ -89,13 +89,16 @@ fn footer(setup: &Setup, theme: &Theme, width: u16, first: bool) -> Line<'static
     let sep = g.sep;
     let (hint, action) = match &setup.step {
         Step::Models { .. } => (
-            format!("{} select {sep} r rescan {sep} f refresh list", g.arrows),
+            format!(
+                "{} select {sep} / search {sep} r rescan {sep} f refresh list",
+                g.arrows
+            ),
             "enter choose",
         ),
         Step::Offer(_) => ("esc back".to_owned(), "enter download"),
         Step::Downloading { .. } => ("esc cancel download".to_owned(), ""),
         Step::Verifying | Step::Saving => ("esc back".to_owned(), ""),
-        Step::Confirm(_) => ("esc back".to_owned(), "enter confirm"),
+        Step::Confirm(_) => (format!("d details {sep} esc back"), "enter start"),
         Step::Place { .. } if first => (
             format!("{} select {sep} esc quit", g.arrows),
             "enter continue",
@@ -197,6 +200,78 @@ fn describe(item: &Item, sep: &str) -> (String, String) {
     }
 }
 
+fn about(item: &Item, theme: &Theme, width: u16) -> Vec<Line<'static>> {
+    let facts: Vec<(&str, String)> = match item {
+        Item::Installed(c) => vec![
+            (
+                "download",
+                match c.size_bytes {
+                    Some(bytes) => format!("done, {} on disk", gigabytes(bytes)),
+                    None => "done".to_owned(),
+                },
+            ),
+            (
+                "tools",
+                match c.tools {
+                    Some(true) => "the server says yes; checked before you start",
+                    Some(false) => "not supported",
+                    None => "unknown until checked",
+                }
+                .to_owned(),
+            ),
+            (
+                "this machine",
+                match (&c.warning, c.loaded, c.recommended) {
+                    (Some(warning), ..) => warning.clone(),
+                    (None, true, _) => "loaded and ready now".to_owned(),
+                    (None, false, true) => {
+                        "recommended: tool-capable and fits in memory (estimate)".to_owned()
+                    }
+                    (None, false, false) => "no known problem".to_owned(),
+                },
+            ),
+            ("served by", server_name(c.server).to_owned()),
+        ],
+        Item::Download(d) => vec![
+            ("download", gigabytes(d.size_bytes)),
+            ("memory", format!("{} (estimate)", d.note)),
+            ("license", d.license.clone()),
+            ("tools", "published as supported, not verified".to_owned()),
+            (
+                "why",
+                if d.recommended {
+                    format!("recommended for this machine. {}", d.about)
+                } else {
+                    d.about.clone()
+                },
+            ),
+        ],
+        Item::Remote(_) => vec![(
+            "runs",
+            "in a cloud through your local server, not on this machine".to_owned(),
+        )],
+        Item::Custom => vec![(
+            "use",
+            "another OpenAI-compatible server on this machine or network".to_owned(),
+        )],
+    };
+    facts
+        .into_iter()
+        .flat_map(|(name, value)| {
+            wrap(&value, usize::from(width).saturating_sub(14))
+                .into_iter()
+                .enumerate()
+                .map(move |(n, part)| {
+                    let name = if n == 0 { name } else { "" };
+                    Line::from(vec![
+                        Span::styled(format!("{name:<14}"), theme.muted),
+                        Span::raw(part),
+                    ])
+                })
+        })
+        .collect()
+}
+
 fn step_lines(
     app: &App,
     setup: &Setup,
@@ -215,8 +290,15 @@ fn step_lines(
             heading(&mut lines, "where should your agents think?");
             let described = room >= 12;
             let spaced = room >= 18;
+            let quick = setup.quickest().map(|choice| {
+                format!("{} is installed. Enter checks it and starts.", choice.model)
+            });
             for (i, (title, description)) in PLACES.iter().enumerate() {
-                let description = if described { description } else { &"" };
+                let description = match &quick {
+                    Some(quick) if i == 0 => quick,
+                    _ => *description,
+                };
+                let description = if described { description } else { "" };
                 if spaced {
                     lines.push(Line::default());
                 }
@@ -248,19 +330,34 @@ fn step_lines(
                     width,
                 ));
             }
-            let shown = window(
-                *index,
-                setup.items.len(),
-                room.saturating_sub(lines.len() + 1) / 2,
-            );
-            let hidden = setup.items.len() - shown.len();
+            if let Some(typed) = &setup.search {
+                lines.push(search_line(theme, typed));
+            }
+            let found = setup.shown();
+            let chosen = found.get(*index).copied();
+            let detail = chosen.map_or_else(Vec::new, |item| about(item, theme, width));
+            let spare = room.saturating_sub(lines.len() + detail.len() + 5);
+            let shown = window(*index, found.len(), spare.max(3));
+            let hidden = found.len() - shown.len();
+            let mut group = "";
             for i in shown {
-                let (title, about) = describe(&setup.items[i], g.sep);
-                lines.extend(theme.choice(i == *index, &title, &about, width));
+                if found[i].group() != group {
+                    group = found[i].group();
+                    lines.push(Line::styled(group, theme.muted));
+                }
+                let (title, _) = describe(found[i], g.sep);
+                lines.extend(theme.choice(i == *index, &title, "", width));
+            }
+            if found.is_empty() {
+                lines.push(Line::styled("no model matches", theme.muted));
             }
             if hidden > 0 {
                 let more = format!("{hidden} more {} {} to see", g.sep, g.arrows);
                 lines.push(Line::styled(more, theme.muted));
+            }
+            if !detail.is_empty() {
+                lines.push(theme.rule(width));
+                lines.extend(detail);
             }
         }
         Step::Providers { filter, index } => {
@@ -427,22 +524,44 @@ fn step_lines(
         Step::Confirm(report) => {
             heading(&mut lines, "ready?");
             lines.push(Line::default());
-            lines.extend(text(&report.settings.describe(), theme.accent, width));
-            for finding in &report.findings {
-                lines.extend(text(&format!("{} {finding}", g.sep), theme.muted, width));
-            }
-            let destination = if report.settings.is_local() {
-                "Prompts stay on this machine."
-            } else {
-                "Prompts, history and files your agents read leave this machine for that server."
+            let model = match &report.settings {
+                ModelSettings::OpenaiCompatible { name, .. } => name.as_str().to_owned(),
+                ModelSettings::Mock { .. } => report.settings.describe(),
             };
-            lines.push(Line::default());
-            lines.extend(text(destination, theme.attention, width));
-            let folder = format!(
-                "Agents can read, not change, {}",
-                theme.path(&app.directory)
-            );
-            lines.extend(text(&folder, Style::new(), width));
+            let (provider, privacy) = if report.settings.is_local() {
+                ("a server on this machine", "Prompts stay on this machine.")
+            } else {
+                (
+                    "a hosted server, which may charge you",
+                    "Prompts, history and files your agents read leave this machine.",
+                )
+            };
+            let rows = [
+                ("model", model.clone()),
+                ("runs on", provider.to_owned()),
+                ("workspace", theme.path(&app.directory)),
+                ("agents may", "read the workspace, not change it".to_owned()),
+                ("privacy", privacy.to_owned()),
+            ];
+            for (name, value) in rows {
+                for (n, part) in wrap(&value, usize::from(width).saturating_sub(12))
+                    .into_iter()
+                    .enumerate()
+                {
+                    let name = if n == 0 { name } else { "" };
+                    lines.push(Line::from(vec![
+                        Span::styled(format!("{name:<12}"), theme.muted),
+                        Span::raw(part),
+                    ]));
+                }
+            }
+            if setup.details {
+                lines.push(Line::default());
+                lines.extend(text(&report.settings.describe(), theme.muted, width));
+                for finding in &report.findings {
+                    lines.extend(text(&format!("{} {finding}", g.sep), theme.muted, width));
+                }
+            }
         }
         Step::Saving => heading(&mut lines, "saving"),
     }
