@@ -17,6 +17,7 @@ const MAX_MATCHES: usize = 100;
 const MAX_VISITED: usize = 5000;
 const MAX_DEPTH: usize = 12;
 const SEARCH_TIME: Duration = Duration::from_secs(8);
+const MISSING: &str = "no such file or directory";
 const SECRET_SUFFIXES: [&str; 5] = [".pem", ".key", ".p12", ".pfx", ".keystore"];
 const SECRET_PREFIXES: [&str; 4] = ["id_rsa", "id_ed25519", "id_ecdsa", "credentials"];
 
@@ -25,6 +26,14 @@ fn forbidden(name: &str) -> bool {
     lower.starts_with('.')
         || SECRET_SUFFIXES.iter().any(|s| lower.ends_with(s))
         || SECRET_PREFIXES.iter().any(|p| lower.starts_with(p))
+}
+
+/// Says which file was opened, when it is not the one named.
+fn noted(note: Option<String>, text: String) -> String {
+    match note {
+        Some(note) => format!("{note}\n{text}"),
+        None => text,
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -87,9 +96,50 @@ impl Sandbox {
         .map(File::from)
         .map_err(|error| match error {
             rustix::io::Errno::LOOP => "symbolic links are not followed".to_owned(),
-            rustix::io::Errno::NOENT => "no such file or directory".to_owned(),
+            rustix::io::Errno::NOENT => MISSING.to_owned(),
             other => format!("cannot open: {other}"),
         })
+    }
+
+    /// The requested path, or the only readable one that differs from it in capitals alone.
+    fn locate(&self, path: &str) -> Result<(PathBuf, Option<String>), String> {
+        let requested = self.relative(path)?;
+        match self.open(&requested) {
+            Err(error) if error == MISSING => {}
+            _ => return Ok((requested, None)),
+        }
+        let mut found = PathBuf::new();
+        for component in requested.components() {
+            let wanted = component.as_os_str().to_string_lossy();
+            let parent = if found.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                &found
+            };
+            let lower = wanted.to_lowercase();
+            let mut names: Vec<String> = self
+                .entries(parent)
+                .map_err(|_| MISSING.to_owned())?
+                .into_iter()
+                .map(|(name, _)| name)
+                .filter(|name| name.to_lowercase() == lower)
+                .collect();
+            if let Some(exact) = names.iter().position(|name| *name == wanted) {
+                names = vec![names.swap_remove(exact)];
+            }
+            match names.as_slice() {
+                [name] => found.push(name),
+                [] => return Err(MISSING.to_owned()),
+                _ => {
+                    return Err(format!(
+                        "{MISSING}; did you mean one of: {}",
+                        names.join(", ")
+                    ));
+                }
+            }
+        }
+        let note = format!("[no `{path}`; this is `{}`]", found.display());
+        Ok((found, Some(note)))
     }
 
     fn text(file: File) -> Result<String, String> {
@@ -116,16 +166,17 @@ impl Sandbox {
         offset: Option<usize>,
         limit: Option<usize>,
     ) -> Result<String, String> {
-        let text = Self::text(self.open(&self.relative(path)?)?)?;
-        if offset.is_none() && limit.is_none() {
-            return Ok(text);
+        let (found, note) = self.locate(path)?;
+        let mut text = Self::text(self.open(&found)?)?;
+        if offset.is_some() || limit.is_some() {
+            text = text
+                .lines()
+                .skip(offset.unwrap_or(1).saturating_sub(1))
+                .take(limit.unwrap_or(usize::MAX))
+                .collect::<Vec<_>>()
+                .join("\n");
         }
-        Ok(text
-            .lines()
-            .skip(offset.unwrap_or(1).saturating_sub(1))
-            .take(limit.unwrap_or(usize::MAX))
-            .collect::<Vec<_>>()
-            .join("\n"))
+        Ok(noted(note, text))
     }
 
     /// Readable entries of a directory as `(name, is_directory)`, sorted.
@@ -157,7 +208,8 @@ impl Sandbox {
     }
 
     pub(super) fn list(&self, path: &str) -> Result<String, String> {
-        let entries = self.entries(&self.relative(path)?)?;
+        let (found, note) = self.locate(path)?;
+        let entries = self.entries(&found)?;
         let total = entries.len();
         let mut output: Vec<String> = entries
             .into_iter()
@@ -167,11 +219,12 @@ impl Sandbox {
         if total > MAX_ENTRIES {
             output.push(format!("[{} more entries]", total - MAX_ENTRIES));
         }
-        Ok(if output.is_empty() {
+        let output = if output.is_empty() {
             "(empty)".to_owned()
         } else {
             output.join("\n")
-        })
+        };
+        Ok(noted(note, output))
     }
 
     pub(super) fn search(&self, query: &str, path: &str) -> Result<String, String> {
@@ -179,7 +232,7 @@ impl Sandbox {
             return Err("query must not be empty".to_owned());
         }
         let started = Instant::now();
-        let mut pending = vec![(self.relative(path)?, 0)];
+        let mut pending = vec![(self.locate(path)?.0, 0)];
         let mut matches = Vec::new();
         let mut visited = 0;
         let mut complete = true;
@@ -273,6 +326,39 @@ mod tests {
         }
         assert_eq!(sandbox.list(".")?, "sub/");
         assert_eq!(sandbox.search("needle", ".")?, "sub/a.txt:2: two needle");
+        Ok(())
+    }
+
+    #[test]
+    fn a_path_wrong_only_in_capitals_is_found_and_reported() -> TestResult {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("work");
+        fs::create_dir_all(root.join("Docs"))?;
+        fs::create_dir_all(root.join("data"))?;
+        fs::write(root.join("Docs/README.md"), "one\ntwo")?;
+        fs::write(root.join("twin.txt"), "lower")?;
+        fs::write(root.join("TWIN.txt"), "upper")?;
+        fs::write(root.join("data/ren.db"), "x")?;
+        fs::write(root.join("Credentials.txt"), "x")?;
+        fs::write(temp.path().join("outside.txt"), "x")?;
+        symlink(temp.path().join("outside.txt"), root.join("Link"))?;
+        let sandbox = Sandbox::new(root.clone(), root.join("data"));
+
+        let read = sandbox.read("docs/readme.md", Some(2), None)?;
+        assert_eq!(read, "[no `docs/readme.md`; this is `Docs/README.md`]\ntwo");
+        assert!(sandbox.list("docs")?.ends_with("README.md"));
+        assert_eq!(sandbox.search("two", "DOCS")?, "Docs/README.md:2: two");
+        // An exact name wins, and two candidates are named instead of guessed between.
+        assert_eq!(sandbox.read("twin.txt", None, None)?, "lower");
+        let unsure = sandbox
+            .read("Twin.txt", None, None)
+            .err()
+            .unwrap_or_default();
+        assert!(unsure.contains("TWIN.txt, twin.txt"), "{unsure}");
+        // Looking again never reaches what could not be read directly.
+        for path in ["link", "credentials.TXT", "DATA/ren.db", "missing.md"] {
+            assert!(sandbox.read(path, None, None).is_err(), "{path}");
+        }
         Ok(())
     }
 }
