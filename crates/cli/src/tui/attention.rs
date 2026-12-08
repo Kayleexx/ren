@@ -2,6 +2,7 @@
 
 use super::{
     app::{App, unfinished},
+    permissions::explained,
     theme::{Theme, fit, window, wrap},
 };
 use protocol::{
@@ -106,10 +107,18 @@ pub(super) fn question(app: &App, theme: &Theme, width: usize) -> Vec<Line<'stat
         return vec![Line::styled("nothing is waiting for you", theme.muted)];
     };
     let (what, keys) = match approval.kind {
-        ApprovalKind::Permission => (
-            format!("@{} wants to use {}", approval.agent, approval.tool),
-            "o allow once    a always allow for this agent    d deny    esc later",
-        ),
+        ApprovalKind::Permission => {
+            let (name, about) = explained(&approval.tool);
+            (
+                format!(
+                    "@{} wants to: {}\n{about}",
+                    approval.agent,
+                    name.to_lowercase()
+                ),
+                "o allow once: only this call\na always allow: every later call by this agent in \
+                 this workspace, until you change it in permissions\nd deny    esc decide later",
+            )
+        }
         ApprovalKind::Outcome => (
             format!(
                 "This action may already have happened: @{} {}\nCheck before answering.",
@@ -130,8 +139,9 @@ pub(super) fn question(app: &App, theme: &Theme, width: usize) -> Vec<Line<'stat
     lines.push(Line::default());
     // Shown whole: nobody should approve arguments they cannot read.
     lines.extend(
-        wrap(&approval.arguments, width)
-            .into_iter()
+        readable(&approval.arguments)
+            .iter()
+            .flat_map(|l| wrap(l, width))
             .map(|l| Line::styled(l, theme.attention)),
     );
     lines.push(Line::default());
@@ -141,6 +151,19 @@ pub(super) fn question(app: &App, theme: &Theme, width: usize) -> Vec<Line<'stat
             .map(|l| Line::styled(l, theme.muted)),
     );
     lines
+}
+
+fn readable(arguments: &str) -> Vec<String> {
+    match serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(arguments) {
+        Ok(fields) => fields
+            .iter()
+            .map(|(name, value)| match value.as_str() {
+                Some(text) => format!("{name}: {text}"),
+                None => format!("{name}: {value}"),
+            })
+            .collect(),
+        Err(_) => vec![arguments.to_owned()],
+    }
 }
 
 fn described(kind: ActivityKind) -> &'static str {

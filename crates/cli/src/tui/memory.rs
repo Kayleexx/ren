@@ -123,6 +123,14 @@ impl MemoryPage {
         self.peeked = self.open.or(self.peek());
     }
 
+    pub(super) fn of(&mut self, agent: AgentName) {
+        self.mode = Mode::Remembered;
+        self.kind = 0;
+        self.owner = Some(Some(agent));
+        self.open = None;
+        self.index = 0;
+    }
+
     pub(super) fn reveal(&mut self, memory: MemoryId) {
         self.mode = Mode::Remembered;
         self.kind = 0;

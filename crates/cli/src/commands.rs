@@ -5,6 +5,7 @@ use crate::{
     client::{Client, ClientError, expect_reply, new_request_id},
     control, doctor, memory, output, settings, tui,
 };
+use clap::CommandFactory;
 use protocol::{
     AgentName, Decision, ErrorBody, ErrorKind, Purpose, Request, RunId, TaskText, ToolStatus,
     Update, WorkspaceView, state::RunState,
@@ -84,6 +85,15 @@ pub(crate) async fn dispatch(cli: Cli) -> u8 {
 async fn run(cli: Cli) -> Result<u8, ClientError> {
     if let Some(Command::Serve { .. } | Command::Pet { .. }) = cli.command {
         return Err(usage("this command is not available yet"));
+    }
+    if let Some(Command::Completions { shell }) = cli.command {
+        let mut script = Vec::new();
+        clap_complete::generate(shell, &mut Cli::command(), "ren", &mut script);
+        return match std::io::Write::write_all(&mut std::io::stdout(), &script) {
+            Ok(()) => Ok(0),
+            Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(0),
+            Err(error) => Err(usage(format!("cannot write the script: {error}"))),
+        };
     }
 
     let env = |name: &str| std::env::var_os(name);
@@ -191,7 +201,13 @@ async fn run(cli: Cli) -> Result<u8, ClientError> {
             permission,
         }) => control::permissions(&context, agent, tool.zip(permission)).await?,
         // Handled above.
-        Some(Command::Doctor | Command::Serve { .. } | Command::Shutdown | Command::Pet { .. }) => {
+        Some(
+            Command::Doctor
+            | Command::Serve { .. }
+            | Command::Shutdown
+            | Command::Completions { .. }
+            | Command::Pet { .. },
+        ) => {
             return Err(usage("this command is not available yet"));
         }
     }

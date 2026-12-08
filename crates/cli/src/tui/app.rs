@@ -1608,6 +1608,13 @@ impl App {
                 }
             }
             KeyCode::Char('d') => self.model_details = !self.model_details,
+            KeyCode::Char('m') => {
+                if let Some(agent) = chosen {
+                    self.memory.of(agent);
+                    return self.act("memory", "");
+                }
+            }
+            KeyCode::Char('c') => return self.act("model", ""),
             KeyCode::Char('p') => {
                 if let Some(agent) = chosen {
                     return self.permissions(agent);
@@ -1996,16 +2003,21 @@ impl App {
     fn change_setting(&mut self, index: usize) -> Vec<Effect> {
         self.overlay = Some(Overlay::Settings { index });
         match index {
-            0 => self.prefs.theme = self.prefs.theme.next(),
-            1 => self.prefs.mascot = !self.prefs.mascot,
-            2 => self.set_motion(!self.prefs.motion),
-            3 => self.prefs.vim = !self.prefs.vim,
-            4 => {
+            1 => return self.permissions(self.selected.clone()),
+            2 => {
+                self.overlay = None;
+                return self.act("memory", "");
+            }
+            3 => self.prefs.theme = self.prefs.theme.next(),
+            4 => self.prefs.mascot = !self.prefs.mascot,
+            5 => self.set_motion(!self.prefs.motion),
+            6 => self.prefs.vim = !self.prefs.vim,
+            7 => {
                 self.overlay = Some(Overlay::Help);
                 return vec![];
             }
-            6 => return self.permissions(self.selected.clone()),
-            7 => self.prefs.mouse = !self.prefs.mouse,
+            8 => self.prefs.mouse = !self.prefs.mouse,
+            9 => return self.act("status", ""),
             _ => {
                 self.onboard();
                 return vec![Effect::Discover { refresh: false }];
@@ -2172,7 +2184,7 @@ impl App {
 }
 
 /// Rows of the settings panel that can be changed or opened.
-pub(super) const SETTINGS: usize = 8;
+pub(super) const SETTINGS: usize = 10;
 // Counted from the task's start: runs carry no finish time.
 const DONE_FOR: u64 = 600;
 const COPYABLE: usize = 20;

@@ -428,8 +428,9 @@ fn downloads_ask_first_can_be_cancelled_and_never_offer_what_cannot_run() -> Tes
     press(&mut app, KeyCode::Enter);
     let checked = app.update(Msg::Pulled(Ok(())));
     assert!(matches!(checked.first(), Some(Effect::Probe(_))));
-    press(&mut app, KeyCode::Esc);
-    press(&mut app, KeyCode::Esc);
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Esc);
+    }
     for _ in 0..3 {
         press(&mut app, KeyCode::Down);
     }
@@ -445,8 +446,17 @@ fn settings_change_appearance_and_play_never_reaches_the_daemon() -> TestResult 
     type_text(&mut app, "settings");
     press(&mut app, KeyCode::Enter);
     let shown = screen(&app, 90, 30)?;
-    for expected in ["theme", "mascot", "animations", "provider", "privacy"] {
+    for expected in [
+        "theme",
+        "mascot",
+        "animations",
+        "MODELS AND PROVIDERS",
+        "privacy",
+    ] {
         assert!(shown.contains(expected), "{expected}\n{shown}");
+    }
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Down);
     }
     assert!(matches!(
         press(&mut app, KeyCode::Enter).as_slice(),
@@ -551,7 +561,7 @@ fn menus_and_settings_stay_usable_on_a_tiny_terminal() -> TestResult {
         press(&mut app, KeyCode::Down);
     }
     let shown = screen(&app, 30, 9)?;
-    assert!(shown.contains("provider"), "{shown}");
+    assert!(shown.contains("animations"), "{shown}");
     Ok(())
 }
 
@@ -792,7 +802,7 @@ fn questions_news_and_delegated_work_come_from_records_and_need_a_deliberate_ans
     );
 
     control(&mut app, 'a');
-    assert!(screen(&app, 100, 30)?.contains("{\"agent\":\"sora\"}"));
+    assert!(screen(&app, 100, 30)?.contains("agent: sora"));
     // Neither Enter nor a paste approves anything.
     assert!(press(&mut app, KeyCode::Enter).is_empty());
     assert!(app.update(Msg::Paste("a".into())).is_empty());

@@ -315,9 +315,11 @@ fn footer_line(app: &App, theme: &Theme, width: u16) -> Line<'static> {
 fn team_keys(app: &App, sep: &str) -> String {
     match app.agents.get(app.team_index) {
         Some(agent) if app.current_run(&agent.name).is_some() => {
-            format!("enter inspect {sep} s stop {sep} t tasks {sep} p permissions")
+            format!("enter inspect {sep} s stop {sep} t tasks {sep} m memory {sep} p permissions")
         }
-        Some(_) => format!("enter talk {sep} t tasks {sep} p permissions {sep} + new"),
+        Some(_) => {
+            format!("enter talk {sep} t tasks {sep} m memory {sep} p permissions {sep} + new")
+        }
         None => format!("enter create {sep} ctrl+k actions"),
     }
 }

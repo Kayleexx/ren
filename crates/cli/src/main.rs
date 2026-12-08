@@ -19,7 +19,12 @@ use std::{path::PathBuf, process::ExitCode};
     after_help = "Shorthand:\n  ren \"task\"          send a task to @main\n  \
     ren @name \"task\"    send a task to a named agent\n  \
     ren -- memory       send a reserved word as a task\n\n\
-    With no arguments, ren opens the workspace."
+    With no arguments, ren opens the workspace.\n\n\
+    Examples:\n  ren new sora \"Review Rust code\"\n  \
+    ren @sora \"explain @src/main.rs#1-40\"\n  \
+    ren run main \"summarise the readme\" --detach --json\n  \
+    ren inspect <task> --context\n\n\
+    Exit codes: 0 done, 1 failed, 2 usage, 3 needs an answer, 4 no daemon, 130 interrupted."
 )]
 pub(crate) struct Cli {
     /// Data directory [env: REN_DATA_DIR]
@@ -37,6 +42,7 @@ pub(crate) struct Cli {
     /// Plain text without live draft output
     #[arg(long, global = true)]
     pub plain: bool,
+    /// Never use colour (NO_COLOR works too)
     #[arg(long, global = true)]
     pub no_color: bool,
     #[command(subcommand)]
@@ -47,7 +53,9 @@ pub(crate) struct Cli {
 pub(crate) enum Command {
     /// Send a task to an agent and wait for the accepted result
     Run {
+        /// Agent name, such as main
         agent: String,
+        /// What to do; write @path or @path#10-40 to attach a file
         #[arg(required = true)]
         task: Vec<String>,
         /// Return the task id once it is saved, without waiting for it
@@ -78,11 +86,18 @@ pub(crate) enum Command {
         command: Option<memory::MemoryCommand>,
     },
     /// Attach to an unfinished task
-    Resume { run: Option<String> },
+    Resume {
+        /// Task id from `ren work`
+        run: Option<String>,
+    },
     /// Cancel a task and anything it delegated
-    Stop { run: String },
+    Stop {
+        /// Task id from `ren work`
+        run: String,
+    },
     /// Show what a task did and what it is waiting for
     Inspect {
+        /// Task id from `ren work`
         run: String,
         #[arg(long, help = "What the model was given, instead of what the task did")]
         context: bool,
@@ -116,6 +131,8 @@ pub(crate) enum Command {
     Serve { rest: Vec<String> },
     /// Stop the background daemon; unfinished tasks resume next time
     Shutdown,
+    /// Print a shell completion script
+    Completions { shell: clap_complete::Shell },
     #[command(hide = true)]
     Pet { rest: Vec<String> },
 }

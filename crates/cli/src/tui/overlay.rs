@@ -238,21 +238,52 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
                 |w| w.model.describe(),
             );
             let settings = [
-                ("theme", prefs.theme.label().to_owned()),
-                ("mascot", on(prefs.mascot).to_owned()),
-                ("animations", on(prefs.motion).to_owned()),
-                ("vim j/k", on(prefs.vim).to_owned()),
-                ("keys", "show all shortcuts".to_owned()),
-                ("provider", model),
-                ("permissions", "what each agent may do".to_owned()),
-                ("mouse", format!("{} (click ren)", on(prefs.mouse))),
+                ("MODELS AND PROVIDERS", "model", model),
+                (
+                    "PERMISSIONS",
+                    "permissions",
+                    "what each agent may do".to_owned(),
+                ),
+                (
+                    "MEMORY AND LEARNING",
+                    "memory",
+                    "notes and background learning".to_owned(),
+                ),
+                ("APPEARANCE", "theme", prefs.theme.label().to_owned()),
+                ("APPEARANCE", "mascot", on(prefs.mascot).to_owned()),
+                ("APPEARANCE", "animations", on(prefs.motion).to_owned()),
+                (
+                    "KEYBOARD AND ACCESSIBILITY",
+                    "vim j/k",
+                    on(prefs.vim).to_owned(),
+                ),
+                (
+                    "KEYBOARD AND ACCESSIBILITY",
+                    "keys",
+                    "show all shortcuts".to_owned(),
+                ),
+                (
+                    "KEYBOARD AND ACCESSIBILITY",
+                    "mouse",
+                    format!("{} (click ren)", on(prefs.mouse)),
+                ),
+                ("RUNTIME", "status", "daemon and resources".to_owned()),
             ];
-            let mut lines: Vec<Line<'static>> = window(*index, settings.len(), room)
-                .map(|i| {
-                    let (name, value) = &settings[i];
-                    rows.row(i == *index, &format!("{name:<13}{value}"))
-                })
-                .collect();
+            let mut lines = Vec::new();
+            let mut group = "";
+            let visible = if room >= 14 {
+                room - 9
+            } else {
+                room.saturating_sub(1).max(1)
+            };
+            for i in window(*index, settings.len(), visible) {
+                let (heading, name, value) = &settings[i];
+                if *heading != group && room >= 14 {
+                    group = heading;
+                    lines.push(rows.muted(heading));
+                }
+                lines.push(rows.row(i == *index, &format!("{name:<13}{value}")));
+            }
             lines.push(Line::default());
             if let Some(workspace) = &app.workspace {
                 let folder = format!("workspace    {} (read-only)", theme.path(&workspace.root));
