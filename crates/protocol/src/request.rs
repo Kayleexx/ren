@@ -1,10 +1,11 @@
 use crate::EventCursor;
 use crate::{
-    ActivityView, AgentName, AgentView, ContextView, DaemonStatus, Decision, Discovery,
-    HostedProvider, LearningView, MemoryChange, MemoryDetail, MemoryDraft, MemoryEdit, MemoryId,
-    MemoryView, MessageView, ModelList, ModelReport, ModelSettings, OperationId, Permission,
-    PermissionView, PullProgress, Purpose, RunId, RunReport, RunView, TaskText, Update,
-    WorkspaceId, WorkspaceView,
+    ActivityView, AgentName, AgentView, AttachmentView, ContextView, DaemonStatus, Decision,
+    Discovery, HostedProvider, LearningView, MemoryChange, MemoryDetail, MemoryDraft, MemoryEdit,
+    MemoryId, MemoryView, MessageView, ModelList, ModelReport, ModelSettings, OperationId,
+    Permission, PermissionView, PullProgress, Purpose, RunId, RunReport, RunView, SearchScope,
+    SearchView, SessionChange, SessionId, SessionView, TaskText, Update, WorkspaceId,
+    WorkspaceView,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -81,6 +82,26 @@ pub enum Request {
     NewSession {
         workspace: WorkspaceId,
         agent: AgentName,
+    },
+    Sessions {
+        workspace: WorkspaceId,
+        query: Option<String>,
+        archived: bool,
+    },
+    ChangeSession {
+        workspace: WorkspaceId,
+        session: SessionId,
+        change: SessionChange,
+    },
+    Search {
+        workspace: WorkspaceId,
+        query: String,
+        scope: SearchScope,
+    },
+    Attachments {
+        workspace: WorkspaceId,
+        agent: AgentName,
+        text: String,
     },
     /// Open questions, and what happened after `after`.
     Activity {
@@ -181,6 +202,9 @@ pub enum Response {
     MemoryDetail(Box<MemoryDetail>),
     Timeline(Vec<MemoryChange>),
     Learning(LearningView),
+    Sessions(Vec<SessionView>),
+    Found(Box<SearchView>),
+    Attachments(Vec<AttachmentView>),
     /// A note was forgotten, along with this many experiences derived from it.
     Forgotten(u32),
     Done,

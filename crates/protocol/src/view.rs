@@ -272,6 +272,8 @@ pub struct ContextView {
     pub estimated: u64,
     pub reported_input: Option<u64>,
     pub cached_input: Option<u64>,
+    pub status: RunState,
+    pub reason: Option<String>,
     pub blocks: Vec<BlockView>,
 }
 
@@ -283,4 +285,6 @@ pub struct RunReport {
     pub steps: Vec<RunStep>,
     pub children: Vec<RunView>,
     pub approvals: Vec<ApprovalView>,
+    pub redone: u32,
+    pub reason: Option<String>,
 }

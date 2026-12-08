@@ -150,7 +150,14 @@ impl Database {
             .into_iter()
             .map(|id| self.listed(parse_id(id)?))
             .collect::<Result<_, StorageError>>()?;
+        let (redone, reason) = self.connection.query_row(
+            "SELECT generation, redo_reason FROM runs WHERE id = ?1",
+            [run.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
         Ok(RunReport {
+            redone,
+            reason,
             approvals: self.approvals("p.run_id = ?1", &run.to_string())?,
             run: view,
             attempts,

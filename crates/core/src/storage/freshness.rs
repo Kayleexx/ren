@@ -210,8 +210,9 @@ pub(super) fn rewind(tx: &Tx<'_>, run: RunId, reason: &str) -> Result<bool, Stor
         [&id],
     )?;
     tx.execute(
-        "UPDATE runs SET generation = generation + 1, read_seq = NULL WHERE id = ?1",
-        [&id],
+        "UPDATE runs SET generation = generation + 1, read_seq = NULL, attached = NULL,
+             redo_reason = ?2 WHERE id = ?1",
+        [&id, &reason.to_owned()],
     )?;
     Ok(true)
 }
@@ -252,6 +253,10 @@ impl Database {
                 for row in rows {
                     let (tool, arguments, outcome) = row?;
                     found.push((tool, arguments, serde_json::from_str(&outcome)?));
+                }
+                for file in super::attach::attached(tx, run)? {
+                    let arguments = file.arguments().to_string();
+                    found.push(("read_file".to_owned(), arguments, file.content));
                 }
             }
             Ok(found)

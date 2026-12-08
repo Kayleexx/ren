@@ -10,7 +10,7 @@ use crate::{
     },
     resource::{Governor, Pressure},
     secret::{Secret, redact},
-    storage::{Authorization, Committed, Entry, Execution, StorageError, Store},
+    storage::{Attached, Authorization, Committed, Entry, Execution, StorageError, Store},
     tool::{self, Effect, Sandbox, Tool},
 };
 use protocol::{
@@ -149,6 +149,7 @@ impl Harness {
         execution: &Execution,
         tools: Vec<ToolSpec>,
     ) -> Result<Option<(InvocationId, ModelResponse)>, RunError> {
+        self.attach(execution).await?;
         let mut retries = 0;
         let mut tight = u32::from(self.local_model && self.governor.pressure() > Pressure::Normal);
         loop {
@@ -311,6 +312,45 @@ impl Harness {
         };
         self.publish_tool(execution.run, &summary, status);
         Ok(true)
+    }
+
+    async fn attach(&self, execution: &Execution) -> Result<(), RunError> {
+        let references = self
+            .read(execution, |db, e| db.unread_attachments(e))
+            .await?;
+        if references.is_empty() {
+            return Ok(());
+        }
+        let limit = output_limit(execution);
+        let sandbox = self.sandbox.clone();
+        let keys: Vec<String> = self.key.iter().map(|k| k.expose().to_owned()).collect();
+        let _permit = self.governor.tool().await;
+        let files = tokio::task::spawn_blocking(move || {
+            references
+                .into_iter()
+                .filter(|r| r.from.is_some() || sandbox.measure(r).is_ok())
+                .map(|reference| {
+                    let call = ToolCall {
+                        id: String::new(),
+                        name: Tool::ReadFile.name().to_owned(),
+                        arguments: reference.arguments(),
+                        origin: None,
+                        extra: None,
+                    };
+                    let content = tool::execute(&sandbox, &call, limit)
+                        .unwrap_or_else(|error| format!("error: {error}"));
+                    Attached {
+                        content: redact(&content, keys.iter().map(String::as_str)),
+                        reference,
+                    }
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .map_err(|error| RunError::Failed(error.to_string()))?;
+        self.read(execution, move |db, e| db.store_attachments(e, &files))
+            .await?;
+        Ok(())
     }
 
     fn outdated(&self, run: RunId, reason: &str) {

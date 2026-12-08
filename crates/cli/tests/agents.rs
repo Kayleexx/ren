@@ -543,6 +543,48 @@ fn the_context_of_a_task_is_shown_as_recorded_until_forgotten() -> TestResult {
 }
 
 #[test]
+fn an_attached_file_is_sent_rechecked_and_resent_when_it_changes() -> TestResult {
+    let answer = json!({"content": "noted"});
+    let (endpoint, requests) = fake_model(vec![None, Some(answer.clone()), Some(answer)])?;
+    let ren = Ren::new()?;
+    fs::write(
+        ren.work().join("note.toml"),
+        "first\nvalue = \"original\"\nlast",
+    )?;
+    use_endpoint(&ren, &endpoint)?;
+
+    for refused in [
+        "read @note.toml#9",
+        "read @.env.local",
+        "read @../outside.txt",
+    ] {
+        let output = ren.run(&[refused])?;
+        assert_eq!(output.status.code(), Some(2), "{refused}");
+        assert!(String::from_utf8(output.stderr)?.contains("cannot attach"));
+    }
+    ren.ok(&["run", "main", "explain @note.toml#2", "--detach"])?;
+    let first = requests.recv_timeout(DEADLINE)?.to_string();
+    assert!(
+        first.contains("original") && !first.contains("above-the-range"),
+        "{first}"
+    );
+    ren.kill_daemon()?;
+    fs::write(
+        ren.work().join("note.toml"),
+        "first\nvalue = \"changed\"\nlast",
+    )?;
+    ren.ok(&["work"])?;
+    let second = requests.recv_timeout(DEADLINE)?.to_string();
+    assert!(second.contains("original"), "{second}");
+    let third = requests.recv_timeout(DEADLINE)?.to_string();
+    assert!(
+        third.contains("changed") && !third.contains("original"),
+        "{third}"
+    );
+    Ok(())
+}
+
+#[test]
 fn memory_survives_a_killed_daemon_and_is_managed_from_the_command_line() -> TestResult {
     let learned = json!({"memories": [{"kind": "fact", "content": "The staging host is marlin",
         "quote": "staging host is called marlin", "topics": ["deploy"]}]});

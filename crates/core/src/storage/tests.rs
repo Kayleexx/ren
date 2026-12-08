@@ -1,5 +1,6 @@
 mod context;
 mod memory;
+mod sessions;
 
 use super::{migrate, notice, *};
 use crate::{

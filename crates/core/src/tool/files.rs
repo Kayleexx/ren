@@ -3,7 +3,9 @@
 //! Paths are opened with `openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS)`, so the kernel itself
 //! refuses escapes without a check-then-open race. Hidden and credential-like names are refused.
 
+use protocol::FileHit;
 use rustix::fs::{CWD, Dir, FileType, Mode, OFlags, ResolveFlags, openat, openat2};
+use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
     io::Read,
@@ -16,8 +18,18 @@ const MAX_ENTRIES: usize = 500;
 const MAX_MATCHES: usize = 100;
 const MAX_VISITED: usize = 5000;
 const MAX_DEPTH: usize = 12;
+const MAX_HITS: usize = 30;
+const MAX_REFERENCES: usize = 5;
+const GENERATED: [&str; 6] = [
+    "target",
+    "node_modules",
+    "dist",
+    "build",
+    "__pycache__",
+    "venv",
+];
 const SEARCH_TIME: Duration = Duration::from_secs(8);
-const MISSING: &str = "no such file or directory";
+pub(crate) const MISSING: &str = "no such file or directory";
 const SECRET_SUFFIXES: [&str; 5] = [".pem", ".key", ".p12", ".pfx", ".keystore"];
 const SECRET_PREFIXES: [&str; 4] = ["id_rsa", "id_ed25519", "id_ecdsa", "credentials"];
 
@@ -227,25 +239,15 @@ impl Sandbox {
         Ok(noted(note, output))
     }
 
-    pub(super) fn search(&self, query: &str, path: &str) -> Result<String, String> {
-        if query.is_empty() {
-            return Err("query must not be empty".to_owned());
-        }
+    fn walk(&self, start: PathBuf, mut visit: impl FnMut(&Path) -> bool) -> Result<bool, String> {
         let started = Instant::now();
-        let mut pending = vec![(self.locate(path)?.0, 0)];
-        let mut matches = Vec::new();
+        let mut pending = vec![(start, 0)];
         let mut visited = 0;
-        let mut complete = true;
         while let Some((directory, depth)) = pending.pop() {
             for (name, is_directory) in self.entries(&directory)? {
                 visited += 1;
-                if visited > MAX_VISITED
-                    || matches.len() >= MAX_MATCHES
-                    || started.elapsed() > SEARCH_TIME
-                {
-                    complete = false;
-                    pending.clear();
-                    break;
+                if visited > MAX_VISITED || started.elapsed() > SEARCH_TIME {
+                    return Ok(false);
                 }
                 let child = if directory == Path::new(".") {
                     PathBuf::from(&name)
@@ -253,23 +255,43 @@ impl Sandbox {
                     directory.join(&name)
                 };
                 if is_directory {
-                    // Build output would drown real results.
-                    if depth < MAX_DEPTH && name != "target" && name != "node_modules" {
+                    if depth < MAX_DEPTH && !GENERATED.contains(&name.as_str()) {
                         pending.push((child, depth + 1));
                     }
-                    continue;
-                }
-                let Ok(text) = self.open(&child).and_then(Self::text) else {
-                    continue;
-                };
-                for (number, line) in text.lines().enumerate() {
-                    if line.contains(query) && matches.len() < MAX_MATCHES {
-                        let line: String = line.trim().chars().take(200).collect();
-                        matches.push(format!("{}:{}: {line}", child.display(), number + 1));
-                    }
+                } else if !visit(&child) {
+                    return Ok(false);
                 }
             }
         }
+        Ok(true)
+    }
+
+    fn lines(&self, path: &Path, mut found: impl FnMut(usize, &str) -> bool) {
+        let Ok(text) = self.open(path).and_then(Self::text) else {
+            return;
+        };
+        for (number, line) in text.lines().enumerate() {
+            if !found(number + 1, line) {
+                break;
+            }
+        }
+    }
+
+    pub(super) fn search(&self, query: &str, path: &str) -> Result<String, String> {
+        if query.is_empty() {
+            return Err("query must not be empty".to_owned());
+        }
+        let mut matches = Vec::new();
+        let complete = self.walk(self.locate(path)?.0, |child| {
+            self.lines(child, |number, line| {
+                if line.contains(query) && matches.len() < MAX_MATCHES {
+                    let line: String = line.trim().chars().take(200).collect();
+                    matches.push(format!("{}:{number}: {line}", child.display()));
+                }
+                matches.len() < MAX_MATCHES
+            });
+            matches.len() < MAX_MATCHES
+        })?;
         if matches.is_empty() {
             matches.push("no matches".to_owned());
         }
@@ -278,6 +300,130 @@ impl Sandbox {
         }
         Ok(matches.join("\n"))
     }
+
+    pub fn find(&self, query: &str, contents: bool) -> Vec<FileHit> {
+        let query = query.trim().to_lowercase();
+        let mut named = Vec::new();
+        let mut inside = Vec::new();
+        let walked = self.walk(PathBuf::from("."), |child| {
+            let path = child.display().to_string();
+            let lower = path.to_lowercase();
+            if query.split_whitespace().all(|word| lower.contains(word)) {
+                named.push(path.clone());
+            }
+            if contents && query.chars().count() >= 3 && inside.len() < MAX_HITS {
+                self.lines(child, |number, line| {
+                    let hit = line.to_lowercase().contains(&query);
+                    if hit {
+                        inside.push(FileHit {
+                            path: path.clone(),
+                            line: u32::try_from(number).ok(),
+                            excerpt: line.trim().chars().take(120).collect(),
+                        });
+                    }
+                    !hit
+                });
+            }
+            true
+        });
+        if walked.is_err() {
+            return Vec::new();
+        }
+        let base = |path: &str| path.rsplit('/').next().unwrap_or(path).to_lowercase();
+        named.sort_by_key(|path| (!base(path).starts_with(&query), path.len(), path.clone()));
+        named
+            .into_iter()
+            .take(MAX_HITS)
+            .map(|path| FileHit {
+                path,
+                line: None,
+                excerpt: String::new(),
+            })
+            .chain(inside)
+            .collect()
+    }
+
+    pub fn measure(&self, reference: &Reference) -> Result<(u64, u32), String> {
+        let (found, _) = self.locate(&reference.path)?;
+        let text = Self::text(self.open(&found)?)?;
+        let skip = reference.from.map_or(0, |from| from.saturating_sub(1)) as usize;
+        let take = match (reference.from, reference.to) {
+            (Some(from), Some(to)) => to.saturating_sub(from) as usize + 1,
+            _ => usize::MAX,
+        };
+        let (mut bytes, mut lines) = (0, 0);
+        for line in text.lines().skip(skip).take(take) {
+            bytes += line.len() as u64 + 1;
+            lines += 1;
+        }
+        if lines == 0 && reference.from.is_some() {
+            return Err("the file has no such lines".to_owned());
+        }
+        Ok((bytes, lines))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reference {
+    pub path: String,
+    pub from: Option<u32>,
+    pub to: Option<u32>,
+}
+
+impl Reference {
+    pub fn label(&self) -> String {
+        match (self.from, self.to) {
+            (Some(from), Some(to)) if from != to => format!("{} lines {from}-{to}", self.path),
+            (Some(from), _) => format!("{} line {from}", self.path),
+            _ => self.path.clone(),
+        }
+    }
+
+    pub fn arguments(&self) -> serde_json::Value {
+        let mut arguments = serde_json::json!({ "path": self.path });
+        if let Some(from) = self.from {
+            arguments["offset"] = from.into();
+            arguments["limit"] = (self.to.unwrap_or(from).saturating_sub(from) + 1).into();
+        }
+        arguments
+    }
+}
+
+pub fn references(text: &str) -> Vec<Reference> {
+    let mut found: Vec<Reference> = Vec::new();
+    for word in text.split_whitespace() {
+        let Some(word) = word.strip_prefix('@') else {
+            continue;
+        };
+        let word = word.trim_end_matches(['.', ',', ':', ';', '!', '?', ')']);
+        let (path, range) = word
+            .split_once('#')
+            .map_or((word, None), |(path, range)| (path, Some(range)));
+        if !(path.contains(['.', '/']) || range.is_some()) || path.is_empty() {
+            continue;
+        }
+        let mut numbers = range.unwrap_or_default().splitn(2, '-');
+        let mut number = || {
+            numbers
+                .next()
+                .and_then(|n| n.trim_start_matches('L').parse::<u32>().ok())
+                .filter(|n| *n > 0)
+        };
+        let from = number();
+        let to = number().filter(|to| from.is_some_and(|from| *to >= from));
+        let reference = Reference {
+            path: path.to_owned(),
+            from,
+            to: to.or(from),
+        };
+        if !found.contains(&reference) {
+            found.push(reference);
+        }
+        if found.len() == MAX_REFERENCES {
+            break;
+        }
+    }
+    found
 }
 
 #[cfg(test)]
@@ -360,5 +506,12 @@ mod tests {
             assert!(sandbox.read(path, None, None).is_err(), "{path}");
         }
         Ok(())
+    }
+
+    #[test]
+    fn references_are_paths_with_optional_lines() {
+        let found = references("see @src/a.rs#3-9, @b.md and @sky or mail a@b.com @x#2.");
+        let labels: Vec<String> = found.iter().map(Reference::label).collect();
+        assert_eq!(labels, ["src/a.rs lines 3-9", "b.md", "x line 2"]);
     }
 }

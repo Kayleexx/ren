@@ -9,10 +9,12 @@ use crate::{
     scheduler::Registry,
     secret::Secret,
     storage::{Database, StorageError, Store},
+    tool::{MISSING, Sandbox, references},
 };
 use protocol::{
-    Endpoint, EnvVarName, ErrorBody, ErrorKind, ModelSettings, Request, RequestId, Response, RunId,
-    RunView, Update, state::RunState,
+    AgentName, AttachmentView, Endpoint, EnvVarName, ErrorBody, ErrorKind, ModelSettings,
+    Permission, Request, RequestId, Response, RunId, RunView, SearchScope, SearchView, Update,
+    WorkspaceId, state::RunState,
 };
 use std::{
     collections::HashMap,
@@ -24,6 +26,8 @@ use tokio::sync::{Semaphore, broadcast, mpsc};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 const DISK_LOW: &str = "less than 100 MiB free where Ren keeps its data; free space and retry";
+const MAX_ATTACHED_BYTES: u64 = 32 * 1024;
+const NOT_A_FILE: &str = "no such file, so it is sent as ordinary words";
 
 #[derive(Debug, thiserror::Error)]
 pub enum StartError {
@@ -241,6 +245,18 @@ impl Runtime {
                 if resource::disk_is_low(&self.inner.data_dir) {
                     return Err(refuse(ErrorKind::Storage, DISK_LOW));
                 }
+                let refused = self
+                    .attachments(workspace, agent.clone(), text.as_str())
+                    .await?
+                    .into_iter()
+                    .find_map(|file| {
+                        let missing = file.problem.as_deref() == Some(NOT_A_FILE);
+                        let problem = file.problem.filter(|_| !missing)?;
+                        Some(format!("cannot attach @{}: {problem}", file.path))
+                    });
+                if let Some(refused) = refused {
+                    return Err(refuse(ErrorKind::InvalidInput, refused));
+                }
                 let (run, agent) = store
                     .call(move |db| db.submit(workspace, &agent, &text, request_id))
                     .await
@@ -248,6 +264,37 @@ impl Runtime {
                 self.inner.wake(agent);
                 Response::Accepted(run)
             }
+            Request::Sessions {
+                workspace,
+                query,
+                archived,
+            } => Response::Sessions(
+                store
+                    .call(move |db| db.sessions(workspace, query.as_deref(), archived))
+                    .await
+                    .map_err(storage_error)?,
+            ),
+            Request::ChangeSession {
+                workspace,
+                session,
+                change,
+            } => {
+                store
+                    .call(move |db| db.change_session(workspace, session, &change))
+                    .await
+                    .map_err(storage_error)?;
+                Response::Done
+            }
+            Request::Search {
+                workspace,
+                query,
+                scope,
+            } => Response::Found(Box::new(self.search(workspace, query, scope).await?)),
+            Request::Attachments {
+                workspace,
+                agent,
+                text,
+            } => Response::Attachments(self.attachments(workspace, agent, &text).await?),
             Request::Cancel { run } => {
                 let view = store
                     .call(move |db| db.cancel(run))
@@ -416,6 +463,104 @@ impl Runtime {
             }
         };
         Ok(response)
+    }
+
+    async fn sandbox(&self, workspace: WorkspaceId) -> Result<Sandbox, ErrorBody> {
+        let root = self
+            .inner
+            .store
+            .call(move |db| db.workspace(workspace))
+            .await
+            .map_err(storage_error)?
+            .root;
+        Ok(Sandbox::new(root, self.inner.data_dir.clone()))
+    }
+
+    async fn search(
+        &self,
+        workspace: WorkspaceId,
+        query: String,
+        scope: SearchScope,
+    ) -> Result<SearchView, ErrorBody> {
+        let sandbox = self.sandbox(workspace).await?;
+        let contents = scope == SearchScope::Everything;
+        let wanted = query.clone();
+        let files = tokio::task::spawn_blocking(move || sandbox.find(&wanted, contents))
+            .await
+            .map_err(|e| refuse(ErrorKind::Storage, e.to_string()))?;
+        let mut found = SearchView {
+            files,
+            ..SearchView::default()
+        };
+        if contents && !query.trim().is_empty() {
+            self.inner
+                .store
+                .call(move |db| {
+                    let query = query.trim();
+                    found.sessions = db.sessions(workspace, Some(query), false)?;
+                    found.tasks = db.search_runs(workspace, query)?;
+                    found.memories = db.memories(workspace, Some(query), false, 20)?;
+                    Ok(found)
+                })
+                .await
+                .map_err(storage_error)
+        } else {
+            Ok(found)
+        }
+    }
+
+    async fn attachments(
+        &self,
+        workspace: WorkspaceId,
+        agent: AgentName,
+        text: &str,
+    ) -> Result<Vec<AttachmentView>, ErrorBody> {
+        let references = references(text);
+        if references.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sandbox = self.sandbox(workspace).await?;
+        let name = agent.clone();
+        let denied = self
+            .inner
+            .store
+            .call(move |db| db.permissions(workspace, &name))
+            .await
+            .map_err(storage_error)?
+            .iter()
+            .any(|p| p.tool == "read_file" && p.permission == Permission::Deny);
+        tokio::task::spawn_blocking(move || {
+            references
+                .into_iter()
+                .map(|reference| {
+                    let measured = if denied {
+                        Err(format!("@{agent} may not read files"))
+                    } else {
+                        sandbox.measure(&reference)
+                    };
+                    let (bytes, lines, mut problem) = match measured {
+                        Ok((bytes, lines)) => (bytes, lines, None),
+                        Err(problem) => (0, 0, Some(problem)),
+                    };
+                    if bytes > MAX_ATTACHED_BYTES {
+                        problem = Some("too large to attach; add a line range like #1-200".into());
+                    }
+                    if reference.from.is_none() && problem.as_deref() == Some(MISSING) {
+                        problem = Some(NOT_A_FILE.to_owned());
+                    }
+                    AttachmentView {
+                        path: reference.path,
+                        from: reference.from,
+                        to: reference.to,
+                        bytes,
+                        lines,
+                        problem,
+                    }
+                })
+                .collect()
+        })
+        .await
+        .map_err(|e| refuse(ErrorKind::Storage, e.to_string()))
     }
 
     /// Adds the live reason a run has not started, which storage does not keep.

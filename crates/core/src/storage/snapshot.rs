@@ -1,5 +1,6 @@
 use super::{
-    Database, Entry, Execution, Recall, Recalled, StorageError, Tx,
+    Attached, Database, Entry, Execution, Recall, Recalled, StorageError, Tx,
+    attach::attached,
     execution::{owned, transcript},
     freshness::{self, Freshness},
     policy::enforce_in,
@@ -17,6 +18,7 @@ pub struct Snapshot {
     pub recall: Recall,
     pub changes: Vec<(i64, Recalled)>,
     pub earlier: Vec<Earlier>,
+    pub files: Vec<Attached>,
 }
 
 #[derive(Debug)]
@@ -160,6 +162,7 @@ fn gather(
         recall,
         changes,
         earlier: earlier(tx, execution)?,
+        files: attached(tx, run)?,
     }))
 }
 

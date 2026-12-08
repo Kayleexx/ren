@@ -84,6 +84,11 @@ impl Database {
             });
         }
         let usage = &response["usage"];
+        let reason: Option<String> = self.connection.query_row(
+            "SELECT redo_reason FROM runs WHERE id = ?1",
+            [&id],
+            |row| row.get(0),
+        )?;
         Ok(ContextView {
             run,
             agent: view.agent,
@@ -95,6 +100,8 @@ impl Database {
             estimated: number(&record["used"]),
             reported_input: usage["input_tokens"].as_u64().filter(|n| *n > 0),
             cached_input: usage["cached_input_tokens"].as_u64(),
+            status: view.status,
+            reason,
             blocks,
         })
     }

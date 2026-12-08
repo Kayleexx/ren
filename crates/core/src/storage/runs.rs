@@ -71,8 +71,9 @@ impl Database {
             }
             let current: Option<String> = tx
                 .query_row(
-                    "SELECT id FROM sessions WHERE agent_id = ?1 AND delegated = 0
-                     ORDER BY rowid DESC LIMIT 1",
+                    "SELECT id FROM sessions
+                     WHERE agent_id = ?1 AND delegated = 0 AND archived = 0
+                     ORDER BY opened DESC, rowid DESC LIMIT 1",
                     [agent.id.to_string()],
                     |row| row.get(0),
                 )
@@ -188,7 +189,8 @@ impl Database {
         let agent = self.agent(workspace, agent)?;
         self.write(|tx| {
             tx.execute(
-                "INSERT INTO sessions (id, agent_id, created_at) VALUES (?1, ?2, ?3)",
+                "INSERT INTO sessions (id, agent_id, created_at, opened)
+                 VALUES (?1, ?2, ?3, (SELECT coalesce(max(opened), 0) + 1 FROM sessions))",
                 params![
                     SessionId::new(tx.new_id()).to_string(),
                     agent.id.to_string(),
@@ -210,8 +212,9 @@ impl Database {
         // Queued runs have no message yet; their input is shown from the run itself.
         let mut statement = self.connection.prepare(
             "WITH current AS
-                (SELECT id FROM sessions WHERE agent_id = ?1 AND delegated = 0
-                 ORDER BY rowid DESC LIMIT 1),
+                (SELECT id FROM sessions
+                 WHERE agent_id = ?1 AND delegated = 0 AND archived = 0
+                 ORDER BY opened DESC, rowid DESC LIMIT 1),
              recent AS
                 (SELECT id FROM runs WHERE session_id IN current ORDER BY rowid DESC LIMIT 50)
              SELECT r.id, r.status, m.role, m.content, m.tool_calls_json, r.rowid, m.seq

@@ -864,6 +864,8 @@ fn a_local_model_that_cannot_keep_up_is_pointed_out_but_never_replaced() -> Test
 
 fn report(run: protocol::RunView) -> Box<protocol::RunReport> {
     Box::new(protocol::RunReport {
+        redone: 0,
+        reason: None,
         run,
         attempts: 1,
         recoveries: 0,

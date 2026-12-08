@@ -3,7 +3,8 @@
 mod calc;
 mod files;
 
-pub use files::Sandbox;
+pub(crate) use files::MISSING;
+pub use files::{Reference, Sandbox, references};
 
 use crate::model::{ToolCall, ToolSpec};
 use protocol::Permission;

@@ -11,6 +11,7 @@ mod model;
 mod request;
 pub mod state;
 mod view;
+mod work;
 
 pub use envelope::{
     MAX_FRAME_BYTES, Outcome, PROTOCOL_VERSION, ProtocolError, RequestEnvelope, ResponseEnvelope,
@@ -39,3 +40,4 @@ pub use view::{
     BlockState, BlockView, ContextView, DaemonStatus, Decision, MessageView, Permission,
     PermissionView, Role, RunReport, RunStep, RunView, ToolStatus, Update, WorkspaceView,
 };
+pub use work::{AttachmentView, FileHit, SearchScope, SearchView, SessionChange, SessionView};

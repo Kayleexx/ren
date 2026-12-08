@@ -3,6 +3,7 @@
 
 mod activity;
 mod agents;
+mod attach;
 mod browse;
 mod claim;
 mod delegate;
@@ -18,12 +19,14 @@ mod notice;
 mod policy;
 mod recall;
 mod runs;
+mod sessions;
 mod snapshot;
 mod store;
 #[cfg(test)]
 mod tests;
 mod workspaces;
 
+pub use attach::Attached;
 pub use claim::{LEASE, Next};
 pub use delegate::{MAX_CHILDREN, MAX_DEPTH};
 pub use execution::{Committed, Entry, Execution, RunConfig, ToolRecord, Usage};
