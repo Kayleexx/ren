@@ -1226,6 +1226,34 @@ fn the_team_profile_shows_model_access_and_only_its_own_actions() -> TestResult 
         assert!(shown.contains(expected), "{expected}\n{shown}");
     }
     assert_eq!(shown.matches("enter talk").count(), 1, "{shown}");
+    // The endpoint is only spelled out on request, and the server is not named.
+    if let Some(workspace) = app.workspace.as_mut() {
+        workspace.model = ModelSettings::OpenaiCompatible {
+            name: "qwen3.5:4b".to_owned().try_into()?,
+            endpoint: Endpoint::try_from("http://127.0.0.1:11434/v1".to_owned())?,
+            api_key_env: None,
+            stored_key: false,
+            context_tokens: 8192,
+            max_output_tokens: 1024,
+            tools: true,
+            streaming: true,
+            server: ServerKind::Ollama,
+            keep_alive_secs: None,
+            max_concurrent: None,
+        };
+    }
+    let short = screen(&app, 120, 40)?;
+    assert!(short.contains("model    qwen3.5:4b "), "{short}");
+    assert!(
+        !short.contains("127.0.0.1") && !short.contains("ollama"),
+        "{short}"
+    );
+    press(&mut app, KeyCode::Char('d'));
+    assert!(screen(&app, 120, 40)?.contains("http://127.0.0.1:11434/v1"));
+    press(&mut app, KeyCode::Char('d'));
+    for (width, height) in [(30, 9), (60, 22), (100, 30), (300, 70)] {
+        screen(&app, width, height)?;
+    }
     let next = press(&mut app, KeyCode::Down);
     assert!(
         matches!(next.as_slice(), [Effect::Permissions { agent, .. }] if agent.as_str() == "sora")

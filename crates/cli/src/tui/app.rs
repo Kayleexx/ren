@@ -288,6 +288,8 @@ pub(super) struct App {
     pub profile: Option<(AgentName, Option<Vec<PermissionView>>)>,
     pub raw: bool,
     pub team_index: usize,
+    /// Whether Team spells out the model's endpoint.
+    pub model_details: bool,
     pub memory: MemoryPage,
     /// A task the user asked to see, and whether to ask about stopping it.
     awaiting: Option<(RunId, bool)>,
@@ -338,6 +340,7 @@ impl App {
             profile: None,
             raw: false,
             team_index: 0,
+            model_details: false,
             memory: MemoryPage::new(),
             awaiting: None,
             pending: None,
@@ -1297,6 +1300,7 @@ impl App {
                     });
                 }
             }
+            KeyCode::Char('d') => self.model_details = !self.model_details,
             KeyCode::Char('p') => {
                 if let Some(agent) = chosen {
                     return self.permissions(agent);

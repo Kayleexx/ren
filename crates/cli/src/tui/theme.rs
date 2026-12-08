@@ -488,7 +488,7 @@ fn coats(light: bool, exact: bool) -> [Color; Avatar::CREATURES as usize] {
     })
 }
 
-trait Background {
+pub(super) trait Background {
     fn bg_of(self, other: Style) -> Style;
 }
 

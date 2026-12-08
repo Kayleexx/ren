@@ -8,7 +8,7 @@ use super::{
     markdown::{self, Block as Part},
     memory, overlay, permissions, setup_view,
     tasks::label,
-    theme::{Theme, ends, fit, wrap},
+    theme::{Background, Theme, ends, fit, wrap},
 };
 use protocol::{
     AgentView, ModelSettings, Permission, Role, RunId, ServerKind, state::AgentState,
@@ -272,6 +272,8 @@ fn footer_line(app: &App, theme: &Theme, width: u16) -> Line<'static> {
     let count = app.agents.len();
     let plural = if count == 1 { "" } else { "s" };
     let left = match &app.workspace {
+        // Team shows the model in the agent's profile.
+        Some(_) if count > 0 && app.view == View::Team => format!("{count} agent{plural}"),
         Some(w) if count > 0 => format!("{count} agent{plural} {sep} {}", provider(&w.model)),
         None if app.exploring => format!("no model {sep} /model sets one up"),
         _ => String::new(),
@@ -860,6 +862,15 @@ fn entry(
         fit(&format!("@{}", agent.name), room, g.ellipsis),
         if chosen { theme.accent } else { theme.strong },
     );
+    let tint = |lines: &mut [Line<'static>]| {
+        for line in lines.iter_mut().filter(|_| chosen) {
+            let spare = (room + 2).saturating_sub(line.width());
+            line.spans.push(Span::raw(" ".repeat(spare)));
+            for span in &mut line.spans {
+                span.style = span.style.bg_of(theme.selected);
+            }
+        }
+    };
     let mut text = vec![
         Line::from(vec![Span::styled(format!("{mark} "), theme.accent), name]),
         Line::from(vec![Span::raw("  "), Span::styled(state, style)]),
@@ -873,9 +884,11 @@ fn entry(
             text[0].spans.splice(1..1, [face, Span::raw(" ")]);
         }
         text.pop();
+        tint(&mut text);
         text.push(Line::default());
         return text;
     }
+    tint(&mut text);
     text.push(Line::default());
     let portrait = theme.portrait(
         agent.avatar,
@@ -919,7 +932,12 @@ fn draw_team(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
                 } else {
                     (" ", theme.muted)
                 };
-                lines.push(Line::styled(format!("{mark} + new agent"), style));
+                let style = if chosen {
+                    style.bg_of(theme.selected)
+                } else {
+                    style
+                };
+                lines.push(Line::styled(format!("{mark} + new agent "), style));
             }
         }
     }
@@ -954,35 +972,71 @@ fn access(app: &App, theme: &Theme, agent: &AgentView, width: usize) -> Vec<Line
         return field(theme, "access", "asking the daemon", width);
     };
     let mut lines = Vec::new();
-    for (permission, name) in [
-        (Permission::Allow, "allows"),
-        (Permission::Ask, "asks"),
-        (Permission::Deny, "denies"),
+    for (permission, name, style) in [
+        (Permission::Allow, "allows", theme.accent),
+        (Permission::Ask, "asks", theme.attention),
+        (Permission::Deny, "denies", theme.error),
     ] {
         let tools: Vec<&str> = rules
             .iter()
             .filter(|rule| rule.permission == permission)
             .map(|rule| permissions::explained(&rule.tool).0)
             .collect();
-        if !tools.is_empty() {
-            lines.extend(field(theme, name, &tools.join(", ").to_lowercase(), width));
+        if tools.is_empty() {
+            continue;
         }
+        // Wraps between tools, so no description is split across rows.
+        let room = width.saturating_sub(LABEL);
+        let mut rows = vec![String::new()];
+        for (at, tool) in tools.iter().enumerate() {
+            let comma = if at + 1 < tools.len() { "," } else { "" };
+            for word in wrap(&format!("{}{comma}", tool.to_lowercase()), room) {
+                match rows.last_mut() {
+                    Some(row) if row.is_empty() => row.push_str(&word),
+                    Some(row) if Span::raw(format!("{row} {word}")).width() <= room => {
+                        row.push(' ');
+                        row.push_str(&word);
+                    }
+                    _ => rows.push(word),
+                }
+            }
+        }
+        lines.extend(labelled(name, style, rows));
     }
     lines
 }
 
+const LABEL: usize = 9;
+
 fn field(theme: &Theme, name: &str, value: &str, width: usize) -> Vec<Line<'static>> {
-    wrap(value, width.saturating_sub(9))
-        .into_iter()
+    let rows = wrap(value, width.saturating_sub(LABEL));
+    labelled(name, theme.muted, rows)
+}
+
+fn labelled(name: &str, style: Style, rows: Vec<String>) -> Vec<Line<'static>> {
+    rows.into_iter()
         .enumerate()
         .map(|(number, part)| {
             let name = if number == 0 { name } else { "" };
             Line::from(vec![
-                Span::styled(format!("{name:<9}"), theme.muted),
+                Span::styled(format!("{name:<LABEL$}"), style),
                 Span::raw(part),
             ])
         })
         .collect()
+}
+
+// The model by name; a hosted one also says where requests go.
+fn model_name(model: &ModelSettings) -> String {
+    match model {
+        ModelSettings::OpenaiCompatible { name, .. } if model.is_local() => {
+            name.as_str().to_owned()
+        }
+        ModelSettings::OpenaiCompatible { name, .. } => {
+            format!("{} at {}", name.as_str(), provider(model))
+        }
+        ModelSettings::Mock { .. } => model.describe(),
+    }
 }
 
 /// The chosen agent in full: who it is, what it may do and what it has done.
@@ -1031,7 +1085,13 @@ fn draw_agent(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
     };
     lines.push(Line::default());
     if let Some(workspace) = &app.workspace {
-        lines.extend(field(theme, "model", &workspace.model.describe(), width));
+        let model = if app.model_details {
+            workspace.model.describe()
+        } else {
+            model_name(&workspace.model)
+        };
+        lines.extend(field(theme, "model", &model, width));
+        lines.push(Line::default());
     }
     lines.extend(access(app, theme, agent, width));
     lines.push(Line::default());
@@ -1065,7 +1125,11 @@ fn draw_agent(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
         lines.push(Line::default());
     }
     lines.push(Line::styled(
-        fit(&team_keys(app, g.sep), width, g.ellipsis),
+        fit(
+            &format!("{} {} d model", team_keys(app, g.sep), g.sep),
+            width,
+            g.ellipsis,
+        ),
         theme.muted,
     ));
     frame.render_widget(Paragraph::new(lines), area);
