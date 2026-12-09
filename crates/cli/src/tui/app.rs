@@ -1712,7 +1712,15 @@ impl App {
                     tasks::Act::Stop(run) => vec![Effect::Send(Request::Cancel { run })],
                 }
             }
-            _ if cancel => vec![],
+            Overlay::AgentPicker {
+                filter,
+                attaching: true,
+                ..
+            } if cancel => {
+                self.composer.insert(&format!("@{filter}"));
+                vec![]
+            }
+            ref other if cancel && !matches!(other, Overlay::Chats(_)) => vec![],
             Overlay::Help | Overlay::Status(_) => vec![],
             Overlay::Settings { mut index } => {
                 match key.code {

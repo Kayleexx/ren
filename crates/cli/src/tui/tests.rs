@@ -13,8 +13,8 @@ use protocol::{
     AgentId, AgentName, AgentView, Author, Discovery, Download, Endpoint, EvidenceView, Fit,
     HostedProvider, LearningView, LocalModel, LocalServer, MemoryDetail, MemoryId, MemoryKind,
     MemoryStatus, MemoryView, MessageView, ModelList, ModelSettings, Price, PullProgress,
-    RemoteModel, Request, Role, RunId, ServerKind, Timestamp, Update, Urgency, WorkspaceId,
-    WorkspaceView, state::AgentState, state::RunState,
+    RemoteModel, Request, Role, RunId, ServerKind, SessionId, SessionView, Timestamp, Update,
+    Urgency, WorkspaceId, WorkspaceView, state::AgentState, state::RunState,
 };
 use ratatui::{Terminal, backend::TestBackend};
 use uuid::Uuid;
@@ -1461,5 +1461,36 @@ fn work_shows_the_creature_of_the_agent_being_talked_to() -> TestResult {
     let ren = shown(&app)?;
     app.selected = app.agents[1].name.clone();
     assert_ne!(shown(&app)?, ren);
+    Ok(())
+}
+
+#[test]
+fn escape_keeps_typed_words_and_only_leaves_the_rename() -> TestResult {
+    let mut app = app()?;
+    type_text(&mut app, "mail ");
+    press(&mut app, KeyCode::Char('@'));
+    type_text(&mut app, "bob");
+    press(&mut app, KeyCode::Esc);
+    assert!(app.composer == "mail @bob" && app.overlay.is_none());
+
+    app.composer.clear();
+    press(&mut app, KeyCode::Char('/'));
+    type_text(&mut app, "sessions");
+    press(&mut app, KeyCode::Enter);
+    app.update(Msg::Chats(Ok(vec![SessionView {
+        id: SessionId::new(Uuid::from_u128(3)),
+        agent: AgentName::main(),
+        title: "old title".into(),
+        tasks: 1,
+        updated_at: protocol::Timestamp(0),
+        current: true,
+        archived: false,
+        excerpt: None,
+    }])));
+    control(&mut app, 'e');
+    press(&mut app, KeyCode::Esc);
+    assert!(screen(&app, 90, 30)?.contains("old title"));
+    press(&mut app, KeyCode::Esc);
+    assert!(app.overlay.is_none());
     Ok(())
 }
