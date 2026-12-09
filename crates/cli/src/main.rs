@@ -42,8 +42,7 @@ pub(crate) struct Cli {
     /// Plain text without live draft output
     #[arg(long, global = true)]
     pub plain: bool,
-    /// Never use colour (NO_COLOR works too)
-    #[arg(long, global = true)]
+    #[arg(help = "Never use colour (NO_COLOR works too)", long, global = true)]
     pub no_color: bool,
     #[command(subcommand)]
     pub command: Option<Command>,
@@ -53,10 +52,12 @@ pub(crate) struct Cli {
 pub(crate) enum Command {
     /// Send a task to an agent and wait for the accepted result
     Run {
-        /// Agent name, such as main
+        #[arg(help = "Agent name, such as main")]
         agent: String,
-        /// What to do; write @path or @path#10-40 to attach a file
-        #[arg(required = true)]
+        #[arg(
+            help = "What to do; write @path or @path#10-40 to attach a file",
+            required = true
+        )]
         task: Vec<String>,
         /// Return the task id once it is saved, without waiting for it
         #[arg(long)]
@@ -87,17 +88,17 @@ pub(crate) enum Command {
     },
     /// Attach to an unfinished task
     Resume {
-        /// Task id from `ren work`
+        #[arg(help = "Task id from `ren work`")]
         run: Option<String>,
     },
     /// Cancel a task and anything it delegated
     Stop {
-        /// Task id from `ren work`
+        #[arg(help = "Task id from `ren work`")]
         run: String,
     },
     /// Show what a task did and what it is waiting for
     Inspect {
-        /// Task id from `ren work`
+        #[arg(help = "Task id from `ren work`")]
         run: String,
         #[arg(long, help = "What the model was given, instead of what the task did")]
         context: bool,
@@ -131,7 +132,7 @@ pub(crate) enum Command {
     Serve { rest: Vec<String> },
     /// Stop the background daemon; unfinished tasks resume next time
     Shutdown,
-    /// Print a shell completion script
+    #[command(about = "Print a shell completion script")]
     Completions { shell: clap_complete::Shell },
     #[command(hide = true)]
     Pet { rest: Vec<String> },

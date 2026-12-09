@@ -521,7 +521,6 @@ pub(super) fn transcript(
     let mut bytes = 0;
     while let Some(row) = rows.next()? {
         let run: RunId = parse_id(row.get(0)?)?;
-        // Stop only between runs. The current run is the newest, so it is always whole.
         if bytes > max_bytes && entries.last().is_some_and(|e| e.run != run) {
             break;
         }

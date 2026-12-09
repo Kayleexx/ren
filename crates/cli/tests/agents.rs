@@ -449,7 +449,6 @@ fn simultaneous_writers_and_a_killed_daemon_lose_no_acknowledged_note() -> TestR
     let id = found["memories"][0]["id"].as_str().ok_or("no id")?;
     let short = id[id.len() - 8..].to_owned();
 
-    // Writers race each other, and the daemon dies while they are at it.
     let (done, acknowledged) = mpsc::channel();
     let mut writers = Vec::new();
     for number in 0..48 {
@@ -476,7 +475,6 @@ fn simultaneous_writers_and_a_killed_daemon_lose_no_acknowledged_note() -> TestR
     for writer in writers {
         writer.join().map_err(|_| "writer panicked")?;
     }
-    // A restarted daemon recovers the database before it is inspected.
     ren.ok(&["memory"])?;
 
     let db = rusqlite::Connection::open(ren.data().join("ren.db"))?;
@@ -485,7 +483,6 @@ fn simultaneous_writers_and_a_killed_daemon_lose_no_acknowledged_note() -> TestR
         let sql = format!("SELECT count(*) FROM memory_revisions WHERE content = '{text}'");
         assert_eq!(count(&sql)?, 1, "{text}");
     }
-    // No revision is half written, and each counter moved once per committed write.
     let torn = "SELECT count(*) FROM memories m WHERE m.revision !=
         (SELECT count(*) FROM memory_revisions r WHERE r.memory_id = m.id)
         OR m.revision != (SELECT max(revision) FROM memory_revisions r WHERE r.memory_id = m.id)
