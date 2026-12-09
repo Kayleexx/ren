@@ -13,11 +13,14 @@ What works today:
 - Detached tasks, cancellation, per-agent tool permissions that take effect immediately, and an inbox of what happened while you were away.
 - A `main` agent in every workspace, plus your own agents (a name and a purpose).
 - Memory that lasts across conversations: facts, methods and a record of past tasks, each with its source and history, which you can search, correct and forget.
-- A terminal workspace with Work, Memory and Team views; press `/` for actions such as history, status and settings.
+- A terminal workspace with Work, Memory and Team views. `ctrl+k` finds actions, agents, conversations, tasks, notes and files.
+- Attaching a file to a question with `@path` or `@path#10-40`, shown before you send it.
+- Conversations you can search, resume, rename and archive.
+- A view of what each task was given, and a check that it was still current when the answer was accepted; if not, the task starts over.
 - Read-only tools: list, read and search files inside the workspace, arithmetic and SHA-256. Agents cannot write files, run commands or browse the web.
 - Local inference with Ollama or LM Studio (no API key), or a hosted provider: Anthropic, OpenAI, Google Gemini, DeepSeek, OpenRouter, Groq, Mistral or your own OpenAI-compatible endpoint. Only the wire formats are tested, against a local stand-in; no hosted provider has been exercised with a real key yet.
 
-Not implemented yet: checking that an answer is still current before accepting it, connections between notes, and the HTTP API.
+Not implemented yet: redoing only the affected part of a task, a knowledge graph, writing files or running commands, and the HTTP API.
 
 ## Quick start
 
@@ -58,6 +61,16 @@ cd fixtures/example
 ren settings --script ../mock/read-document.json
 ren "which database does the design use?"
 ```
+
+## In the workspace
+
+- **Write:** `alt+enter` adds a line, `ctrl+left`/`right` move by word, `shift` selects, `ctrl+p`/`n` bring back earlier messages, `ctrl+e` opens `$EDITOR`. Drafts are kept per agent, also after you close Ren.
+- **Attach:** type `@` and pick a file. Add `#10-40` for lines. Up to five files and 32 KiB; they are sent with that message only.
+- **Find:** `ctrl+k`, then type. `tab` narrows to one kind of result. `/sessions` lists conversations (`ctrl+e` rename, `ctrl+x` archive).
+- **Check:** on a wide terminal the latest task is shown beside the conversation (`ctrl+b` hides it). `/context` shows exactly what the model was given.
+- **Agents:** in Team, `enter` talks or inspects, `t` tasks, `m` notes, `p` permissions, `s` stop.
+
+`?` lists every key. For shell completion, load the output of `ren completions bash` (or `zsh`, `fish`).
 
 ## Following up
 
@@ -119,6 +132,8 @@ Ren adapts to the machine by itself: it runs fewer things at once when memory is
 
 - Hidden files, symlinks and key or credential files are never read.
 - Delegation is at most two levels deep, four tasks per run.
+- The current conversation of an agent is shared by all terminals. Conversations can be archived, not deleted.
+- Search matches words as typed; it looks at the latest results only and does not build an index of your files.
 - Answers are only as good as the model; Ren does not check facts.
 - Memory search matches words, not meaning. Changes to files a note came from are not detected.
 - A rule is an instruction to the model, which can ignore it. Use permissions for anything that must not happen.
