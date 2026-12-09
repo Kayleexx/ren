@@ -294,6 +294,9 @@ fn footer_line(app: &App, theme: &Theme, width: u16) -> Line<'static> {
         _ => String::new(),
     };
     let keys = match app.view {
+        _ if matches!(app.overlay, Some(Overlay::Question)) => {
+            format!("o allow once {sep} a always {sep} d deny {sep} esc later")
+        }
         _ if app.overlay.is_some() => {
             format!("esc back {sep} ctrl+k actions {sep} ctrl+d detach")
         }

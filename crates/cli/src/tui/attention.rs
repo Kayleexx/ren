@@ -115,8 +115,9 @@ pub(super) fn question(app: &App, theme: &Theme, width: usize) -> Vec<Line<'stat
                     approval.agent,
                     name.to_lowercase()
                 ),
-                "o allow once: only this call\na always allow: every later call by this agent in \
-                 this workspace, until you change it in permissions\nd deny    esc decide later",
+                "press o  allow once: only this call\npress a  always allow: every later call by this \
+                 agent in this workspace, until you change it in permissions\npress d  deny\n\
+                 Enter does not answer. esc decides later.",
             )
         }
         ApprovalKind::Outcome => (
@@ -124,7 +125,7 @@ pub(super) fn question(app: &App, theme: &Theme, width: usize) -> Vec<Line<'stat
                 "This action may already have happened: @{} {}\nCheck before answering.",
                 approval.agent, approval.tool
             ),
-            "y it happened    n it did not    esc later",
+            "press y  it happened\npress n  it did not\nEnter does not answer. esc decides later.",
         ),
     };
     let task = app
@@ -132,10 +133,16 @@ pub(super) fn question(app: &App, theme: &Theme, width: usize) -> Vec<Line<'stat
         .iter()
         .find(|r| r.id == approval.run)
         .map_or_else(String::new, |r| format!("\nfor: {}", r.input));
-    let mut lines: Vec<Line<'static>> = wrap(&format!("{what}{task}"), width)
+    let mut lines: Vec<Line<'static>> = wrap(keys, width)
         .into_iter()
-        .map(Line::from)
+        .map(|l| Line::styled(l, theme.attention))
         .collect();
+    lines.push(Line::default());
+    lines.extend(
+        wrap(&format!("{what}{task}"), width)
+            .into_iter()
+            .map(Line::from),
+    );
     lines.push(Line::default());
     // Shown whole: nobody should approve arguments they cannot read.
     lines.extend(
@@ -143,12 +150,6 @@ pub(super) fn question(app: &App, theme: &Theme, width: usize) -> Vec<Line<'stat
             .iter()
             .flat_map(|l| wrap(l, width))
             .map(|l| Line::styled(l, theme.attention)),
-    );
-    lines.push(Line::default());
-    lines.extend(
-        wrap(keys, width)
-            .into_iter()
-            .map(|l| Line::styled(l, theme.muted)),
     );
     lines
 }
