@@ -958,6 +958,47 @@ fn performance_budgets() -> TestResult {
     }
     let long = repeat(20, &[&task])?;
     let listing = repeat(30, &["work", "--json"])?;
+    let ask = |request: protocol::Request| -> TestResult<(Duration, serde_json::Value)> {
+        let line = protocol::encode(&protocol::RequestEnvelope {
+            version: protocol::PROTOCOL_VERSION,
+            request_id: "00000000-0000-0000-0000-000000000008".parse()?,
+            request,
+        })?;
+        let start = Instant::now();
+        let mut stream = std::os::unix::net::UnixStream::connect(&socket)?;
+        stream.write_all(&line)?;
+        let mut reply = Vec::new();
+        BufReader::new(stream).read_until(b'\n', &mut reply)?;
+        Ok((start.elapsed(), serde_json::from_slice(&reply)?))
+    };
+    let (_, found) = ask(protocol::Request::Resolve {
+        directory: ren.temp.path().to_path_buf(),
+        explicit: false,
+    })?;
+    let workspace: protocol::WorkspaceId =
+        serde_json::from_value(found["outcome"]["ok"]["value"]["id"].clone())
+            .map_err(|e| format!("{e}: {found}"))?;
+    let search = |query: &str| {
+        ask(protocol::Request::Search {
+            workspace,
+            query: query.to_owned(),
+            scope: protocol::SearchScope::Everything,
+        })
+    };
+    let mut searches = Vec::new();
+    let mut shelves = Vec::new();
+    for _ in 0..20 {
+        searches.push(search("note this")?.0);
+        shelves.push(
+            ask(protocol::Request::Sessions {
+                workspace,
+                query: Some("note".to_owned()),
+                archived: false,
+            })?
+            .0,
+        );
+    }
+    let (searching, shelving) = (median(searches), median(shelves));
 
     let pid = ren.pid()?.ok_or("no daemon")?;
     let proc = |file: &str| fs::read_to_string(format!("/proc/{pid}/{file}"));
@@ -1041,6 +1082,8 @@ fn performance_budgets() -> TestResult {
     println!("mock task, new        {fresh:?}");
     println!("mock task, {HISTORY} deep  {long:?}");
     println!("list runs             {listing:?}");
+    println!("search, 320 tasks     {searching:?}");
+    println!("conversation search   {shelving:?}");
     println!("rend rss / peak       {rss} / {peak} KiB");
     println!("rend threads          {threads}");
     println!("rend cpu ticks, 5 s   {idle_ticks}");
