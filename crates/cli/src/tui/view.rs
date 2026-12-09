@@ -7,7 +7,7 @@ use super::{
     inspector,
     layout::{centered, inset, introduction, readable, split},
     markdown::{self, Block as Part},
-    memory, overlay, permissions, setup_view,
+    memory, overlay, permissions, rail, setup_view,
     tasks::label,
     tasks::{condensed, described},
     theme::{Background, Figure, Theme, ends, fit, wrap},
@@ -277,7 +277,19 @@ fn footer_line(app: &App, theme: &Theme, width: u16) -> Line<'static> {
     let left = match &app.workspace {
         // Team shows the model in the agent's profile.
         Some(_) if count > 0 && app.view == View::Team => format!("{count} agent{plural}"),
-        Some(w) if count > 0 => format!("{count} agent{plural} {sep} {}", provider(&w.model)),
+        Some(w) if count > 0 => {
+            let busy = app
+                .runs
+                .iter()
+                .filter(|r| r.parent.is_none() && super::app::unfinished(r.status))
+                .count();
+            let busy = if busy > 0 {
+                format!(" {sep} {busy} working")
+            } else {
+                String::new()
+            };
+            format!("{count} agent{plural}{busy} {sep} {}", provider(&w.model))
+        }
         None if app.exploring => format!("no model {sep} /model sets one up"),
         _ => String::new(),
     };
@@ -664,6 +676,13 @@ fn draw_work(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
             Vec::new()
         };
         lines.push(Line::default());
+        if app.prefs.rail {
+            let rows = (usize::from(talk.height).saturating_sub(lines.len() + 8)).min(10);
+            lines.extend(rail::lines(app, theme, usize::from(company.width), rows));
+        }
+        if app.usage_visible() {
+            lines.extend(app.usage.lines(theme, usize::from(company.width)));
+        }
         let panel = if app.prefs.inspector {
             inspector::lines(app, theme, usize::from(company.width))
         } else {
@@ -778,7 +797,11 @@ fn draw_work(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
                 push(&mut lines, &status, "  ", theme.muted);
             }
             RunState::Running | RunState::Waiting => {
-                for activity in live.map(|l| l.activity.as_slice()).unwrap_or_default() {
+                if let Some(earlier) = live.map(|l| l.earlier).filter(|n| *n > 0) {
+                    let said = format!("{} {earlier} earlier step(s)", g.ellipsis);
+                    push(&mut lines, &said, "  ", theme.muted);
+                }
+                for activity in live.iter().flat_map(|l| l.activity.iter()) {
                     let activity = match activity.split_once(' ') {
                         Some((mark @ ("✓" | "✗"), call)) => {
                             format!("{mark} {}", described(call))
@@ -939,7 +962,7 @@ impl Transcript {
     }
 }
 
-fn status(app: &App, theme: &Theme, agent: &AgentView) -> (&'static str, Style) {
+pub(super) fn status(app: &App, theme: &Theme, agent: &AgentView) -> (&'static str, Style) {
     if app
         .attention
         .approvals()

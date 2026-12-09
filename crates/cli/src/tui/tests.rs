@@ -744,6 +744,22 @@ fn redraw_cost() -> TestResult {
         }
         println!("team      {count:>4} agents {:?}", start.elapsed() / 100);
     }
+
+    app.show(View::Work);
+    answered(&mut app, &["a short answer"]);
+    let mut wide = Terminal::new(TestBackend::new(140, 40))?;
+    for count in [3, 1_000] {
+        app.agents = (0..count)
+            .map(|n| agent(&format!("a{n}")))
+            .collect::<Result<_, _>>()?;
+        wide.draw(|frame| draw(&app, &theme, frame))?;
+        let start = std::time::Instant::now();
+        for _ in 0..100 {
+            theme.next_frame();
+            wide.draw(|frame| draw(&app, &theme, frame))?;
+        }
+        println!("work+list {count:>4} agents {:?}", start.elapsed() / 100);
+    }
     Ok(())
 }
 
@@ -1494,5 +1510,212 @@ fn escape_keeps_typed_words_and_only_leaves_the_rename() -> TestResult {
     assert!(screen(&app, 90, 30)?.contains("old title"));
     press(&mut app, KeyCode::Esc);
     assert!(app.overlay.is_none());
+    Ok(())
+}
+
+fn beside_a_conversation(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
+    answered(app, &["done."]);
+    screen(app, 140, 36)?;
+    Ok(())
+}
+
+#[test]
+fn the_agent_list_ranks_by_need_and_work_and_nests_helpers() -> TestResult {
+    let mut app = app()?;
+    app.agents.push(agent("mori")?);
+    let mut parent = task(1, "mori", RunState::Running)?;
+    parent.input = "write the guide".into();
+    let mut helper = task(2, "sora", RunState::Running)?;
+    helper.parent = Some(parent.id);
+    app.runs = vec![parent, helper];
+    beside_a_conversation(&mut app)?;
+
+    let shown = screen(&app, 140, 36)?;
+    let rows: Vec<&str> = shown.lines().filter(|l| l.contains('@')).collect();
+    let at = |name: &str| rows.iter().position(|l| l.contains(name));
+    assert!(shown.contains("AGENTS"), "{shown}");
+    assert!(at("@mori") < at("@main"), "working before idle:\n{shown}");
+    let helper_row = rows.iter().find(|l| l.contains("`- @sora"));
+    assert!(helper_row.is_some(), "{shown}");
+    assert_eq!(
+        rows.iter().filter(|l| l.contains("`- @")).count(),
+        1,
+        "one helper, nested under its parent:\n{shown}"
+    );
+
+    control(&mut app, 't');
+    assert!(!app.prefs.rail);
+    assert!(!screen(&app, 140, 36)?.contains("AGENTS"));
+    Ok(())
+}
+
+#[test]
+fn the_agent_list_is_bounded_with_thousands_of_agents_and_a_lone_agent_has_none() -> TestResult {
+    let mut app = app()?;
+    app.agents.truncate(1);
+    beside_a_conversation(&mut app)?;
+    assert!(!screen(&app, 140, 36)?.contains("AGENTS"));
+
+    app.agents = (0..5_000)
+        .map(|n| agent(&format!("a{n}")))
+        .collect::<Result<_, _>>()?;
+    app.agents.push(agent("main")?);
+    let shown = screen(&app, 140, 36)?;
+    assert!(shown.contains("more in Team"), "{shown}");
+    assert!(shown.lines().filter(|l| l.contains("@a")).count() <= 12);
+
+    let start = std::time::Instant::now();
+    for _ in 0..20 {
+        screen(&app, 140, 36)?;
+    }
+    assert!(start.elapsed() / 20 < std::time::Duration::from_millis(50));
+    Ok(())
+}
+
+#[test]
+fn the_agent_key_leaves_for_team_where_there_is_no_room_for_the_list() -> TestResult {
+    let mut app = app()?;
+    answered(&mut app, &["done."]);
+    screen(&app, 90, 30)?;
+    control(&mut app, 't');
+    assert_eq!(app.view, View::Team);
+    assert!(app.prefs.rail, "nothing was hidden, so nothing is saved");
+    Ok(())
+}
+
+#[test]
+fn the_usage_gauge_asks_only_while_shown_and_never_twice_at_once() -> TestResult {
+    let mut app = app()?;
+    beside_a_conversation(&mut app)?;
+    assert!(app.sample_usage().is_none(), "off by default");
+    assert!(app.next_frame(false, None).is_none_or(|d| d.as_secs() < 5));
+
+    let effects = control(&mut app, 'k');
+    drop(effects);
+    press(&mut app, KeyCode::Esc);
+    app.prefs.usage = true;
+    assert!(matches!(app.sample_usage(), Some(Effect::Usage(None))));
+    assert!(app.sample_usage().is_none(), "a request is in flight");
+
+    let now = std::time::Instant::now();
+    let reading = |ticks| super::usage::Reading {
+        ticks,
+        rss_kb: 2048,
+        at: now + std::time::Duration::from_secs(ticks),
+    };
+    for (n, ticks) in [0, 2].into_iter().enumerate() {
+        app.update(Msg::Usage(Ok(super::usage::Sampled {
+            pid: 9,
+            tui: reading(ticks),
+            daemon: n.checked_sub(1).map(|_| reading(ticks)),
+        })));
+    }
+    let shown = screen(&app, 140, 36)?;
+    assert!(
+        shown.contains("THIS MACHINE") && shown.contains("2.0 MB"),
+        "{shown}"
+    );
+    assert!(shown.contains("daemon"), "{shown}");
+
+    app.show(View::Team);
+    assert!(app.sample_usage().is_none());
+    app.show(View::Work);
+    assert!(
+        !screen(&app, 140, 36)?.contains("THIS MACHINE"),
+        "readings were forgotten"
+    );
+    assert!(matches!(app.sample_usage(), Some(Effect::Usage(Some(9)))));
+    Ok(())
+}
+
+#[test]
+fn a_long_running_task_keeps_only_its_latest_steps() -> TestResult {
+    let mut app = app()?;
+    answered(&mut app, &["working"]);
+    app.conversation[0].run_status = RunState::Running;
+    let run = app.conversation[0].run;
+    app.runs = vec![task(0, "main", RunState::Running)?];
+    for n in 0..1_000 {
+        app.update(Msg::Update(
+            run,
+            Update::Tool {
+                call: format!("read file{n}"),
+                status: protocol::ToolStatus::Succeeded,
+            },
+        ));
+    }
+    let live = app.live.get(&run).ok_or("no live record")?;
+    assert_eq!((live.activity.len(), live.earlier), (200, 800));
+    assert_eq!(
+        live.activity.back().map(String::as_str),
+        Some("✓ read file999")
+    );
+    assert!(screen(&app, 100, 30)?.contains("file999"));
+    Ok(())
+}
+
+#[test]
+fn a_usage_reply_that_arrives_after_the_gauge_was_hidden_is_dropped() -> TestResult {
+    let mut app = app()?;
+    app.prefs.usage = true;
+    beside_a_conversation(&mut app)?;
+    assert!(app.sample_usage().is_some());
+    app.show(View::Team);
+    let now = std::time::Instant::now();
+    let reading = super::usage::Reading {
+        ticks: 1,
+        rss_kb: 1,
+        at: now,
+    };
+    app.update(Msg::Usage(Ok(super::usage::Sampled {
+        pid: 3,
+        tui: reading,
+        daemon: None,
+    })));
+    app.show(View::Work);
+    assert!(!screen(&app, 140, 36)?.contains("THIS MACHINE"));
+    assert!(!app.usage.asked, "the next sample may be asked for");
+    Ok(())
+}
+
+#[test]
+fn every_size_draws_with_many_agents_helpers_wide_text_and_the_gauge_on() -> TestResult {
+    let mut app = app()?;
+    app.prefs.usage = true;
+    app.agents.extend(
+        (0..30)
+            .map(|n| agent(&format!("worker{n}")))
+            .collect::<Result<Vec<_>, _>>()?,
+    );
+    let mut parent = task(1, "worker1", RunState::Running)?;
+    parent.input = "調査 🦀 e\u{301}e\u{301} ".repeat(40);
+    let mut helper = task(2, "worker2", RunState::Waiting)?;
+    helper.parent = Some(parent.id);
+    helper.input = "\u{1b}[31mred\u{1b}]52;c;AAAA\u{7} 😀😀😀".into();
+    app.runs = vec![parent, helper];
+    answered(
+        &mut app,
+        &["日本語の答え 🦀 with\u{200d}joiners and \u{1b}[2J escapes\n\n```rust\nlet x = 1;\n```"],
+    );
+    for width in (1..=170).step_by(3) {
+        for height in (1..=60).step_by(3) {
+            let shown = screen(&app, width, height)?;
+            assert!(!shown.contains('\u{1b}'), "{width}x{height}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_footer_counts_agents_working_even_where_the_list_has_no_room() -> TestResult {
+    let mut app = app()?;
+    answered(&mut app, &["hi"]);
+    assert!(!screen(&app, 90, 30)?.contains("working"));
+    app.runs = vec![
+        task(1, "sora", RunState::Running)?,
+        task(2, "main", RunState::Completed)?,
+    ];
+    let shown = screen(&app, 90, 30)?;
+    assert!(shown.contains("2 agents - 1 working"), "{shown}");
     Ok(())
 }

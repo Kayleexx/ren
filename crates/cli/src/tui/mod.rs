@@ -18,12 +18,14 @@ mod permissions;
 mod pet;
 mod pixel;
 mod prefs;
+mod rail;
 mod setup;
 mod setup_view;
 mod tasks;
 #[cfg(test)]
 mod tests;
 mod theme;
+mod usage;
 mod view;
 
 use crate::{
@@ -59,6 +61,7 @@ use tokio::{
 
 const OFFLINE_RETRY: Duration = Duration::from_secs(3);
 const RUN_LIMIT: u32 = 100;
+const BATCH: usize = 64;
 const PRESSURE_CHECK: Duration = Duration::from_secs(10);
 const LOW_MEMORY: u64 = 512 << 20;
 
@@ -158,6 +161,7 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
     let mut effects = app.initial_effects();
     let mut clickable = false;
     loop {
+        effects.extend(app.sample_usage());
         let mut effects_later = Vec::new();
         for effect in effects.drain(..) {
             match effect {
@@ -229,6 +233,7 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
         let avatars = theme.due.get().map(Duration::from_millis);
         let nap = app.next_frame(theme.drew.get(), avatars);
         let message = tokio::select! {
+            biased;
             event = keys.next() => match event {
                 Some(Ok(Event::Key(key))) if key.kind != KeyEventKind::Release => Msg::Key(key),
                 Some(Ok(Event::Paste(text))) => Msg::Paste(text),
@@ -248,8 +253,8 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
         };
         app.pet.now = Instant::now();
         effects = app.update(message);
-        // Streaming sends many small updates; draw once for all that are already queued.
-        while let Ok(message) = inbox.try_recv() {
+        for _ in 0..BATCH {
+            let Ok(message) = inbox.try_recv() else { break };
             effects.extend(app.update(message));
         }
     }
@@ -394,6 +399,7 @@ fn perform(
                 let Some(workspace) = workspace else { return };
                 Msg::Memory(memory::load(&client, workspace, *ask).await)
             }
+            Effect::Usage(known) => Msg::Usage(sample(&client, known).await),
             Effect::Shutdown => Msg::Stopped(client.shutdown().await.map(|_| ())),
             Effect::Suspend
             | Effect::CancelPull
@@ -406,6 +412,22 @@ fn perform(
         let _ = messages.send(message).await;
     })
     .abort_handle()
+}
+
+async fn sample(client: &Client, known: Option<u32>) -> Result<usage::Sampled, ClientError> {
+    let pid = match known {
+        Some(pid) => pid,
+        None => expect_reply!(client.call(Request::Status).await, Status)?.pid,
+    };
+    let (tui, daemon) =
+        tokio::task::spawn_blocking(move || (usage::read(None), usage::read(Some(pid))))
+            .await
+            .map_err(io::Error::other)?;
+    Ok(usage::Sampled {
+        pid,
+        tui: tui?,
+        daemon: daemon.ok(),
+    })
 }
 
 async fn conversations(
@@ -552,26 +574,31 @@ async fn snapshot(
     agent: AgentName,
     since: EventCursor,
 ) -> Result<Snapshot, ClientError> {
-    let agents = expect_reply!(client.call(Request::ListAgents { workspace }).await, Agents)?;
-    let request = Request::ListRuns {
+    let runs_request = Request::ListRuns {
         workspace,
         limit: RUN_LIMIT,
     };
-    let runs = expect_reply!(client.call(request).await, Runs)?;
-    let request = Request::Conversation {
+    let conversation_request = Request::Conversation {
         workspace,
         agent: agent.clone(),
     };
-    let conversation = match expect_reply!(client.call(request).await, Conversation) {
-        // The selected agent does not exist here; the UI falls back to `main`.
-        Err(ClientError::Refused(body)) if body.kind == ErrorKind::UnknownAgent => None,
-        other => Some(other?),
-    };
-    let request = Request::Activity {
+    let activity_request = Request::Activity {
         workspace,
         after: since,
     };
-    let activity = expect_reply!(client.call(request).await, Activity)?;
+    let (agents, runs, conversation, activity) = tokio::join!(
+        client.call(Request::ListAgents { workspace }),
+        client.call(runs_request),
+        client.call(conversation_request),
+        client.call(activity_request),
+    );
+    let agents = expect_reply!(agents, Agents)?;
+    let runs = expect_reply!(runs, Runs)?;
+    let conversation = match expect_reply!(conversation, Conversation) {
+        Err(ClientError::Refused(body)) if body.kind == ErrorKind::UnknownAgent => None,
+        other => Some(other?),
+    };
+    let activity = expect_reply!(activity, Activity)?;
     Ok(Snapshot {
         activity: Some(activity),
         agent,

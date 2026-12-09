@@ -19,6 +19,7 @@ use super::{
     finder::{Finder, Item},
     inspector::Inspected,
     prefs::Place,
+    usage::{self, Usage},
 };
 use crate::client::{ClientError, new_request_id};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -32,7 +33,7 @@ use protocol::{AttachmentView, SearchScope, SearchView, SessionChange, SessionId
 use ratatui::text::Span;
 use std::{
     cell::Cell,
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -107,8 +108,21 @@ pub(super) struct Live {
     /// Whether the model has sent anything yet.
     pub answered: bool,
     pub draft: String,
-    pub activity: Vec<String>,
+    pub activity: VecDeque<String>,
+    pub earlier: usize,
     pub waiting: Option<String>,
+}
+
+const ACTIVITY_KEPT: usize = 200;
+
+impl Live {
+    fn note(&mut self, text: String) {
+        if self.activity.len() >= ACTIVITY_KEPT {
+            self.activity.pop_front();
+            self.earlier += 1;
+        }
+        self.activity.push_back(text);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -160,6 +174,7 @@ pub(super) enum Msg {
     Paste(String),
     Greet,
     Tick,
+    Usage(Result<usage::Sampled, ClientError>),
     Changed(Result<EventCursor, ClientError>),
     Snapshot(Result<Box<Snapshot>, ClientError>),
     Reconnected(Result<(), ClientError>),
@@ -183,6 +198,7 @@ pub(super) enum Msg {
 
 #[derive(Debug)]
 pub(super) enum Effect {
+    Usage(Option<u32>),
     Search {
         query: String,
         scope: SearchScope,
@@ -241,7 +257,7 @@ pub(super) enum Effect {
 /// Palette actions as `(command, description)`.
 const CANCELLING: &str = "cancelling…";
 
-pub(super) const ACTIONS: [(&str, &str); 26] = [
+pub(super) const ACTIONS: [(&str, &str); 28] = [
     ("new", "create an agent: new <name> <purpose>"),
     ("switch", "switch agent"),
     ("conversation", "start a new conversation"),
@@ -251,6 +267,8 @@ pub(super) const ACTIONS: [(&str, &str); 26] = [
     ),
     ("context", "what the latest task was given"),
     ("inspector", "the latest task beside the conversation"),
+    ("agents", "the agent list beside the conversation"),
+    ("usage", "cpu and memory of Ren and its daemon"),
     ("attach", "add a workspace file to your message"),
     ("editor", "write your message in your editor"),
     ("cancel", "stop the running task"),
@@ -284,6 +302,7 @@ pub(super) fn shortcut(action: &str) -> &'static str {
         "copy" => "ctrl+y",
         "raw" => "ctrl+r",
         "inspector" => "ctrl+b",
+        "agents" => "ctrl+t",
         "editor" => "ctrl+e",
         "attach" => "@",
         _ => "",
@@ -298,6 +317,8 @@ fn aliases(action: &str) -> &'static str {
         "sessions" => "chats threads history find previous resume rename archive",
         "context" => "tokens lens what it saw inputs memory files",
         "inspector" => "task details panel steps helpers",
+        "agents" => "team sidebar list helpers tree rail",
+        "usage" => "resources gauge cpu memory ram load",
         "attach" => "file reference include",
         "editor" => "long prompt compose vim",
         "cancel" => "stop interrupt abort",
@@ -385,6 +406,7 @@ pub(super) struct App {
     pub finished: Option<(RunId, Duration, Instant)>,
     /// In the workspace without a model, by choice.
     pub exploring: bool,
+    pub usage: Usage,
 }
 
 impl App {
@@ -436,6 +458,7 @@ impl App {
             slid: None,
             finished: None,
             exploring: false,
+            usage: Usage::default(),
         };
         match start {
             Start::Work(agent) => app.selected = agent.unwrap_or_else(AgentName::main),
@@ -629,7 +652,35 @@ impl App {
             .and_then(|(_, at)| SLIDE.checked_sub(now.saturating_duration_since(at)))
             .filter(|left| !left.is_zero())
             .map(|left| left.min(SLIDE / 3));
-        [pet, clock, slide, avatars].into_iter().flatten().min()
+        let usage = self
+            .usage_visible()
+            .then(|| self.usage.due(now))
+            .flatten()
+            .filter(|wait| !wait.is_zero());
+        [pet, clock, slide, avatars, usage]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    pub(super) fn usage_visible(&self) -> bool {
+        self.prefs.usage
+            && self.wide.get()
+            && self.view == View::Work
+            && self.overlay.is_none()
+            && !self.conversation.is_empty()
+    }
+
+    pub(super) fn sample_usage(&mut self) -> Option<Effect> {
+        if !self.usage_visible() {
+            self.usage.forget();
+            return None;
+        }
+        if self.pet.strained || self.usage.due(self.pet.now) != Some(Duration::ZERO) {
+            return None;
+        }
+        self.usage.asked = true;
+        Some(Effect::Usage(self.usage.pid))
     }
 
     pub(super) fn opened(&mut self, workspace: WorkspaceView) {
@@ -906,6 +957,18 @@ impl App {
             }
             // Only ticks while offline, to notice the daemon coming back.
             Msg::Tick => self.refresh().into_iter().collect(),
+            Msg::Usage(Ok(sampled)) => {
+                if self.usage_visible() {
+                    self.usage.record(sampled);
+                } else {
+                    self.usage.asked = false;
+                }
+                vec![]
+            }
+            Msg::Usage(Err(_)) => {
+                self.usage.failed(self.pet.now);
+                vec![]
+            }
             Msg::Changed(Ok(cursor)) => {
                 self.watching = false;
                 self.cursor = cursor;
@@ -1273,7 +1336,7 @@ impl App {
             }
             Update::DraftDiscarded { reason } => {
                 live.draft.clear();
-                live.activity.push(format!("retrying: {reason}"));
+                live.note(format!("retrying: {reason}"));
             }
             Update::Tool { call, status } => {
                 live.draft.clear();
@@ -1287,8 +1350,8 @@ impl App {
                             self.pet.react(Act::Curious);
                         }
                     }
-                    ToolStatus::Succeeded => live.activity.push(format!("✓ {call}")),
-                    ToolStatus::Failed => live.activity.push(format!("✗ {call}")),
+                    ToolStatus::Succeeded => live.note(format!("✓ {call}")),
+                    ToolStatus::Failed => live.note(format!("✗ {call}")),
                 }
             }
             Update::Finished { run: finished } => {
@@ -1385,6 +1448,7 @@ impl App {
                 };
             }
             KeyCode::Char('b') if control => return self.act("inspector", ""),
+            KeyCode::Char('t') if control => return self.act("agents", ""),
             KeyCode::Char('c') if control => return self.interrupt(),
             KeyCode::Char('d') if control && self.composer.is_empty() => self.quit = true,
             KeyCode::Char('k') if control => {
@@ -2120,6 +2184,18 @@ impl App {
                 if let Some((run, _)) = self.latest() {
                     return self.open(run, false);
                 }
+            }
+            "agents" => {
+                if self.wide.get() && self.view == View::Work {
+                    self.prefs.rail = !self.prefs.rail;
+                    return vec![Effect::SavePrefs];
+                }
+                self.show(View::Team);
+            }
+            "usage" => {
+                self.prefs.usage = !self.prefs.usage;
+                self.usage.forget();
+                return vec![Effect::SavePrefs];
             }
             "editor" => {
                 self.view = View::Work;

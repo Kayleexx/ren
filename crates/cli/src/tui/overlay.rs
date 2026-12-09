@@ -15,7 +15,7 @@ use ratatui::{
     widgets::{Clear, Paragraph},
 };
 
-const KEYS: [(&str, &str); 21] = [
+const KEYS: [(&str, &str); 22] = [
     ("enter", "send or open"),
     ("alt+enter", "new line (also ctrl+j)"),
     ("@", "pick an agent, or attach a file (path#10-40)"),
@@ -28,6 +28,7 @@ const KEYS: [(&str, &str); 21] = [
     ("ctrl+p ctrl+n", "earlier and later messages you sent"),
     ("ctrl+e", "write in $EDITOR"),
     ("ctrl+b", "the latest task beside the conversation"),
+    ("ctrl+t", "the agent list beside the conversation"),
     ("\\@  \\/", "send a literal @ or /"),
     ("tab", "next view"),
     ("pgup pgdn", "scroll"),

@@ -51,6 +51,8 @@ pub(super) struct Prefs {
     pub vim: bool,
     pub mouse: bool,
     pub inspector: bool,
+    pub rail: bool,
+    pub usage: bool,
 }
 
 impl Default for Prefs {
@@ -62,6 +64,8 @@ impl Default for Prefs {
             vim: false,
             mouse: true,
             inspector: true,
+            rail: true,
+            usage: false,
         }
     }
 }

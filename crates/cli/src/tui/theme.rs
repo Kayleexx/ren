@@ -28,6 +28,9 @@ pub(super) struct Glyphs {
     pub online: &'static str,
     pub offline: &'static str,
     pub done: &'static str,
+    pub failed: &'static str,
+    pub alert: &'static str,
+    pub branch: &'static str,
     pub enter: &'static str,
     pub arrows: &'static str,
     pub rule: &'static str,
@@ -38,12 +41,27 @@ pub(super) struct Glyphs {
     border: border::Set<'static>,
 }
 
+impl Glyphs {
+    pub(super) fn level(&self, percent: f32) -> char {
+        let bars: &[char] = if self.rule == "─" {
+            &['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█']
+        } else {
+            &['.', ':', '-', '=', '+', '*', '#', '@']
+        };
+        let step = (percent / 100.0 * bars.len() as f32).ceil() as usize;
+        bars[step.clamp(1, bars.len()) - 1]
+    }
+}
+
 const UNICODE: Glyphs = Glyphs {
     pointer: "❯",
     option: "○",
     online: "●",
     offline: "○",
     done: "✓",
+    failed: "✗",
+    alert: "▲",
+    branch: "└─",
     enter: "↩",
     arrows: "↑↓",
     rule: "─",
@@ -60,6 +78,9 @@ const ASCII: Glyphs = Glyphs {
     online: "*",
     offline: "o",
     done: "+",
+    failed: "x",
+    alert: "!",
+    branch: "`-",
     enter: "",
     arrows: "up/down",
     rule: "-",
