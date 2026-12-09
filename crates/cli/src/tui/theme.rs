@@ -30,7 +30,6 @@ pub(super) struct Glyphs {
     pub done: &'static str,
     pub failed: &'static str,
     pub alert: &'static str,
-    pub branch: &'static str,
     pub enter: &'static str,
     pub arrows: &'static str,
     pub rule: &'static str,
@@ -42,6 +41,10 @@ pub(super) struct Glyphs {
 }
 
 impl Glyphs {
+    pub(super) fn unicode(&self) -> bool {
+        self.rule == "─"
+    }
+
     pub(super) fn level(&self, percent: f32) -> char {
         let bars: &[char] = if self.rule == "─" {
             &['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█']
@@ -61,7 +64,6 @@ const UNICODE: Glyphs = Glyphs {
     done: "✓",
     failed: "✗",
     alert: "▲",
-    branch: "└─",
     enter: "↩",
     arrows: "↑↓",
     rule: "─",
@@ -80,7 +82,6 @@ const ASCII: Glyphs = Glyphs {
     done: "+",
     failed: "x",
     alert: "!",
-    branch: "`-",
     enter: "",
     arrows: "up/down",
     rule: "-",

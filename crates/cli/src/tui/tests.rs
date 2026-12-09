@@ -1531,14 +1531,20 @@ fn the_agent_list_ranks_by_need_and_work_and_nests_helpers() -> TestResult {
     beside_a_conversation(&mut app)?;
 
     let shown = screen(&app, 140, 36)?;
-    let rows: Vec<&str> = shown.lines().filter(|l| l.contains('@')).collect();
+    let rows: Vec<&str> = shown
+        .lines()
+        .skip_while(|l| !l.contains("AGENTS"))
+        .skip(1)
+        .collect();
     let at = |name: &str| rows.iter().position(|l| l.contains(name));
     assert!(shown.contains("AGENTS"), "{shown}");
-    assert!(at("@mori") < at("@main"), "working before idle:\n{shown}");
-    let helper_row = rows.iter().find(|l| l.contains("`- @sora"));
-    assert!(helper_row.is_some(), "{shown}");
+    assert!(at("mori") < at("main"), "working before idle:\n{shown}");
+    assert!(
+        rows.iter().any(|l| l.contains("`- ") && l.contains("sora")),
+        "{shown}"
+    );
     assert_eq!(
-        rows.iter().filter(|l| l.contains("`- @")).count(),
+        rows.iter().filter(|l| l.contains("`- ")).count(),
         1,
         "one helper, nested under its parent:\n{shown}"
     );
@@ -1562,7 +1568,7 @@ fn the_agent_list_is_bounded_with_thousands_of_agents_and_a_lone_agent_has_none(
     app.agents.push(agent("main")?);
     let shown = screen(&app, 140, 36)?;
     assert!(shown.contains("more in Team"), "{shown}");
-    assert!(shown.lines().filter(|l| l.contains("@a")).count() <= 12);
+    assert!(shown.lines().filter(|l| l.contains(" a1")).count() <= 12);
 
     let start = std::time::Instant::now();
     for _ in 0..20 {
@@ -1587,7 +1593,8 @@ fn the_agent_key_leaves_for_team_where_there_is_no_room_for_the_list() -> TestRe
 fn the_usage_gauge_asks_only_while_shown_and_never_twice_at_once() -> TestResult {
     let mut app = app()?;
     beside_a_conversation(&mut app)?;
-    assert!(app.sample_usage().is_none(), "off by default");
+    app.prefs.usage = false;
+    assert!(app.sample_usage().is_none(), "switched off");
     assert!(app.next_frame(false, None).is_none_or(|d| d.as_secs() < 5));
 
     let effects = control(&mut app, 'k');
@@ -1612,7 +1619,7 @@ fn the_usage_gauge_asks_only_while_shown_and_never_twice_at_once() -> TestResult
     }
     let shown = screen(&app, 140, 36)?;
     assert!(
-        shown.contains("THIS MACHINE") && shown.contains("2.0 MB"),
+        shown.contains("RUNTIME") && shown.contains("2 MB"),
         "{shown}"
     );
     assert!(shown.contains("daemon"), "{shown}");
@@ -1621,7 +1628,7 @@ fn the_usage_gauge_asks_only_while_shown_and_never_twice_at_once() -> TestResult
     assert!(app.sample_usage().is_none());
     app.show(View::Work);
     assert!(
-        !screen(&app, 140, 36)?.contains("THIS MACHINE"),
+        !screen(&app, 140, 36)?.contains("RUNTIME"),
         "readings were forgotten"
     );
     assert!(matches!(app.sample_usage(), Some(Effect::Usage(Some(9)))));
@@ -1673,7 +1680,7 @@ fn a_usage_reply_that_arrives_after_the_gauge_was_hidden_is_dropped() -> TestRes
         daemon: None,
     })));
     app.show(View::Work);
-    assert!(!screen(&app, 140, 36)?.contains("THIS MACHINE"));
+    assert!(!screen(&app, 140, 36)?.contains("RUNTIME"));
     assert!(!app.usage.asked, "the next sample may be asked for");
     Ok(())
 }
@@ -1717,5 +1724,100 @@ fn the_footer_counts_agents_working_even_where_the_list_has_no_room() -> TestRes
     ];
     let shown = screen(&app, 90, 30)?;
     assert!(shown.contains("2 agents - 1 working"), "{shown}");
+    Ok(())
+}
+
+#[test]
+fn one_tool_step_opens_without_opening_the_others() -> TestResult {
+    let mut app = app()?;
+    answered(&mut app, &["done."]);
+    app.conversation[0].tools = vec![
+        r#"read_file {"path":"first.txt"}"#.into(),
+        r#"calculate {"expression":"6*7"}"#.into(),
+    ];
+    let shown = screen(&app, 140, 36)?;
+    assert!(!shown.contains("path: first.txt"), "{shown}");
+
+    control(&mut app, 'o');
+    press(&mut app, KeyCode::Up);
+    press(&mut app, KeyCode::Enter);
+    let shown = screen(&app, 140, 36)?;
+    assert!(shown.contains("path: first.txt"), "{shown}");
+    assert!(!shown.contains("expression: 6*7"), "{shown}");
+
+    type_text(&mut app, "hi");
+    assert!(
+        screen(&app, 140, 36)?.contains("> hi"),
+        "typing leaves the steps"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_repair_is_shown_from_the_record_and_a_redone_helper_is_listed_once() -> TestResult {
+    let mut app = app()?;
+    app.agents.push(agent("mori")?);
+    let mut parent = task(0, "main", RunState::Running)?;
+    parent.input = "write the guide".into();
+    let mut first = task(2, "sora", RunState::Completed)?;
+    first.parent = Some(parent.id);
+    let mut again = task(3, "sora", RunState::Running)?;
+    again.parent = Some(parent.id);
+    again.input = first.input.clone();
+    again.created_at = protocol::Timestamp(first.created_at.0 + 1);
+    app.runs = vec![parent.clone(), first, again.clone()];
+    assert_eq!(super::sidebar::helpers(&app, parent.id), [&again]);
+
+    answered(&mut app, &["working"]);
+    app.conversation[0].run = parent.id;
+    let step = |label: &str, action| protocol::RepairStep {
+        kind: "helper".into(),
+        label: label.into(),
+        action,
+    };
+    let report = protocol::RunReport {
+        run: parent,
+        attempts: 1,
+        recoveries: 0,
+        steps: Vec::new(),
+        children: vec![again],
+        approvals: Vec::new(),
+        redone: 1,
+        reason: Some("a file it read has changed".into()),
+        repairs: vec![protocol::RepairView {
+            generation: 1,
+            reason: "a file it read has changed".into(),
+            from_start: false,
+            changed: vec!["storage.txt".into()],
+            kept_calls: 5,
+            kept_tokens: 900,
+            dropped_calls: 3,
+            dropped_tokens: 400,
+            steps: vec![
+                step("@mori: document auth", protocol::StepAction::Kept),
+                step("@sora: document storage", protocol::StepAction::Redone),
+            ],
+        }],
+        spent: protocol::Spend::default(),
+    };
+    let theme = Theme::detect(app.prefs.theme, true, |_| None);
+    let drawn: Vec<String> = super::execution::tree(&app, &theme, &report, 80)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let at = |text: &str| drawn.iter().position(|l| l.contains(text));
+    assert!(
+        at("@mori") < at("repair boundary: storage.txt"),
+        "{drawn:?}"
+    );
+    assert!(at("repair boundary") < at("@sora"), "{drawn:?}");
+
+    app.inspected = Some(Box::new(super::inspector::Inspected {
+        report: Box::new(report),
+        context: None,
+    }));
+    let shown = screen(&app, 140, 36)?;
+    assert!(shown.contains("selective repair"), "{shown}");
+    assert!(shown.contains("1 preserved - 1 recomputed"), "{shown}");
     Ok(())
 }

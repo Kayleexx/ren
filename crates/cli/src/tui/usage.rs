@@ -1,4 +1,4 @@
-use super::theme::Theme;
+use super::{motion, theme::Theme};
 use ratatui::text::{Line, Span};
 use std::{
     collections::VecDeque,
@@ -7,7 +7,7 @@ use std::{
 };
 
 pub(super) const EVERY: Duration = Duration::from_secs(2);
-const HISTORY: usize = 24;
+const HISTORY: usize = 56;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Reading {
@@ -127,8 +127,16 @@ impl Usage {
         let (Some(tui), true) = (self.tui, self.last.is_some()) else {
             return Vec::new();
         };
-        let megabytes = |kb: u64| format!("{:.1} MB", kb as f64 / 1024.0);
-        let mut lines = vec![Line::styled("THIS MACHINE", theme.muted)];
+        let megabytes = |kb: u64| format!("{:.0} MB", kb as f64 / 1024.0);
+        let mut lines = vec![Line::styled("RUNTIME", theme.muted)];
+        if self.history.len() > 1 {
+            let samples: Vec<f32> = self.history.iter().copied().collect();
+            let cells = width.saturating_sub(1).min(HISTORY / 2);
+            lines.push(Line::styled(
+                motion::trace(theme.glyphs, &samples, cells),
+                theme.accent,
+            ));
+        }
         let mut row = |name: &str, cpu: Option<f32>, rss: u64| {
             let cpu = cpu.map_or_else(|| "  -".to_owned(), |c| format!("{c:>4.1}%"));
             lines.push(Line::from(vec![
@@ -143,20 +151,6 @@ impl Usage {
         );
         if let Some(daemon) = self.daemon {
             row("daemon", self.daemon_cpu, daemon.rss_kb);
-        }
-        if self.history.len() > 1 {
-            let cells = self.history.len().min(width.saturating_sub(7));
-            let skip = self.history.len() - cells;
-            let spark: String = self
-                .history
-                .iter()
-                .skip(skip)
-                .map(|c| theme.glyphs.level(*c))
-                .collect();
-            lines.push(Line::from(vec![
-                Span::styled(format!("{:<7}", "cpu"), theme.muted),
-                Span::styled(spark, theme.accent),
-            ]));
         }
         lines.push(Line::default());
         lines

@@ -67,8 +67,9 @@ ren "which database does the design use?"
 - **Write:** `alt+enter` adds a line, `ctrl+left`/`right` move by word, `shift` selects, `ctrl+p`/`n` bring back earlier messages, `ctrl+e` opens `$EDITOR`. Drafts are kept per agent, also after you close Ren.
 - **Attach:** type `@` and pick a file. Add `#10-40` for lines. Up to five files and 32 KiB; they are sent with that message only.
 - **Find:** `ctrl+k`, then type. `tab` narrows to one kind of result. `/sessions` lists conversations (`ctrl+e` rename, `ctrl+x` archive).
-- **Check:** on a wide terminal the latest task is shown beside the conversation (`ctrl+b` hides it). `/context` shows exactly what the model was given.
-- **Agent list:** on a wide terminal the agents are listed beside the conversation, those needing you first, then those working with their helpers nested under them (`ctrl+t` hides it). `/usage` adds the CPU and memory of Ren and its daemon, measured only while it is shown.
+- **Check:** a task page shows its execution tree: what was done, which helpers ran, and after a change what was kept, redone or superseded. `/context` shows exactly what the model was given, split into instructions, conversation, memory and results.
+- **Sidebar:** on a wide terminal it shows your agent's creature, the agents with their helpers nested under them, how full the context is, and the CPU and memory of Ren and its daemon (`ctrl+t` collapses it, `/usage` hides the last part).
+- **Steps:** `ctrl+o` moves through the tool steps in a conversation; `enter` opens one to see its inputs.
 - **Agents:** in Team, `enter` talks or inspects, `t` tasks, `m` notes, `p` permissions, `s` stop.
 
 `?` lists every key. For shell completion, load the output of `ren completions bash` (or `zsh`, `fish`).

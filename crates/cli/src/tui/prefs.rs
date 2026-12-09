@@ -50,7 +50,6 @@ pub(super) struct Prefs {
     /// `j` and `k` also move through lists.
     pub vim: bool,
     pub mouse: bool,
-    pub inspector: bool,
     pub rail: bool,
     pub usage: bool,
 }
@@ -63,9 +62,8 @@ impl Default for Prefs {
             motion: true,
             vim: false,
             mouse: true,
-            inspector: true,
             rail: true,
-            usage: false,
+            usage: true,
         }
     }
 }

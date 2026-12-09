@@ -2,12 +2,12 @@
 
 use super::{
     app::{App, unfinished},
-    markdown,
+    execution, inspector, markdown,
     theme::{Theme, fit, window, wrap},
 };
 use crate::output;
 use crossterm::event::KeyCode;
-use protocol::{ContextView, RunId, RunReport, RunStep, RunView, StepAction, state::RunState};
+use protocol::{ContextView, RunId, RunReport, RunStep, RunView, state::RunState};
 use ratatui::{
     Frame,
     layout::Rect,
@@ -169,37 +169,6 @@ pub(super) fn described(label: &str) -> String {
     }
 }
 
-pub(super) fn condensed(tools: &[(&str, bool)]) -> Vec<String> {
-    let mut lines: Vec<String> = Vec::new();
-    let mut rest = tools;
-    while let Some(&(first, worked)) = rest.first() {
-        let verb = first.split(' ').next().unwrap_or(first);
-        let same = rest
-            .iter()
-            .take_while(|(label, ok)| *ok == worked && label.split(' ').next() == Some(verb))
-            .count();
-        let many = match verb {
-            "read_file" => Some("files read"),
-            "list_files" => Some("folders listed"),
-            "search_files" => Some("file searches"),
-            "recall_memory" => Some("memory searches"),
-            _ => None,
-        };
-        match many.filter(|_| same > 1 && worked) {
-            Some(many) => {
-                lines.push(format!("{same} {many}"));
-                rest = &rest[same..];
-            }
-            None => {
-                let failed = if worked { "" } else { " (failed)" };
-                lines.push(format!("{}{failed}", described(first)));
-                rest = &rest[1..];
-            }
-        }
-    }
-    lines
-}
-
 fn outcome(status: &str) -> &str {
     match status {
         "succeeded" | "completed" => "done",
@@ -248,26 +217,9 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
                 lines.extend(plain(&format!("context: {text}"), style));
                 lines.push(Line::default());
             }
-            if let Some(repair) = report.repairs.last() {
-                lines.push(Line::styled("WHAT WAS KEPT", theme.muted));
-                if !repair.changed.is_empty() {
-                    let said = format!("changed: {}", repair.changed.join("; "));
-                    lines.extend(plain(&said, theme.attention));
-                }
-                for step in repair.steps.iter().filter(|s| s.kind != "model") {
-                    let style = match step.action {
-                        StepAction::Kept => theme.accent,
-                        StepAction::Redone => theme.attention,
-                        StepAction::Dropped => theme.muted,
-                    };
-                    let text = format!(
-                        "{:<9} {}",
-                        crate::output::action_word(step.action),
-                        step.label
-                    );
-                    lines.extend(plain(&text, style));
-                }
-                lines.extend(plain(&crate::output::repair_totals(repair), theme.muted));
+            if !report.children.is_empty() || !report.repairs.is_empty() {
+                lines.push(Line::styled("EXECUTION", theme.muted));
+                lines.extend(execution::tree(app, theme, report, width));
                 lines.push(Line::default());
             }
             match (&run.result, &run.error, &run.waiting) {
@@ -341,13 +293,99 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
     lines
 }
 
+fn lens_head(view: &ContextView, theme: &Theme, width: usize) -> Vec<Line<'static>> {
+    let g = theme.glyphs;
+    let mut lines = vec![
+        Line::from(vec![
+            Span::styled(format!("@{}", view.agent), theme.accent),
+            Span::styled(
+                format!(" {} model call {} of {}", g.sep, view.call, view.calls),
+                theme.muted,
+            ),
+        ]),
+        inspector::bar(theme, view, width.min(60)),
+    ];
+    let styles = inspector::styles(theme);
+    let sums = inspector::totals(view);
+    let mut legend: Vec<Span<'static>> = Vec::new();
+    for (index, name) in inspector::PARTS.iter().enumerate() {
+        if sums[index] == 0 {
+            continue;
+        }
+        legend.push(Span::styled(inspector::glyph(theme, index), styles[index]));
+        legend.push(Span::raw(format!(
+            " {name} {}   ",
+            inspector::kilo(sums[index])
+        )));
+    }
+    let dot = if theme.unicode { "·" } else { "." };
+    legend.push(Span::styled(dot, theme.muted));
+    legend.push(Span::raw(format!(
+        " reserved for the answer {}",
+        inspector::kilo(view.reserved_output)
+    )));
+    lines.push(Line::from(legend));
+    let counted = match view.reported_input {
+        Some(measured) => format!(
+            "{measured} input tokens, measured by the provider (window {})",
+            view.budget
+        ),
+        None => format!(
+            "about {} input tokens, estimated, not measured (window {})",
+            view.estimated, view.budget
+        ),
+    };
+    lines.extend(
+        wrap(&counted, width)
+            .into_iter()
+            .map(|l| Line::styled(l, theme.muted)),
+    );
+    if let Some(cached) = view.cached_input {
+        lines.push(Line::styled(
+            format!("{cached} of them came from the provider's cache"),
+            theme.muted,
+        ));
+    }
+    let shortened = view.blocks.iter().filter(|b| b.kind == "summary").count();
+    if shortened > 0 {
+        lines.push(Line::styled(
+            format!("{shortened} earlier part(s) were shortened to fit; the originals are kept"),
+            theme.attention,
+        ));
+    }
+    let moved = view
+        .blocks
+        .iter()
+        .filter(|b| b.state != protocol::BlockState::Current)
+        .count();
+    if moved > 0 {
+        lines.push(Line::styled(
+            format!("{moved} note(s) changed or were withdrawn since this was sent"),
+            theme.attention,
+        ));
+    }
+    if view.redone > 0 {
+        lines.push(Line::styled(
+            format!(
+                "repaired {} time(s) because information changed",
+                view.redone
+            ),
+            theme.attention,
+        ));
+    }
+    if let Some(reason) = &view.reason {
+        lines.extend(
+            wrap(reason, width)
+                .into_iter()
+                .map(|l| Line::styled(l, theme.attention)),
+        );
+    }
+    lines
+}
+
 fn lens_body(view: &ContextView, theme: &Theme, width: usize) -> Vec<Line<'static>> {
     let g = theme.glyphs;
-    let mut lines: Vec<Line<'static>> = output::context_summary(view)
-        .lines()
-        .flat_map(|line| wrap(line, width))
-        .map(|line| Line::styled(line, theme.muted))
-        .collect();
+    let mut lines = lens_head(view, theme, width);
     lines.push(Line::default());
     for block in &view.blocks {
         let name = match block.kind.as_str() {

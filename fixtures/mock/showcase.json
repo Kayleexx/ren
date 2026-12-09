@@ -1,0 +1,264 @@
+[
+ {
+  "role": "user",
+  "contains": "write the guide",
+  "reply": {
+   "response": {
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     {
+      "id": "c0",
+      "name": "delegate",
+      "arguments": {
+       "agent": "sora",
+       "task": "document storage"
+      }
+     },
+     {
+      "id": "c1",
+      "name": "delegate",
+      "arguments": {
+       "agent": "mori",
+       "task": "document authentication"
+      }
+     },
+     {
+      "id": "c2",
+      "name": "delegate",
+      "arguments": {
+       "agent": "nami",
+       "task": "document networking"
+      }
+     }
+    ],
+    "usage": {
+     "input_tokens": 1800,
+     "output_tokens": 60
+    }
+   }
+  }
+ },
+ {
+  "role": "user",
+  "contains": "document storage",
+  "delay_ms": 1500,
+  "reply": {
+   "response": {
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     {
+      "id": "r1",
+      "name": "read_file",
+      "arguments": {
+       "path": "storage.txt"
+      }
+     }
+    ],
+    "usage": {
+     "input_tokens": 900,
+     "output_tokens": 20
+    }
+   }
+  }
+ },
+ {
+  "role": "tool",
+  "contains": "storage: PostgreSQL",
+  "delay_ms": 5000,
+  "reply": {
+   "response": {
+    "content": "storage uses PostgreSQL.",
+    "finish_reason": "stop",
+    "usage": {
+     "input_tokens": 1100,
+     "output_tokens": 40
+    }
+   }
+  }
+ },
+ {
+  "role": "tool",
+  "contains": "storage: SQLite",
+  "delay_ms": 5000,
+  "reply": {
+   "response": {
+    "content": "storage uses SQLite.",
+    "finish_reason": "stop",
+    "usage": {
+     "input_tokens": 1100,
+     "output_tokens": 40
+    }
+   }
+  }
+ },
+ {
+  "role": "user",
+  "contains": "document authentication",
+  "delay_ms": 1500,
+  "reply": {
+   "response": {
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     {
+      "id": "r1",
+      "name": "read_file",
+      "arguments": {
+       "path": "authentication.txt"
+      }
+     }
+    ],
+    "usage": {
+     "input_tokens": 900,
+     "output_tokens": 20
+    }
+   }
+  }
+ },
+ {
+  "role": "tool",
+  "contains": "authentication: tokens",
+  "delay_ms": 5000,
+  "reply": {
+   "response": {
+    "content": "authentication uses tokens.",
+    "finish_reason": "stop",
+    "usage": {
+     "input_tokens": 1100,
+     "output_tokens": 40
+    }
+   }
+  }
+ },
+ {
+  "role": "tool",
+  "contains": "authentication: SQLite",
+  "delay_ms": 5000,
+  "reply": {
+   "response": {
+    "content": "authentication uses SQLite.",
+    "finish_reason": "stop",
+    "usage": {
+     "input_tokens": 1100,
+     "output_tokens": 40
+    }
+   }
+  }
+ },
+ {
+  "role": "user",
+  "contains": "document networking",
+  "delay_ms": 1500,
+  "reply": {
+   "response": {
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     {
+      "id": "r1",
+      "name": "read_file",
+      "arguments": {
+       "path": "networking.txt"
+      }
+     }
+    ],
+    "usage": {
+     "input_tokens": 900,
+     "output_tokens": 20
+    }
+   }
+  }
+ },
+ {
+  "role": "tool",
+  "contains": "networking: tcp",
+  "delay_ms": 5000,
+  "reply": {
+   "response": {
+    "content": "networking uses tcp.",
+    "finish_reason": "stop",
+    "usage": {
+     "input_tokens": 1100,
+     "output_tokens": 40
+    }
+   }
+  }
+ },
+ {
+  "role": "tool",
+  "contains": "networking: SQLite",
+  "delay_ms": 5000,
+  "reply": {
+   "response": {
+    "content": "networking uses SQLite.",
+    "finish_reason": "stop",
+    "usage": {
+     "input_tokens": 1100,
+     "output_tokens": 40
+    }
+   }
+  }
+ },
+ {
+  "role": "tool",
+  "contains": "answered",
+  "delay_ms": 6000,
+  "reply": {
+   "response": {
+    "content": "# The guide\n\nThree helpers documented one area each.\n\n| area | finding |\n|---|---|\n| storage | one SQLite file, WAL mode |\n| authentication | short-lived tokens |\n| networking | tcp on loopback only |\n\nStorage changed while the guide was written, so that part was refreshed:\n\n```rust\nlet db = Database::open(&lock)?;\n```\n\nEverything else was kept as first written.",
+    "finish_reason": "stop",
+    "usage": {
+     "input_tokens": 3200,
+     "output_tokens": 260
+    }
+   }
+  }
+ },
+ {
+  "role": "user",
+  "contains": "which database",
+  "reply": {
+   "response": {
+    "finish_reason": "tool_calls",
+    "tool_calls": [
+     {
+      "id": "d1",
+      "name": "read_file",
+      "arguments": {
+       "path": "storage.txt"
+      }
+     }
+    ],
+    "usage": {
+     "input_tokens": 700,
+     "output_tokens": 15
+    }
+   }
+  }
+ },
+ {
+  "role": "tool",
+  "contains": "storage:",
+  "reply": {
+   "response": {
+    "content": "The design keeps its state in **SQLite**.",
+    "finish_reason": "stop",
+    "usage": {
+     "input_tokens": 900,
+     "output_tokens": 30
+    }
+   }
+  }
+ },
+ {
+  "role": "user",
+  "reply": {
+   "response": {
+    "content": "I am a scripted stand-in. Ask which database the design uses, or ask me to write the guide.",
+    "finish_reason": "stop",
+    "usage": {
+     "input_tokens": 300,
+     "output_tokens": 20
+    }
+   }
+  }
+ }
+]

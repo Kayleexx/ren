@@ -6,7 +6,7 @@ use super::{
     theme::{Theme, fit, window, wrap},
 };
 use protocol::{
-    ActivityKind, ActivityView, ApprovalKind, ApprovalView, Decision, EventCursor, RunId, RunView,
+    ActivityKind, ActivityView, ApprovalKind, ApprovalView, Decision, EventCursor, RunId,
     WorkspaceId, state::RunState,
 };
 use ratatui::{
@@ -232,12 +232,7 @@ fn branch(
     width: usize,
     lines: &mut Vec<Line<'static>>,
 ) {
-    let mut children: Vec<&RunView> = app
-        .runs
-        .iter()
-        .filter(|r| r.parent == Some(parent))
-        .collect();
-    children.sort_by_key(|r| r.created_at);
+    let children = super::sidebar::helpers(app, parent);
     let ascii = theme.glyphs.sep == "-";
     for (position, child) in children.iter().enumerate() {
         let last = position + 1 == children.len();
@@ -257,18 +252,23 @@ fn branch(
         };
         let lead = format!("{}{elbow}", "  ".repeat(depth));
         let name = format!("@{} ", child.agent);
-        let text = format!("{} {} {state}", child.input, theme.glyphs.sep);
-        let mut spans = vec![Span::styled(lead, theme.muted)];
+        let (symbol, tone) = super::sidebar::helper_mark(app, theme, child, position);
+        let tail = format!(" {} {state}", theme.glyphs.sep);
+        let mut spans = vec![
+            Span::styled(lead, theme.muted),
+            Span::styled(format!("{symbol} "), tone),
+        ];
         if let Some(face) = app.face(theme, &child.agent) {
             spans.extend([face, Span::raw(" ")]);
         }
         spans.push(Span::styled(name, theme.muted));
         let taken: usize = spans.iter().map(Span::width).sum();
-        let room = width.saturating_sub(taken);
+        let room = width.saturating_sub(taken + tail.chars().count());
         spans.push(Span::styled(
-            fit(&text, room, theme.glyphs.ellipsis),
+            fit(&child.input, room, theme.glyphs.ellipsis),
             Style::new(),
         ));
+        spans.push(Span::styled(tail, tone));
         lines.push(Line::from(spans));
         branch(app, theme, child.id, depth + 1, width, lines);
     }

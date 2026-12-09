@@ -4,12 +4,12 @@ use super::{
     app::{Anchor, App, Overlay, SLIDE, View, elapsed, unfinished},
     attention,
     avatar::{self, Mood},
-    inspector,
+    execution,
     layout::{centered, inset, introduction, readable, split},
     markdown::{self, Block as Part},
-    memory, overlay, permissions, rail, setup_view,
+    memory, overlay, permissions, setup_view, sidebar, steps,
+    tasks::described,
     tasks::label,
-    tasks::{condensed, described},
     theme::{Background, Figure, Theme, ends, fit, wrap},
 };
 use crate::output::clean;
@@ -26,7 +26,7 @@ use ratatui::{
 };
 
 /// From this width a conversation gets a side column.
-const SIDEBAR_AT: u16 = 120;
+const SIDEBAR_AT: u16 = 112;
 const EXAMPLES: [&str; 3] = [
     "help me understand this codebase",
     "explain how this project works",
@@ -300,8 +300,17 @@ fn footer_line(app: &App, theme: &Theme, width: u16) -> Line<'static> {
         _ if app.overlay.is_some() => {
             format!("esc back {sep} ctrl+k actions {sep} ctrl+d detach")
         }
+        View::Work if app.steps.focus.is_some() => {
+            format!("up/down move {sep} enter open {sep} a all {sep} esc leave")
+        }
+        View::Work if app.active_run().is_some() && width >= SIDEBAR_AT => {
+            format!("ctrl+o steps {sep} ctrl+t sidebar {sep} ctrl+c cancel {sep} ctrl+d detach")
+        }
         View::Work if app.active_run().is_some() => {
             format!("ctrl+c cancel {sep} ctrl+d detach")
+        }
+        View::Work if width >= SIDEBAR_AT && !app.conversation.is_empty() => {
+            format!("ctrl+o steps {sep} ctrl+t sidebar {sep} ? help {sep} ctrl+d detach")
         }
         View::Work => format!("? help {sep} ctrl+d detach"),
         View::Memory => format!("{} {sep} ? help", app.memory.keys(sep)),
@@ -636,7 +645,7 @@ fn companion(app: &App) -> Figure {
 }
 
 /// Company during a conversation, with whatever it has to say.
-fn company_lines(app: &App, theme: &Theme) -> Vec<Line<'static>> {
+pub(super) fn company(app: &App, theme: &Theme, inline: bool) -> Vec<Line<'static>> {
     let facts = app.pet_facts();
     let mut cat = theme.figure(companion(app), false);
     let slow = facts.slow.then(|| {
@@ -646,13 +655,16 @@ fn company_lines(app: &App, theme: &Theme) -> Vec<Line<'static>> {
             "still thinking out there."
         }
     });
-    // The mouse is left to text selection here, so name the key instead.
     let hint = app.pet.unmet().then_some("ctrl+g says hi");
     if let Some(said) = app.pet.says().or(slow).or(hint) {
-        cat[2].spans.push(Span::raw("   "));
-        cat[2]
-            .spans
-            .push(Span::styled(said.to_owned(), theme.muted));
+        if inline {
+            cat[2].spans.push(Span::raw("   "));
+            cat[2]
+                .spans
+                .push(Span::styled(said.to_owned(), theme.muted));
+        } else {
+            cat.push(Line::styled(said.to_owned(), theme.muted));
+        }
     }
     cat
 }
@@ -663,51 +675,37 @@ fn draw_work(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
         return;
     }
     let g = theme.glyphs;
-    // Wide screens put Ren and recent work beside the conversation; narrow ones put Ren under it.
     app.wide.set(area.width >= SIDEBAR_AT);
     let area = if area.width >= SIDEBAR_AT {
-        let side = (area.width / 4).max(40);
-        let [talk, _, company] = Layout::horizontal([
-            Constraint::Min(0),
-            Constraint::Length(4),
+        let side = if app.prefs.rail {
+            sidebar::WIDTH
+        } else {
+            sidebar::STRIP
+        };
+        let [rail, rule, talk] = Layout::horizontal([
             Constraint::Length(side),
+            Constraint::Length(3),
+            Constraint::Min(0),
         ])
         .areas(area);
-        let mut lines = if app.prefs.mascot {
-            company_lines(app, theme)
-        } else {
-            Vec::new()
-        };
-        lines.push(Line::default());
-        if app.prefs.rail {
-            let rows = (usize::from(talk.height).saturating_sub(lines.len() + 8)).min(10);
-            lines.extend(rail::lines(app, theme, usize::from(company.width), rows));
-        }
-        if app.usage_visible() {
-            lines.extend(app.usage.lines(theme, usize::from(company.width)));
-        }
-        let panel = if app.prefs.inspector {
-            inspector::lines(app, theme, usize::from(company.width))
-        } else {
-            Vec::new()
-        };
-        if panel.is_empty() {
-            let limit = usize::from(talk.height).saturating_sub(lines.len() + 1);
-            lines.extend(suggestions(app, theme, company.width, limit.min(12)));
-        } else {
-            lines.extend(panel);
-        }
-        frame.render_widget(Paragraph::new(lines), company);
-        if app.prefs.mascot {
-            theme.seat(Rect::new(company.x, company.y, CAT, 5), company);
-        }
+        sidebar::draw(app, theme, frame, rail);
+        let bar = if theme.unicode { "│" } else { "|" };
+        let column = vec![Line::styled(format!(" {bar}"), theme.border); usize::from(rule.height)];
+        frame.render_widget(Paragraph::new(column), rule);
         talk
     } else if area.height >= 14 && app.prefs.mascot {
-        let [talk, company] =
+        let [talk, below] =
             Layout::vertical([Constraint::Min(0), Constraint::Length(5)]).areas(area);
-        frame.render_widget(Paragraph::new(company_lines(app, theme)), company);
-        theme.seat(Rect::new(company.x, company.y, CAT, 5), company);
+        frame.render_widget(Paragraph::new(company(app, theme, true)), below);
+        theme.seat(Rect::new(below.x, below.y, CAT, 5), below);
         talk
+    } else {
+        area
+    };
+    let area = if let Some(strip) = sidebar::swarm(app, theme, usize::from(area.width)) {
+        let [top, rest] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
+        frame.render_widget(Paragraph::new(strip), top);
+        rest
     } else {
         area
     };
@@ -731,7 +729,8 @@ fn draw_work(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
             ]));
         }
     };
-    let ask = format!("{} ", g.pointer);
+    let mut walk = steps::Walk::default();
+    let mut labelled: Option<RunId> = None;
     for (position, message) in app.conversation.iter().enumerate() {
         let mut lines = Vec::new();
         transcript.begin(message.run);
@@ -740,25 +739,28 @@ fn draw_work(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
                 if position > 0 {
                     push(&mut lines, "", "", Style::new());
                 }
-                push(&mut lines, &message.content, &ask, theme.accent);
+                lines.extend(user_block(theme, &message.content, width));
             }
             Role::Assistant => {
-                let tools: Vec<(&str, bool)> =
-                    message.tools.iter().map(|t| (t.as_str(), true)).collect();
-                if app.expanded {
-                    for tool in &message.tools {
-                        let tool = fit(tool, width.saturating_sub(4), g.ellipsis);
-                        push(&mut lines, &tool, &format!("  {} ", g.sep), theme.muted);
-                    }
-                } else if !tools.is_empty() {
-                    let summary = condensed(&tools).join(", ");
-                    let summary = format!(
-                        "{} {} ctrl+o",
-                        fit(&summary, width.saturating_sub(16), g.ellipsis),
-                        g.sep
-                    );
-                    push(&mut lines, &summary, &format!("  {} ", g.sep), theme.muted);
+                if labelled != Some(message.run) {
+                    labelled = Some(message.run);
+                    let who = app
+                        .runs
+                        .iter()
+                        .find(|r| r.id == message.run)
+                        .map_or_else(|| app.selected.to_string(), |r| r.agent.to_string());
+                    lines.push(Line::default());
+                    lines.push(Line::styled(who, theme.accent));
                 }
+                steps::lines(
+                    app,
+                    theme,
+                    &message.tools,
+                    width,
+                    &mut walk,
+                    transcript.height,
+                    &mut lines,
+                );
                 if !message.content.is_empty() {
                     transcript.text(&mut lines);
                     let inner = width.saturating_sub(2);
@@ -840,9 +842,34 @@ fn draw_work(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
             }
         }
         lines.extend(attention::tree(app, theme, message.run, width));
+        if let Some(inspected) = app
+            .inspected
+            .as_ref()
+            .filter(|i| i.report.run.id == message.run)
+        {
+            lines.extend(execution::card(theme, &inspected.report, width));
+        }
         transcript.text(&mut lines);
     }
+    app.steps.groups.set(walk.ordinal);
+    transcript.focus = walk.focus_line;
     transcript.draw(app, frame, area);
+}
+
+fn user_block(theme: &Theme, text: &str, width: usize) -> Vec<Line<'static>> {
+    let bar = if theme.unicode { "▎" } else { "|" };
+    let inner = width.saturating_sub(3).max(1);
+    wrap(text, inner)
+        .into_iter()
+        .map(|part| {
+            let pad = inner.saturating_sub(part.chars().count());
+            Line::from(vec![
+                Span::styled(format!("{bar} "), theme.accent.patch(theme.surface)),
+                Span::styled(part, theme.strong.patch(theme.surface)),
+                Span::styled(" ".repeat(pad + 1), theme.surface),
+            ])
+        })
+        .collect()
 }
 
 enum Chunk {
@@ -866,6 +893,7 @@ struct Transcript {
     /// Each message's run, its position within that run and its first line.
     starts: Vec<(RunId, usize, usize)>,
     height: usize,
+    focus: Option<(usize, usize)>,
 }
 
 impl Transcript {
@@ -914,6 +942,13 @@ impl Transcript {
             .unwrap_or(bottom)
             .saturating_add_signed(-moved)
             .min(bottom);
+        let top = match self.focus {
+            Some((line, _)) if line < top => line,
+            Some((line, len)) if line + len > top + rows => {
+                (line + len).saturating_sub(rows).min(line)
+            }
+            _ => top,
+        };
         // Scrolling to the end follows again; a message that merely grew does not.
         let follow = top >= bottom && (anchored.is_none() || moved < 0);
         let anchor = (!follow && self.height > rows).then(|| {
@@ -1155,7 +1190,7 @@ fn access(app: &App, theme: &Theme, agent: &AgentView, width: usize) -> Vec<Line
 }
 
 const LABEL: usize = 9;
-const CAT: u16 = super::pet::WIDTH as u16;
+pub(super) const CAT: u16 = super::pet::WIDTH as u16;
 
 fn field(theme: &Theme, name: &str, value: &str, width: usize) -> Vec<Line<'static>> {
     let rows = wrap(value, width.saturating_sub(LABEL));

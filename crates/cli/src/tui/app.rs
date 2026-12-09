@@ -18,7 +18,9 @@ use super::{
     composer::{Composer, Move},
     finder::{Finder, Item},
     inspector::Inspected,
+    motion,
     prefs::Place,
+    steps::Steps,
     usage::{self, Usage},
 };
 use crate::client::{ClientError, new_request_id};
@@ -257,7 +259,7 @@ pub(super) enum Effect {
 /// Palette actions as `(command, description)`.
 const CANCELLING: &str = "cancelling…";
 
-pub(super) const ACTIONS: [(&str, &str); 28] = [
+pub(super) const ACTIONS: [(&str, &str); 27] = [
     ("new", "create an agent: new <name> <purpose>"),
     ("switch", "switch agent"),
     ("conversation", "start a new conversation"),
@@ -266,8 +268,7 @@ pub(super) const ACTIONS: [(&str, &str); 28] = [
         "previous conversations: resume, rename, archive",
     ),
     ("context", "what the latest task was given"),
-    ("inspector", "the latest task beside the conversation"),
-    ("agents", "the agent list beside the conversation"),
+    ("agents", "open or collapse the sidebar"),
     ("usage", "cpu and memory of Ren and its daemon"),
     ("attach", "add a workspace file to your message"),
     ("editor", "write your message in your editor"),
@@ -301,7 +302,6 @@ pub(super) fn shortcut(action: &str) -> &'static str {
         "help" => "?",
         "copy" => "ctrl+y",
         "raw" => "ctrl+r",
-        "inspector" => "ctrl+b",
         "agents" => "ctrl+t",
         "editor" => "ctrl+e",
         "attach" => "@",
@@ -316,7 +316,6 @@ fn aliases(action: &str) -> &'static str {
         "conversation" => "new chat session thread clear",
         "sessions" => "chats threads history find previous resume rename archive",
         "context" => "tokens lens what it saw inputs memory files",
-        "inspector" => "task details panel steps helpers",
         "agents" => "team sidebar list helpers tree rail",
         "usage" => "resources gauge cpu memory ram load",
         "attach" => "file reference include",
@@ -398,8 +397,8 @@ pub(super) struct App {
     pub prefs: Prefs,
     /// Asked for by the environment; never written to the saved preferences.
     reduced_motion: bool,
-    /// Show every tool step instead of a summary.
-    pub expanded: bool,
+    pub steps: Steps,
+    pub epoch: Instant,
     /// The view the tab marker is sliding from.
     pub slid: Option<(View, Instant)>,
     /// A task that finished while watched, and when.
@@ -454,7 +453,8 @@ impl App {
             pet: Pet::new(false),
             prefs: Prefs::default(),
             reduced_motion: false,
-            expanded: false,
+            steps: Steps::default(),
+            epoch: Instant::now(),
             slid: None,
             finished: None,
             exploring: false,
@@ -657,10 +657,27 @@ impl App {
             .then(|| self.usage.due(now))
             .flatten()
             .filter(|wait| !wait.is_zero());
-        [pet, clock, slide, avatars, usage]
+        let pulse = (work && self.pulsing()).then(|| {
+            let into =
+                now.saturating_duration_since(self.epoch).as_millis() % motion::TICK.as_millis();
+            motion::TICK - Duration::from_millis(into as u64)
+        });
+        [pet, clock, slide, avatars, usage, pulse]
             .into_iter()
             .flatten()
             .min()
+    }
+
+    pub(super) fn pulsing(&self) -> bool {
+        !self.pet.still
+            && !self.pet.strained
+            && !self.conversation.is_empty()
+            && self.runs.iter().any(|run| unfinished(run.status))
+    }
+
+    pub(super) fn spin(&self, theme: &Theme, offset: usize) -> &'static str {
+        let frame = motion::frame(self.pet.now, self.epoch);
+        motion::spinner(theme.glyphs, frame, offset, self.pet.still)
     }
 
     pub(super) fn usage_visible(&self) -> bool {
@@ -771,7 +788,7 @@ impl App {
                 .approvals()
                 .is_empty()
                 .then_some("nothing is being asked"),
-            "context" | "inspector" => self.conversation.is_empty().then_some("no task here yet"),
+            "context" => self.conversation.is_empty().then_some("no task here yet"),
             _ => None,
         }
     }
@@ -829,6 +846,7 @@ impl App {
             self.composer = self.drafts.remove(agent.as_str()).unwrap_or_default();
             self.selected = agent;
             self.conversation.clear();
+            self.steps.reset();
             self.inspected = None;
             self.reading.follow();
         }
@@ -914,7 +932,7 @@ impl App {
     fn inspect(&mut self) -> Option<Effect> {
         let latest = self.latest();
         let running = latest.is_some_and(|(_, status)| unfinished(status));
-        if !self.prefs.inspector || latest == self.inspecting && !running {
+        if latest == self.inspecting && !running {
             return None;
         }
         self.inspecting = latest;
@@ -1435,9 +1453,14 @@ impl App {
                 return effects;
             }
         }
-        if control && key.code == KeyCode::Char('o') {
-            self.expanded = !self.expanded;
-            return vec![];
+        if self.view == View::Work && self.overlay.is_none() {
+            if control && key.code == KeyCode::Char('o') {
+                self.steps.toggle_mode();
+                return vec![];
+            }
+            if self.steps.handle(key.code, control) {
+                return vec![];
+            }
         }
         match key.code {
             KeyCode::Char('r') if control => return self.act("raw", ""),
@@ -1447,7 +1470,7 @@ impl App {
                     None => self.act("copy", ""),
                 };
             }
-            KeyCode::Char('b') if control => return self.act("inspector", ""),
+            KeyCode::Char('b') if control => return self.act("agents", ""),
             KeyCode::Char('t') if control => return self.act("agents", ""),
             KeyCode::Char('c') if control => return self.interrupt(),
             KeyCode::Char('d') if control && self.composer.is_empty() => self.quit = true,
@@ -2063,6 +2086,7 @@ impl App {
         self.overlay = None;
         let mut effects = self.select(session.agent.clone());
         self.conversation.clear();
+        self.steps.reset();
         self.reading.follow();
         effects.push(Effect::Send(Request::ChangeSession {
             workspace,
@@ -2173,18 +2197,6 @@ impl App {
                     return self.open(run, false);
                 }
             }
-            "inspector" => {
-                if self.wide.get() && self.view == View::Work {
-                    self.prefs.inspector = !self.prefs.inspector;
-                    self.inspecting = None;
-                    let mut effects = vec![Effect::SavePrefs];
-                    effects.extend(self.inspect());
-                    return effects;
-                }
-                if let Some((run, _)) = self.latest() {
-                    return self.open(run, false);
-                }
-            }
             "agents" => {
                 if self.wide.get() && self.view == View::Work {
                     self.prefs.rail = !self.prefs.rail;
@@ -2205,6 +2217,7 @@ impl App {
                 if let Some(workspace) = self.workspace.as_ref().map(|w| w.id) {
                     self.view = View::Work;
                     self.conversation.clear();
+                    self.steps.reset();
                     return vec![Effect::Send(Request::NewSession {
                         workspace,
                         agent: self.selected.clone(),
