@@ -277,6 +277,42 @@ pub struct ContextView {
     pub blocks: Vec<BlockView>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepAction {
+    Kept,
+    Redone,
+    Dropped,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepairStep {
+    pub kind: String,
+    pub label: String,
+    pub action: StepAction,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepairView {
+    pub generation: u32,
+    pub reason: String,
+    pub from_start: bool,
+    pub changed: Vec<String>,
+    pub kept_calls: u32,
+    pub kept_tokens: u64,
+    pub dropped_calls: u32,
+    pub dropped_tokens: u64,
+    pub steps: Vec<RepairStep>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Spend {
+    pub model_calls: u32,
+    pub tokens: u64,
+    pub wasted_calls: u32,
+    pub wasted_tokens: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunReport {
     pub run: RunView,
@@ -287,4 +323,6 @@ pub struct RunReport {
     pub approvals: Vec<ApprovalView>,
     pub redone: u32,
     pub reason: Option<String>,
+    pub repairs: Vec<RepairView>,
+    pub spent: Spend,
 }

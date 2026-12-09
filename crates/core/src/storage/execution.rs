@@ -4,7 +4,7 @@
 use super::{
     Database, StorageError, Tx,
     finish::finish,
-    freshness::{self, Freshness},
+    freshness::{self, Boundary, Redo, Verdict},
     learn, parse_id,
     policy::enforce_in,
     recall::experience,
@@ -112,7 +112,7 @@ impl Database {
         Ok(self.connection.query_row(
             "SELECT count(*) FROM tool_operations o
              WHERE o.task_id = ?1 AND o.tool = ?2 AND o.arguments_json = ?3
-             AND NOT EXISTS (SELECT 1 FROM session_messages m
+             AND o.superseded = 0 AND NOT EXISTS (SELECT 1 FROM session_messages m
                  WHERE m.invocation_id = o.invocation_id AND m.superseded = 1)",
             params![
                 execution.task.to_string(),
@@ -164,15 +164,19 @@ impl Database {
             if enforce_in(tx, execution.run)? {
                 return Ok(Committed::Ended);
             }
-            let reason = match freshness::assess(tx, execution.run)? {
-                Freshness::Fresh => None,
-                Freshness::Added(_) => Some("a new rule or decision arrived"),
-                Freshness::Stale(reason) => Some(reason),
+            let redo = match freshness::assess(tx, execution.run)? {
+                Verdict::Fresh => None,
+                Verdict::Added(_) => Some(Redo {
+                    reason: "a new rule or decision arrived",
+                    boundary: Boundary::Start,
+                    changed: Vec::new(),
+                }),
+                Verdict::Redo(redo) => Some(redo),
             };
-            if let Some(reason) = reason {
+            if let Some(redo) = redo {
                 record_response(tx, invocation, response)?;
-                freshness::rewind(tx, execution.run, reason)?;
-                return Ok(Committed::Outdated(reason));
+                freshness::rewind(tx, execution.run, &redo, Some(invocation))?;
+                return Ok(Committed::Outdated(redo.reason));
             }
             accept_response(tx, execution, invocation, response)?;
             experience(tx, execution.run, &response.content)?;
@@ -201,7 +205,7 @@ impl Database {
             let existing: Option<(String, String)> = tx
                 .query_row(
                     "SELECT id, status FROM tool_operations
-                     WHERE invocation_id = ?1 AND call_id = ?2",
+                     WHERE invocation_id = ?1 AND call_id = ?2 AND superseded = 0",
                     params![invocation.to_string(), call.id],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
@@ -228,6 +232,13 @@ impl Database {
                     call.id,
                     effect.as_str()
                 ],
+            )?;
+            tx.execute(
+                "INSERT INTO approvals SELECT ?1, run_id, kind, status, created_at FROM approvals
+                 WHERE kind = 'permission' AND status = 'allowed' AND operation_id = (
+                     SELECT id FROM tool_operations WHERE invocation_id = ?2 AND call_id = ?3
+                         AND superseded = 1 ORDER BY rowid DESC LIMIT 1)",
+                params![id.to_string(), invocation.to_string(), call.id],
             )?;
             Ok(ToolRecord {
                 id,
@@ -459,7 +470,7 @@ pub(super) fn append(
     Ok(())
 }
 
-fn record_response(
+pub(super) fn record_response(
     tx: &Tx<'_>,
     invocation: InvocationId,
     response: &ModelResponse,

@@ -85,6 +85,19 @@ pub(crate) async fn inspect(context: &Context, run: String) -> Result<(), Client
     for child in &report.children {
         println!("  delegated        {}", output::run_line(child));
     }
+    for (number, repair) in report.repairs.iter().enumerate() {
+        println!("repair {}:", number + 1);
+        for line in output::repair_lines(repair) {
+            println!("  {line}");
+        }
+    }
+    println!(
+        "{} model call(s), {} tokens in all; {} call(s), {} tokens did not end up in the result",
+        report.spent.model_calls,
+        report.spent.tokens,
+        report.spent.wasted_calls,
+        report.spent.wasted_tokens
+    );
     if let Some(error) = &report.run.error {
         println!("failed: {}", output::line(error, 300));
     }

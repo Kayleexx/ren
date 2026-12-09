@@ -1,21 +1,74 @@
 use super::{
     Database, Execution, StorageError, Tx,
-    execution::owned,
+    execution::{owned, record_response},
     finish::{finish, unfinished_children},
-    is_terminal, parse_id,
+    parse_id,
     policy::permission_of,
+    recall::{recall_now, search_now},
+    repair::{self, Plan},
 };
-use crate::tool::Tool;
-use protocol::{Permission, RunId, state::RunState};
+use crate::{model::ModelResponse, tool::Tool};
+use protocol::{InvocationId, OperationId, Permission, RunId, state::RunState};
 use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 pub const MAX_REDOS: u32 = 3;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Repair {
+    Restart,
+    Scope,
+    #[default]
+    Selective,
+}
+
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum Freshness {
+pub(super) enum Verdict {
     Fresh,
     Added(Vec<String>),
-    Stale(&'static str),
+    Redo(Redo),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Redo {
+    pub reason: &'static str,
+    pub boundary: Boundary,
+    pub changed: Vec<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Boundary {
+    Start,
+    Operations(Vec<String>),
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct Reads {
+    pub seq: i64,
+    pub query: String,
+    pub topic: Option<String>,
+    pub found: Vec<String>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub(super) struct Seen {
+    pub ranked: Vec<String>,
+    pub earlier: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Owner {
+    Request,
+    Operation(OperationId),
+}
+
+#[derive(Clone, Debug)]
+pub struct Observed {
+    pub tool: String,
+    pub arguments: String,
+    pub before: String,
+    pub owner: Owner,
 }
 
 pub(super) struct Change {
@@ -28,6 +81,9 @@ pub(super) enum Directive {
     Rule,
     Decision,
 }
+
+const MAX_CHANGED: usize = 5;
+const FILE_TOOLS: [&str; 3] = ["list_files", "read_file", "search_files"];
 
 pub(super) fn log_position(tx: &Tx<'_>) -> Result<i64, StorageError> {
     Ok(tx.query_row(
@@ -45,6 +101,7 @@ pub(super) fn changes(
     since: i64,
 ) -> Result<Vec<Change>, StorageError> {
     let shared = permission_of(tx, agent, Tool::SharedMemory.name())? == Permission::Allow;
+    let everything = tx.repair() == Repair::Restart;
     let mut statement = tx.prepare_cached(
         "SELECT r.memory_id, r.revision, r.urgency, m.status, m.revision
          FROM memory_revisions r
@@ -52,7 +109,7 @@ pub(super) fn changes(
          LEFT JOIN memory_revisions p
              ON p.memory_id = r.memory_id AND p.revision = r.revision - 1
          WHERE r.seq > ?1 AND m.workspace_id = ?2
-           AND (r.agent_id = ?3 OR p.agent_id = ?3
+           AND (?6 OR r.agent_id = ?3 OR p.agent_id = ?3
                 OR (r.agent_id IS NULL OR p.seq IS NOT NULL AND p.agent_id IS NULL)
                    AND (?4 OR r.urgency = 'rule' OR p.urgency = 'rule'))
            AND NOT (r.revision = 1 AND (m.status = 'proposed' OR m.kind = 'experience'))
@@ -60,19 +117,22 @@ pub(super) fn changes(
                SELECT 1 FROM evidence e WHERE e.memory_id = r.memory_id AND e.run_id = ?5))",
     )?;
     let writer = writer.map(|run| run.to_string());
-    let found = statement.query_map(params![since, workspace, agent, shared, writer], |row| {
-        let (revision, urgency): (u32, String) = (row.get(1)?, row.get(2)?);
-        let (status, head): (String, u32) = (row.get(3)?, row.get(4)?);
-        let new = revision == 1 && head == 1 && status == "current";
-        Ok(Change {
-            memory: row.get(0)?,
-            directive: match urgency.as_str() {
-                "rule" if new => Some(Directive::Rule),
-                "decision" if new => Some(Directive::Decision),
-                _ => None,
-            },
-        })
-    })?;
+    let found = statement.query_map(
+        params![since, workspace, agent, shared, writer, everything],
+        |row| {
+            let (revision, urgency): (u32, String) = (row.get(1)?, row.get(2)?);
+            let (status, head): (String, u32) = (row.get(3)?, row.get(4)?);
+            let new = revision == 1 && head == 1 && status == "current";
+            Ok(Change {
+                memory: row.get(0)?,
+                directive: match urgency.as_str() {
+                    "rule" if new => Some(Directive::Rule),
+                    "decision" if new => Some(Directive::Decision),
+                    _ => None,
+                },
+            })
+        },
+    )?;
     Ok(found.collect::<Result<_, _>>()?)
 }
 
@@ -101,7 +161,7 @@ fn read_of(tx: &Tx<'_>, run: RunId) -> Result<Read, StorageError> {
 pub(super) fn consumed(tx: &Tx<'_>, run: RunId) -> Result<Vec<RunId>, StorageError> {
     let mut statement = tx.prepare_cached(
         "SELECT c.id FROM runs c
-         JOIN tool_operations o ON o.id = c.parent_operation
+         JOIN tool_operations o ON o.id = c.parent_operation AND o.superseded = 0
          JOIN session_messages m ON m.invocation_id = o.invocation_id AND m.superseded = 0
          WHERE c.parent_run = ?1 AND c.status = 'completed'",
     )?;
@@ -109,6 +169,234 @@ pub(super) fn consumed(tx: &Tx<'_>, run: RunId) -> Result<Vec<RunId>, StorageErr
         .query_map([run.to_string()], |row| row.get::<_, String>(0))?
         .collect::<Result<Vec<_>, _>>()?;
     ids.into_iter().map(parse_id).collect()
+}
+
+fn written_by(tx: &Tx<'_>, run: RunId) -> Result<BTreeSet<String>, StorageError> {
+    let mut statement =
+        tx.prepare_cached("SELECT DISTINCT memory_id FROM evidence WHERE run_id = ?1")?;
+    let found = statement
+        .query_map([run.to_string()], |row| row.get::<_, String>(0))?
+        .collect::<Result<_, _>>()?;
+    Ok(found)
+}
+
+fn context_holds(tx: &Tx<'_>, run: RunId, ignore: &BTreeSet<String>) -> Result<bool, StorageError> {
+    let stored: Option<String> = tx.query_row(
+        "SELECT recalled FROM runs WHERE id = ?1",
+        [run.to_string()],
+        |row| row.get(0),
+    )?;
+    let Some(stored) = stored else {
+        return Ok(false);
+    };
+    let seen: Seen = serde_json::from_str(&stored)?;
+    let now = recall_now(tx, run)?;
+    let current: BTreeSet<String> = now
+        .rules
+        .iter()
+        .chain(&now.notes)
+        .filter(|note| !note.experience && !ignore.contains(&note.id))
+        .map(|note| note.version())
+        .collect();
+    let recorded: BTreeSet<String> = seen
+        .ranked
+        .into_iter()
+        .filter(|version| {
+            version
+                .split_once('@')
+                .is_none_or(|(id, _)| !ignore.contains(id))
+        })
+        .collect();
+    if current != recorded {
+        return Ok(false);
+    }
+    for version in &seen.earlier {
+        let Some((id, revision)) = version.split_once('@') else {
+            return Ok(false);
+        };
+        let holds: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM memories
+                 WHERE id = ?1 AND revision = ?2 AND status = 'current')",
+            params![id, revision],
+            |row| row.get(0),
+        )?;
+        if !holds {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+struct Live {
+    id: String,
+    tool: String,
+    reads: Option<String>,
+    turn: i64,
+}
+
+fn live_operations(tx: &Tx<'_>, run: RunId) -> Result<Vec<Live>, StorageError> {
+    let mut statement = tx.prepare_cached(
+        "SELECT o.id, o.tool, o.reads, m.seq
+         FROM tool_operations o JOIN tasks t ON t.id = o.task_id
+         JOIN session_messages m ON m.invocation_id = o.invocation_id
+             AND m.superseded = 0 AND m.role = 'assistant'
+         WHERE t.run_id = ?1 AND o.superseded = 0 AND o.status = 'succeeded'
+         ORDER BY m.seq, o.rowid",
+    )?;
+    let found = statement
+        .query_map([run.to_string()], |row| {
+            Ok(Live {
+                id: row.get(0)?,
+                tool: row.get(1)?,
+                reads: row.get(2)?,
+                turn: row.get(3)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(found)
+}
+
+fn unclassified_since(tx: &Tx<'_>, run: RunId, since: i64) -> Result<bool, StorageError> {
+    let read = read_of(tx, run)?;
+    let shared = permission_of(tx, &read.agent, Tool::SharedMemory.name())? == Permission::Allow;
+    Ok(tx.query_row(
+        "SELECT EXISTS (
+             SELECT 1 FROM memory_revisions r JOIN memories m ON m.id = r.memory_id
+             WHERE r.seq > ?1 AND m.workspace_id = ?2 AND r.topics = ''
+               AND (m.agent_id = ?3 OR (m.agent_id IS NULL AND ?4))
+               AND NOT (r.revision = 1 AND (m.status = 'proposed' OR m.kind = 'experience'))
+               AND NOT EXISTS (SELECT 1 FROM evidence e
+                   WHERE e.memory_id = r.memory_id AND e.run_id = ?5))",
+        params![since, read.workspace, read.agent, shared, run.to_string()],
+        |row| row.get(0),
+    )?)
+}
+
+fn search_holds(tx: &Tx<'_>, run: RunId, operation: &Live) -> Result<bool, StorageError> {
+    let Some(reads) = operation.reads.as_deref() else {
+        return Ok(false);
+    };
+    let reads: Reads = serde_json::from_str(reads)?;
+    let mut found = search_now(tx, run, &reads.query, reads.topic.as_deref())?;
+    let mut before = reads.found;
+    found.sort();
+    before.sort();
+    if found != before {
+        return Ok(false);
+    }
+    let restricted = reads.topic.as_deref().and_then(protocol::topic).is_some();
+    Ok(!restricted || !unclassified_since(tx, run, reads.seq)?)
+}
+
+fn helper_holds(tx: &Tx<'_>, operation: &str) -> Result<bool, StorageError> {
+    let child: Option<String> = tx
+        .query_row(
+            "SELECT id FROM runs WHERE parent_operation = ?1 AND status = 'completed'",
+            [operation],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match child {
+        Some(child) => completed_holds(tx, parse_id(child)?),
+        None => Ok(true),
+    }
+}
+
+fn named(found: &[Change]) -> Vec<String> {
+    found
+        .iter()
+        .map(|change| format!("mem:{}", change.memory))
+        .collect()
+}
+
+fn changed_since(tx: &Tx<'_>, run: RunId, since: i64) -> Result<Vec<String>, StorageError> {
+    let read = read_of(tx, run)?;
+    Ok(named(&changes(
+        tx,
+        &read.workspace,
+        &read.agent,
+        Some(run),
+        since,
+    )?))
+}
+
+fn helper_changed(tx: &Tx<'_>, operation: &str) -> Result<Vec<String>, StorageError> {
+    let child: Option<String> = tx
+        .query_row(
+            "SELECT id FROM runs WHERE parent_operation = ?1 AND status = 'completed'",
+            [operation],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(child) = child else {
+        return Ok(Vec::new());
+    };
+    let child: RunId = parse_id(child)?;
+    let mut found = match read_of(tx, child)?.since {
+        Some(since) => changed_since(tx, child, since)?,
+        None => Vec::new(),
+    };
+    for operation in live_operations(tx, child)? {
+        if operation.tool == "delegate" {
+            found.extend(helper_changed(tx, &operation.id)?);
+        } else if let Some(reads) = &operation.reads {
+            found.extend(changed_since(
+                tx,
+                child,
+                serde_json::from_str::<Reads>(reads)?.seq,
+            )?);
+        }
+    }
+    Ok(found)
+}
+
+type StaleTurn = (Vec<String>, &'static str, Vec<String>);
+
+fn stale_operations(tx: &Tx<'_>, run: RunId) -> Result<Option<StaleTurn>, StorageError> {
+    let mut earliest = None;
+    let mut found = Vec::new();
+    let mut changed = Vec::new();
+    let mut reason = "something it remembers changed";
+    for operation in live_operations(tx, run)? {
+        if earliest.is_some_and(|turn| operation.turn > turn) {
+            break;
+        }
+        let stale = match operation.tool.as_str() {
+            "recall_memory" => !search_holds(tx, run, &operation)?,
+            "delegate" => !helper_holds(tx, &operation.id)?,
+            _ => false,
+        };
+        if stale {
+            reason = match operation.tool.as_str() {
+                "delegate" => "information behind another agent's answer changed",
+                _ => "a search it ran would now find something different",
+            };
+            earliest = Some(operation.turn);
+            changed.extend(match (operation.tool.as_str(), &operation.reads) {
+                ("delegate", _) => helper_changed(tx, &operation.id)?,
+                (_, Some(reads)) => {
+                    changed_since(tx, run, serde_json::from_str::<Reads>(reads)?.seq)?
+                }
+                _ => Vec::new(),
+            });
+            found.push(operation.id);
+        }
+    }
+    changed.sort();
+    changed.dedup();
+    changed.truncate(MAX_CHANGED);
+    Ok(earliest.map(|_| (found, reason, changed)))
+}
+
+fn completed_holds(tx: &Tx<'_>, run: RunId) -> Result<bool, StorageError> {
+    let read = read_of(tx, run)?;
+    if let Some(since) = read.since {
+        let changed = changes(tx, &read.workspace, &read.agent, Some(run), since)?;
+        if !changed.is_empty() && !context_holds(tx, run, &written_by(tx, run)?)? {
+            return Ok(false);
+        }
+    }
+    Ok(stale_operations(tx, run)?.is_none())
 }
 
 fn upstream_holds(tx: &Tx<'_>, run: RunId) -> Result<bool, StorageError> {
@@ -126,25 +414,68 @@ fn upstream_holds(tx: &Tx<'_>, run: RunId) -> Result<bool, StorageError> {
     Ok(true)
 }
 
-pub(super) fn assess(tx: &Tx<'_>, run: RunId) -> Result<Freshness, StorageError> {
+pub(super) fn assess(tx: &Tx<'_>, run: RunId) -> Result<Verdict, StorageError> {
     let read = read_of(tx, run)?;
     let Some(since) = read.since else {
-        return Ok(Freshness::Fresh);
+        return Ok(Verdict::Fresh);
     };
-    let changes = changes(tx, &read.workspace, &read.agent, Some(run), since)?;
-    if changes.iter().any(|change| change.directive.is_none()) {
-        return Ok(Freshness::Stale("something it remembers changed"));
+    let found = changes(tx, &read.workspace, &read.agent, Some(run), since)?;
+    let listed = |found: &[Change]| {
+        let others: Vec<&Change> = found
+            .iter()
+            .filter(|change| change.directive.is_none())
+            .take(MAX_CHANGED)
+            .collect();
+        others
+            .into_iter()
+            .map(|change| format!("mem:{}", change.memory))
+            .collect::<Vec<_>>()
+    };
+    if tx.repair() != Repair::Selective {
+        let reason = if found.iter().any(|change| change.directive.is_none()) {
+            Some("something it remembers changed")
+        } else if !upstream_holds(tx, run)? {
+            Some("information behind another agent's answer changed")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            return Ok(Verdict::Redo(Redo {
+                reason,
+                boundary: Boundary::Start,
+                changed: listed(&found),
+            }));
+        }
+    } else {
+        if found.iter().any(|change| change.directive.is_none()) {
+            let mut ignore = written_by(tx, run)?;
+            ignore.extend(
+                found
+                    .iter()
+                    .filter(|change| change.directive.is_some())
+                    .map(|change| change.memory.clone()),
+            );
+            if !context_holds(tx, run, &ignore)? {
+                return Ok(Verdict::Redo(Redo {
+                    reason: "something it remembers changed",
+                    boundary: Boundary::Start,
+                    changed: listed(&found),
+                }));
+            }
+        }
+        if let Some((operations, reason, changed)) = stale_operations(tx, run)? {
+            return Ok(Verdict::Redo(Redo {
+                reason,
+                boundary: Boundary::Operations(operations),
+                changed,
+            }));
+        }
     }
-    if !upstream_holds(tx, run)? {
-        return Ok(Freshness::Stale(
-            "information behind another agent's answer changed",
-        ));
+    if !found.iter().any(|change| change.directive.is_some()) {
+        return Ok(Verdict::Fresh);
     }
-    if changes.is_empty() {
-        return Ok(Freshness::Fresh);
-    }
-    Ok(Freshness::Added(
-        changes
+    Ok(Verdict::Added(
+        found
             .into_iter()
             .filter(|change| change.directive == Some(Directive::Decision))
             .map(|change| change.memory)
@@ -152,17 +483,57 @@ pub(super) fn assess(tx: &Tx<'_>, run: RunId) -> Result<Freshness, StorageError>
     ))
 }
 
-pub(super) fn rewind(tx: &Tx<'_>, run: RunId, reason: &str) -> Result<bool, StorageError> {
+fn turn_of(tx: &Tx<'_>, operation: &str) -> Result<Option<i64>, StorageError> {
+    Ok(tx
+        .query_row(
+            "SELECT m.seq FROM tool_operations o JOIN session_messages m
+                 ON m.invocation_id = o.invocation_id AND m.superseded = 0
+                 AND m.role = 'assistant'
+             WHERE o.id = ?1 AND o.superseded = 0",
+            [operation],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+pub(super) fn rewind(
+    tx: &Tx<'_>,
+    run: RunId,
+    redo: &Redo,
+    discarded: Option<InvocationId>,
+) -> Result<bool, StorageError> {
     let id = run.to_string();
-    let (generation, acted): (u32, bool) = tx.query_row(
-        "SELECT r.generation, EXISTS (
+    let generation: u32 =
+        tx.query_row("SELECT generation FROM runs WHERE id = ?1", [&id], |row| {
+            row.get(0)
+        })?;
+    let mut redone = Vec::new();
+    let mut turn = None;
+    if let Boundary::Operations(operations) = &redo.boundary {
+        for operation in operations {
+            if let Some(seq) = turn_of(tx, operation)? {
+                if turn.is_none_or(|earliest| seq < earliest) {
+                    turn = Some(seq);
+                    redone.clear();
+                }
+                if turn == Some(seq) {
+                    redone.push(operation.clone());
+                }
+            }
+        }
+    }
+    let acted: bool = tx.query_row(
+        "SELECT EXISTS (
              SELECT 1 FROM tool_operations o JOIN tasks t ON t.id = o.task_id
-             WHERE t.run_id = r.id AND o.effect = 'external'
-               AND o.status IN ('intent', 'succeeded', 'needs_resolution'))
-         FROM runs r WHERE r.id = ?1",
-        [&id],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+             LEFT JOIN session_messages m ON m.invocation_id = o.invocation_id
+                 AND m.role = 'assistant' AND m.superseded = 0
+             WHERE t.run_id = ?1 AND o.effect = 'external' AND o.superseded = 0
+               AND o.status IN ('intent', 'succeeded', 'needs_resolution')
+               AND (?2 IS NULL OR m.seq > ?2 OR o.id IN (SELECT value FROM json_each(?3))))",
+        params![id, turn, serde_json::to_string(&redone)?],
+        |row| row.get(0),
     )?;
+    let reason = redo.reason;
     let refusal = if acted {
         Some(format!(
             "{reason} after an action that must not be repeated; check what happened before \
@@ -180,23 +551,10 @@ pub(super) fn rewind(tx: &Tx<'_>, run: RunId, reason: &str) -> Result<bool, Stor
         finish(tx, run, RunState::Failed, None, Some(&refusal))?;
         return Ok(false);
     }
-    for child in unfinished_children(tx, run)? {
-        let status: Option<String> = tx
-            .query_row(
-                "SELECT status FROM runs WHERE id = ?1",
-                [child.to_string()],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let ended = status
-            .and_then(|status| RunState::parse(&status))
-            .is_some_and(is_terminal);
-        if !ended {
-            finish(tx, child, RunState::Cancelled, None, None)?;
-        }
-    }
+    let plan = Plan::of(tx, run, turn, &redone, discarded)?;
+    repair::record(tx, run, redo, &plan, generation + 1)?;
     tx.execute(
-        "UPDATE tool_operations SET status = 'failed' WHERE status = 'intent'
+        "UPDATE tool_operations SET status = 'failed', superseded = 1 WHERE status = 'intent'
          AND task_id = (SELECT id FROM tasks WHERE run_id = ?1)",
         [&id],
     )?;
@@ -204,62 +562,166 @@ pub(super) fn rewind(tx: &Tx<'_>, run: RunId, reason: &str) -> Result<bool, Stor
         "UPDATE approvals SET status = 'cancelled' WHERE run_id = ?1 AND status = 'pending'",
         [&id],
     )?;
+    match turn {
+        None => {
+            tx.execute(
+                "UPDATE session_messages SET superseded = 1 WHERE run_id = ?1
+                 AND seq > (SELECT min(seq) FROM session_messages WHERE run_id = ?1)",
+                [&id],
+            )?;
+        }
+        Some(turn) => {
+            tx.execute(
+                "UPDATE session_messages SET superseded = 1 WHERE run_id = ?1 AND seq > ?2
+                 AND NOT (role = 'tool' AND seq < coalesce((
+                     SELECT min(seq) FROM session_messages
+                     WHERE run_id = ?1 AND role = 'assistant' AND superseded = 0 AND seq > ?2),
+                     9223372036854775807)
+                   AND tool_call_id IN (
+                     SELECT json_extract(c.value, '$.id')
+                     FROM session_messages a, json_each(a.tool_calls_json) c
+                     WHERE a.run_id = ?1 AND a.seq = ?2
+                       AND json_extract(c.value, '$.id') NOT IN (
+                           SELECT o.call_id FROM tool_operations o
+                           WHERE o.id IN (SELECT value FROM json_each(?3)))))",
+                params![id, turn, serde_json::to_string(&redone)?],
+            )?;
+            tx.execute(
+                "UPDATE tool_operations SET superseded = 1
+                 WHERE id IN (SELECT value FROM json_each(?1))",
+                [serde_json::to_string(&redone)?],
+            )?;
+        }
+    }
     tx.execute(
-        "UPDATE session_messages SET superseded = 1 WHERE run_id = ?1
-         AND seq > (SELECT min(seq) FROM session_messages WHERE run_id = ?1)",
+        "UPDATE tool_operations SET superseded = 1
+         WHERE superseded = 0 AND task_id = (SELECT id FROM tasks WHERE run_id = ?1)
+           AND invocation_id IN (SELECT invocation_id FROM session_messages
+               WHERE run_id = ?1 AND superseded = 1 AND role = 'assistant'
+                 AND invocation_id IS NOT NULL)",
         [&id],
     )?;
+    for child in unfinished_children(tx, run)? {
+        if !super::is_terminal(super::execution::run_status(tx, child)?) {
+            finish(tx, child, RunState::Cancelled, None, None)?;
+        }
+    }
+    if turn.is_none() {
+        tx.execute(
+            "UPDATE runs SET read_seq = NULL, attached = NULL, recalled = NULL WHERE id = ?1",
+            [&id],
+        )?;
+    }
     tx.execute(
-        "UPDATE runs SET generation = generation + 1, read_seq = NULL, attached = NULL,
-             redo_reason = ?2 WHERE id = ?1",
+        "UPDATE runs SET generation = generation + 1, redo_reason = ?2 WHERE id = ?1",
         [&id, &reason.to_owned()],
     )?;
     Ok(true)
 }
 
 impl Database {
-    pub fn start_over(&mut self, execution: &Execution, reason: &str) -> Result<(), StorageError> {
+    pub fn start_over(
+        &mut self,
+        execution: &Execution,
+        invocation: InvocationId,
+        response: &ModelResponse,
+        stale: &[Owner],
+    ) -> Result<(), StorageError> {
         self.write(|tx| {
             owned(tx, execution)?;
-            rewind(tx, execution.run, reason)?;
+            record_response(tx, invocation, response)?;
+            let operations: Vec<String> = stale
+                .iter()
+                .filter_map(|owner| match owner {
+                    Owner::Operation(id) => Some(id.to_string()),
+                    Owner::Request => None,
+                })
+                .collect();
+            let from_start = tx.repair() != Repair::Selective
+                || stale.contains(&Owner::Request)
+                || operations.is_empty();
+            let boundary = if from_start {
+                Boundary::Start
+            } else {
+                Boundary::Operations(operations)
+            };
+            let redo = Redo {
+                reason: "a file it read has changed",
+                boundary,
+                changed: vec!["file".to_owned()],
+            };
+            rewind(tx, execution.run, &redo, Some(invocation))?;
             Ok(())
         })
     }
 
-    pub fn observations(
-        &mut self,
-        run: RunId,
-    ) -> Result<Vec<(String, String, String)>, StorageError> {
+    pub fn observations(&mut self, run: RunId) -> Result<Vec<Observed>, StorageError> {
         self.write(|tx| {
-            let mut runs = vec![run];
             let mut found = Vec::new();
-            while let Some(run) = runs.pop() {
-                runs.extend(consumed(tx, run)?);
-                let mut statement = tx.prepare_cached(
-                    "SELECT o.tool, o.arguments_json, o.outcome_json FROM tool_operations o
-                     JOIN tasks t ON t.id = o.task_id
-                     JOIN session_messages m
-                         ON m.invocation_id = o.invocation_id AND m.superseded = 0
-                     WHERE t.run_id = ?1 AND o.status = 'succeeded'
-                       AND o.tool IN ('list_files', 'read_file', 'search_files')",
-                )?;
-                let rows = statement.query_map([run.to_string()], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                    ))
-                })?;
-                for row in rows {
-                    let (tool, arguments, outcome) = row?;
-                    found.push((tool, arguments, serde_json::from_str(&outcome)?));
-                }
-                for file in super::attach::attached(tx, run)? {
-                    let arguments = file.arguments().to_string();
-                    found.push(("read_file".to_owned(), arguments, file.content));
-                }
-            }
+            collect(tx, run, None, &mut found)?;
             Ok(found)
         })
     }
+}
+
+fn collect(
+    tx: &Tx<'_>,
+    run: RunId,
+    under: Option<&OperationId>,
+    found: &mut Vec<Observed>,
+) -> Result<(), StorageError> {
+    let mut statement = tx.prepare_cached(
+        "SELECT o.id, o.tool, o.arguments_json, o.outcome_json FROM tool_operations o
+         JOIN tasks t ON t.id = o.task_id
+         JOIN session_messages m ON m.invocation_id = o.invocation_id AND m.superseded = 0
+         WHERE t.run_id = ?1 AND o.superseded = 0 AND o.status = 'succeeded'
+         GROUP BY o.id ORDER BY o.rowid",
+    )?;
+    let rows = statement
+        .query_map([run.to_string()], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (id, tool, arguments, outcome) in rows {
+        let operation: OperationId = parse_id(id.clone())?;
+        let owner = Owner::Operation(under.copied().unwrap_or(operation));
+        if FILE_TOOLS.contains(&tool.as_str()) {
+            found.push(Observed {
+                tool,
+                arguments,
+                before: serde_json::from_str(&outcome)?,
+                owner,
+            });
+        } else if tool == Tool::Delegate.name() {
+            let child: Option<String> = tx
+                .query_row(
+                    "SELECT id FROM runs WHERE parent_operation = ?1 AND status = 'completed'",
+                    [&id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(child) = child {
+                collect(
+                    tx,
+                    parse_id(child)?,
+                    Some(&under.copied().unwrap_or(operation)),
+                    found,
+                )?;
+            }
+        }
+    }
+    for file in super::attach::attached(tx, run)? {
+        found.push(Observed {
+            tool: Tool::ReadFile.name().to_owned(),
+            arguments: file.arguments().to_string(),
+            before: file.content,
+            owner: under.copied().map_or(Owner::Request, Owner::Operation),
+        });
+    }
+    Ok(())
 }

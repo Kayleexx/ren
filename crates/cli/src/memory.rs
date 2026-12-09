@@ -278,7 +278,16 @@ fn inspect(context: &Context, detail: &protocol::MemoryDetail) {
     if !detail.used_by.is_empty() {
         println!("given to:");
         for used in &detail.used_by {
-            println!("  @{} · {}", used.agent, output::line(&used.input, 80));
+            let again = if used.refreshed > 0 {
+                " · refreshed when this changed"
+            } else {
+                ""
+            };
+            println!(
+                "  @{} · {}{again}",
+                used.agent,
+                output::line(&used.input, 80)
+            );
         }
     }
 }

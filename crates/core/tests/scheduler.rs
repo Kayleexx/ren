@@ -4,14 +4,14 @@
 use protocol::{
     ActivityView, AgentName, Decision, EventCursor, EventKind, LearningView, MemoryDraft,
     MemoryKind, MemoryStatus, MemoryView, ModelSettings, Permission, Purpose, Request, RequestId,
-    Response, RunId, RunReport, TaskText, Urgency, WorkspaceId, state::RunState,
+    Response, RunId, RunReport, StepAction, TaskText, Urgency, WorkspaceId, state::RunState,
 };
 use runtime::{
     agent::Runtime,
     id::{IdSource, SystemIds},
     paths::{DataDir, DataDirLock},
     resource::Sample,
-    storage::{Database, Store},
+    storage::{Database, Repair, Store},
 };
 use serde_json::json;
 use std::{
@@ -748,4 +748,146 @@ async fn a_provider_that_refuses_the_length_is_sent_less() -> TestResult {
     let report = client.finished(run).await?;
     assert_eq!(report.run.result.as_deref(), Some("fits now"));
     client.all_rest().await
+}
+
+const BRANCHES: [(&str, &str, &str); 3] = [
+    ("sora", "storage", "PostgreSQL"),
+    ("mori", "authentication", "tokens"),
+    ("nami", "networking", "tcp"),
+];
+
+fn reply_with(content: &str, input: u64) -> serde_json::Value {
+    json!({ "response": { "content": content, "finish_reason": "stop",
+        "usage": { "input_tokens": input, "output_tokens": input / 10 } } })
+}
+
+fn branch_script() -> serde_json::Value {
+    let delegations: Vec<_> = BRANCHES
+        .iter()
+        .enumerate()
+        .map(|(n, (agent, topic, _))| {
+            json!({ "id": format!("c{n}"), "name": "delegate",
+                "arguments": { "agent": agent, "task": format!("document {topic}") } })
+        })
+        .collect();
+    let mut rules = vec![
+        json!({ "role": "user", "contains": "write the guide", "reply": {
+        "response": { "finish_reason": "tool_calls", "tool_calls": delegations,
+            "usage": { "input_tokens": 100, "output_tokens": 10 } } } }),
+    ];
+    for (_, topic, current) in BRANCHES {
+        let read = json!({ "id": "r1", "name": "read_file",
+            "arguments": { "path": format!("{topic}.txt") } });
+        rules.push(
+            json!({ "role": "user", "contains": format!("document {topic}"), "reply": {
+            "response": { "finish_reason": "tool_calls", "tool_calls": [read],
+                "usage": { "input_tokens": 50, "output_tokens": 5 } } } }),
+        );
+        for state in [current, "SQLite"] {
+            rules.push(
+                json!({ "role": "tool", "contains": format!("{topic}: {state}"),
+                "reply": reply_with(&format!("{topic} uses {state}"), 60) }),
+            );
+        }
+    }
+    rules.push(
+        json!({ "role": "tool", "contains": "answered", "delay_ms": 700,
+        "reply": reply_with("the guide", 300) }),
+    );
+    json!(rules)
+}
+
+struct Tally {
+    spent: protocol::Spend,
+    repairs: Vec<protocol::RepairView>,
+    helpers: usize,
+    storage_answer: Option<String>,
+}
+
+async fn three_branches_one_changes(mode: Repair) -> TestResult<Tally> {
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), branch_script())?;
+    for (_, topic, content) in BRANCHES {
+        std::fs::write(
+            fixture.temp.path().join(format!("work/{topic}.txt")),
+            format!("{topic}: {content}"),
+        )?;
+    }
+    let client = fixture.start().await?;
+    client
+        .store
+        .call(move |db| {
+            db.set_repair(mode);
+            Ok(())
+        })
+        .await?;
+    for (agent, ..) in BRANCHES {
+        client.agent(agent).await?;
+    }
+    client.allow_delegation("main").await?;
+    let parent = client.submit("main", "write the guide").await?;
+    client
+        .until(parent, |r| {
+            r.steps.iter().filter(|s| s.label == "model call").count() == 2
+                && r.children.len() == 3
+                && r.children.iter().all(|c| c.status == RunState::Completed)
+        })
+        .await?;
+    std::fs::write(
+        fixture.temp.path().join("work/storage.txt"),
+        "storage: SQLite",
+    )?;
+    let report = client.finished(parent).await?;
+    client.all_rest().await?;
+    let storage = report
+        .children
+        .iter()
+        .find(|c| c.agent.as_str() == "sora")
+        .ok_or("no storage helper")?;
+    let storage = client.inspect(storage.id).await?;
+    Ok(Tally {
+        spent: report.spent,
+        helpers: report.children.len(),
+        storage_answer: storage.run.result,
+        repairs: report.repairs,
+    })
+}
+
+#[tokio::test]
+async fn a_changed_file_redoes_one_branch_and_the_baselines_redo_them_all() -> TestResult {
+    let selective = three_branches_one_changes(Repair::Selective).await?;
+    let scoped = three_branches_one_changes(Repair::Scope).await?;
+    let restart = three_branches_one_changes(Repair::Restart).await?;
+    for (name, tally) in [
+        ("selective", &selective),
+        ("scope", &scoped),
+        ("restart", &restart),
+    ] {
+        println!("{name}: {:?}", tally.spent);
+        assert_eq!(tally.storage_answer.as_deref(), Some("storage uses SQLite"));
+        assert_eq!(tally.repairs.len(), 1);
+        assert_eq!(tally.helpers, 3);
+    }
+    assert!(!selective.repairs[0].from_start);
+    let helpers: Vec<_> = selective.repairs[0]
+        .steps
+        .iter()
+        .filter(|s| s.kind == "helper")
+        .map(|s| s.action)
+        .collect();
+    assert_eq!(
+        helpers,
+        [StepAction::Redone, StepAction::Kept, StepAction::Kept]
+    );
+    assert_eq!(
+        (selective.spent.model_calls, selective.spent.wasted_calls),
+        (11, 3)
+    );
+    assert!(scoped.repairs[0].from_start && restart.repairs[0].from_start);
+    assert_eq!(
+        (scoped.spent.model_calls, scoped.spent.wasted_calls),
+        (16, 8)
+    );
+    assert_eq!(restart.spent, scoped.spent);
+    assert!(selective.spent.tokens < scoped.spent.tokens);
+    Ok(())
 }

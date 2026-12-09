@@ -120,6 +120,7 @@ pub struct UseView {
     pub run: RunId,
     pub agent: AgentName,
     pub input: String,
+    pub refreshed: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

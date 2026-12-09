@@ -8,6 +8,7 @@ use super::{
     Database, Execution, StorageError, Tx,
     execution::owned,
     finish::answer_call,
+    freshness::{Reads, log_position},
     memory::{Note, checked, duplicate, evidence, private_scope, save, shared_scope},
     notice,
     policy::{grant_key, permission_of},
@@ -54,6 +55,13 @@ pub struct Recalled {
     pub revision: u32,
     pub text: String,
     pub why: &'static str,
+    pub experience: bool,
+}
+
+impl Recalled {
+    pub(super) fn version(&self) -> String {
+        format!("{}@{}", self.id, self.revision)
+    }
 }
 
 /// Rules go with the instructions; everything else is background the model may weigh.
@@ -126,6 +134,7 @@ fn query(
         |row| {
             let (content, kind, urgency, author): (String, String, String, String) =
                 (row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?);
+            let experience = kind == "experience";
             let mut label = match (urgency.as_str(), kind.as_str()) {
                 ("decision", _) => "decision",
                 (_, "experience") => "earlier",
@@ -144,6 +153,7 @@ fn query(
                     revision: row.get(1)?,
                     text: format!("[{label}] {}", content.replace('\n', " ")),
                     why: "",
+                    experience,
                 },
                 shared: row.get(6)?,
             })
@@ -188,27 +198,17 @@ fn depend_on(
     Ok(())
 }
 
-/// The rules in force and the notes relevant to this run's request, read in the transaction that
-/// records the model call.
-pub(super) fn recall(tx: &Tx<'_>, execution: &Execution) -> Result<Recall, StorageError> {
-    let run = execution.run;
-    let reader = reader(tx, run)?;
+fn current_notes(
+    tx: &Tx<'_>,
+    reader: &Reader,
+    run: RunId,
+    session: &str,
+) -> Result<(Vec<Found>, Vec<Found>), StorageError> {
     let input: String = tx.query_row(
         "SELECT input FROM runs WHERE id = ?1",
         [run.to_string()],
         |row| row.get(0),
     )?;
-    for scope in [
-        private_scope(&reader.agent),
-        shared_scope(&reader.workspace),
-    ] {
-        notice::depend(tx, run, &format!("rules:{scope}"))?;
-    }
-    notice::depend(tx, run, &format!("scope:{}", private_scope(&reader.agent)))?;
-    if reader.shared {
-        let scope = shared_scope(&reader.workspace);
-        notice::depend(tx, run, &format!("scope:{scope}"))?;
-    }
     let listed = |condition, order, limit| {
         let parts = Query {
             with: "",
@@ -216,7 +216,7 @@ pub(super) fn recall(tx: &Tx<'_>, execution: &Execution) -> Result<Recall, Stora
             condition,
             order,
         };
-        query(tx, &reader, &parts, "", limit)
+        query(tx, reader, &parts, "", limit)
     };
     let mut rules = listed("m.urgency = 'rule'", "m.updated_at, m.id", usize::MAX)?;
     because(&mut rules, "a rule in force");
@@ -229,7 +229,7 @@ pub(super) fn recall(tx: &Tx<'_>, execution: &Execution) -> Result<Recall, Stora
     if let Some(terms) = terms(&input) {
         let mut relevant = search(
             tx,
-            &reader,
+            reader,
             &terms,
             "m.urgency != 'rule' AND m.kind != 'experience'",
             MAX_NOTES,
@@ -244,13 +244,30 @@ pub(super) fn recall(tx: &Tx<'_>, execution: &Execution) -> Result<Recall, Stora
         let elsewhere = format!(
             "m.kind = 'experience' AND NOT EXISTS (SELECT 1 FROM evidence e
                  JOIN runs x ON x.id = e.run_id
-                 WHERE e.memory_id = m.id AND x.session_id = '{}')",
-            execution.session
+                 WHERE e.memory_id = m.id AND x.session_id = '{session}')"
         );
-        let mut similar = search(tx, &reader, &terms, &elsewhere, MAX_EXPERIENCES)?;
+        let mut similar = search(tx, reader, &terms, &elsewhere, MAX_EXPERIENCES)?;
         because(&mut similar, "an earlier task with similar words");
         notes.extend(similar);
     }
+    Ok((rules, notes))
+}
+
+pub(super) fn recall(tx: &Tx<'_>, execution: &Execution) -> Result<Recall, StorageError> {
+    let run = execution.run;
+    let reader = reader(tx, run)?;
+    for scope in [
+        private_scope(&reader.agent),
+        shared_scope(&reader.workspace),
+    ] {
+        notice::depend(tx, run, &format!("rules:{scope}"))?;
+    }
+    notice::depend(tx, run, &format!("scope:{}", private_scope(&reader.agent)))?;
+    if reader.shared {
+        let scope = shared_scope(&reader.workspace);
+        notice::depend(tx, run, &format!("scope:{scope}"))?;
+    }
+    let (rules, notes) = current_notes(tx, &reader, run, &execution.session.to_string())?;
     depend_on(tx, run, &reader, &rules)?;
     depend_on(tx, run, &reader, &notes)?;
     let plain = |found: Vec<Found>| found.into_iter().map(|f| f.recalled).collect();
@@ -258,6 +275,49 @@ pub(super) fn recall(tx: &Tx<'_>, execution: &Execution) -> Result<Recall, Stora
         rules: plain(rules),
         notes: plain(notes),
     })
+}
+
+pub(super) fn recall_now(tx: &Tx<'_>, run: RunId) -> Result<Recall, StorageError> {
+    let reader = reader(tx, run)?;
+    let session: String = tx.query_row(
+        "SELECT session_id FROM runs WHERE id = ?1",
+        [run.to_string()],
+        |row| row.get(0),
+    )?;
+    let (rules, notes) = current_notes(tx, &reader, run, &session)?;
+    let plain = |found: Vec<Found>| found.into_iter().map(|f| f.recalled).collect();
+    Ok(Recall {
+        rules: plain(rules),
+        notes: plain(notes),
+    })
+}
+
+fn searched(
+    tx: &Tx<'_>,
+    reader: &Reader,
+    query: &str,
+    topic: Option<&str>,
+) -> Result<Vec<Found>, StorageError> {
+    let condition = match topic {
+        Some(topic) => format!("instr(' ' || m.topics || ' ', ' {topic} ') > 0"),
+        None => "1".to_owned(),
+    };
+    match terms(query) {
+        Some(terms) => search(tx, reader, &terms, &condition, MAX_SEARCHED),
+        None => Ok(Vec::new()),
+    }
+}
+
+pub(super) fn search_now(
+    tx: &Tx<'_>,
+    run: RunId,
+    query: &str,
+    topic: Option<&str>,
+) -> Result<Vec<String>, StorageError> {
+    let reader = reader(tx, run)?;
+    let topic = topic.and_then(protocol::topic);
+    let found = searched(tx, &reader, query, topic.as_deref())?;
+    Ok(found.iter().map(|f| f.recalled.version()).collect())
 }
 
 fn because(found: &mut [Found], why: &'static str) {
@@ -314,18 +374,21 @@ impl Database {
                     None => notice::depend(tx, run, &format!("scope:{scope}"))?,
                 }
             }
-            let condition = match &topic {
-                // `protocol::topic` admits only letters, digits, `-` and `_`.
-                Some(topic) => {
-                    format!("instr(' ' || m.topics || ' ', ' {topic} ') > 0")
-                }
-                None => "1".to_owned(),
-            };
-            let found = match terms(query) {
-                Some(terms) => search(tx, &reader, &terms, &condition, MAX_SEARCHED)?,
-                None => Vec::new(),
-            };
+            let found = searched(tx, &reader, query, topic.as_deref())?;
             depend_on(tx, run, &reader, &found)?;
+            let versions: Vec<String> = found.iter().map(|f| f.recalled.version()).collect();
+            tx.execute(
+                "UPDATE tool_operations SET reads = ?2 WHERE id = ?1",
+                params![
+                    operation.to_string(),
+                    serde_json::to_string(&Reads {
+                        seq: log_position(tx)?,
+                        query: query.to_owned(),
+                        topic: topic.clone(),
+                        found: versions
+                    })?
+                ],
+            )?;
             let output = if found.is_empty() {
                 "nothing remembered matches".to_owned()
             } else {

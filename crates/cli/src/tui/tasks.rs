@@ -7,7 +7,7 @@ use super::{
 };
 use crate::output;
 use crossterm::event::KeyCode;
-use protocol::{ContextView, RunId, RunReport, RunStep, RunView, state::RunState};
+use protocol::{ContextView, RunId, RunReport, RunStep, RunView, StepAction, state::RunState};
 use ratatui::{
     Frame,
     layout::Rect,
@@ -246,6 +246,28 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
             if let Some((text, good)) = super::inspector::validity(report) {
                 let style = if good { theme.muted } else { theme.attention };
                 lines.extend(plain(&format!("context: {text}"), style));
+                lines.push(Line::default());
+            }
+            if let Some(repair) = report.repairs.last() {
+                lines.push(Line::styled("WHAT WAS KEPT", theme.muted));
+                if !repair.changed.is_empty() {
+                    let said = format!("changed: {}", repair.changed.join("; "));
+                    lines.extend(plain(&said, theme.attention));
+                }
+                for step in repair.steps.iter().filter(|s| s.kind != "model") {
+                    let style = match step.action {
+                        StepAction::Kept => theme.accent,
+                        StepAction::Redone => theme.attention,
+                        StepAction::Dropped => theme.muted,
+                    };
+                    let text = format!(
+                        "{:<9} {}",
+                        crate::output::action_word(step.action),
+                        step.label
+                    );
+                    lines.extend(plain(&text, style));
+                }
+                lines.extend(plain(&crate::output::repair_totals(repair), theme.muted));
                 lines.push(Line::default());
             }
             match (&run.result, &run.error, &run.waiting) {

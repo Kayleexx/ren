@@ -8,7 +8,7 @@ use super::{
     Database, Execution, StorageError, Tx,
     execution::{owned, run_status},
     finish::{answer_call, finish, unblock},
-    freshness::{self, Freshness},
+    freshness::{self, Boundary, Redo, Verdict},
     notice, parse_id,
 };
 use crate::tool::{Effect, Tool};
@@ -129,14 +129,18 @@ impl Database {
             let acts = Tool::named(tool)
                 .is_some_and(|tool| matches!(tool.effect(), Effect::Internal | Effect::External));
             if acts {
-                let reason = match freshness::assess(tx, execution.run)? {
-                    Freshness::Fresh => None,
-                    Freshness::Added(_) => Some("a new rule or decision arrived"),
-                    Freshness::Stale(reason) => Some(reason),
+                let redo = match freshness::assess(tx, execution.run)? {
+                    Verdict::Fresh => None,
+                    Verdict::Added(_) => Some(Redo {
+                        reason: "a new rule or decision arrived",
+                        boundary: Boundary::Start,
+                        changed: Vec::new(),
+                    }),
+                    Verdict::Redo(redo) => Some(redo),
                 };
-                if let Some(reason) = reason {
-                    freshness::rewind(tx, execution.run, reason)?;
-                    return Ok(Authorization::Outdated(reason));
+                if let Some(redo) = redo {
+                    freshness::rewind(tx, execution.run, &redo, None)?;
+                    return Ok(Authorization::Outdated(redo.reason));
                 }
             }
             let agent = agent_of(tx, execution.run)?;

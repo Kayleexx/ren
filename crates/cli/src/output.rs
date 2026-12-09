@@ -1,7 +1,7 @@
 //! Terminal-safe text and machine output.
 
 use crate::client::ClientError;
-use protocol::{BlockState, ContextView, ErrorKind, RunView};
+use protocol::{BlockState, ContextView, ErrorKind, RepairView, RunView, StepAction};
 use serde::Serialize;
 
 const JSON_VERSION: u32 = 1;
@@ -86,11 +86,59 @@ pub(crate) fn context_summary(view: &ContextView) -> String {
     }
     if view.redone > 0 {
         text.push_str(&format!(
-            "\nstarted over {} time(s) because information changed",
+            "\nrepaired {} time(s) because information changed",
             view.redone
         ));
     }
     text
+}
+
+pub(crate) fn action_word(action: StepAction) -> &'static str {
+    match action {
+        StepAction::Kept => "kept",
+        StepAction::Redone => "refreshed",
+        StepAction::Dropped => "dropped",
+    }
+}
+
+pub(crate) fn repair_summary(view: &RepairView) -> String {
+    if view.from_start {
+        return "started over".to_owned();
+    }
+    let count = |wanted| {
+        view.steps
+            .iter()
+            .filter(|step| step.kind != "model" && step.action == wanted)
+            .count()
+    };
+    let (kept, redone) = (count(StepAction::Kept), count(StepAction::Redone));
+    if kept + redone == 0 {
+        return "replayed from where it changed".to_owned();
+    }
+    format!("kept {kept} finished step(s), refreshed {redone}")
+}
+
+pub(crate) fn repair_totals(view: &RepairView) -> String {
+    format!(
+        "kept {} model call(s) ({} tokens); discarded {} ({} tokens)",
+        view.kept_calls, view.kept_tokens, view.dropped_calls, view.dropped_tokens
+    )
+}
+
+pub(crate) fn repair_lines(view: &RepairView) -> Vec<String> {
+    let mut lines = vec![format!("{}; {}", view.reason, repair_summary(view))];
+    if !view.changed.is_empty() {
+        lines.push(format!("what changed: {}", view.changed.join("; ")));
+    }
+    for step in &view.steps {
+        lines.push(format!(
+            "  {:<9} {}",
+            action_word(step.action),
+            line(&step.label, 70)
+        ));
+    }
+    lines.push(repair_totals(view));
+    lines
 }
 
 pub(crate) fn block_state(state: BlockState) -> &'static str {

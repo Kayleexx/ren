@@ -2,7 +2,7 @@ use super::{
     Attached, Database, Entry, Execution, Recall, Recalled, StorageError, Tx,
     attach::attached,
     execution::{owned, transcript},
-    freshness::{self, Freshness},
+    freshness::{self, Boundary, Redo, Seen, Verdict},
     policy::enforce_in,
     recall::{held, recall},
 };
@@ -11,6 +11,13 @@ use rusqlite::{OptionalExtension, params};
 
 const MAX_CHANGES: usize = 8;
 const MAX_EARLIER: usize = 20;
+
+#[derive(Debug)]
+pub enum Begin<T> {
+    Ready(InvocationId, T),
+    Ended,
+    Repaired,
+}
 
 #[derive(Debug, Default)]
 pub struct Snapshot {
@@ -43,8 +50,9 @@ fn carried(tx: &Tx<'_>, run: RunId) -> Result<Vec<(String, String, Option<i64>)>
         "SELECT b.kind, b.source, b.after_seq FROM context_blocks b
          WHERE b.invocation_id = (
              SELECT i.id FROM model_invocations i JOIN attempts a ON a.id = i.attempt_id
-             JOIN tasks t ON t.id = a.task_id JOIN runs r ON r.id = t.run_id
-             WHERE r.id = ?1 AND i.generation = r.generation
+             JOIN tasks t ON t.id = a.task_id
+             WHERE t.run_id = ?1 AND EXISTS (SELECT 1 FROM session_messages m
+                 WHERE m.invocation_id = i.id AND m.superseded = 0)
              ORDER BY i.rowid DESC LIMIT 1)
            AND b.kind IN ('note', 'change')
          ORDER BY b.position",
@@ -94,7 +102,7 @@ fn gather(
     tx: &Tx<'_>,
     execution: &Execution,
     history_bytes: usize,
-) -> Result<Option<Snapshot>, StorageError> {
+) -> Result<Option<Gathered>, StorageError> {
     let run = execution.run;
     let (read, turns, last): (bool, bool, i64) = tx.query_row(
         "SELECT r.read_seq IS NOT NULL,
@@ -110,11 +118,14 @@ fn gather(
     let mut added = Vec::new();
     if continuing {
         match freshness::assess(tx, run)? {
-            Freshness::Fresh => {}
-            Freshness::Added(decisions) => added = decisions,
-            Freshness::Stale(reason) => {
-                if !freshness::rewind(tx, run, reason)? {
+            Verdict::Fresh => {}
+            Verdict::Added(decisions) => added = decisions,
+            Verdict::Redo(redo) => {
+                if !freshness::rewind(tx, run, &redo, None)? {
                     return Ok(None);
+                }
+                if matches!(redo.boundary, Boundary::Operations(_)) {
+                    return Ok(Some(Gathered::Repaired));
                 }
                 continuing = false;
             }
@@ -127,7 +138,12 @@ fn gather(
     };
     let appended = before.iter().filter(|(kind, ..)| kind == "change").count();
     if appended + added.len() > MAX_CHANGES {
-        if !freshness::rewind(tx, run, "too much changed to append")? {
+        let redo = Redo {
+            reason: "too much changed to append",
+            boundary: Boundary::Start,
+            changed: Vec::new(),
+        };
+        if !freshness::rewind(tx, run, &redo, None)? {
             return Ok(None);
         }
         continuing = false;
@@ -157,13 +173,36 @@ fn gather(
             }
         }
     }
-    Ok(Some(Snapshot {
+    Ok(Some(Gathered::Ready(Snapshot {
         history: transcript(tx, execution, history_bytes)?,
         recall,
         changes,
         earlier: earlier(tx, execution)?,
         files: attached(tx, run)?,
-    }))
+    })))
+}
+
+enum Gathered {
+    Ready(Snapshot),
+    Repaired,
+}
+
+fn seen(snapshot: &Snapshot) -> Seen {
+    let all = snapshot
+        .recall
+        .rules
+        .iter()
+        .chain(&snapshot.recall.notes)
+        .chain(snapshot.changes.iter().map(|(_, note)| note));
+    let mut seen = Seen::default();
+    for note in all {
+        if note.experience {
+            seen.earlier.push(note.version());
+        } else {
+            seen.ranked.push(note.version());
+        }
+    }
+    seen
 }
 
 impl Database {
@@ -172,15 +211,18 @@ impl Database {
         execution: &Execution,
         history_bytes: usize,
         prepare: impl FnOnce(Snapshot) -> Result<(T, String, Vec<Block>), String>,
-    ) -> Result<Option<(InvocationId, T)>, StorageError> {
+    ) -> Result<Begin<T>, StorageError> {
         self.write(|tx| {
             owned(tx, execution)?;
             if enforce_in(tx, execution.run)? {
-                return Ok(None);
+                return Ok(Begin::Ended);
             }
-            let Some(snapshot) = gather(tx, execution, history_bytes)? else {
-                return Ok(None);
+            let snapshot = match gather(tx, execution, history_bytes)? {
+                None => return Ok(Begin::Ended),
+                Some(Gathered::Repaired) => return Ok(Begin::Repaired),
+                Some(Gathered::Ready(snapshot)) => snapshot,
             };
+            let recalled = serde_json::to_string(&seen(&snapshot))?;
             let (request, record, blocks) = prepare(snapshot)
                 .map_err(|reason| StorageError::rejected(ErrorKind::InvalidInput, reason))?;
             let id = InvocationId::new(tx.new_id());
@@ -218,10 +260,10 @@ impl Database {
             }
             drop(insert);
             tx.execute(
-                "UPDATE runs SET read_seq = ?2 WHERE id = ?1",
-                params![run, freshness::log_position(tx)?],
+                "UPDATE runs SET read_seq = ?2, recalled = ?3 WHERE id = ?1",
+                params![run, freshness::log_position(tx)?, recalled],
             )?;
-            Ok(Some((id, request)))
+            Ok(Begin::Ready(id, request))
         })
     }
 }

@@ -38,6 +38,7 @@ pub use request::{Request, Response};
 pub use view::{
     ActivityItem, ActivityKind, ActivityView, AgentView, ApprovalKind, ApprovalView, Avatar,
     BlockState, BlockView, ContextView, DaemonStatus, Decision, MessageView, Permission,
-    PermissionView, Role, RunReport, RunStep, RunView, ToolStatus, Update, WorkspaceView,
+    PermissionView, RepairStep, RepairView, Role, RunReport, RunStep, RunView, Spend, StepAction,
+    ToolStatus, Update, WorkspaceView,
 };
 pub use work::{AttachmentView, FileHit, SearchScope, SearchView, SessionChange, SessionView};

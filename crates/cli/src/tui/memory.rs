@@ -800,7 +800,12 @@ fn connection_lines(
         say("no task yet", theme.muted, 2);
     }
     for used in &detail.used_by {
-        let task = format!("@{} {} {}", used.agent, g.sep, used.input);
+        let again = if used.refreshed > 0 {
+            format!(" {} refreshed when this changed", g.sep)
+        } else {
+            String::new()
+        };
+        let task = format!("@{} {} {}{again}", used.agent, g.sep, used.input);
         say(&task, Style::new(), 2);
     }
     say("", theme.muted, 0);
@@ -925,8 +930,13 @@ fn note_lines(
         say("no task yet", theme.muted, 2);
     }
     for used in &detail.used_by {
+        let again = if used.refreshed > 0 {
+            format!(" {} refreshed when this changed", g.sep)
+        } else {
+            String::new()
+        };
         say(
-            &format!("@{} {} {}", used.agent, g.sep, used.input),
+            &format!("@{} {} {}{again}", used.agent, g.sep, used.input),
             theme.strong,
             2,
         );

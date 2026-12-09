@@ -10,7 +10,10 @@ use crate::{
     },
     resource::{Governor, Pressure},
     secret::{Secret, redact},
-    storage::{Attached, Authorization, Committed, Entry, Execution, StorageError, Store},
+    storage::{
+        Attached, Authorization, Begin, Committed, Entry, Execution, Observed, Owner, StorageError,
+        Store,
+    },
     tool::{self, Effect, Sandbox, Tool},
 };
 use protocol::{
@@ -94,19 +97,23 @@ impl Harness {
             } else {
                 Vec::new()
             };
-            let Some((invocation, mut response)) = self.generate(execution, tools).await? else {
-                return Ok(());
+            let (invocation, mut response) = match self.generate(execution, tools).await? {
+                Generated::Response(invocation, response) => (invocation, response),
+                Generated::Repaired => continue,
+                Generated::Ended => return Ok(()),
             };
             let origin = execution.config.model.identity();
             for call in &mut response.tool_calls {
                 call.origin = Some(origin.clone());
             }
             if response.tool_calls.is_empty() {
-                if self.files_changed(execution).await? {
-                    let reason = "a file it read has changed";
-                    self.read(execution, move |db, e| db.start_over(e, reason))
-                        .await?;
-                    self.outdated(execution.run, reason);
+                let stale = self.stale_observations(execution).await?;
+                if !stale.is_empty() {
+                    self.read(execution, move |db, e| {
+                        db.start_over(e, invocation, &response, &stale)
+                    })
+                    .await?;
+                    self.outdated(execution.run, "a file it read has changed");
                     continue;
                 }
                 let committed = self
@@ -148,7 +155,7 @@ impl Harness {
         &self,
         execution: &Execution,
         tools: Vec<ToolSpec>,
-    ) -> Result<Option<(InvocationId, ModelResponse)>, RunError> {
+    ) -> Result<Generated, RunError> {
         self.attach(execution).await?;
         let mut retries = 0;
         let mut tight = u32::from(self.local_model && self.governor.pressure() > Pressure::Normal);
@@ -185,8 +192,10 @@ impl Harness {
                         })
                     })
                     .await?;
-                let Some((begun, request)) = begun else {
-                    return Ok(None);
+                let (begun, request) = match begun {
+                    Begin::Ready(begun, request) => (begun, request),
+                    Begin::Repaired => return Ok(Generated::Repaired),
+                    Begin::Ended => return Ok(Generated::Ended),
                 };
                 invocation = begun;
                 let draft = |text: &str| {
@@ -199,7 +208,7 @@ impl Harness {
                     .and_then(|response| validate(response, &request))
             };
             let error = match result {
-                Ok(response) => return Ok(Some((invocation, response))),
+                Ok(response) => return Ok(Generated::Response(invocation, response)),
                 Err(error) => error,
             };
             self.read(execution, move |db, e| db.fail_invocation(e, invocation))
@@ -354,40 +363,32 @@ impl Harness {
     }
 
     fn outdated(&self, run: RunId, reason: &str) {
-        let reason = format!("{reason}; starting over with current information");
+        let reason = format!("{reason}; refreshing what it affects");
         self.hub.publish(run, Update::DraftDiscarded { reason });
     }
 
-    async fn files_changed(&self, execution: &Execution) -> Result<bool, RunError> {
+    async fn stale_observations(&self, execution: &Execution) -> Result<Vec<Owner>, RunError> {
         let run = execution.run;
         let seen = self
             .read(execution, move |db, _| db.observations(run))
             .await?;
         if seen.is_empty() {
-            return Ok(false);
+            return Ok(Vec::new());
         }
         let limit = output_limit(execution);
         let sandbox = self.sandbox.clone();
         let keys: Vec<String> = self.key.iter().map(|k| k.expose().to_owned()).collect();
         let _permit = self.governor.tool().await;
         let work = tokio::task::spawn_blocking(move || {
-            seen.into_iter().any(|(name, arguments, before)| {
-                let call = ToolCall {
-                    id: String::new(),
-                    name,
-                    arguments: serde_json::from_str(&arguments).unwrap_or_default(),
-                    origin: None,
-                    extra: None,
-                };
-                let now = tool::execute(&sandbox, &call, limit);
-                let now = now.unwrap_or_else(|error| format!("error: {error}"));
-                redact(&now, keys.iter().map(String::as_str)) != before
-            })
+            seen.into_iter()
+                .filter(|observed| changed(&sandbox, &keys, observed, limit))
+                .map(|observed| observed.owner)
+                .collect::<Vec<_>>()
         });
-        Ok(!matches!(
-            time::timeout(TOOL_TIMEOUT, work).await,
-            Ok(Ok(false))
-        ))
+        match time::timeout(TOOL_TIMEOUT, work).await {
+            Ok(Ok(stale)) => Ok(stale),
+            _ => Ok(vec![Owner::Request]),
+        }
     }
 
     /// Queues the other agent's task. The call is answered when that run ends.
@@ -489,6 +490,25 @@ impl Harness {
     fn clean(&self, text: &str) -> String {
         redact(text, self.key.iter().map(Secret::expose))
     }
+}
+
+enum Generated {
+    Response(InvocationId, ModelResponse),
+    Repaired,
+    Ended,
+}
+
+fn changed(sandbox: &Sandbox, keys: &[String], observed: &Observed, limit: usize) -> bool {
+    let call = ToolCall {
+        id: String::new(),
+        name: observed.tool.clone(),
+        arguments: serde_json::from_str(&observed.arguments).unwrap_or_default(),
+        origin: None,
+        extra: None,
+    };
+    let now = tool::execute(sandbox, &call, limit);
+    let now = now.unwrap_or_else(|error| format!("error: {error}"));
+    redact(&now, keys.iter().map(String::as_str)) != observed.before
 }
 
 /// Delegation lists exactly the agents that can be asked.

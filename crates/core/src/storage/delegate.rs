@@ -135,9 +135,9 @@ fn create_child(
 ) -> Result<Result<(), String>, StorageError> {
     let children: u32 = tx.query_row(
         "SELECT count(*) FROM runs c WHERE c.parent_run = ?1 AND NOT EXISTS (
-             SELECT 1 FROM tool_operations o JOIN session_messages m
+             SELECT 1 FROM tool_operations o LEFT JOIN session_messages m
                  ON m.invocation_id = o.invocation_id AND m.superseded = 1
-             WHERE o.id = c.parent_operation)",
+             WHERE o.id = c.parent_operation AND (o.superseded = 1 OR m.seq IS NOT NULL))",
         [execution.run.to_string()],
         |row| row.get(0),
     )?;

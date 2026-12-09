@@ -198,7 +198,10 @@ impl Database {
             })
             .collect::<Result<Vec<_>, StorageError>>()?;
         let mut statement = self.connection.prepare(
-            "SELECT r.id, a.name, r.input FROM run_dependencies d
+            "SELECT r.id, a.name, r.input,
+                 (SELECT count(*) FROM repairs p WHERE p.run_id = r.id
+                     AND instr(p.changed, '\"mem:' || ?1 || '\"') > 0)
+             FROM run_dependencies d
              JOIN runs r ON r.id = d.run_id JOIN sessions s ON s.id = r.session_id
              JOIN agents a ON a.id = s.agent_id
              WHERE d.key = 'mem:' || ?1 ORDER BY r.created_at DESC, r.id DESC LIMIT ?2",
@@ -209,16 +212,18 @@ impl Database {
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
+                    row.get::<_, u32>(3)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?
             .into_iter()
-            .map(|(run, agent, input)| {
+            .map(|(run, agent, input, refreshed)| {
                 Ok(UseView {
                     run: parse_id(run)?,
                     agent: AgentName::try_from(agent.clone())
                         .map_err(|_| StorageError::Value(agent))?,
                     input,
+                    refreshed,
                 })
             })
             .collect::<Result<Vec<_>, StorageError>>()?;

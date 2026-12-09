@@ -141,7 +141,11 @@ impl Database {
             })?
             .collect::<Result<Vec<_>, _>>()?;
         let mut statement = self.connection.prepare(&format!(
-            "{SELECT_RUN} WHERE r.parent_run = ?1 ORDER BY r.rowid"
+            "{SELECT_RUN} WHERE r.parent_run = ?1 AND EXISTS (
+                 SELECT 1 FROM tool_operations o JOIN session_messages m
+                     ON m.invocation_id = o.invocation_id AND m.superseded = 0
+                 WHERE o.id = r.parent_operation AND o.superseded = 0)
+             ORDER BY r.rowid"
         ))?;
         let ids = statement
             .query_map([run.to_string()], |row| row.get::<_, String>(0))?
@@ -158,6 +162,8 @@ impl Database {
         Ok(RunReport {
             redone,
             reason,
+            repairs: self.repairs(run)?,
+            spent: self.spend(run)?,
             approvals: self.approvals("p.run_id = ?1", &run.to_string())?,
             run: view,
             attempts,

@@ -16,11 +16,11 @@ What works today:
 - A terminal workspace with Work, Memory and Team views. `ctrl+k` finds actions, agents, conversations, tasks, notes and files.
 - Attaching a file to a question with `@path` or `@path#10-40`, shown before you send it.
 - Conversations you can search, resume, rename and archive.
-- A view of what each task was given, and a check that it was still current when the answer was accepted; if not, the task starts over.
+- A view of what each task was given, and a check that it was still current when the answer was accepted; if not, only the affected steps are redone.
 - Read-only tools: list, read and search files inside the workspace, arithmetic and SHA-256. Agents cannot write files, run commands or browse the web.
 - Local inference with Ollama or LM Studio (no API key), or a hosted provider: Anthropic, OpenAI, Google Gemini, DeepSeek, OpenRouter, Groq, Mistral or your own OpenAI-compatible endpoint. Only the wire formats are tested, against a local stand-in; no hosted provider has been exercised with a real key yet.
 
-Not implemented yet: redoing only the affected part of a task, a knowledge graph, writing files or running commands, and the HTTP API.
+Not implemented yet: a knowledge graph, writing files or running commands, and the HTTP API.
 
 ## Quick start
 
@@ -122,7 +122,7 @@ With a local model, Ren also learns from finished conversations when nothing els
 
 Forgetting erases the note, its index entry and what was derived from it, and the tasks that carried it are never sent to a model again. Your task history and any backups still hold what was said.
 
-If something a task was given changes before its answer is accepted (a note it could read, a file it read, or what a helper relied on), the task starts over with current information, at most three times. This checks that the answer used current information, not that it is correct.
+If something a task was given changes before its answer is accepted (a note it could read, a file it read, or what a helper relied on), Ren re-runs the searches and file reads the task made and compares what they return. It keeps the model turns, tool results and finished helpers that are still valid and redoes the rest from the earliest turn that used something stale, at most three times. A rule or decision added meanwhile is simply appended. Work after a step that may already have had an outside effect is never repeated. `ren inspect <task>` lists what was kept, refreshed or discarded, with token counts. This checks that the answer used current information, not that it is correct.
 
 ## Resources
 

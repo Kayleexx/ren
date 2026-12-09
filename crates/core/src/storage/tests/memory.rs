@@ -61,7 +61,10 @@ fn recalled(database: &mut Database, execution: &Execution) -> Outcome<String> {
             .collect();
         Ok((texts.join("\n"), "{}".to_owned(), Vec::new()))
     })?;
-    Ok(begun.ok_or("revoked")?.1)
+    match begun {
+        Begin::Ready(_, text) => Ok(text),
+        Begin::Ended | Begin::Repaired => Err("revoked".into()),
+    }
 }
 
 fn kind(error: StorageError) -> Option<ErrorKind> {

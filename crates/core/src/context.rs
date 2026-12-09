@@ -471,6 +471,7 @@ mod tests {
             revision: 2,
             text,
             why: "",
+            experience: false,
         };
         let recall = Recall {
             rules: vec![note("r", "[fact] Never push to main".to_owned())],
@@ -525,6 +526,7 @@ mod tests {
             revision: 1,
             text: "[decision] Ship on Fridays".to_owned(),
             why: "",
+            experience: false,
         };
         let snapshot = |changes| Snapshot {
             changes,

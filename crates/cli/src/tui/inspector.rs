@@ -35,16 +35,19 @@ fn meter(theme: &Theme, used: u64, budget: u64, width: usize) -> Line<'static> {
 
 pub(super) fn validity(report: &RunReport) -> Option<(String, bool)> {
     let reason = report.reason.as_deref().unwrap_or("information changed");
+    let how = match report.repairs.last() {
+        Some(repair) => crate::output::repair_summary(repair),
+        None if report.redone > 0 => "started over".to_owned(),
+        None => String::new(),
+    };
     match (report.run.status, report.redone) {
         (RunState::Completed, 0) => Some(("checked when accepted".to_owned(), true)),
-        (RunState::Completed, times) => Some((
-            format!("{reason}; started over {times}x, then checked and accepted"),
-            true,
-        )),
-        (RunState::Queued | RunState::Running | RunState::Waiting, 1..) => Some((
-            format!("{reason}; refreshing with current information"),
-            false,
-        )),
+        (RunState::Completed, _) => {
+            Some((format!("{reason}; {how}, then checked and accepted"), true))
+        }
+        (RunState::Queued | RunState::Running | RunState::Waiting, 1..) => {
+            Some((format!("{reason}; refreshing: {how}"), false))
+        }
         (RunState::Failed, 1..) => Some((format!("{reason}; not accepted"), false)),
         _ => None,
     }

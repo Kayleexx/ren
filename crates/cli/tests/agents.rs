@@ -385,7 +385,6 @@ fn a_killed_daemon_resumes_without_repeating_recorded_steps() -> TestResult {
         Some(call.clone()),
         None,
         Some(json!({"content": "from the old file"})),
-        Some(call),
         Some(json!({"content": "all done"})),
     ])?;
     let ren = Ren::new()?;
@@ -411,9 +410,15 @@ fn a_killed_daemon_resumes_without_repeating_recorded_steps() -> TestResult {
     assert_eq!(third["messages"], second["messages"]);
     assert!(third.to_string().contains("original"));
     let fourth = requests.recv_timeout(DEADLINE)?;
-    assert_eq!(fourth["messages"], first["messages"]);
-    let fifth = requests.recv_timeout(DEADLINE)?;
-    assert!(fifth.to_string().contains("changed"));
+    let kept = fourth["messages"].as_array().ok_or("no messages")?;
+    let before = third["messages"].as_array().ok_or("no messages")?;
+    assert_eq!(kept.len(), 4);
+    assert_eq!(
+        kept[..3],
+        before[..3],
+        "the unchanged prefix is sent as it was"
+    );
+    assert!(kept[3].to_string().contains("changed"));
     let deadline = Instant::now() + DEADLINE;
     loop {
         let work = ren.json(&["work", "--json"])?;

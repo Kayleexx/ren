@@ -33,6 +33,7 @@ pub enum EventKind {
     RunFailed { run: RunId },
     RunCancelled { run: RunId },
     RunWaiting { run: RunId },
+    RunRepaired { run: RunId },
     PermissionChanged { agent: AgentId },
     MemoryChanged { memory: MemoryId },
 }

@@ -6,7 +6,7 @@ use protocol::{
 type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
 type Db = Database;
 
-fn draft(content: &str, urgency: Urgency, owner: Option<&str>) -> Outcome<MemoryDraft> {
+pub(super) fn draft(content: &str, urgency: Urgency, owner: Option<&str>) -> Outcome<MemoryDraft> {
     Ok(MemoryDraft {
         content: content.to_owned(),
         kind: MemoryKind::Fact,
@@ -16,7 +16,7 @@ fn draft(content: &str, urgency: Urgency, owner: Option<&str>) -> Outcome<Memory
     })
 }
 
-fn note(
+pub(super) fn note(
     db: &mut Db,
     ws: WorkspaceId,
     content: &str,
@@ -29,7 +29,13 @@ fn note(
         .id)
 }
 
-fn correct(db: &mut Db, ws: WorkspaceId, memory: MemoryId, revision: u32, text: &str) -> Outcome {
+pub(super) fn correct(
+    db: &mut Db,
+    ws: WorkspaceId,
+    memory: MemoryId,
+    revision: u32,
+    text: &str,
+) -> Outcome {
     let edit = MemoryEdit {
         content: Some(text.to_owned()),
         ..MemoryEdit::default()
@@ -38,12 +44,20 @@ fn correct(db: &mut Db, ws: WorkspaceId, memory: MemoryId, revision: u32, text: 
     Ok(())
 }
 
-fn start(db: &mut Db, ws: WorkspaceId, text: &str, id: u128) -> Outcome<(RunId, Execution)> {
+pub(super) fn start(
+    db: &mut Db,
+    ws: WorkspaceId,
+    text: &str,
+    id: u128,
+) -> Outcome<(RunId, Execution)> {
     let (run, _) = db.submit(ws, &AgentName::main(), &task(text)?, request(id))?;
     Ok((run, db.claim(run)?.ok_or("not claimed")?))
 }
 
-fn call_model(db: &mut Db, execution: &Execution) -> Outcome<(InvocationId, Vec<String>)> {
+pub(super) fn call_model(
+    db: &mut Db,
+    execution: &Execution,
+) -> Outcome<(InvocationId, Vec<String>)> {
     let begun = db.begin_invocation(execution, usize::MAX, |snapshot| {
         let recall = &snapshot.recall;
         let shown: Vec<String> = recall
@@ -73,10 +87,17 @@ fn call_model(db: &mut Db, execution: &Execution) -> Outcome<(InvocationId, Vec<
             .collect();
         Ok((shown, "{}".to_owned(), blocks))
     })?;
-    Ok(begun.ok_or("the run ended")?)
+    match begun {
+        Begin::Ready(id, shown) => Ok((id, shown)),
+        Begin::Ended | Begin::Repaired => Err("the run ended".into()),
+    }
 }
 
-fn finish_with(db: &mut Db, execution: &Execution, invocation: InvocationId) -> Outcome<Committed> {
+pub(super) fn finish_with(
+    db: &mut Db,
+    execution: &Execution,
+    invocation: InvocationId,
+) -> Outcome<Committed> {
     Ok(db.complete(execution, invocation, &answer("done", Vec::new()))?)
 }
 
@@ -91,12 +112,12 @@ fn step(db: &mut Db, execution: &Execution, invocation: InvocationId, id: &str) 
     Ok(())
 }
 
-fn roles(db: &Db, execution: &Execution) -> Outcome<Vec<Role>> {
+pub(super) fn roles(db: &Db, execution: &Execution) -> Outcome<Vec<Role>> {
     let history = db.transcript(execution, usize::MAX)?;
     Ok(history.iter().map(|e| e.message.role).collect())
 }
 
-fn outdated(committed: Committed) -> bool {
+pub(super) fn outdated(committed: Committed) -> bool {
     matches!(committed, Committed::Outdated(_))
 }
 
@@ -136,11 +157,26 @@ fn knowledge_that_did_not_exist_when_a_search_found_nothing_counts() -> Outcome 
     note(
         &mut db,
         ws,
-        "Storage moved to SQLite",
+        "The database moved to SQLite",
         Urgency::Knowledge,
         2,
     )?;
     assert!(outdated(finish_with(&mut db, &execution, first)?));
+    Ok(())
+}
+
+#[test]
+fn a_note_about_something_else_leaves_an_empty_search_alone() -> Outcome {
+    let (_temp, _lock, mut db, ws) = configured()?;
+    let (_, execution) = start(&mut db, ws, "which database do we use", 1)?;
+    let (first, shown) = call_model(&mut db, &execution)?;
+    assert!(shown.is_empty());
+    note(&mut db, ws, "Lunch is at noon", Urgency::Knowledge, 2)?;
+    assert_eq!(
+        finish_with(&mut db, &execution, first)?,
+        Committed::Accepted
+    );
+    assert!(db.repairs(execution.run)?.is_empty());
     Ok(())
 }
 
@@ -310,7 +346,13 @@ fn an_outdated_run_does_not_act_and_never_repeats_an_outside_action() -> Outcome
     let remember = call("remember", serde_json::json!({}));
     db.record_tool_turn(&execution, first, &answer("", vec![remember.clone()]))?;
     let operation = db.begin_tool(&execution, first, &remember, Effect::Internal)?;
-    note(&mut db, ws, "changed meanwhile", Urgency::Knowledge, 2)?;
+    note(
+        &mut db,
+        ws,
+        "Always save to the archive",
+        Urgency::Knowledge,
+        2,
+    )?;
     assert!(matches!(
         db.authorize(&execution, operation.id, "remember")?,
         Authorization::Outdated(_)
@@ -321,11 +363,11 @@ fn an_outdated_run_does_not_act_and_never_repeats_an_outside_action() -> Outcome
     db.record_tool_turn(&execution, second, &answer("", vec![send.clone()]))?;
     let sent = db.begin_tool(&execution, second, &send, Effect::External)?;
     db.finish_tool(&execution, sent.id, &send.id, true, "sent")?;
-    note(&mut db, ws, "changed again", Urgency::Knowledge, 3)?;
+    note(&mut db, ws, "Never save twice", Urgency::Knowledge, 3)?;
     let begun = db.begin_invocation(&execution, usize::MAX, |_| {
         Ok(((), "{}".to_owned(), Vec::new()))
     })?;
-    assert!(begun.is_none());
+    assert!(matches!(begun, Begin::Ended));
     let report = db.inspect_run(execution.run)?;
     assert_eq!(report.run.status, RunState::Failed);
     assert!(
@@ -361,7 +403,10 @@ fn a_helpers_answer_stops_holding_when_what_it_read_changes() -> Outcome {
     let (invocation, _) = call_model(&mut db, &resumed)?;
     correct(&mut db, ws, fact, 1, "the limit is 20")?;
     assert!(outdated(finish_with(&mut db, &resumed, invocation)?));
-    assert_eq!(roles(&db, &resumed)?, [Role::User]);
+    assert_eq!(roles(&db, &resumed)?, [Role::User, Role::Assistant]);
+    let repairs = db.repairs(parent)?;
+    assert_eq!(repairs.len(), 1);
+    assert!(!repairs[0].from_start);
     Ok(())
 }
 

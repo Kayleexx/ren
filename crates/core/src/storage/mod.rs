@@ -18,6 +18,7 @@ mod migrate;
 mod notice;
 mod policy;
 mod recall;
+mod repair;
 mod runs;
 mod sessions;
 mod snapshot;
@@ -30,14 +31,14 @@ pub use attach::Attached;
 pub use claim::{LEASE, Next};
 pub use delegate::{MAX_CHILDREN, MAX_DEPTH};
 pub use execution::{Committed, Entry, Execution, RunConfig, ToolRecord, Usage};
-pub use freshness::MAX_REDOS;
+pub use freshness::{MAX_REDOS, Observed, Owner, Repair};
 pub use learn::{Candidate, Known, LearnJob, Published};
 pub use migrate::{Migration, SCHEMA_VERSION};
 pub use policy::Authorization;
 pub use recall::{Recall, Recalled};
 pub use runs::MAX_PENDING_RUNS;
 pub(crate) use runs::is_terminal;
-pub use snapshot::{Block, Earlier, Snapshot};
+pub use snapshot::{Begin, Block, Earlier, Snapshot};
 pub use store::Store;
 
 use crate::{
@@ -111,6 +112,7 @@ pub struct Database {
     ids: Box<dyn IdSource>,
     clock: Box<dyn Clock>,
     changes: watch::Sender<EventCursor>,
+    repair: Repair,
 }
 
 /// One `BEGIN IMMEDIATE` transaction with the identifier and time sources.
@@ -120,6 +122,7 @@ pub struct Tx<'a> {
     ids: &'a dyn IdSource,
     clock: &'a dyn Clock,
     last_event: Cell<Option<EventCursor>>,
+    repair: Repair,
 }
 
 impl Tx<'_> {
@@ -129,6 +132,10 @@ impl Tx<'_> {
 
     pub fn now(&self) -> Timestamp {
         self.clock.now()
+    }
+
+    pub fn repair(&self) -> Repair {
+        self.repair
     }
 }
 
@@ -174,8 +181,13 @@ impl Database {
             ids,
             clock,
             changes: watch::Sender::new(EventCursor::START),
+            repair: Repair::default(),
         };
         Ok((database, migration))
+    }
+
+    pub fn set_repair(&mut self, repair: Repair) {
+        self.repair = repair;
     }
 
     /// The cursor of the latest committed event.
@@ -217,6 +229,7 @@ impl Database {
             ids: &*self.ids,
             clock: &*self.clock,
             last_event: Cell::new(None),
+            repair: self.repair,
         };
         let value = change(&transaction)?;
         let last_event = transaction.last_event.get();

@@ -1,5 +1,6 @@
 mod context;
 mod memory;
+mod repair;
 mod sessions;
 
 use super::{migrate, notice, *};
@@ -257,7 +258,10 @@ fn begin(
     let begun = database.begin_invocation(execution, usize::MAX, |_| {
         Ok(((), "{}".to_owned(), Vec::new()))
     })?;
-    Ok(begun.map(|(id, ())| id))
+    Ok(match begun {
+        Begin::Ready(id, ()) => Some(id),
+        Begin::Ended | Begin::Repaired => None,
+    })
 }
 
 fn count(database: &Database, sql: &str) -> Result<i64, rusqlite::Error> {
