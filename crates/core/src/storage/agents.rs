@@ -9,6 +9,8 @@ const SELECT: &str = "SELECT a.id, a.name, c.purpose, a.status, a.avatar FROM ag
         (SELECT max(version) FROM agent_config_versions WHERE agent_id = a.id)
     WHERE a.workspace_id = ?1";
 
+const LISTED_PURPOSE_BYTES: usize = 400 * 1024;
+
 impl Database {
     /// Creates an agent. Repeating the same request returns the agent it already created.
     pub fn create_agent(
@@ -60,7 +62,19 @@ impl Database {
     }
 
     pub fn list_agents(&self, workspace: WorkspaceId) -> Result<Vec<AgentView>, StorageError> {
-        self.select_agents(workspace, None)
+        let mut agents = self.select_agents(workspace, None)?;
+        let total: usize = agents.iter().map(|agent| agent.purpose.len()).sum();
+        if total > LISTED_PURPOSE_BYTES {
+            let share = LISTED_PURPOSE_BYTES / agents.len();
+            for agent in &mut agents {
+                if agent.purpose.len() > share {
+                    let end = agent.purpose.floor_char_boundary(share);
+                    agent.purpose.truncate(end);
+                    agent.purpose.push('…');
+                }
+            }
+        }
+        Ok(agents)
     }
 
     /// Case-insensitive lookup by name.

@@ -309,6 +309,23 @@ fn resolution_prefers_the_nearest_registered_ancestor() -> TestResult {
 }
 
 #[test]
+fn a_large_team_with_long_purposes_still_fits_one_reply() -> TestResult {
+    let (_temp, _lock, mut database, workspace) = configured()?;
+    let purpose = Purpose::try_from("é".repeat(protocol::MAX_PURPOSE_CHARS))?;
+    for n in 0..700 {
+        let agent = name(&format!("agent{n}"))?;
+        database.create_agent(workspace, &agent, &purpose, request(n + 1))?;
+    }
+    let listed = database.list_agents(workspace)?;
+    assert_eq!(listed.len(), 701);
+    assert!(serde_json::to_string(&listed)?.len() < protocol::MAX_FRAME_BYTES);
+    assert!(listed[1].purpose.ends_with('…'));
+    let one = database.agent(workspace, &name("agent0")?)?;
+    assert_eq!(one.purpose.chars().count(), protocol::MAX_PURPOSE_CHARS);
+    Ok(())
+}
+
+#[test]
 fn agent_names_are_unique_reserved_and_idempotent() -> TestResult {
     let (_temp, _lock, mut database, workspace) = configured()?;
     let purpose = Purpose::try_from("research".to_owned())?;
