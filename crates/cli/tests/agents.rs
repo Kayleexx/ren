@@ -296,6 +296,44 @@ fn delegation_returns_to_the_asking_conversation_in_both_directions() -> TestRes
 }
 
 #[test]
+fn a_tool_that_does_not_exist_or_has_bad_arguments_changes_nothing() -> TestResult {
+    let ren = Ren::new()?;
+    let call = |name: &str, arguments: Value| {
+        json!({"finish_reason": "tool_calls",
+               "tool_calls": [{"id": "c1", "name": name, "arguments": arguments}]})
+    };
+    let reply = |text: &str| json!({"finish_reason": "stop", "content": text});
+    let script = json!([
+        {"role": "tool", "reply": {"response": reply("I could not do that.")}},
+        {"contains": "write", "reply": {"response":
+            call("write_file", json!({"path": "storage.toml", "content": "gone"}))}},
+        {"contains": "escape", "reply": {"response":
+            call("read_file", json!({"path": "../data/ren.db"}))}},
+        {"reply": {"response": call("read_file", json!({"nonsense": 1}))}},
+    ]);
+    let path = ren.temp.path().join("script.json");
+    fs::write(&path, script.to_string())?;
+    ren.ok(&[
+        "settings",
+        "--script",
+        &path.to_string_lossy(),
+        "--no-verify",
+    ])?;
+    let before = fs::read(ren.work().join("storage.toml"))?;
+    for task in ["write it", "escape the workspace", "read badly"] {
+        assert_eq!(ren.ok(&[task])?, "I could not do that.\n", "{task}");
+    }
+    assert_eq!(fs::read(ren.work().join("storage.toml"))?, before);
+    let work = ren.json(&["work", "--json"])?;
+    let runs = work["runs"].as_array().ok_or("no runs")?;
+    assert!(
+        runs.iter().all(|run| run["status"] == "completed"),
+        "{work}"
+    );
+    Ok(())
+}
+
+#[test]
 fn clients_are_woken_by_changes_instead_of_polling() -> TestResult {
     use protocol::{
         EventCursor, Outcome, PROTOCOL_VERSION, Request, RequestEnvelope, Response,
