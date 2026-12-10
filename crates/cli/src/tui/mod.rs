@@ -27,6 +27,7 @@ mod setup;
 mod setup_view;
 mod sidebar;
 mod steps;
+mod suggest;
 mod tasks;
 mod team;
 #[cfg(test)]

@@ -1,3 +1,4 @@
+use protocol::AgentName;
 use std::ops::{Deref, Range};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -10,6 +11,8 @@ pub(super) struct Composer {
     anchor: Option<usize>,
     sent: Vec<String>,
     recalled: Option<(usize, String)>,
+    pub helper: Option<AgentName>,
+    pub command: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -57,11 +60,19 @@ impl Composer {
         self.cursor = text.len();
         self.text = text;
         self.anchor = None;
+        self.command = false;
     }
 
     pub(super) fn clear(&mut self) {
         self.set(String::new());
         self.recalled = None;
+        self.helper = None;
+    }
+
+    pub(super) fn replace_before_cursor(&mut self, start: usize, text: &str) {
+        self.anchor = None;
+        self.text.replace_range(start..self.cursor, text);
+        self.cursor = start + text.len();
     }
 
     pub(super) fn cursor(&self) -> usize {

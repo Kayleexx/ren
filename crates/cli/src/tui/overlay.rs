@@ -18,11 +18,8 @@ use ratatui::{
 const KEYS: [(&str, &str); 22] = [
     ("enter", "send or open"),
     ("alt+enter", "new line (also ctrl+j)"),
-    ("@", "pick an agent, or attach a file (path#10-40)"),
-    (
-        "/  ctrl+k",
-        "find actions, conversations, tasks, memory, files",
-    ),
+    ("@", "mention an agent or attach a file (path#10-40)"),
+    ("/  ctrl+k", "actions; search everything"),
     ("ctrl+left", "move by word; shift selects"),
     ("ctrl+w ctrl+u", "delete a word or to the line start"),
     ("ctrl+p ctrl+n", "earlier and later messages you sent"),
@@ -113,34 +110,19 @@ pub(super) fn menu(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
         lines.push(theme.rule(area.width));
     }
     match open {
-        Overlay::AgentPicker {
-            filter,
-            index,
-            files,
-            attaching,
-            ..
-        } => {
-            let agents = if *attaching {
-                Vec::new()
-            } else {
-                app.picker_matches(filter)
-            };
-            let title = if *attaching {
-                format!("attach a file  @{filter}")
-            } else {
-                format!("switch agent or attach a file  @{filter}")
-            };
-            lines.push(Line::styled(title, theme.accent));
-            let count = agents.len() + files.len();
-            if count == 0 {
+        Overlay::AgentPicker { filter, index } => {
+            let agents = app.picker_matches(filter);
+            lines.push(Line::styled(
+                format!("switch agent  {filter}"),
+                theme.accent,
+            ));
+            if agents.is_empty() {
                 lines.push(rows.muted("nothing matches"));
             }
-            lines.extend(window(*index, count, room).map(|i| match agents.get(i) {
-                Some(agent) => {
-                    let text = format!("{:<14}{}", agent.name, agent.purpose);
-                    rows.pictured(i == *index, app.face(theme, &agent.name), &text)
-                }
-                None => rows.row(i == *index, &files[i - agents.len()]),
+            lines.extend(window(*index, agents.len(), room).map(|i| {
+                let agent = agents[i];
+                let text = format!("{:<14}{}", agent.name, agent.purpose);
+                rows.pictured(i == *index, app.face(theme, &agent.name), &text)
             }));
         }
         Overlay::Palette(finder) => {

@@ -128,9 +128,88 @@ fn switching_agents_keeps_each_draft_and_cancels_nothing() -> TestResult {
     assert_eq!(app.selected.as_str(), "sora");
     assert!(app.composer.is_empty());
     assert!(!effects.iter().any(|e| matches!(e, Effect::Send(_))));
-    press(&mut app, KeyCode::Char('@'));
+    control(&mut app, 'k');
+    type_text(&mut app, "switch main");
+    press(&mut app, KeyCode::Enter);
     press(&mut app, KeyCode::Enter);
     assert_eq!(app.composer, "for main");
+    Ok(())
+}
+
+#[test]
+fn mentioning_an_agent_never_switches_or_sends() -> TestResult {
+    let mut app = app()?;
+    type_text(&mut app, "compare with @so");
+    assert!(screen(&app, 100, 30)?.contains("AGENTS"));
+    assert!(
+        !press(&mut app, KeyCode::Enter)
+            .iter()
+            .any(|e| matches!(e, Effect::Submit { .. }))
+    );
+    assert_eq!(app.composer, "compare with @sora ");
+    assert_eq!(app.selected.as_str(), "main");
+    let effects = press(&mut app, KeyCode::Enter);
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::Submit {
+            request: Request::Submit { agent, .. },
+            ..
+        }] if agent.is_main()
+    ));
+    Ok(())
+}
+
+#[test]
+fn asking_for_help_sends_a_delegation_and_stays_here() -> TestResult {
+    let mut app = app()?;
+    type_text(&mut app, "@so");
+    press(&mut app, KeyCode::Right);
+    assert!(screen(&app, 100, 30)?.contains("Ask for help"));
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(
+        app.composer.helper.as_ref().map(AgentName::as_str),
+        Some("sora")
+    );
+    assert!(app.composer.is_empty());
+    type_text(&mut app, "list the tables");
+    assert!(screen(&app, 100, 30)?.contains("ask "));
+    let effects = press(&mut app, KeyCode::Enter);
+    let [
+        Effect::Submit {
+            request:
+                Request::Delegate {
+                    agent,
+                    helper,
+                    text,
+                    ..
+                },
+            ..
+        },
+    ] = effects.as_slice()
+    else {
+        return Err("no delegation".into());
+    };
+    assert_eq!(
+        (agent.as_str(), helper.as_str(), text.as_str()),
+        ("main", "sora", "list the tables")
+    );
+    app.update(Msg::Submitted(Ok(RunId::new(Uuid::nil()))));
+    assert!(app.composer.is_empty() && app.composer.helper.is_none());
+    assert_eq!(app.selected.as_str(), "main");
+    Ok(())
+}
+
+#[test]
+fn escape_closes_suggestions_and_keeps_the_text() -> TestResult {
+    let mut app = app()?;
+    type_text(&mut app, "/set");
+    assert!(screen(&app, 100, 30)?.contains("ACTIONS"));
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.composer, "/set");
+    assert!(!screen(&app, 100, 30)?.contains("ACTIONS"));
+    for width in [1, 20, 40, 200] {
+        screen(&app, width, 8)?;
+    }
     Ok(())
 }
 

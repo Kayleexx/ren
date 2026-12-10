@@ -5,7 +5,7 @@ use super::{
     execution,
     layout::inset,
     markdown::{self, Block as Part},
-    memory_view, overlay, runs, setup_view, sidebar, steps,
+    memory_view, overlay, runs, setup_view, sidebar, steps, suggest,
     tasks::described,
     tasks::label,
     team,
@@ -386,7 +386,10 @@ fn input_lines(app: &App, theme: &Theme, width: u16) -> Input {
     let mut lines = attached(app, theme, room);
     let above = lines.len() as u16;
     if app.composer.is_empty() {
-        let hint = format!("{PLACEHOLDER} @{}{}", app.selected, g.ellipsis);
+        let hint = match &app.composer.helper {
+            Some(helper) => format!("What should @{helper} do? esc makes it a normal message"),
+            None => format!("{PLACEHOLDER} @{}{}", app.selected, g.ellipsis),
+        };
         lines.push(Line::from(vec![
             Span::styled(format!("{} ", g.pointer), theme.accent),
             Span::styled(fit(&hint, room, g.ellipsis), theme.muted),
@@ -432,6 +435,14 @@ fn draw_composer(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect, in
     let mut who = Vec::new();
     if let Some(face) = app.face(theme, &app.selected) {
         who.extend([face, Span::raw(" ")]);
+    }
+    if let Some(helper) = &app.composer.helper {
+        who.push(Span::styled("ask ", theme.attention));
+        if let Some(face) = app.face(theme, helper) {
+            who.extend([face, Span::raw(" ")]);
+        }
+        who.push(Span::styled(format!("@{helper}"), theme.accent));
+        who.push(Span::styled(" for ", theme.muted));
     }
     who.push(Span::styled(format!("@{}", app.selected), theme.accent));
     let inner = if boxed {
@@ -619,6 +630,11 @@ fn draw_work(
         frame.render_widget(Paragraph::new(notice), said);
     }
     draw_composer(app, theme, frame, composer, &input);
+    if app.overlay.is_none() {
+        let above = Rect::new(center.x, body.y, center.width, composer.y - body.y);
+        let column = composer.x + 4 + input.cursor.1;
+        suggest::draw(app, theme, frame, above, column);
+    }
     joints
 }
 
