@@ -24,6 +24,7 @@ use tempfile::TempDir;
 mod commands;
 mod memory;
 mod performance;
+mod real_model;
 mod recovery;
 mod work;
 
