@@ -66,7 +66,7 @@ ren "which database does the design use?"
 ## In the workspace
 
 - **Home:** Ren opens on your agents, what each is doing and what happened while you were away. `left`/`right` choose one, `enter` opens it, `/home` brings you back.
-- **Ask another agent:** `/ask sora`, then write the task. Its report appears in the current conversation, marked outdated if what it read later changes. Typing `@sora` in an ordinary message only mentions it.
+- **Ask another agent:** `/ask sora`, then write the task. Its report appears in the current conversation, marked outdated if what it read later changes. `@sora` on its own switches to Sora; inside a longer message it is only a mention.
 - **Permissions:** a question appears where the work stopped. `left`/`right` choose, `enter` confirms; nothing is chosen for you.
 - **Write:** `alt+enter` adds a line, `ctrl+left`/`right` move by word, `shift` selects, `ctrl+p`/`n` bring back earlier messages, `ctrl+e` opens `$EDITOR`. Drafts are kept per agent, also after you close Ren.
 - **Attach:** type `@` and pick a file (agents are listed there too). Add `#10-40` for lines. Up to five files and 32 KiB; they are sent with that message only.
@@ -74,7 +74,7 @@ ren "which database does the design use?"
 - **Find:** `ctrl+k`, then type. `tab` narrows to one kind of result. `/sessions` lists conversations (`ctrl+e` rename, `ctrl+x` archive).
 - **Runs:** every task, running ones first. A task shows its answer, the helpers it asked, and after a change which steps were kept, run again or thrown away. `ctrl+l` jumps there from a conversation; `/` searches.
 - **Context:** `c` on a task, or `/context`, shows exactly what the model was given, split into instructions, conversation, memory and results.
-- **Sidebar:** off by default. On a wide terminal `ctrl+t` shows your agent's creature, the agents with their helpers nested under them, how full the context is, and the CPU and memory of Ren and its daemon (`/usage` hides the last part).
+- **Sidebar:** off by default. On a wide terminal `ctrl+t` shows your agents and their creatures, with helpers nested under them, how full the context is, and the CPU and memory of Ren and its daemon (`/usage` hides the last part).
 - **Steps:** `ctrl+o` moves through the tool steps in a conversation; `enter` opens one to see its inputs.
 - **Memory:** notes are listed by kind; each shows its full text, where it came from, how it changed and which tasks were given it. `left`/`right` switch between remembered, changes and connections.
 - **Agents:** in Team, arrows choose an agent, `enter` talks or inspects, `t` tasks, `m` notes, `p` permissions, `s` stop.
