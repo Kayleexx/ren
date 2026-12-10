@@ -124,6 +124,7 @@ fn run(args: Args) -> Result<(), DaemonError> {
         daemon_version: env!("CARGO_PKG_VERSION").to_owned(),
         revision: protocol::REVISION.to_owned(),
         revision_time: protocol::revision_time(),
+        unfinished: 0,
         pid: std::process::id(),
         schema_version: SCHEMA_VERSION,
     };

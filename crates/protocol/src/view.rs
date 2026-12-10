@@ -12,6 +12,8 @@ pub struct DaemonStatus {
     pub revision: String,
     #[serde(default)]
     pub revision_time: u64,
+    #[serde(default)]
+    pub unfinished: u32,
     pub pid: u32,
     pub schema_version: u32,
 }

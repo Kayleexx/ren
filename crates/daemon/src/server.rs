@@ -175,7 +175,12 @@ async fn connection(
     };
     let id = Some(envelope.request_id);
     let outcome = match envelope.request {
-        Request::Status => Ok(Response::Status(status.clone())),
+        Request::Status => runtime.unfinished().await.map(|unfinished| {
+            Response::Status(DaemonStatus {
+                unfinished,
+                ..status.clone()
+            })
+        }),
         Request::Follow { run } => match runtime.follow(run).await {
             Ok(mut follow) => {
                 let mut ignored = [0];

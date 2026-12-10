@@ -128,6 +128,14 @@ impl Runtime {
         self.inner.settle().await.map_err(storage_error)
     }
 
+    pub async fn unfinished(&self) -> Result<u32, ErrorBody> {
+        self.inner
+            .store
+            .call(|db| db.unfinished_runs())
+            .await
+            .map_err(storage_error)
+    }
+
     /// Handles every request except `Status` and `Follow`, which belong to the connection.
     pub async fn handle(
         &self,
@@ -140,12 +148,7 @@ impl Runtime {
                 return Err(refuse(ErrorKind::Protocol, "not a service request"));
             }
             // The connection that asked stops the process once it has replied.
-            Request::Shutdown => Response::Stopping(
-                store
-                    .call(|db| db.unfinished_runs())
-                    .await
-                    .map_err(storage_error)?,
-            ),
+            Request::Shutdown => Response::Stopping(self.unfinished().await?),
             Request::Watch { after } => {
                 let mut changes = store.changes();
                 tokio::select! {

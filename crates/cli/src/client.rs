@@ -1,9 +1,9 @@
 //! The typed daemon client shared by commands and the terminal UI.
 
 use protocol::{
-    ErrorBody, ErrorCategory, MAX_FRAME_BYTES, Outcome, PROTOCOL_VERSION, ProtocolError,
-    PullProgress, Request, RequestEnvelope, RequestId, Response, RunId, Update, decode_response,
-    encode, revision_time,
+    DaemonStatus, ErrorBody, ErrorCategory, MAX_FRAME_BYTES, Outcome, PROTOCOL_VERSION,
+    ProtocolError, PullProgress, Request, RequestEnvelope, RequestId, Response, RunId, Update,
+    decode_response, encode, revision_time,
 };
 use runtime::{
     id::{IdSource, SystemIds},
@@ -99,12 +99,30 @@ impl Client {
     /// Starts `rend` in the background unless this version of it is already listening. One left
     /// by an older build is stopped first; its unfinished work resumes in the new one.
     pub(crate) async fn ensure_daemon(&self) -> Result<(), ClientError> {
+        let program = std::env::current_exe()
+            .ok()
+            .map(|path| path.with_file_name("rend"))
+            .filter(|path| path.is_file())
+            .unwrap_or_else(|| PathBuf::from("rend"));
         match expect_reply!(self.call(Request::Status).await, Status) {
-            Ok(status) if status.revision_time < revision_time() => {
-                self.shutdown().await?;
-                eprintln!("restarting the daemon left by an older build of ren");
-            }
-            Ok(_) => return Ok(()),
+            Ok(status) => match judge(&status, revision_time(), || revision_of(&program)) {
+                Running::Current => return Ok(()),
+                Running::Stale => {
+                    self.shutdown().await?;
+                    eprintln!("restarting the daemon left by an older build of ren");
+                }
+                Running::Busy => {
+                    eprintln!(
+                        "the daemon is an older build with {} unfinished tasks; `ren shutdown` replaces it",
+                        status.unfinished
+                    );
+                    return Ok(());
+                }
+                Running::Mismatched => {
+                    eprintln!("rend is an older build than ren; install both from the same source");
+                    return Ok(());
+                }
+            },
             Err(ClientError::NotRunning) => {}
             Err(ClientError::Protocol(ProtocolError::Version { received }))
                 if received < PROTOCOL_VERSION =>
@@ -117,11 +135,6 @@ impl Client {
         }
         // Checked here so the reason reaches the user; the daemon could only log it.
         self.directory.ensure()?;
-        let program = std::env::current_exe()
-            .ok()
-            .map(|path| path.with_file_name("rend"))
-            .filter(|path| path.is_file())
-            .unwrap_or_else(|| PathBuf::from("rend"));
         let mut command = Command::new(program);
         command
             .arg("--data-dir")
@@ -312,6 +325,36 @@ macro_rules! expect_reply {
 }
 pub(crate) use expect_reply;
 
+#[derive(Debug, PartialEq)]
+enum Running {
+    Current,
+    Stale,
+    Busy,
+    Mismatched,
+}
+
+fn judge(status: &DaemonStatus, mine: u64, installed: impl FnOnce() -> String) -> Running {
+    if status.revision_time >= mine {
+        Running::Current
+    } else if installed() == status.revision {
+        Running::Mismatched
+    } else if status.unfinished > 0 {
+        Running::Busy
+    } else {
+        Running::Stale
+    }
+}
+
+fn revision_of(program: &Path) -> String {
+    Command::new(program)
+        .arg("--version")
+        .output()
+        .ok()
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .and_then(|text| Some(text.split_once('(')?.1.split_once(')')?.0.to_owned()))
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -339,6 +382,27 @@ mod tests {
             stream.write_all(format!("{reply}\n").as_bytes()).await?;
         }
         Ok(asked)
+    }
+
+    #[test]
+    fn a_daemon_is_replaced_only_when_idle_and_a_restart_would_change_it() {
+        let status = |revision_time, unfinished| DaemonStatus {
+            daemon_version: "0.1.0".to_owned(),
+            revision: "old".to_owned(),
+            revision_time,
+            unfinished,
+            pid: 1,
+            schema_version: 1,
+        };
+        let new = || "new".to_owned();
+        assert_eq!(judge(&status(2, 0), 2, new), Running::Current);
+        assert_eq!(judge(&status(3, 0), 2, new), Running::Current);
+        assert_eq!(judge(&status(1, 0), 2, new), Running::Stale);
+        assert_eq!(judge(&status(1, 4), 2, new), Running::Busy);
+        assert_eq!(
+            judge(&status(1, 0), 2, || "old".to_owned()),
+            Running::Mismatched
+        );
     }
 
     #[tokio::test]
