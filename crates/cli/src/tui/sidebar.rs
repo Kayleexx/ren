@@ -269,8 +269,7 @@ fn agents(
         if drawn {
             out.push(Line::default());
             let at = out.len();
-            let mark = (symbol, symbol_style);
-            out.extend(pictured_row(app, theme, agent, width, mark));
+            out.extend(pictured_row(app, theme, agent, width));
             if chosen {
                 portrait = Some((at, out.len() - at));
                 if let Some(said) = remark(app) {
@@ -361,13 +360,7 @@ fn agents(
     (out, portrait)
 }
 
-fn pictured_row(
-    app: &App,
-    theme: &Theme,
-    agent: &AgentView,
-    width: usize,
-    (symbol, symbol_style): (&'static str, Style),
-) -> Vec<Line<'static>> {
+fn pictured_row(app: &App, theme: &Theme, agent: &AgentView, width: usize) -> Vec<Line<'static>> {
     let g = theme.glyphs;
     let chosen = agent.name == app.selected;
     let (state, state_style) = status(app, theme, agent);
@@ -377,14 +370,11 @@ fn pictured_row(
         lounge::portrait(app, theme, agent)
     };
     let across = picture.iter().map(Line::width).max().unwrap_or(0);
-    let room = width.saturating_sub(across + 4);
+    let room = width.saturating_sub(across + 2);
     let name_style = if chosen { theme.accent } else { theme.strong };
-    let name = vec![
-        Span::styled(format!("{symbol} "), symbol_style),
-        Span::styled(fit(agent.name.as_str(), room, g.ellipsis), name_style),
-    ];
+    let name = Span::styled(fit(agent.name.as_str(), room, g.ellipsis), name_style);
     let state = Span::styled(fit(state, room, g.ellipsis), state_style);
-    let mut words = [Vec::new(), name, vec![Span::raw("  "), state]].into_iter();
+    let mut words = [Vec::new(), vec![name], vec![state]].into_iter();
     picture
         .into_iter()
         .take(PORTRAIT_ROWS)

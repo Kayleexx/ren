@@ -3,8 +3,20 @@
 use crate::client::ClientError;
 use protocol::{BlockState, ContextView, ErrorKind, RepairView, RunView, StepAction};
 use serde::Serialize;
+use std::io::{ErrorKind as Io, Write};
 
 const JSON_VERSION: u32 = 1;
+
+pub(crate) fn emit(text: std::fmt::Arguments<'_>) {
+    let mut out = std::io::stdout();
+    if let Err(error) = out.write_fmt(text).and_then(|()| out.flush()) {
+        if error.kind() != Io::BrokenPipe {
+            eprintln!("error: cannot write output: {error}");
+            std::process::exit(1);
+        }
+        std::process::exit(0);
+    }
+}
 
 /// Removes control characters, so untrusted output cannot send escape sequences.
 pub(crate) fn clean(text: &str) -> String {

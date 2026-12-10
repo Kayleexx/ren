@@ -103,3 +103,18 @@ fn doctor_distinguishes_an_unresponsive_daemon() -> TestResult {
     assert_eq!(output.status.code(), Some(4), "{}", text(&output)?);
     Ok(())
 }
+
+#[test]
+fn a_reader_that_stops_early_does_not_crash_ren() -> Result<(), Box<dyn std::error::Error>> {
+    let data = tempfile::tempdir()?;
+    let (reader, writer) = std::io::pipe()?;
+    drop(reader);
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ren"))
+        .arg("doctor")
+        .env("REN_DATA_DIR", data.path().join("data"))
+        .stdout(writer)
+        .output()?;
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(!said.contains("panicked"), "{said}");
+    Ok(())
+}

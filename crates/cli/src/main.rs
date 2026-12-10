@@ -1,5 +1,20 @@
 //! `ren`, the command-line client and terminal workspace.
 
+macro_rules! println {
+    () => {
+        crate::output::emit(format_args!("\n"))
+    };
+    ($($text:tt)*) => {
+        crate::output::emit(format_args!("{}\n", format_args!($($text)*)))
+    };
+}
+
+macro_rules! print {
+    ($($text:tt)*) => {
+        crate::output::emit(format_args!($($text)*))
+    };
+}
+
 mod client;
 mod commands;
 mod control;
