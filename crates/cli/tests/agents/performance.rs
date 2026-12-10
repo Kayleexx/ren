@@ -166,7 +166,10 @@ fn performance_budgets() -> TestResult {
     };
     let (ticks_before, wakes_before) = (ticks()?, wakeups()?);
     thread::sleep(Duration::from_secs(5));
-    let (rest_ticks, rest_wakes) = (ticks()? - ticks_before, wakeups()? - wakes_before);
+    let (rest_ticks, rest_wakes) = (
+        ticks()? - ticks_before,
+        wakeups()?.saturating_sub(wakes_before),
+    );
     println!(
         "{} tasks, {AGENTS} agents  submitted {submitted:?}, done {drained:?}",
         3 * AGENTS

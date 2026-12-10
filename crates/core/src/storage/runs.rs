@@ -137,7 +137,9 @@ impl Database {
     /// Unfinished work across every workspace.
     pub fn unfinished_runs(&self) -> Result<u32, StorageError> {
         Ok(self.connection.query_row(
-            "SELECT count(*) FROM runs WHERE status IN ('queued', 'running', 'waiting')",
+            "SELECT (SELECT count(*) FROM runs INDEXED BY runs_unfinished
+                      WHERE status IN ('queued', 'running'))
+                  + (SELECT count(*) FROM runs INDEXED BY runs_waiting WHERE status = 'waiting')",
             [],
             |row| row.get(0),
         )?)
