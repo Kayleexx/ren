@@ -413,6 +413,7 @@ pub(super) struct App {
     /// A task the user asked to see, and whether to ask about stopping it.
     awaiting: Option<(RunId, bool)>,
     pending: Option<Pending>,
+    asked: Option<AgentName>,
     pub sending: bool,
     refreshing: bool,
     /// Something changed while a refresh was in flight.
@@ -480,6 +481,7 @@ impl App {
             memory: MemoryPage::new(),
             awaiting: None,
             pending: None,
+            asked: None,
             sending: false,
             refreshing: false,
             stale: false,
@@ -498,7 +500,10 @@ impl App {
             usage: Usage::default(),
         };
         match start {
-            Start::Work(agent) => app.selected = agent.unwrap_or_else(AgentName::main),
+            Start::Work(agent) => {
+                app.selected = agent.clone().unwrap_or_else(AgentName::main);
+                app.asked = agent;
+            }
             Start::Team => app.view = View::Team,
             Start::Memory => app.view = View::Memory,
             Start::NewAgent => app.overlay = Some(Overlay::NewAgent(NewAgent::new())),
@@ -837,7 +842,8 @@ impl App {
     }
 
     pub(super) fn restore(&mut self, mut place: Place) {
-        if let Ok(agent) = AgentName::try_from(place.agent) {
+        let last = AgentName::try_from(place.agent).ok();
+        if let Some(agent) = self.asked.take().or(last) {
             self.selected = agent;
         }
         self.drafts = place
@@ -902,6 +908,7 @@ impl App {
             self.reading.follow();
             self.focus = None;
             self.starter = None;
+            self.notice = None;
         }
         self.view = View::Work;
         self.home = false;
@@ -1211,11 +1218,13 @@ impl App {
                 self.overlay = None;
                 self.pet.react(Act::Bounce);
                 self.pet.say(format!("hi, i'm {}.", agent.name));
-                self.notice = Some(format!("created @{}", agent.name));
                 if !self.agents.iter().any(|a| a.name == agent.name) {
                     self.agents.push(agent.clone());
                 }
-                self.select(agent.name)
+                let created = format!("created @{}", agent.name);
+                let effects = self.select(agent.name);
+                self.notice = Some(created);
+                effects
             }
             Msg::Created(Err(error)) => {
                 match &mut self.overlay {
@@ -1465,8 +1474,9 @@ impl App {
         match snapshot.conversation {
             Some(conversation) => self.conversation = conversation,
             None => {
-                self.notice = Some(format!("no agent named {}", self.selected));
+                let missing = format!("no agent named {}", self.selected);
                 let mut effects = self.select(AgentName::main());
+                self.notice = Some(missing);
                 effects.extend(self.watch());
                 return effects;
             }

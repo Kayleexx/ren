@@ -106,7 +106,12 @@ impl Drop for Screen {
         // Restoration is best effort: the terminal may already be gone.
         let _ = execute!(io::stdout(), DisableBracketedPaste);
         let _ = mouse(false);
-        ratatui::restore();
+        if self.0.show_cursor().is_err()
+            && let Ok(nowhere) = std::fs::File::options().write(true).open("/dev/null")
+        {
+            let _ = rustix::stdio::dup2_stderr(&nowhere);
+        }
+        let _ = ratatui::try_restore();
     }
 }
 
@@ -124,8 +129,9 @@ fn mouse(capture: bool) -> io::Result<()> {
 
 pub(crate) async fn run(context: &Context, start: Start) -> Result<(), ClientError> {
     let (directory, _) = context.directory()?;
+    let home = !matches!(start, Start::Work(Some(_)));
     let mut app = App::new(start, directory);
-    app.home = true;
+    app.home = home;
     let ended = session(context, &mut app).await;
     if let Some(workspace) = &app.workspace {
         // Failing to save only repeats the news next time.

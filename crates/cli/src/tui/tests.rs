@@ -2685,3 +2685,19 @@ fn asked(app: &mut App) -> TestResult {
     }));
     Ok(())
 }
+
+#[test]
+fn opening_ren_on_a_named_agent_wins_over_where_it_was_left() -> TestResult {
+    let sora = AgentName::try_from("sora".to_owned())?;
+    let mut left = app()?;
+    type_text(&mut left, "for main");
+    let mut named = App::new(Start::Work(Some(sora.clone())), "/work".into());
+    named.restore(left.place());
+    assert_eq!(named.selected, sora);
+    assert!(named.composer.is_empty());
+    let mut plain = App::new(Start::Work(None), "/work".into());
+    plain.restore(left.place());
+    assert!(plain.selected.is_main());
+    assert_eq!(plain.composer, "for main");
+    Ok(())
+}
