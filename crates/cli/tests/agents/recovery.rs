@@ -1,0 +1,247 @@
+use super::*;
+
+#[test]
+fn a_killed_daemon_resumes_without_repeating_recorded_steps() -> TestResult {
+    let call = json!({"tool_calls": [{"index": 0, "id": "c1", "type": "function",
+        "function": {"name": "read_file", "arguments": "{\"path\":\"note.toml\"}"}}]});
+    let (endpoint, requests) = fake_model(vec![
+        Some(call.clone()),
+        None,
+        Some(json!({"content": "from the old file"})),
+        Some(json!({"content": "all done"})),
+    ])?;
+    let ren = Ren::new()?;
+    fs::write(ren.work().join("note.toml"), "value = \"original\"")?;
+    use_endpoint(&ren, &endpoint)?;
+
+    let mut client = ren
+        .command(&["read the note"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let first = requests.recv_timeout(DEADLINE)?;
+    let second = requests.recv_timeout(DEADLINE)?;
+    // The model call and the tool result are recorded; the next answer is in flight.
+    ren.kill_daemon()?;
+    client.wait()?;
+    // A repeated tool call would now read different content.
+    fs::write(ren.work().join("note.toml"), "value = \"changed\"")?;
+    ren.ok(&["work"])?;
+
+    let third = requests.recv_timeout(DEADLINE)?;
+    assert_eq!(first["messages"].as_array().map(Vec::len), Some(2));
+    assert_eq!(third["messages"], second["messages"]);
+    assert!(third.to_string().contains("original"));
+    let fourth = requests.recv_timeout(DEADLINE)?;
+    let kept = fourth["messages"].as_array().ok_or("no messages")?;
+    let before = third["messages"].as_array().ok_or("no messages")?;
+    assert_eq!(kept.len(), 4);
+    assert_eq!(
+        kept[..3],
+        before[..3],
+        "the unchanged prefix is sent as it was"
+    );
+    assert!(kept[3].to_string().contains("changed"));
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let work = ren.json(&["work", "--json"])?;
+        let runs = work["runs"].as_array().ok_or("no runs")?;
+        assert_eq!(runs.len(), 1);
+        if runs[0]["status"] == "completed" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{work}");
+        thread::sleep(Duration::from_millis(20));
+    }
+    ren.kill_daemon()?;
+    // One question, one tool turn, one accepted answer.
+    let history = ren.history()?;
+    assert_eq!(history.len(), 3);
+    assert_eq!(history[2].1, "all done");
+    Ok(())
+}
+
+#[test]
+fn simultaneous_writers_and_a_killed_daemon_lose_no_acknowledged_note() -> TestResult {
+    let ren = Ren::new()?;
+    use_mock(&ren)?;
+    let add = |text: &str| {
+        let mut command = ren.command(&[
+            "memory", "add", "--shared", "--topic", "deploy", "--topic", "db",
+        ]);
+        command.arg(text);
+        command
+    };
+    assert!(add("contested").output()?.status.success());
+    let found = ren.json(&["memory", "search", "contested", "--json"])?;
+    let id = found["memories"][0]["id"].as_str().ok_or("no id")?;
+    let short = id[id.len() - 8..].to_owned();
+
+    let (done, acknowledged) = mpsc::channel();
+    let mut writers = Vec::new();
+    for number in 0..48 {
+        let text = format!("note{number:02}");
+        let mut command = if number % 4 == 0 {
+            ren.command(&["memory", "correct", &short, &text])
+        } else {
+            add(&text)
+        };
+        let done = done.clone();
+        writers.push(thread::spawn(move || {
+            if command.output().is_ok_and(|o| o.status.success()) {
+                let _ = done.send(text);
+            }
+        }));
+    }
+    drop(done);
+    let mut kept = Vec::new();
+    for _ in 0..12 {
+        kept.push(acknowledged.recv_timeout(DEADLINE)?);
+    }
+    ren.kill_daemon()?;
+    kept.extend(acknowledged.iter());
+    for writer in writers {
+        writer.join().map_err(|_| "writer panicked")?;
+    }
+    ren.ok(&["memory"])?;
+
+    let db = rusqlite::Connection::open(ren.data().join("ren.db"))?;
+    let count = |sql: &str| db.query_row(sql, [], |row| row.get::<_, i64>(0));
+    for text in &kept {
+        let sql = format!("SELECT count(*) FROM memory_revisions WHERE content = '{text}'");
+        assert_eq!(count(&sql)?, 1, "{text}");
+    }
+    let torn = "SELECT count(*) FROM memories m WHERE m.revision !=
+        (SELECT count(*) FROM memory_revisions r WHERE r.memory_id = m.id)
+        OR m.revision != (SELECT max(revision) FROM memory_revisions r WHERE r.memory_id = m.id)
+        OR NOT EXISTS (SELECT 1 FROM evidence e WHERE e.memory_id = m.id)";
+    assert_eq!(count(torn)?, 0);
+    let written = count("SELECT count(*) FROM memory_revisions")?;
+    for key in ["scope:%", "topic:%:deploy", "topic:%:db"] {
+        let sql = format!("SELECT revision FROM revisions WHERE key LIKE '{key}'");
+        assert_eq!(count(&sql)?, written, "{key}");
+    }
+    Ok(())
+}
+
+#[test]
+fn repeated_kills_lose_nothing_and_accept_each_result_once() -> TestResult {
+    let ren = Ren::new()?;
+    let script = ren.temp.path().join("script.json");
+    let reply =
+        |content: &str| json!({ "response": { "content": content, "finish_reason": "stop" } });
+    fs::write(
+        &script,
+        json!([
+            { "role": "user", "contains": "split", "delay_ms": 40, "reply": { "response": {
+                "finish_reason": "tool_calls", "tool_calls": [{ "id": "c1", "name": "delegate",
+                    "arguments": { "agent": "helper", "task": "the part" } }] } } },
+            { "role": "user", "delay_ms": 120, "reply": reply("did it") },
+            { "role": "tool", "delay_ms": 40, "reply": reply("combined") }
+        ])
+        .to_string(),
+    )?;
+    ren.ok(&[
+        "settings",
+        "--script",
+        &script.to_string_lossy(),
+        "--no-verify",
+    ])?;
+    let agents = ["main", "a", "b", "c"];
+    for name in ["a", "b", "c", "helper"] {
+        ren.ok(&["new", name, "works"])?;
+    }
+    let mut runs = Vec::new();
+    for name in agents {
+        ren.ok(&["permissions", name, "delegate", "allow"])?;
+        for task in ["split it", "plain one", "plain two"] {
+            let run = ren.ok(&["run", name, "--detach", task])?;
+            runs.push((task, run.trim().to_owned()));
+        }
+    }
+    // Fewer kills than the limit of interrupted attempts, at different points.
+    for pause in [0, 90, 40, 150] {
+        thread::sleep(Duration::from_millis(pause));
+        let seen = Instant::now() + DEADLINE;
+        while !ren.ok(&["work"])?.lines().any(|l| l.starts_with("running")) {
+            assert!(Instant::now() < seen, "nothing ran");
+        }
+        ren.kill_daemon()?;
+        ren.ok(&["work"])?;
+    }
+    let deadline = Instant::now() + DEADLINE;
+    let mut recoveries = 0;
+    for (task, run) in &runs {
+        let report = loop {
+            let report = ren.json(&["--json", "inspect", run])?["report"].clone();
+            let status = report["run"]["status"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            if status == "completed" {
+                break report;
+            }
+            assert!(status != "failed" && status != "cancelled", "{report}");
+            assert!(Instant::now() < deadline, "stuck: {report}");
+            thread::sleep(Duration::from_millis(30));
+        };
+        let children = report["children"].as_array().cloned().unwrap_or_default();
+        assert_eq!(
+            children.len(),
+            usize::from(task.starts_with("split")),
+            "{report}"
+        );
+        for child in &children {
+            // Lists leave results out; the helper's own report has it.
+            let id = child["id"].as_str().ok_or("child id")?;
+            let helper = ren.json(&["--json", "inspect", id])?;
+            assert_eq!(helper["report"]["run"]["result"], "did it", "{helper}");
+            recoveries += helper["report"]["recoveries"].as_u64().unwrap_or(0);
+        }
+        recoveries += report["recoveries"].as_u64().unwrap_or(0);
+    }
+    assert!(recoveries > 0, "no kill landed on running work");
+    ren.kill_daemon()?;
+    // Each task has exactly one question and one final answer in its conversation.
+    for name in agents {
+        let history = ren.history_of(name)?;
+        let asked = history
+            .iter()
+            .filter(|(role, ..)| *role == Role::User)
+            .count();
+        let answered = history
+            .iter()
+            .filter(|(role, content, _)| *role == Role::Assistant && !content.is_empty())
+            .count();
+        assert_eq!((asked, answered), (3, 3), "@{name}: {history:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn shutdown_pauses_unfinished_work_and_it_resumes() -> TestResult {
+    let (endpoint, requests) = fake_model(vec![None, Some(json!({"content": "resumed"}))])?;
+    let ren = Ren::new()?;
+    // Stopping nothing neither fails nor starts a daemon.
+    assert_eq!(ren.ok(&["shutdown"])?, "the daemon is not running\n");
+    assert!(ren.pid()?.is_none());
+    use_endpoint(&ren, &endpoint)?;
+    let mut client = ren
+        .command(&["finish later"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    requests.recv_timeout(DEADLINE)?;
+    assert!(ren.ok(&["shutdown"])?.contains("1 unfinished"));
+    assert!(ren.pid()?.is_none());
+    client.wait()?;
+
+    ren.ok(&["work"])?;
+    requests.recv_timeout(DEADLINE)?;
+    let deadline = Instant::now() + DEADLINE;
+    while ren.json(&["work", "--json"])?["runs"][0]["status"] != "completed" {
+        assert!(Instant::now() < deadline, "did not resume");
+        thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}

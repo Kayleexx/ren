@@ -1,0 +1,146 @@
+use super::*;
+
+#[test]
+fn delegation_returns_to_the_asking_conversation_in_both_directions() -> TestResult {
+    let ren = Ren::new()?;
+    use_mock(&ren)?;
+    ren.ok(&["new", "sora", "Research."])?;
+    let question = "which database does the design use?";
+    let answer = "Ren keeps its state in a SQLite database.";
+    let from_sora = ren.ok(&["ask", "@main", question, "--from", "@sora"])?;
+    assert!(from_sora.contains(answer), "{from_sora}");
+    let from_main = ren.ok(&["ask", "sora", question])?;
+    assert!(from_main.contains(answer), "{from_main}");
+    assert_eq!(ren.code(&["ask", "main", "x"])?, Some(2));
+    assert_eq!(ren.code(&["ask", "nobody", "x"])?, Some(2));
+
+    let work = ren.json(&["work", "--json"])?;
+    let runs = work["runs"].as_array().ok_or("no runs")?;
+    assert_eq!(runs.len(), 4, "{work}");
+    assert!(
+        runs.iter().all(|run| run["status"] == "completed"),
+        "{work}"
+    );
+
+    ren.kill_daemon()?;
+    for (asker, helper) in [("sora", "main"), ("main", "sora")] {
+        let history = ren.history_of(asker)?;
+        let said: Vec<&str> = history.iter().map(|(_, text, _)| text.as_str()).collect();
+        assert_eq!(said.len(), 2, "@{asker}: {said:?}");
+        assert_eq!(said[0], format!("ask @{helper}: {question}"));
+        assert!(
+            said[1].starts_with(&format!("@{helper} reported:")) && said[1].contains(answer),
+            "@{asker}: {said:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn detached_work_is_blocked_answered_resumed_and_stopped_from_the_command_line() -> TestResult {
+    let ren = Ren::new()?;
+    let script = ren.temp.path().join("script.json");
+    fs::write(
+        &script,
+        json!([
+            { "role": "user", "contains": "split", "reply": { "response": {
+                "finish_reason": "tool_calls", "tool_calls": [{ "id": "c1", "name": "delegate",
+                    "arguments": { "agent": "sora", "task": "the part" } }] } } },
+            { "role": "user", "contains": "the part",
+              "reply": { "response": { "content": "42", "finish_reason": "stop" } } },
+            { "role": "tool", "reply": { "response": {
+                "content": "total is 42", "finish_reason": "stop" } } },
+            { "delay_ms": 60000, "reply": { "response": {
+                "content": "never", "finish_reason": "stop" } } }
+        ])
+        .to_string(),
+    )?;
+    let script = script.to_str().ok_or("path")?.to_owned();
+    ren.ok(&["settings", "--script", &script, "--no-verify"])?;
+    ren.ok(&["new", "sora", "helps"])?;
+
+    // A script is never asked a hidden question: it gets the blocked status and the id.
+    let blocked = ren.run(&["--json", "run", "main", "split this"])?;
+    assert_eq!(blocked.status.code(), Some(3));
+    let questions: Value = serde_json::from_slice(&blocked.stdout)?;
+    let question = questions["blocked"][0]["operation"]
+        .as_str()
+        .ok_or("no question")?;
+    assert_eq!(questions["blocked"][0]["tool"], "delegate");
+    let run = questions["blocked"][0]["run"].as_str().ok_or("no run")?;
+    assert!(ren.ok(&["inspect", run])?.contains("ren approve"));
+    ren.ok(&["approve", question])?;
+    assert_eq!(ren.code(&["deny", question])?, Some(2), "answered twice");
+    assert!(ren.ok(&["resume", run])?.contains("total is 42"));
+    assert!(ren.ok(&["inspect", run])?.contains("delegated"));
+
+    // Killed right after completion: the result stays, once, and nothing runs again.
+    let completed = ren.ok(&["--json", "inspect", run])?;
+    ren.kill_daemon()?;
+    assert_eq!(ren.ok(&["--json", "inspect", run])?, completed);
+
+    let detached = ren.ok(&["run", "main", "take forever", "--detach"])?;
+    let detached = detached.trim();
+    assert!(ren.ok(&["work"])?.contains(detached));
+    assert!(ren.ok(&["stop", detached])?.contains("cancelled"));
+
+    ren.ok(&["permissions", "main", "read_file", "deny"])?;
+    assert!(
+        ren.ok(&["permissions", "main"])?
+            .contains("read_file      deny")
+    );
+    assert_eq!(ren.code(&["permissions", "main", "rm", "allow"])?, Some(2));
+    Ok(())
+}
+
+#[test]
+fn a_local_model_gets_one_request_at_a_time_however_many_agents_ask() -> TestResult {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let endpoint = format!("http://{}/v1", listener.local_addr()?);
+    let busy = Arc::new(AtomicUsize::new(0));
+    let most = Arc::new(AtomicUsize::new(0));
+    let (seen_busy, seen_most) = (Arc::clone(&busy), Arc::clone(&most));
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let (busy, most) = (Arc::clone(&seen_busy), Arc::clone(&seen_most));
+            thread::spawn(move || {
+                let Ok((_, mut stream)) = read_request(stream) else {
+                    return;
+                };
+                most.fetch_max(busy.fetch_add(1, SeqCst) + 1, SeqCst);
+                thread::sleep(Duration::from_millis(150));
+                busy.fetch_sub(1, SeqCst);
+                let chunk =
+                    json!({"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]});
+                let sse = format!("data: {chunk}\n\ndata: [DONE]\n\n");
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                    sse.len()
+                );
+            });
+        }
+    });
+    let ren = Ren::new()?;
+    ren.ok(&[
+        "settings",
+        "--model",
+        "fake",
+        "--endpoint",
+        &endpoint,
+        "--context-tokens",
+        "8192",
+        "--no-verify",
+    ])?;
+    let mut runs = Vec::new();
+    for name in ["a", "b", "c", "d"] {
+        ren.ok(&["new", name, "works"])?;
+        runs.push(ren.ok(&["run", name, "--detach", "go"])?);
+    }
+    for run in runs {
+        assert!(ren.ok(&["resume", run.trim()])?.contains("ok"));
+    }
+    assert_eq!(most.load(SeqCst), 1);
+    Ok(())
+}
