@@ -134,6 +134,7 @@ pub(super) struct Theme {
     pub surface: Style,
     /// The chosen row of a list.
     pub selected: Style,
+    pub kinds: [Style; 3],
     pub border: Style,
     pub glyphs: &'static Glyphs,
     pub unicode: bool,
@@ -176,6 +177,7 @@ impl Theme {
                 surface: plain,
                 selected: bold,
                 border: plain.add_modifier(Modifier::DIM),
+                kinds: [bold, plain, plain.add_modifier(Modifier::DIM)],
                 glyphs,
                 unicode,
                 home,
@@ -230,6 +232,13 @@ impl Theme {
             }
         };
         let base = fg(0, Color::Reset).patch(bg(1));
+        let hues: [u32; 3] = if name == ThemeName::Light {
+            [0x002F_5C85, 0x006B_4A8C, 0x001F_6B60]
+        } else {
+            [0x009B_B8D3, 0x00C3_A8E0, 0x008F_D0C4]
+        };
+        let hue =
+            |index: usize, named: Color| plain.fg(if exact { rgb(hues[index]) } else { named });
         Self {
             base,
             strong: base.add_modifier(Modifier::BOLD),
@@ -239,6 +248,11 @@ impl Theme {
             error: fg(5, Color::Red),
             surface: bg(6),
             selected: bg(7),
+            kinds: [
+                hue(0, Color::Blue),
+                hue(1, Color::Magenta),
+                hue(2, Color::Cyan),
+            ],
             border: fg(8, Color::DarkGray),
             glyphs,
             unicode,

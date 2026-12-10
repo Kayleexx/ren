@@ -4,7 +4,7 @@ use super::{
     app::{App, Overlay, unfinished},
     attention,
     layout::{introduction, readable, split},
-    permissions, tasks,
+    permissions,
     theme::{Figure, Theme, fit, window, wrap},
 };
 use ratatui::{
@@ -15,7 +15,7 @@ use ratatui::{
     widgets::{Clear, Paragraph},
 };
 
-const KEYS: [(&str, &str); 21] = [
+const KEYS: [(&str, &str); 22] = [
     ("enter", "send or open"),
     ("alt+enter", "new line (also ctrl+j)"),
     ("@", "pick an agent, or attach a file (path#10-40)"),
@@ -38,6 +38,7 @@ const KEYS: [(&str, &str); 21] = [
     ("ctrl+a", "answer what an agent is asking"),
     ("t  p  s", "in Team: tasks, permissions, stop"),
     ("esc", "close"),
+    ("ctrl+l", "runs: what the shown task did"),
     ("ctrl+c", "cancel the shown task"),
     ("ctrl+d", "detach; work keeps running"),
 ];
@@ -197,7 +198,9 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
         Overlay::Setup(_)
         | Overlay::AgentPicker { .. }
         | Overlay::Palette(_)
-        | Overlay::Copy { .. } => return,
+        | Overlay::Copy { .. }
+        | Overlay::History { .. }
+        | Overlay::Task(_) => return,
         Overlay::Chats(chats) => ("find previous work", chats.lines(theme, rows.width, room)),
         Overlay::Help => (
             "keys",
@@ -329,26 +332,10 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
             }
             ("inbox", lines)
         }
-        Overlay::History { query, index } => (
-            "tasks",
-            tasks::history(app, theme, query, *index, content.width, room),
-        ),
         Overlay::Permissions(page) => (
             "permissions",
             permissions::lines(page, theme, readable(content).width, room),
         ),
-        Overlay::Task(task) => {
-            let title = Rect::new(content.x, content.y, content.width, 1);
-            frame.render_widget(Paragraph::new(rows.muted("task")), title);
-            let below = Rect::new(
-                content.x,
-                content.y + 1,
-                content.width,
-                content.height.saturating_sub(1),
-            );
-            tasks::draw_page(app, task, theme, frame, readable(below));
-            return;
-        }
     };
 
     let mut page = vec![Line::styled(title.to_owned(), theme.muted)];

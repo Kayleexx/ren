@@ -1,21 +1,20 @@
-//! The workspace shell and its three views. Every daemon or model string is cleaned first.
-
 use super::{
-    app::{Anchor, App, Overlay, SLIDE, View, elapsed, unfinished},
+    app::{Anchor, App, Overlay, SLIDE, View, elapsed},
     attention,
-    avatar::{self, Mood},
+    avatar::Mood,
     execution,
-    layout::{centered, inset, introduction, readable, split},
+    layout::inset,
     markdown::{self, Block as Part},
-    memory, overlay, permissions, setup_view, sidebar, steps,
+    memory_view, overlay, runs, setup_view, sidebar, steps,
     tasks::described,
     tasks::label,
-    theme::{Background, Figure, Theme, ends, fit, wrap},
+    team,
+    theme::{Figure, Theme, ends, fit, wrap},
+    welcome,
 };
 use crate::output::clean;
 use protocol::{
-    AgentView, ModelSettings, Permission, Role, RunId, ServerKind, state::AgentState,
-    state::RunState,
+    AgentView, ModelSettings, Role, RunId, ServerKind, state::AgentState, state::RunState,
 };
 use ratatui::{
     Frame,
@@ -25,15 +24,13 @@ use ratatui::{
     widgets::{Block, Paragraph},
 };
 
-/// From this width a conversation gets a side column.
-const SIDEBAR_AT: u16 = 112;
-const EXAMPLES: [&str; 3] = [
-    "help me understand this codebase",
-    "explain how this project works",
-    "find interesting things in this folder",
-];
-const PLACEHOLDER: &str = "give your agent something to do";
+pub(super) const SIDEBAR_AT: u16 = 106;
+pub(super) const ASIDE_AT: u16 = 164;
+const ASIDE: u16 = 34;
+const COLUMN: u16 = 118;
+const PLACEHOLDER: &str = "Message";
 const MAX_INPUT_LINES: usize = 5;
+pub(super) const CAT: u16 = super::pet::WIDTH as u16;
 
 pub(super) fn draw(app: &App, theme: &Theme, frame: &mut Frame<'_>) {
     frame.render_widget(Block::new().style(theme.base), frame.area());
@@ -49,82 +46,92 @@ fn draw_workspace(app: &App, theme: &Theme, frame: &mut Frame<'_>) {
     let inner = inset(frame.area());
     let width = inner.width;
     let page = app.overlay.as_ref().filter(|o| !overlay::is_menu(o));
-
-    let input = input_lines(app, theme, width);
+    let in_runs = matches!(page, Some(Overlay::Task(_) | Overlay::History { .. }));
     let composing = app.view == View::Work && page.is_none();
-    // The composer gives up its frame, then its hints, before the input itself.
-    let boxed = width >= 44 && inner.height >= 18;
-    let airy = boxed && inner.height >= 28;
-    let composer_height = match (composing, boxed, inner.height >= 9) {
-        (false, ..) => 0,
-        (true, true, _) => input.lines.len() as u16 + if airy { 6 } else { 4 },
-        (true, false, true) => input.lines.len() as u16 + 2,
-        (true, false, false) => input.lines.len() as u16 + 1,
-    };
     let notice = notice(app, theme, width);
-    let spaced = u16::from(inner.height >= 14);
-    let [
-        _,
-        header,
-        _,
-        tabs,
-        underline,
-        body,
-        status,
-        composer,
-        rule,
-        footer,
-    ] = Layout::vertical([
-        Constraint::Length(u16::from(inner.height >= 22)),
+    let [_, header, underline, body, status, rule, footer] = Layout::vertical([
+        Constraint::Length(u16::from(inner.height >= 28)),
         Constraint::Length(1),
-        Constraint::Length(spaced),
-        Constraint::Length(1),
-        Constraint::Length(1),
+        Constraint::Length(u16::from(inner.height >= 7)),
         Constraint::Min(0),
-        Constraint::Length(u16::from(notice.is_some())),
-        Constraint::Length(composer_height),
-        Constraint::Length(spaced),
+        Constraint::Length(u16::from(notice.is_some() && !composing)),
+        Constraint::Length(u16::from(inner.height >= 14)),
         Constraint::Length(u16::from(inner.height >= 8)),
     ])
     .areas(inner);
 
-    draw_header(app, theme, frame, header);
-    draw_tabs(app, theme, frame, tabs, underline);
-    let body = Rect::new(
-        body.x,
-        body.y + spaced,
-        body.width,
-        body.height.saturating_sub(spaced),
-    );
-    match page {
-        Some(open) => overlay::page(app, open, theme, frame, body),
+    let shown = if in_runs { View::Runs } else { app.view };
+    let joints = match page {
+        _ if in_runs => runs::draw(app, theme, frame, body),
+        Some(open) => {
+            let body = pad_top(body);
+            overlay::page(app, open, theme, frame, body);
+            Vec::new()
+        }
         None => match app.view {
-            View::Work => draw_work(app, theme, frame, body),
-            View::Team => draw_team(app, theme, frame, body),
-            View::Memory => draw_memory(app, theme, frame, body),
+            View::Work => draw_work(app, theme, frame, body, notice.clone()),
+            View::Team => {
+                team::draw(app, theme, frame, pad_top(body));
+                Vec::new()
+            }
+            View::Memory => memory_view::draw(app, theme, frame, body),
+            View::Runs => runs::draw(app, theme, frame, body),
         },
-    }
+    };
+    draw_header(app, theme, frame, header, shown);
+    draw_underline(app, theme, frame, underline, shown, &joints);
     if let Some(notice) = notice {
         frame.render_widget(Paragraph::new(notice), status);
     }
-    if composing {
-        draw_composer(app, theme, frame, composer, &input, boxed);
-    }
     if let Some(open) = app.overlay.as_ref().filter(|o| overlay::is_menu(o)) {
-        // On a short terminal the menu needs the composer's rows too.
-        let area = if body.height < 8 {
-            Rect::new(body.x, body.y, body.width, composer.bottom() - body.y)
-        } else {
-            body
-        };
-        overlay::menu(app, open, theme, frame, area);
+        overlay::menu(app, open, theme, frame, body);
     }
-    frame.render_widget(Paragraph::new(theme.rule(width)), rule);
+    frame.render_widget(Paragraph::new(joined(theme, rule, &joints, "┴")), rule);
     frame.render_widget(Paragraph::new(footer_line(app, theme, width)), footer);
 }
 
-fn draw_header(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
+fn pad_top(area: Rect) -> Rect {
+    let top = u16::from(area.height >= 12);
+    Rect::new(area.x, area.y + top, area.width, area.height - top)
+}
+
+fn joined(theme: &Theme, area: Rect, joints: &[u16], joint: &'static str) -> Line<'static> {
+    let spans = (area.x..area.right()).map(|x| {
+        let glyph = match joints.contains(&x) {
+            true if theme.unicode => joint,
+            true => "+",
+            false => theme.glyphs.rule,
+        };
+        Span::styled(glyph, theme.border)
+    });
+    Line::from(spans.collect::<Vec<_>>())
+}
+
+const TABS: [(View, &str); 4] = [
+    (View::Work, "work"),
+    (View::Memory, "memory"),
+    (View::Team, "team"),
+    (View::Runs, "runs"),
+];
+const BRAND: usize = 7;
+
+fn tab_gap(width: u16) -> usize {
+    if width >= 48 { 3 } else { 1 }
+}
+
+fn draw_header(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect, shown: View) {
     let g = theme.glyphs;
+    let brand = if area.width >= 40 { "ren.   " } else { "" };
+    let mut left = vec![Span::styled(brand, theme.accent)];
+    for (view, name) in TABS {
+        let style = if view == shown {
+            theme.accent
+        } else {
+            theme.muted
+        };
+        left.push(Span::styled(name, style));
+        left.push(Span::raw(" ".repeat(tab_gap(area.width))));
+    }
     let (dot, label, style) = match &app.workspace {
         _ if app.offline => (g.offline, "offline", theme.error),
         None if app.exploring => (g.offline, "no model yet", theme.attention),
@@ -135,27 +142,32 @@ fn draw_header(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
             ModelSettings::OpenaiCompatible { .. } => (g.online, "cloud", theme.attention),
         },
     };
-    let right = vec![
+    let status = vec![
         Span::styled(format!("{dot} "), style),
         Span::styled(label, theme.muted),
     ];
-    let taken = 8 + label.len() + 4;
-    let root = app
-        .workspace
-        .as_ref()
-        .map_or_else(String::new, |w| theme.path(&w.root));
-    let left = vec![
-        Span::styled("ren.", theme.accent),
-        Span::raw("  "),
-        Span::styled(
-            tail(
-                &root,
-                usize::from(area.width).saturating_sub(taken),
-                g.ellipsis,
-            ),
-            theme.muted,
-        ),
-    ];
+    let used: usize = left.iter().map(Span::width).sum();
+    let room = usize::from(area.width).saturating_sub(used + label.len() + 14);
+    let mut right = Vec::new();
+    if let Some(workspace) = app.workspace.as_ref().filter(|_| room >= 12) {
+        let model = match &workspace.model {
+            ModelSettings::OpenaiCompatible { name, .. } if area.width >= 110 => {
+                format!("{}   ", name.as_str())
+            }
+            _ => String::new(),
+        };
+        let path = tail(
+            &theme.path(&workspace.root),
+            room.saturating_sub(model.len()).min(48),
+            g.ellipsis,
+        );
+        right.push(Span::styled(format!("{path}   {model}"), theme.muted));
+    }
+    right.extend(status);
+    right.push(Span::styled("   ctrl+k", theme.muted));
+    if used + right.iter().map(Span::width).sum::<usize>() >= usize::from(area.width) {
+        right = vec![Span::styled(dot, style)];
+    }
     frame.render_widget(Paragraph::new(ends(left, right, area.width)), area);
 }
 
@@ -170,34 +182,26 @@ fn tail(path: &str, width: usize, ellipsis: &str) -> String {
     format!("{ellipsis}{end}")
 }
 
-fn draw_tabs(app: &App, theme: &Theme, frame: &mut Frame<'_>, tabs: Rect, underline: Rect) {
-    const TABS: [(View, &str); 3] = [
-        (View::Work, "work"),
-        (View::Memory, "memory"),
-        (View::Team, "team"),
-    ];
-    // Where a view's marker starts and how long it is.
+fn draw_underline(
+    app: &App,
+    theme: &Theme,
+    frame: &mut Frame<'_>,
+    area: Rect,
+    shown: View,
+    joints: &[u16],
+) {
+    let brand = if area.width >= 40 { BRAND } else { 0 };
     let place = |wanted: View| {
-        let mut x = 0;
+        let mut x = brand;
         for (view, name) in TABS {
             if view == wanted {
                 return (x, name.len());
             }
-            x += name.len() + 3;
+            x += name.len() + tab_gap(area.width);
         }
-        (0, 4)
+        (brand, 4)
     };
-    let mut names = Vec::new();
-    for (view, name) in TABS {
-        let style = if view == app.view {
-            theme.accent
-        } else {
-            theme.muted
-        };
-        names.push(Span::styled(name, style));
-        names.push(Span::raw("   "));
-    }
-    let (mut start, mut length) = place(app.view);
+    let (mut start, mut length) = place(shown);
     if let Some((from, at)) = app.slid {
         let gone = app.pet.now.saturating_duration_since(at);
         if gone < SLIDE {
@@ -208,21 +212,11 @@ fn draw_tabs(app: &App, theme: &Theme, frame: &mut Frame<'_>, tabs: Rect, underl
             length = (old_length * (all - part) + length * part) / all;
         }
     }
-    let width = usize::from(underline.width);
-    let line = Line::from(vec![
-        Span::styled(theme.glyphs.rule.repeat(start), theme.border),
-        Span::styled(theme.glyphs.underline.repeat(length), theme.accent),
-        Span::styled(
-            theme
-                .glyphs
-                .rule
-                .repeat(width.saturating_sub(start + length)),
-            theme.border,
-        ),
-    ]);
-    let hint = vec![Span::styled("ctrl+k", theme.muted)];
-    frame.render_widget(Paragraph::new(ends(names, hint, tabs.width)), tabs);
-    frame.render_widget(Paragraph::new(line), underline);
+    let mut line = joined(theme, area, joints, "┬");
+    for span in line.spans.iter_mut().skip(start).take(length) {
+        *span = Span::styled(theme.glyphs.underline, theme.accent);
+    }
+    frame.render_widget(Paragraph::new(line), area);
 }
 
 fn notice(app: &App, theme: &Theme, width: u16) -> Option<Line<'static>> {
@@ -277,6 +271,7 @@ fn footer_line(app: &App, theme: &Theme, width: u16) -> Line<'static> {
     let left = match &app.workspace {
         // Team shows the model in the agent's profile.
         Some(_) if count > 0 && app.view == View::Team => format!("{count} agent{plural}"),
+        Some(_) if app.view == View::Runs => format!("latest {} tasks", app.runs.len()),
         Some(w) if count > 0 => {
             let busy = app
                 .runs
@@ -303,21 +298,24 @@ fn footer_line(app: &App, theme: &Theme, width: u16) -> Line<'static> {
         View::Work if app.steps.focus.is_some() => {
             format!("up/down move {sep} enter open {sep} a all {sep} esc leave")
         }
-        View::Work if app.active_run().is_some() && width >= SIDEBAR_AT => {
-            format!("ctrl+o steps {sep} ctrl+t sidebar {sep} ctrl+c cancel {sep} ctrl+d detach")
+        View::Work if app.conversation.is_empty() && app.runs.is_empty() => {
+            format!("down picks a starter {sep} ? help {sep} ctrl+d detach")
         }
+        View::Work if app.active_run().is_some() && width >= SIDEBAR_AT => format!(
+            "ctrl+o steps {sep} ctrl+l history {sep} ctrl+t sidebar {sep} ctrl+c cancel {sep} ctrl+d detach"
+        ),
         View::Work if app.active_run().is_some() => {
             format!("ctrl+c cancel {sep} ctrl+d detach")
         }
-        View::Work if width >= SIDEBAR_AT && !app.conversation.is_empty() => {
-            format!("ctrl+o steps {sep} ctrl+t sidebar {sep} ? help {sep} ctrl+d detach")
-        }
+        View::Work if width >= SIDEBAR_AT && !app.conversation.is_empty() => format!(
+            "ctrl+o steps {sep} ctrl+l history {sep} ctrl+t sidebar {sep} ? help {sep} ctrl+d detach"
+        ),
         View::Work => format!("? help {sep} ctrl+d detach"),
         View::Memory => format!("{} {sep} ? help", app.memory.keys(sep)),
-        View::Team if split(inset(Rect::new(0, 0, width, u16::MAX))).is_some() => {
-            format!("+ new {sep} ? help {sep} ctrl+d detach")
-        }
-        View::Team => team_keys(app, sep),
+        View::Team => format!("{} {sep} ? help", team_keys(app, sep)),
+        View::Runs => format!(
+            "up/down task {sep} enter open {sep} c context {sep} s stop {sep} / search {sep} ? help"
+        ),
     };
     let used = left.chars().count() + keys.chars().count();
     let left = if used < usize::from(width) {
@@ -336,7 +334,7 @@ fn footer_line(app: &App, theme: &Theme, width: u16) -> Line<'static> {
 }
 
 /// What the keys do for the chosen row.
-fn team_keys(app: &App, sep: &str) -> String {
+pub(super) fn team_keys(app: &App, sep: &str) -> String {
     match app.agents.get(app.team_index) {
         Some(agent) if app.current_run(&agent.name).is_some() => {
             format!("enter inspect {sep} s stop {sep} t tasks {sep} m memory {sep} p permissions")
@@ -346,32 +344,6 @@ fn team_keys(app: &App, sep: &str) -> String {
         }
         None => format!("enter create {sep} ctrl+k actions"),
     }
-}
-
-/// The chosen agent's unfinished task and who is helping with it.
-fn now(app: &App, theme: &Theme, width: u16) -> Vec<Line<'static>> {
-    let Some(agent) = app.agents.get(app.team_index) else {
-        return Vec::new();
-    };
-    let Some(run) = app.current_run(&agent.name) else {
-        return Vec::new();
-    };
-    let room = usize::from(width);
-    let ellipsis = theme.glyphs.ellipsis;
-    let mut lines = vec![
-        Line::styled("NOW", theme.muted),
-        Line::raw(fit(&run.input, room, ellipsis)),
-        Line::styled(
-            fit(
-                run.waiting.as_deref().unwrap_or(label(run.status)),
-                room,
-                ellipsis,
-            ),
-            theme.attention,
-        ),
-    ];
-    lines.extend(attention::tree(app, theme, run.id, room));
-    lines
 }
 
 struct Input {
@@ -414,9 +386,9 @@ fn input_lines(app: &App, theme: &Theme, width: u16) -> Input {
     let mut lines = attached(app, theme, room);
     let above = lines.len() as u16;
     if app.composer.is_empty() {
-        let hint = format!("{PLACEHOLDER}{}", g.ellipsis);
+        let hint = format!("{PLACEHOLDER} @{}{}", app.selected, g.ellipsis);
         lines.push(Line::from(vec![
-            Span::styled(format!("{} ", g.pointer), theme.muted),
+            Span::styled(format!("{} ", g.pointer), theme.accent),
             Span::styled(fit(&hint, room, g.ellipsis), theme.muted),
         ]));
         return Input {
@@ -433,7 +405,7 @@ fn input_lines(app: &App, theme: &Theme, width: u16) -> Input {
         let end = selection.end.clamp(range.start, range.end);
         let part = |a: usize, b: usize| clean(&app.composer[a..b]);
         lines.push(Line::from(vec![
-            Span::styled(format!("{mark} "), theme.muted),
+            Span::styled(format!("{mark} "), theme.accent),
             Span::raw(part(range.start, start)),
             Span::styled(part(start, end), theme.selected),
             Span::raw(part(end, range.end)),
@@ -445,177 +417,95 @@ fn input_lines(app: &App, theme: &Theme, width: u16) -> Input {
     }
 }
 
-fn draw_composer(
-    app: &App,
-    theme: &Theme,
-    frame: &mut Frame<'_>,
-    area: Rect,
-    input: &Input,
-    boxed: bool,
-) {
-    let inner = if boxed {
-        theme.panel(frame, area, theme.surface)
-    } else {
-        area
-    };
+fn composer_height(input: &Input, area: Rect) -> u16 {
+    let lines = input.lines.len() as u16;
+    match (area.width >= 40 && area.height >= 14, area.height >= 6) {
+        (true, _) => lines + 3,
+        (false, true) => lines + 2,
+        (false, false) => lines + 1,
+    }
+}
+
+fn draw_composer(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect, input: &Input) {
     let g = theme.glyphs;
+    let boxed = area.height >= input.lines.len() as u16 + 3 && area.width >= 40;
     let mut who = Vec::new();
     if let Some(face) = app.face(theme, &app.selected) {
         who.extend([face, Span::raw(" ")]);
     }
     who.push(Span::styled(format!("@{}", app.selected), theme.accent));
-    let about = match &app.workspace {
-        Some(w) if inner.width >= 60 => {
-            let place = if w.model.is_local() {
-                "local"
-            } else {
-                "hosted"
-            };
-            format!(
-                "{} {} {place} {} read-only",
-                model_name(&w.model),
-                g.sep,
-                g.sep
-            )
-        }
-        _ => "read-only".to_owned(),
+    let inner = if boxed {
+        let rect = Rect::new(area.x, area.y, area.width, area.height - 1);
+        theme.panel(frame, rect, theme.surface)
+    } else {
+        Rect::new(
+            area.x,
+            area.y + 1.min(area.height),
+            area.width,
+            area.height.saturating_sub(1),
+        )
     };
-    let about = fit(
-        &about,
-        usize::from(inner.width).saturating_sub(20),
-        g.ellipsis,
+    let mut title = vec![Span::raw(" ")];
+    title.extend(who);
+    title.push(Span::raw(" "));
+    let width: usize = title.iter().map(Span::width).sum();
+    let place = if boxed {
+        Rect::new(
+            area.x + 2,
+            area.y,
+            (width as u16).min(area.width.saturating_sub(4)),
+            1,
+        )
+    } else {
+        Rect::new(area.x, area.y, area.width, 1.min(area.height))
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(title).style(theme.surface)),
+        place,
     );
-    let mut lines = vec![ends(
-        who,
-        vec![Span::styled(about, theme.muted)],
-        inner.width,
-    )];
-    lines.extend(input.lines.iter().cloned());
-    let airy = boxed && usize::from(inner.height) >= input.lines.len() + 4;
-    if airy {
-        lines.insert(1, Line::default());
-        lines.push(Line::default());
-    }
-    if usize::from(inner.height) > lines.len() {
+    frame.render_widget(Paragraph::new(input.lines.clone()), inner);
+    if boxed {
         let sep = g.sep;
         let keys = if app.composer.is_empty() {
             format!("@ agents, files {sep} / actions")
         } else {
             format!("alt+enter new line {sep} ctrl+e editor {sep} ctrl+p previous")
         };
-        let keys = fit(
-            &keys,
-            usize::from(inner.width).saturating_sub(10),
-            g.ellipsis,
+        let about = match &app.workspace {
+            Some(w) if area.width >= 72 => {
+                let place = if w.model.is_local() {
+                    "local"
+                } else {
+                    "hosted"
+                };
+                format!("{} {sep} {place} {sep} read-only", model_name(&w.model))
+            }
+            _ => "read-only".to_owned(),
+        };
+        let room = usize::from(area.width).saturating_sub(about.chars().count() + 14);
+        let row = ends(
+            vec![
+                Span::raw(" "),
+                Span::styled(fit(&keys, room, g.ellipsis), theme.muted),
+            ],
+            vec![
+                Span::styled(format!("{about}  "), theme.muted),
+                Span::styled(format!("enter {} ", g.enter), theme.accent),
+            ],
+            area.width,
         );
-        lines.push(ends(
-            vec![Span::styled(keys, theme.muted)],
-            vec![Span::styled(format!("enter {}", g.enter), theme.accent)],
-            inner.width,
-        ));
+        let below = Rect::new(area.x, area.bottom() - 1, area.width, 1);
+        frame.render_widget(Paragraph::new(row), below);
     }
     if app.overlay.is_none() {
         let (row, column) = input.cursor;
         let x = inner.x + (2 + column).min(inner.width.saturating_sub(1));
-        let y = inner.y + (1 + row + u16::from(airy)).min(inner.height.saturating_sub(1));
+        let y = inner.y + row.min(inner.height.saturating_sub(1));
         frame.set_cursor_position((x, y));
     }
-    frame.render_widget(Paragraph::new(lines), inner);
 }
 
-/// What the empty Work view says first.
-fn greeting(app: &App, theme: &Theme) -> (&'static str, String) {
-    let working = app.runs.iter().filter(|r| unfinished(r.status)).count();
-    let (title, subtitle) = if app.exploring {
-        (
-            "have a look around.",
-            "No model yet. /model sets one up.".to_owned(),
-        )
-    } else if app.runs.is_empty() {
-        let ready = if app.agents.len() > 1 {
-            "Your agents are ready."
-        } else {
-            "Your first agent is ready."
-        };
-        ("what are we working on?", ready.to_owned())
-    } else if working == 0 {
-        ("hey, you're back.", "Nothing is running.".to_owned())
-    } else {
-        let subtitle = format!("{working} working {} progress saved", theme.glyphs.sep);
-        ("hey, you're back.", subtitle)
-    };
-    (title, app.pet.says().map_or(subtitle, str::to_owned))
-}
-
-/// Recent work, or things to try when there is none.
-fn suggestions(app: &App, theme: &Theme, width: u16, limit: usize) -> Vec<Line<'static>> {
-    let g = theme.glyphs;
-    let room = usize::from(width);
-    if app.runs.is_empty() {
-        let mut lines = vec![Line::styled("A FEW THINGS TO TRY", theme.muted)];
-        lines.extend(EXAMPLES.iter().map(|example| {
-            Line::from(vec![
-                Span::styled(format!("{} ", g.bullet), theme.accent),
-                Span::raw(fit(example, room.saturating_sub(2), g.ellipsis)),
-            ])
-        }));
-        return lines;
-    }
-    let mut lines = attention::away(app, theme, room, limit.min(5), None);
-    if !lines.is_empty() {
-        lines.push(Line::default());
-    }
-    lines.push(Line::styled("RECENT", theme.muted));
-    let recent = app.runs.iter().filter(|r| r.parent.is_none());
-    lines.extend(recent.take(limit).map(|run| {
-        let (mark, style) = match run.status {
-            RunState::Completed => (g.done, theme.accent),
-            RunState::Failed | RunState::Cancelled => ("!", theme.attention),
-            RunState::Queued | RunState::Running | RunState::Waiting => (g.online, theme.accent),
-        };
-        let who = format!("@{} {} {}", run.agent, g.sep, label(run.status));
-        let space = room.saturating_sub(who.chars().count() + 4);
-        ends(
-            vec![
-                Span::styled(format!("{mark} "), style),
-                Span::raw(fit(&run.input, space, g.ellipsis)),
-            ],
-            vec![Span::styled(who, theme.muted)],
-            width,
-        )
-    }));
-    lines
-}
-
-fn draw_welcome(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
-    let (title, subtitle) = greeting(app, theme);
-    let figure = app.prefs.mascot.then(|| companion(app));
-    let limit = usize::from(area.height).saturating_sub(2).clamp(3, 12);
-    if let Some((side, main)) = split(area) {
-        introduction(theme, frame, side, figure, title, &subtitle);
-        let main = readable(main);
-        centered(frame, main, suggestions(app, theme, main.width, limit));
-        return;
-    }
-    // The mascot is the first thing to give way when space is short.
-    let width = if area.height >= 10 && figure.is_some() {
-        area.width
-    } else {
-        0
-    };
-    let figure = figure.unwrap_or(Figure::Ren(Default::default()));
-    let mut lines = theme.hero(figure, title, &subtitle, width);
-    // The hero drops the creature when the words would not fit beside it.
-    let seated = lines.len() > 2;
-    lines.push(Line::default());
-    lines.extend(suggestions(app, theme, area.width, limit.min(6)));
-    let top = centered(frame, area, lines);
-    if seated {
-        theme.seat(Rect::new(area.x, area.y + top, CAT, 5), area);
-    }
-}
-
-fn duration(seconds: u64) -> String {
+pub(super) fn duration(seconds: u64) -> String {
     match seconds {
         0..60 => format!("{seconds}s"),
         60..3_600 => format!("{}m {}s", seconds / 60, seconds % 60),
@@ -624,7 +514,7 @@ fn duration(seconds: u64) -> String {
 }
 
 // `main` is Ren itself; any other agent brings its own creature.
-fn companion(app: &App) -> Figure {
+pub(super) fn companion(app: &App) -> Figure {
     let other = app
         .agents
         .iter()
@@ -669,47 +559,95 @@ pub(super) fn company(app: &App, theme: &Theme, inline: bool) -> Vec<Line<'stati
     cat
 }
 
-fn draw_work(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
-    if app.conversation.is_empty() {
-        draw_welcome(app, theme, frame, area);
-        return;
-    }
-    let g = theme.glyphs;
-    app.wide.set(area.width >= SIDEBAR_AT);
-    let area = if area.width >= SIDEBAR_AT {
+fn column(area: Rect) -> Rect {
+    let width = area.width.min(COLUMN);
+    Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y,
+        width,
+        area.height,
+    )
+}
+
+fn draw_work(
+    app: &App,
+    theme: &Theme,
+    frame: &mut Frame<'_>,
+    body: Rect,
+    notice: Option<Line<'static>>,
+) -> Vec<u16> {
+    let wide = body.width >= SIDEBAR_AT && body.height >= 10;
+    app.wide.set(wide);
+    let very_wide = body.width >= ASIDE_AT && body.height >= 20 && !app.conversation.is_empty();
+    let mut joints = Vec::new();
+    let mut center = body;
+    if wide {
         let side = if app.prefs.rail {
             sidebar::WIDTH
         } else {
             sidebar::STRIP
         };
-        let [rail, rule, talk] = Layout::horizontal([
-            Constraint::Length(side),
-            Constraint::Length(3),
-            Constraint::Min(0),
-        ])
-        .areas(area);
-        sidebar::draw(app, theme, frame, rail);
-        let bar = if theme.unicode { "│" } else { "|" };
-        let column = vec![Line::styled(format!(" {bar}"), theme.border); usize::from(rule.height)];
-        frame.render_widget(Paragraph::new(column), rule);
-        talk
-    } else if area.height >= 14 && app.prefs.mascot {
-        let [talk, below] =
-            Layout::vertical([Constraint::Min(0), Constraint::Length(5)]).areas(area);
-        frame.render_widget(Paragraph::new(company(app, theme, true)), below);
-        theme.seat(Rect::new(below.x, below.y, CAT, 5), below);
-        talk
+        let split = super::kit::split_rail(theme, frame, body, side + 1);
+        joints.push(split.joint);
+        sidebar::draw(app, theme, frame, pad_top(split.rail), !very_wide);
+        center = split.main;
+        if very_wide {
+            let joint = center.right().saturating_sub(ASIDE + 2);
+            super::kit::divider(theme, frame, joint, body);
+            joints.push(joint);
+            let aside = Rect::new(joint + 3, body.y, ASIDE - 1, body.height);
+            sidebar::aside(app, theme, frame, pad_top(aside));
+            center.width = joint.saturating_sub(center.x + 2);
+        }
+    }
+    let center = column(center);
+    let input = input_lines(app, theme, center.width);
+    let height = composer_height(&input, center).min(center.height);
+    let note = u16::from(notice.is_some() && center.height > height + 2);
+    let [talk, said, composer] = Layout::vertical([
+        Constraint::Min(0),
+        Constraint::Length(note),
+        Constraint::Length(height),
+    ])
+    .areas(center);
+    if app.conversation.is_empty() {
+        welcome::draw(app, theme, frame, talk);
     } else {
-        area
-    };
-    let area = if let Some(strip) = sidebar::swarm(app, theme, usize::from(area.width)) {
-        let [top, rest] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
-        frame.render_widget(Paragraph::new(strip), top);
-        rest
+        conversation(app, theme, frame, talk, wide);
+    }
+    if let Some(notice) = notice {
+        frame.render_widget(Paragraph::new(notice), said);
+    }
+    draw_composer(app, theme, frame, composer, &input);
+    joints
+}
+
+fn conversation(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect, wide: bool) {
+    let g = theme.glyphs;
+    let area = if wide {
+        pad_top(area)
     } else {
-        area
+        let mut area = area;
+        if let Some(bar) = sidebar::bar(app, theme, usize::from(area.width)) {
+            let [top, _, rest] = Layout::vertical([
+                Constraint::Length(1),
+                Constraint::Length(u16::from(area.height >= 10)),
+                Constraint::Min(0),
+            ])
+            .areas(area);
+            frame.render_widget(Paragraph::new(bar), top);
+            area = rest;
+        }
+        if area.height >= 14 && app.prefs.mascot {
+            let [talk, below] =
+                Layout::vertical([Constraint::Min(0), Constraint::Length(5)]).areas(area);
+            frame.render_widget(Paragraph::new(company(app, theme, true)), below);
+            theme.seat(Rect::new(below.x, below.y, CAT, 5), below);
+            talk
+        } else {
+            area
+        }
     };
-    let area = readable(area);
     let width = usize::from(area.width);
     let mut transcript = Transcript::default();
     let push = |lines: &mut Vec<Line<'static>>, text: &str, prefix: &str, style: Style| {
@@ -842,6 +780,7 @@ fn draw_work(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
             }
         }
         lines.extend(attention::tree(app, theme, message.run, width));
+        lines.extend(attention::asked(app, theme, message.run, width));
         if let Some(inspected) = app
             .inspected
             .as_ref()
@@ -1019,197 +958,6 @@ pub(super) fn status(app: &App, theme: &Theme, agent: &AgentView) -> (&'static s
     }
 }
 
-// One agent in the list: its creature beside name, state and purpose.
-fn entry(
-    app: &App,
-    theme: &Theme,
-    agent: &AgentView,
-    chosen: bool,
-    pictured: bool,
-    width: u16,
-) -> Vec<Line<'static>> {
-    let g = theme.glyphs;
-    let taken = if pictured { avatar::SMALL_WIDTH + 3 } else { 0 };
-    let room = usize::from(width).saturating_sub(taken + 2);
-    let (state, style) = status(app, theme, agent);
-    let mark = if chosen { g.pointer } else { " " };
-    let name = Span::styled(
-        fit(&format!("@{}", agent.name), room, g.ellipsis),
-        if chosen { theme.accent } else { theme.strong },
-    );
-    let tint = |lines: &mut [Line<'static>]| {
-        for line in lines.iter_mut().filter(|_| chosen) {
-            let spare = (room + 2).saturating_sub(line.width());
-            line.spans.push(Span::raw(" ".repeat(spare)));
-            for span in &mut line.spans {
-                span.style = span.style.bg_of(theme.selected);
-            }
-        }
-    };
-    let mut text = vec![
-        Line::from(vec![Span::styled(format!("{mark} "), theme.accent), name]),
-        Line::from(vec![Span::raw("  "), Span::styled(state, style)]),
-        Line::from(vec![
-            Span::raw("  "),
-            Span::styled(fit(&agent.purpose, room, g.ellipsis), theme.muted),
-        ]),
-    ];
-    if !pictured {
-        if let Some(face) = app.face(theme, &agent.name) {
-            text[0].spans.splice(1..1, [face, Span::raw(" ")]);
-        }
-        text.pop();
-        tint(&mut text);
-        text.push(Line::default());
-        return text;
-    }
-    tint(&mut text);
-    // Level with the middle of the creature.
-    text.insert(0, Line::default());
-    text.push(Line::default());
-    let portrait = theme.portrait(
-        agent.avatar,
-        app.mood(agent),
-        app.avatar_clock(app.mood(agent)),
-        app.mood_began(&agent.name),
-        None,
-        false,
-    );
-    portrait
-        .into_iter()
-        .zip(text)
-        .map(|(mut picture, words)| {
-            picture.spans.push(Span::raw(" "));
-            picture.spans.extend(words.spans);
-            picture
-        })
-        .collect()
-}
-
-fn draw_team(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
-    let parts = split(area);
-    let (list, detail) = match parts {
-        Some((side, main)) => (side, Some(main)),
-        None => (area, None),
-    };
-    let mut lines = vec![Line::styled("YOUR AGENTS", theme.muted), Line::default()];
-    let rows = usize::from(list.height.saturating_sub(3));
-    // A clear row between creatures, so a hop never touches its neighbour.
-    let fitting = rows / (avatar::SMALL_ROWS + 1);
-    let pictured =
-        app.prefs.mascot && list.width >= 34 && (fitting >= 3 || app.agents.len() < fitting);
-    let each = if pictured { avatar::SMALL_ROWS + 1 } else { 3 };
-    let range = super::theme::window(app.team_index, app.agents.len() + 1, rows / each);
-    for index in range {
-        let chosen = index == app.team_index;
-        match app.agents.get(index) {
-            Some(agent) => {
-                lines.extend(entry(app, theme, agent, chosen, pictured, list.width));
-                if pictured {
-                    lines.push(Line::default());
-                }
-            }
-            None => {
-                let (mark, style) = if chosen {
-                    (theme.glyphs.pointer, theme.accent)
-                } else {
-                    (" ", theme.muted)
-                };
-                let style = if chosen {
-                    style.bg_of(theme.selected)
-                } else {
-                    style
-                };
-                lines.push(Line::styled(format!("{mark} + new agent "), style));
-            }
-        }
-    }
-    if app.exploring {
-        lines.push(Line::styled(
-            fit(
-                "main is created when you choose a model.",
-                usize::from(list.width),
-                theme.glyphs.ellipsis,
-            ),
-            theme.attention,
-        ));
-    }
-    // Without a side column the current task goes under the list.
-    if detail.is_none() {
-        lines.extend(now(app, theme, list.width));
-    }
-    frame.render_widget(Paragraph::new(lines), list);
-    if let Some(detail) = detail {
-        draw_agent(app, theme, frame, readable(detail));
-    }
-}
-
-// What the agent may do, grouped by rule, from the daemon's answer.
-fn access(app: &App, theme: &Theme, agent: &AgentView, width: usize) -> Vec<Line<'static>> {
-    let rules = app
-        .profile
-        .as_ref()
-        .filter(|(shown, _)| *shown == agent.name)
-        .and_then(|(_, rules)| rules.as_ref());
-    let Some(rules) = rules else {
-        return field(theme, "access", "asking the daemon", width);
-    };
-    let mut lines = Vec::new();
-    for (permission, name, style) in [
-        (Permission::Allow, "allows", theme.accent),
-        (Permission::Ask, "asks", theme.attention),
-        (Permission::Deny, "denies", theme.error),
-    ] {
-        let tools: Vec<&str> = rules
-            .iter()
-            .filter(|rule| rule.permission == permission)
-            .map(|rule| permissions::explained(&rule.tool).0)
-            .collect();
-        if tools.is_empty() {
-            continue;
-        }
-        // Wraps between tools, so no description is split across rows.
-        let room = width.saturating_sub(LABEL);
-        let mut rows = vec![String::new()];
-        for (at, tool) in tools.iter().enumerate() {
-            let comma = if at + 1 < tools.len() { "," } else { "" };
-            for word in wrap(&format!("{}{comma}", tool.to_lowercase()), room) {
-                match rows.last_mut() {
-                    Some(row) if row.is_empty() => row.push_str(&word),
-                    Some(row) if Span::raw(format!("{row} {word}")).width() <= room => {
-                        row.push(' ');
-                        row.push_str(&word);
-                    }
-                    _ => rows.push(word),
-                }
-            }
-        }
-        lines.extend(labelled(name, style, rows));
-    }
-    lines
-}
-
-const LABEL: usize = 9;
-pub(super) const CAT: u16 = super::pet::WIDTH as u16;
-
-fn field(theme: &Theme, name: &str, value: &str, width: usize) -> Vec<Line<'static>> {
-    let rows = wrap(value, width.saturating_sub(LABEL));
-    labelled(name, theme.muted, rows)
-}
-
-fn labelled(name: &str, style: Style, rows: Vec<String>) -> Vec<Line<'static>> {
-    rows.into_iter()
-        .enumerate()
-        .map(|(number, part)| {
-            let name = if number == 0 { name } else { "" };
-            Line::from(vec![
-                Span::styled(format!("{name:<LABEL$}"), style),
-                Span::raw(part),
-            ])
-        })
-        .collect()
-}
-
 // The model by name; a hosted one also says where requests go.
 pub(super) fn model_name(model: &ModelSettings) -> String {
     match model {
@@ -1221,129 +969,4 @@ pub(super) fn model_name(model: &ModelSettings) -> String {
         }
         ModelSettings::Mock { .. } => model.describe(),
     }
-}
-
-/// The chosen agent in full: who it is, what it may do and what it has done.
-fn draw_agent(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
-    let Some(agent) = app.agents.get(app.team_index) else {
-        return;
-    };
-    let width = usize::from(area.width);
-    let g = theme.glyphs;
-    let pictured = app.prefs.mascot && area.height >= 22 && width >= 48;
-    let beside = if pictured {
-        width.saturating_sub(avatar::LARGE_WIDTH + 5)
-    } else {
-        width
-    };
-    let (state, style) = status(app, theme, agent);
-    let mut about = vec![
-        Line::styled(format!("@{}", agent.name), theme.accent),
-        Line::styled(state, style),
-        Line::default(),
-    ];
-    about.extend(
-        wrap(&agent.purpose, beside)
-            .into_iter()
-            .take(3)
-            .map(Line::from),
-    );
-    let mut lines = if pictured {
-        let mut portrait = theme.portrait(
-            agent.avatar,
-            app.mood(agent),
-            app.avatar_clock(app.mood(agent)),
-            app.mood_began(&agent.name),
-            app.greeted,
-            true,
-        );
-        for (row, words) in portrait.iter_mut().skip(2).zip(about) {
-            row.spans.push(Span::raw("   "));
-            row.spans.extend(words.spans.into_iter().map(|s| Span {
-                style: words.style.patch(s.style),
-                ..s
-            }));
-        }
-        portrait
-    } else {
-        about
-    };
-    lines.push(Line::default());
-    if let Some(workspace) = &app.workspace {
-        let model = if app.model_details {
-            workspace.model.describe()
-        } else {
-            model_name(&workspace.model)
-        };
-        lines.extend(field(theme, "model", &model, width));
-        lines.push(Line::default());
-    }
-    lines.extend(access(app, theme, agent, width));
-    lines.push(Line::default());
-    let work = now(app, theme, area.width);
-    let busy = !work.is_empty();
-    if busy {
-        lines.extend(work);
-        lines.push(Line::default());
-    }
-    // The actions keep the last row; recent tasks take what is left above it.
-    let room = usize::from(area.height).saturating_sub(lines.len() + 3);
-    let own = app
-        .runs
-        .iter()
-        .filter(|r| r.agent == agent.name && !unfinished(r.status));
-    let recent: Vec<Line<'static>> = own
-        .take(room.min(5))
-        .map(|run| {
-            let state = label(run.status);
-            let space = width.saturating_sub(state.len() + 2);
-            ends(
-                vec![Span::raw(fit(&run.input, space, g.ellipsis))],
-                vec![Span::styled(state, theme.muted)],
-                area.width,
-            )
-        })
-        .collect();
-    if !recent.is_empty() {
-        lines.push(Line::styled("RECENT", theme.muted));
-        lines.extend(recent);
-        lines.push(Line::default());
-    }
-    lines.push(Line::styled(
-        fit(
-            &format!("{} {} d model", team_keys(app, g.sep), g.sep),
-            width,
-            g.ellipsis,
-        ),
-        theme.muted,
-    ));
-    frame.render_widget(Paragraph::new(lines), area);
-}
-
-fn draw_memory(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
-    let pose = app
-        .prefs
-        .mascot
-        .then(|| Figure::Ren(app.pet.frame(app.pet_facts()).0));
-    let empty = app
-        .memory
-        .loaded
-        .as_ref()
-        .is_some_and(|l| l.notes.is_empty() && l.changes.is_empty() && l.query.is_empty());
-    let busy = app.memory.open.is_some() || app.memory.typing.is_some();
-    let main = match split(area).filter(|_| empty && !busy) {
-        Some((side, main)) => {
-            introduction(
-                theme,
-                frame,
-                side,
-                pose,
-                "memory",
-                "What agents remember, and why.",
-            );
-            readable(main)
-        }
-        None => area,
-    };
-    memory::draw(&app.memory, theme, frame, main, elapsed);
 }

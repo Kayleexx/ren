@@ -1,4 +1,4 @@
-use super::{motion, theme::Theme};
+use super::{kit, motion, theme::Theme};
 use ratatui::text::{Line, Span};
 use std::{
     collections::VecDeque,
@@ -88,7 +88,8 @@ impl Usage {
         Some(wait)
     }
 
-    pub(super) fn record(&mut self, sampled: Sampled) {
+    pub(super) fn record(&mut self, sampled: Sampled) -> bool {
+        let before = self.shown();
         self.asked = false;
         self.pid = Some(sampled.pid);
         self.last = Some(sampled.tui.at);
@@ -105,6 +106,24 @@ impl Usage {
         };
         self.tui = Some(sampled.tui);
         self.daemon = sampled.daemon;
+        self.shown() != before
+    }
+
+    fn shown(&self) -> (Vec<u32>, String) {
+        let top = self.history.iter().copied().fold(1.0, f32::max);
+        let graph = self
+            .history
+            .iter()
+            .map(|s| (s / top * 16.0).ceil() as u32)
+            .collect();
+        let numbers = format!(
+            "{:.1} {:?} {:?} {:?}",
+            self.tui_cpu,
+            self.daemon_cpu.map(|c| format!("{c:.1}")),
+            self.tui.map(|r| r.rss_kb / 1024),
+            self.daemon.map(|r| r.rss_kb / 1024),
+        );
+        (graph, numbers)
     }
 
     pub(super) fn failed(&mut self, now: Instant) {
@@ -123,35 +142,33 @@ impl Usage {
         self.last = None;
     }
 
-    pub(super) fn lines(&self, theme: &Theme, width: usize) -> Vec<Line<'static>> {
+    pub(super) fn lines(&self, theme: &Theme, width: usize, rows: usize) -> Vec<Line<'static>> {
         let (Some(tui), true) = (self.tui, self.last.is_some()) else {
             return Vec::new();
         };
         let megabytes = |kb: u64| format!("{:.0} MB", kb as f64 / 1024.0);
-        let mut lines = vec![Line::styled("RUNTIME", theme.muted)];
+        let percent = |cpu: f32| format!("cpu {cpu:.1}%");
+        let latest = (!self.history.is_empty()).then_some(self.tui_cpu);
+        let aside = latest.map_or_else(|| "cpu -".to_owned(), percent);
+        let mut lines = vec![kit::heading(theme, "RUNTIME", &aside, width)];
         if self.history.len() > 1 {
             let samples: Vec<f32> = self.history.iter().copied().collect();
-            let cells = width.saturating_sub(1).min(HISTORY / 2);
-            lines.push(Line::styled(
-                motion::trace(theme.glyphs, &samples, cells),
-                theme.accent,
-            ));
+            let cells = width.min(HISTORY / 2);
+            lines.extend(
+                motion::graph(theme.glyphs, &samples, cells, rows)
+                    .into_iter()
+                    .map(|row| Line::styled(row, theme.accent)),
+            );
         }
-        let mut row = |name: &str, cpu: Option<f32>, rss: u64| {
-            let cpu = cpu.map_or_else(|| "  -".to_owned(), |c| format!("{c:>4.1}%"));
-            lines.push(Line::from(vec![
-                Span::styled(format!("{name:<7}"), theme.muted),
-                Span::raw(format!("{cpu}  {}", megabytes(rss))),
-            ]));
-        };
-        row(
-            "ren",
-            (!self.history.is_empty()).then_some(self.tui_cpu),
-            tui.rss_kb,
-        );
+        let mut memory = vec![
+            Span::styled("ren ", theme.muted),
+            Span::raw(megabytes(tui.rss_kb)),
+        ];
         if let Some(daemon) = self.daemon {
-            row("daemon", self.daemon_cpu, daemon.rss_kb);
+            memory.push(Span::styled("   daemon ", theme.muted));
+            memory.push(Span::raw(megabytes(daemon.rss_kb)));
         }
+        lines.push(Line::from(memory));
         lines.push(Line::default());
         lines
     }

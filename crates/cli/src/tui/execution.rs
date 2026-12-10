@@ -1,109 +1,163 @@
 use super::{
     app::{App, unfinished},
+    kit,
     tasks::{described, label},
     theme::{Theme, fit, wrap},
 };
-use crate::output;
-use protocol::{RepairView, RunReport, RunView, StepAction, state::RunState};
+use protocol::{RepairStep, RepairView, RunReport, RunView, StepAction, state::RunState};
 use ratatui::{
-    style::Style,
+    style::{Modifier, Style},
     text::{Line, Span},
 };
 
-fn counts(repair: &RepairView) -> (usize, usize, usize) {
-    let mut found = (0, 0, 0);
-    for step in repair.steps.iter().filter(|s| s.kind != "model") {
-        match step.action {
-            StepAction::Kept => found.0 += 1,
-            StepAction::Redone => found.1 += 1,
-            StepAction::Dropped => found.2 += 1,
-        }
+const CARD_STEPS: usize = 8;
+
+fn outcome(theme: &Theme, action: StepAction, live: bool) -> (&'static str, &'static str, Style) {
+    let (again, gone) = if theme.unicode {
+        ("»", "×")
+    } else {
+        ("~", "x")
+    };
+    match action {
+        StepAction::Kept => (theme.glyphs.done, "kept", theme.accent),
+        StepAction::Redone if live => (again, "running again", theme.attention),
+        StepAction::Redone => (again, "ran again", theme.attention),
+        StepAction::Dropped => (gone, "thrown away", theme.muted),
     }
-    found
+}
+
+fn step_text(step: &RepairStep) -> String {
+    if step.kind == "tool" {
+        described(&step.label)
+    } else {
+        step.label.clone()
+    }
+}
+
+fn cause(repair: &RepairView) -> String {
+    if repair.changed.is_empty() {
+        repair.reason.clone()
+    } else {
+        format!("{} changed while this ran", repair.changed.join("; "))
+    }
+}
+
+fn totals(theme: &Theme, repair: &RepairView, width: usize) -> Vec<Line<'static>> {
+    let most = repair.kept_tokens.max(repair.dropped_tokens).max(1);
+    let cells = width.saturating_sub(44).min(22);
+    [
+        (
+            "model work kept",
+            repair.kept_calls,
+            repair.kept_tokens,
+            theme.accent,
+        ),
+        (
+            "model work discarded",
+            repair.dropped_calls,
+            repair.dropped_tokens,
+            theme.muted,
+        ),
+    ]
+    .into_iter()
+    .flat_map(|(name, calls, tokens, style)| {
+        let numbers = format!("{calls} call(s), {tokens} tokens");
+        if cells < 8 {
+            let text = format!("{name}: {numbers}");
+            return wrap(&text, width)
+                .into_iter()
+                .map(|line| Line::styled(line, theme.muted))
+                .collect::<Vec<_>>();
+        }
+        let bar = kit::meter(theme, tokens, most, cells);
+        let pad = cells - bar.chars().count();
+        vec![Line::from(vec![
+            Span::styled(format!("{name:<22}"), theme.muted),
+            Span::styled(bar, style),
+            Span::raw(" ".repeat(pad + 2)),
+            Span::styled(numbers, theme.muted),
+        ])]
+    })
+    .collect()
+}
+
+fn steps(
+    theme: &Theme,
+    repair: &RepairView,
+    live: bool,
+    width: usize,
+    limit: usize,
+) -> Vec<Line<'static>> {
+    let g = theme.glyphs;
+    let mut lines: Vec<Line<'static>> = repair
+        .steps
+        .iter()
+        .take(limit)
+        .map(|step| {
+            let (symbol, word, tone) = outcome(theme, step.action, live);
+            let text = if step.action == StepAction::Dropped {
+                theme.muted.add_modifier(Modifier::CROSSED_OUT)
+            } else {
+                Style::new()
+            };
+            let room = width.saturating_sub(17);
+            Line::from(vec![
+                Span::styled(format!("{symbol} "), tone),
+                Span::styled(format!("{word:<14} "), tone),
+                Span::styled(fit(&step_text(step), room, g.ellipsis), text),
+            ])
+        })
+        .collect();
+    if repair.steps.len() > limit {
+        let more = format!("{} {} more steps", g.ellipsis, repair.steps.len() - limit);
+        lines.push(Line::styled(more, theme.muted));
+    }
+    lines
 }
 
 pub(super) fn card(theme: &Theme, report: &RunReport, width: usize) -> Vec<Line<'static>> {
     let Some(repair) = report.repairs.last() else {
         return Vec::new();
     };
-    let (kept, redone, dropped) = counts(repair);
     let live = unfinished(report.run.status);
+    let times = match report.repairs.len() {
+        1 => "once".to_owned(),
+        n => format!("{n} times"),
+    };
     let title = match (repair.from_start, live) {
-        (true, true) => "started over, refreshing",
-        (true, false) => "started over",
-        (false, true) => "selective repair, refreshing",
-        (false, false) => "selective repair",
+        (true, true) => "Starting over".to_owned(),
+        (true, false) => format!("Started over {times}"),
+        (false, true) => "Repairing".to_owned(),
+        (false, false) => format!("Repaired {times}"),
     };
-    let cause = if repair.changed.is_empty() {
-        format!("{}.", repair.reason)
-    } else {
-        format!("{} changed while this ran.", repair.changed.join("; "))
-    };
-    let mut body = vec![cause];
-    if !repair.from_start {
-        body.push(format!(
-            "{kept} preserved {} {redone} recomputed {} {dropped} superseded",
-            theme.glyphs.sep, theme.glyphs.sep
-        ));
+    let inner = width.saturating_sub(6).min(86);
+    let diamond = if theme.unicode { "◆" } else { "*" };
+    let mut body: Vec<Line<'static>> = wrap(
+        &format!("{diamond} {title} {} {}", theme.glyphs.sep, cause(repair)),
+        inner,
+    )
+    .into_iter()
+    .map(|line| Line::styled(line, theme.attention))
+    .collect();
+    body.push(Line::default());
+    if !repair.steps.is_empty() {
+        body.extend(steps(theme, repair, live, inner, CARD_STEPS));
+        body.push(Line::default());
     }
-    body.push(output::repair_totals(repair));
-    let (tl, tr, bl, br, side, flat) = if theme.unicode {
-        ("╭", "╮", "╰", "╯", "│", "─")
-    } else {
-        ("+", "+", "+", "+", "|", "-")
-    };
-    let wide = width.clamp(24, 72);
-    let inner = wide - 6;
-    let edge = theme.attention;
-    let rule = |left: &str, right: &str, text: &str| {
-        let used = text.chars().count() + 3;
-        Line::styled(
-            format!(
-                "  {left}{flat} {text} {}{right}",
-                flat.repeat(wide.saturating_sub(used + 4))
-            ),
-            edge,
-        )
-    };
-    let mut lines = vec![rule(
-        tl,
-        tr,
-        &format!("{} {title}", if theme.unicode { "◆" } else { "~" }),
-    )];
-    for text in body {
-        for part in wrap(&text, inner) {
-            let pad = inner.saturating_sub(part.chars().count());
-            lines.push(Line::from(vec![
-                Span::styled(format!("  {side} "), edge),
-                Span::raw(part),
-                Span::raw(" ".repeat(pad)),
-                Span::styled(format!(" {side}"), edge),
-            ]));
-        }
-    }
-    lines.push(Line::styled(
-        format!("  {bl}{}{br}", flat.repeat(wide.saturating_sub(4))),
-        edge,
-    ));
-    lines
-}
-
-fn mark(app: &App, theme: &Theme, action: StepAction, live: bool) -> (&'static str, Style) {
-    let (redo, drop) = if theme.unicode {
-        ("◇", "×")
-    } else {
-        ("~", "x")
-    };
-    match action {
-        StepAction::Kept => (theme.glyphs.done, theme.accent),
-        StepAction::Redone if live => (app.spin(theme, 1), theme.attention),
-        StepAction::Redone => (redo, theme.attention),
-        StepAction::Dropped => (drop, theme.muted),
-    }
-}
-
-fn child_mark(app: &App, theme: &Theme, run: &RunView) -> (&'static str, Style) {
-    super::sidebar::helper_mark(app, theme, run, 0)
+    body.extend(totals(theme, repair, inner));
+    body.push(Line::styled("ctrl+l opens this in runs", theme.muted));
+    let bar = if theme.unicode { "┃" } else { "|" };
+    body.into_iter()
+        .map(|line| {
+            let mut spans = vec![Span::styled(format!("  {bar} "), theme.attention)];
+            spans.extend(
+                line.spans
+                    .into_iter()
+                    .map(|s| Span::styled(s.content, line.style.patch(s.style))),
+            );
+            Line::from(spans)
+        })
+        .collect()
 }
 
 fn step_mark(app: &App, theme: &Theme, status: &str) -> (&'static str, Style) {
@@ -116,11 +170,60 @@ fn step_mark(app: &App, theme: &Theme, status: &str) -> (&'static str, Style) {
     }
 }
 
-struct Row {
-    mark: &'static str,
-    tone: Style,
-    text: String,
-    note: String,
+fn same_work(a: &RunView, b: &RunView) -> bool {
+    a.agent == b.agent && a.input == b.input
+}
+
+fn delegation(app: &App, theme: &Theme, report: &RunReport, width: usize) -> Vec<Line<'static>> {
+    let g = theme.glyphs;
+    let repaired = !report.repairs.is_empty();
+    let last = report.children.len().saturating_sub(1);
+    report
+        .children
+        .iter()
+        .enumerate()
+        .map(|(index, child)| {
+            let replaced = repaired
+                && report
+                    .children
+                    .iter()
+                    .any(|other| same_work(other, child) && other.created_at > child.created_at);
+            let again = repaired
+                && report
+                    .children
+                    .iter()
+                    .any(|other| same_work(other, child) && other.created_at < child.created_at);
+            let elbow = match (theme.unicode, index == last) {
+                (false, _) => "`- ",
+                (true, true) => "└─ ",
+                (true, false) => "├─ ",
+            };
+            let (symbol, tone) = if replaced {
+                (if theme.unicode { "×" } else { "x" }, theme.muted)
+            } else {
+                super::sidebar::helper_mark(app, theme, child, index)
+            };
+            let note = match (replaced, again) {
+                (true, _) => "superseded",
+                (false, true) if !unfinished(child.status) => "ran again",
+                _ => label(child.status),
+            };
+            let mut spans = vec![
+                Span::styled(elbow, theme.muted),
+                Span::styled(format!("{symbol} "), tone),
+            ];
+            if let Some(face) = app.face(theme, &child.agent) {
+                spans.extend([face, Span::raw(" ")]);
+            }
+            spans.push(Span::styled(format!("@{} ", child.agent), theme.strong));
+            let taken: usize = spans.iter().map(Span::width).sum();
+            let room = width.saturating_sub(taken + note.len() + 2);
+            let text = if replaced { theme.muted } else { Style::new() };
+            spans.push(Span::styled(fit(&child.input, room, g.ellipsis), text));
+            spans.push(Span::styled(format!("  {note}"), tone));
+            Line::from(spans)
+        })
+        .collect()
 }
 
 pub(super) fn tree(
@@ -131,113 +234,54 @@ pub(super) fn tree(
 ) -> Vec<Line<'static>> {
     let g = theme.glyphs;
     let run = &report.run;
-    let mut rows: Vec<Row> = Vec::new();
-    let mut shown: Vec<&RunView> = Vec::new();
     let live = unfinished(run.status);
-    if let Some(repair) = report.repairs.last() {
-        let mut crossed = false;
-        for step in repair.steps.iter().filter(|s| s.kind != "model") {
-            if !crossed && step.action != StepAction::Kept {
-                crossed = true;
-                let why = repair
-                    .changed
-                    .first()
-                    .map_or(repair.reason.as_str(), String::as_str);
-                rows.push(Row {
-                    mark: if theme.unicode { "◆" } else { "*" },
-                    tone: theme.attention,
-                    text: format!("repair boundary: {why}"),
-                    note: String::new(),
-                });
-            }
-            let (symbol, tone) = mark(app, theme, step.action, live);
-            let child = (step.kind == "helper")
-                .then(|| {
-                    report
-                        .children
-                        .iter()
-                        .find(|c| step.label.starts_with(&format!("@{}:", c.agent)))
-                })
-                .flatten();
-            let mut note = output::action_word(step.action).to_owned();
-            if let Some(child) = child {
-                shown.push(child);
-                if step.action == StepAction::Redone {
-                    note = format!("recomputed {} {}", g.sep, label(child.status));
-                }
-            }
-            let text = if step.kind == "tool" {
-                described(&step.label)
-            } else {
-                step.label.clone()
-            };
-            rows.push(Row {
-                mark: symbol,
-                tone,
-                text,
-                note,
-            });
-        }
-    } else {
-        for step in report
-            .steps
-            .iter()
-            .filter(|s| s.label != "model call" && !s.label.starts_with("delegate "))
-        {
-            let (symbol, tone) = step_mark(app, theme, &step.status);
-            rows.push(Row {
-                mark: symbol,
-                tone,
-                text: described(&step.label),
-                note: String::new(),
-            });
-        }
-    }
-    for child in report
-        .children
-        .iter()
-        .filter(|c| !shown.iter().any(|s| s.id == c.id))
-    {
-        let (symbol, tone) = child_mark(app, theme, child);
-        rows.push(Row {
-            mark: symbol,
-            tone,
-            text: format!("@{}: {}", child.agent, child.input),
-            note: label(child.status).to_owned(),
-        });
-    }
-    let head = Span::styled(format!("@{}", run.agent), theme.accent);
     let state = run.waiting.as_deref().unwrap_or(label(run.status));
     let state_style = match run.status {
         RunState::Failed => theme.error,
         _ => theme.muted,
     };
+    let room = width.saturating_sub(run.agent.as_str().len() + 4);
+    let state = fit(state, room, g.ellipsis);
     let mut lines = vec![Line::from(vec![
-        head,
+        Span::styled(format!("@{}", run.agent), theme.accent),
         Span::styled(format!(" {} {state}", g.sep), state_style),
     ])];
-    let last = rows.len().saturating_sub(1);
-    for (index, row) in rows.iter().enumerate() {
-        let elbow = match (theme.unicode, index == last) {
-            (false, _) => "`- ",
-            (true, true) => "└─ ",
-            (true, false) => "├─ ",
-        };
-        let note = if row.note.is_empty() {
-            String::new()
-        } else {
-            format!("  {}", row.note)
-        };
-        let room = width.saturating_sub(elbow.chars().count() + 2 + note.chars().count());
-        lines.push(Line::from(vec![
-            Span::styled(elbow, theme.muted),
-            Span::styled(format!("{} ", row.mark), row.tone),
-            Span::raw(fit(&row.text, room, g.ellipsis)),
-            Span::styled(note, row.tone),
-        ]));
+    let tools: Vec<_> = report
+        .steps
+        .iter()
+        .filter(|s| s.label != "model call" && !s.label.starts_with("delegate "))
+        .collect();
+    if report.repairs.is_empty() {
+        for step in &tools {
+            let (symbol, tone) = step_mark(app, theme, &step.status);
+            lines.push(Line::from(vec![
+                Span::styled(format!("{symbol} "), tone),
+                Span::raw(fit(
+                    &described(&step.label),
+                    width.saturating_sub(2),
+                    g.ellipsis,
+                )),
+            ]));
+        }
     }
-    if rows.is_empty() {
-        lines.push(Line::styled("   nothing done yet", theme.muted));
+    lines.extend(delegation(app, theme, report, width));
+    for (number, repair) in report.repairs.iter().enumerate() {
+        lines.push(Line::default());
+        let title = format!("REPAIR {} {} {}", number + 1, g.sep, cause(repair));
+        lines.extend(
+            wrap(&title, width)
+                .into_iter()
+                .map(|l| Line::styled(l, theme.attention)),
+        );
+        if repair.from_start {
+            lines.push(Line::styled("started over", theme.muted));
+        }
+        let live = live && number + 1 == report.repairs.len();
+        lines.extend(steps(theme, repair, live, width, repair.steps.len()));
+        lines.extend(totals(theme, repair, width));
+    }
+    if tools.is_empty() && report.children.is_empty() && report.repairs.is_empty() {
+        lines.push(Line::styled("no tools or helpers used", theme.muted));
     }
     let spent = report.spent;
     if spent.model_calls > 0 {

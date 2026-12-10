@@ -13,7 +13,7 @@ What works today:
 - Detached tasks, cancellation, per-agent tool permissions that take effect immediately, and an inbox of what happened while you were away.
 - A `main` agent in every workspace, plus your own agents (a name and a purpose).
 - Memory that lasts across conversations: facts, methods and a record of past tasks, each with its source and history, which you can search, correct and forget.
-- A terminal workspace with Work, Memory and Team views. `ctrl+k` finds actions, agents, conversations, tasks, notes and files.
+- A terminal workspace with Work, Memory, Team and Runs views (`tab` moves between them). `ctrl+k` finds actions, agents, conversations, tasks, notes and files.
 - Attaching a file to a question with `@path` or `@path#10-40`, shown before you send it.
 - Conversations you can search, resume, rename and archive.
 - A view of what each task was given, and a check that it was still current when the answer was accepted; if not, only the affected steps are redone.
@@ -67,10 +67,12 @@ ren "which database does the design use?"
 - **Write:** `alt+enter` adds a line, `ctrl+left`/`right` move by word, `shift` selects, `ctrl+p`/`n` bring back earlier messages, `ctrl+e` opens `$EDITOR`. Drafts are kept per agent, also after you close Ren.
 - **Attach:** type `@` and pick a file. Add `#10-40` for lines. Up to five files and 32 KiB; they are sent with that message only.
 - **Find:** `ctrl+k`, then type. `tab` narrows to one kind of result. `/sessions` lists conversations (`ctrl+e` rename, `ctrl+x` archive).
-- **Check:** a task page shows its execution tree: what was done, which helpers ran, and after a change what was kept, redone or superseded. `/context` shows exactly what the model was given, split into instructions, conversation, memory and results.
+- **Runs:** every task, running ones first. A task shows its answer, the helpers it asked, and after a change which steps were kept, run again or thrown away. `ctrl+l` jumps there from a conversation; `/` searches.
+- **Context:** `c` on a task, or `/context`, shows exactly what the model was given, split into instructions, conversation, memory and results.
 - **Sidebar:** on a wide terminal it shows your agent's creature, the agents with their helpers nested under them, how full the context is, and the CPU and memory of Ren and its daemon (`ctrl+t` collapses it, `/usage` hides the last part).
 - **Steps:** `ctrl+o` moves through the tool steps in a conversation; `enter` opens one to see its inputs.
-- **Agents:** in Team, `enter` talks or inspects, `t` tasks, `m` notes, `p` permissions, `s` stop.
+- **Memory:** notes are listed by kind; each shows its full text, where it came from, how it changed and which tasks were given it. `left`/`right` switch between remembered, changes and connections.
+- **Agents:** in Team, arrows choose an agent, `enter` talks or inspects, `t` tasks, `m` notes, `p` permissions, `s` stop.
 
 `?` lists every key. For shell completion, load the output of `ren completions bash` (or `zsh`, `fish`).
 

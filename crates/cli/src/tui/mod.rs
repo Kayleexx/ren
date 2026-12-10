@@ -11,25 +11,30 @@ mod execution;
 mod finder;
 mod highlight;
 mod inspector;
+mod kit;
 mod layout;
 mod markdown;
 mod memory;
+mod memory_view;
 mod motion;
 mod overlay;
 mod permissions;
 mod pet;
 mod pixel;
 mod prefs;
+mod runs;
 mod setup;
 mod setup_view;
 mod sidebar;
 mod steps;
 mod tasks;
+mod team;
 #[cfg(test)]
 mod tests;
 mod theme;
 mod usage;
 mod view;
+mod welcome;
 
 use crate::{
     client::{Client, ClientError, expect_reply},
@@ -163,6 +168,8 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
     let mut hangup = signal(SignalKind::hangup())?;
     let mut effects = app.initial_effects();
     let mut clickable = false;
+    let mut redraw = true;
+    let mut drawn = Instant::now();
     loop {
         effects.extend(app.sample_usage());
         let mut effects_later = Vec::new();
@@ -224,8 +231,12 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
                 .memory_available
                 .is_some_and(|free| free < LOW_MEMORY);
         }
-        theme.next_frame();
-        screen.0.draw(|frame| view::draw(app, &theme, frame))?;
+        if redraw {
+            theme.next_frame();
+            screen.0.draw(|frame| view::draw(app, &theme, frame))?;
+            drawn = Instant::now();
+        }
+        redraw = true;
         // Capturing the mouse takes over text selection, so never while text worth copying shows.
         let wanted = app.prefs.mouse && theme.seat.get().is_some() && !app.reading_text();
         if wanted != clickable {
@@ -233,7 +244,10 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
             clickable = wanted;
         }
         // One deadline: the loop sleeps until something on screen is due to change.
-        let avatars = theme.due.get().map(Duration::from_millis);
+        let avatars = theme
+            .due
+            .get()
+            .map(|due| Duration::from_millis(due).saturating_sub(drawn.elapsed()));
         let nap = app.next_frame(theme.drew.get(), avatars);
         let message = tokio::select! {
             biased;
@@ -256,10 +270,13 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
         };
         app.pet.now = Instant::now();
         effects = app.update(message);
+        let mut quiet = app.quiet;
         for _ in 0..BATCH {
             let Ok(message) = inbox.try_recv() else { break };
             effects.extend(app.update(message));
+            quiet &= app.quiet;
         }
+        redraw = !quiet;
     }
 }
 
@@ -402,7 +419,7 @@ fn perform(
                 let Some(workspace) = workspace else { return };
                 Msg::Memory(memory::load(&client, workspace, *ask).await)
             }
-            Effect::Usage(known) => Msg::Usage(sample(&client, known).await),
+            Effect::Usage(known) => return sample(&client, known, messages).await,
             Effect::Shutdown => Msg::Stopped(client.shutdown().await.map(|_| ())),
             Effect::Suspend
             | Effect::CancelPull
@@ -417,20 +434,26 @@ fn perform(
     .abort_handle()
 }
 
-async fn sample(client: &Client, known: Option<u32>) -> Result<usage::Sampled, ClientError> {
+async fn sample(client: &Client, known: Option<u32>, messages: mpsc::Sender<Msg>) {
     let pid = match known {
-        Some(pid) => pid,
-        None => expect_reply!(client.call(Request::Status).await, Status)?.pid,
+        Some(pid) => Ok(pid),
+        None => expect_reply!(client.call(Request::Status).await, Status).map(|s| s.pid),
     };
-    let (tui, daemon) =
-        tokio::task::spawn_blocking(move || (usage::read(None), usage::read(Some(pid))))
-            .await
-            .map_err(io::Error::other)?;
-    Ok(usage::Sampled {
-        pid,
-        tui: tui?,
-        daemon: daemon.ok(),
-    })
+    let pid = match pid {
+        Ok(pid) => pid,
+        Err(error) => {
+            let _ = messages.send(Msg::Usage(Err(error))).await;
+            return;
+        }
+    };
+    tokio::task::spawn_blocking(move || {
+        let read = usage::read(None).map(|tui| usage::Sampled {
+            pid,
+            tui,
+            daemon: usage::read(Some(pid)).ok(),
+        });
+        let _ = messages.blocking_send(Msg::Usage(read.map_err(ClientError::from)));
+    });
 }
 
 async fn conversations(

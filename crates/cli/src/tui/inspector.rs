@@ -38,17 +38,6 @@ pub(super) fn kilo(tokens: u64) -> String {
     }
 }
 
-pub(super) fn used(view: &ContextView) -> String {
-    match view.reported_input {
-        Some(measured) => format!("{} / {} tokens", kilo(measured), kilo(view.budget)),
-        None => format!(
-            "~{} / {} tokens, est.",
-            kilo(view.estimated),
-            kilo(view.budget)
-        ),
-    }
-}
-
 pub(super) fn styles(theme: &Theme) -> [Style; 4] {
     [theme.strong, theme.accent, theme.attention, theme.muted]
 }

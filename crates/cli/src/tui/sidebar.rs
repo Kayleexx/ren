@@ -1,8 +1,9 @@
 use super::{
-    app::{App, unfinished},
-    inspector,
+    app::{App, elapsed, unfinished},
+    execution, inspector, kit,
+    memory::ago,
     tasks::label,
-    theme::{Theme, fit},
+    theme::{Background, Theme, fit},
     view::{company, status},
 };
 use crate::tui::avatar::Mood;
@@ -19,7 +20,8 @@ use std::collections::{HashMap, HashSet};
 pub(super) const WIDTH: u16 = 30;
 pub(super) const STRIP: u16 = 3;
 const HELPERS_SHOWN: usize = 5;
-const CREATURE_ROWS: usize = 5;
+const PORTRAIT_ROWS: usize = 5;
+const HISTORY_SHOWN: usize = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Rank {
@@ -30,66 +32,123 @@ enum Rank {
     Rest,
 }
 
-pub(super) fn draw(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
+pub(super) fn draw(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect, extras: bool) {
     if !app.prefs.rail {
         strip(app, theme, frame, area);
         return;
     }
     let width = usize::from(area.width);
     let rows = usize::from(area.height);
-    let header = Line::from(vec![
-        Span::styled("WORKSPACE", theme.muted),
-        Span::raw(" ".repeat(width.saturating_sub(10))),
-        Span::styled(if theme.unicode { "«" } else { "<" }, theme.muted),
-    ]);
-    let [top, body] = ratatui::layout::Layout::vertical([
-        ratatui::layout::Constraint::Length(1),
-        ratatui::layout::Constraint::Min(0),
-    ])
-    .areas(area);
-    frame.render_widget(Paragraph::new(header), top);
-
-    let creature = app.prefs.mascot && rows >= 22;
-    let mut lines = if creature {
-        company(app, theme, false)
+    let context = if extras {
+        context(app, theme, width)
     } else {
         Vec::new()
     };
-    if creature {
-        lines.push(Line::default());
+    let graph = if rows >= 36 { 4 } else { 1 };
+    let runtime = if extras && app.usage_visible() {
+        app.usage.lines(theme, width, graph)
+    } else {
+        Vec::new()
+    };
+    let history = history(app, theme, width);
+    let pictured = app.prefs.mascot && rows >= 18;
+    let smallest = if pictured { PORTRAIT_ROWS + 3 } else { 5 };
+    let mut room = rows.saturating_sub(smallest);
+    let mut take = |block: &Vec<Line<'static>>| {
+        let fits = !block.is_empty() && block.len() <= room;
+        if fits {
+            room -= block.len();
+        }
+        fits
+    };
+    let show_context = take(&context);
+    let show_runtime = take(&runtime);
+    let show_history = take(&history);
+    let used = [
+        (show_context, context.len()),
+        (show_runtime, runtime.len()),
+        (show_history, history.len()),
+    ]
+    .iter()
+    .filter(|(shown, _)| *shown)
+    .map(|(_, len)| len)
+    .sum::<usize>();
+    let (mut lines, portrait) = agents(app, theme, width, rows - used, pictured);
+    if show_history {
+        lines.extend(history);
     }
-    let context = context(app, theme, width);
-    let context_rows = context.len();
-    let runtime = if app.usage_visible() {
-        app.usage.lines(theme, width)
-    } else {
-        Vec::new()
-    };
-    let used = lines.len() + 1;
-    let wanted_tail = context_rows + runtime.len();
-    let room = rows.saturating_sub(used + 1);
-    let tail = if room >= wanted_tail + 5 {
-        wanted_tail
-    } else if room >= context_rows + 5 {
-        context_rows
-    } else {
-        0
-    };
-    let agents = agents(app, theme, width, room.saturating_sub(tail));
-    lines.extend(agents);
-    if tail >= context_rows {
+    let tail =
+        if show_context { context.len() } else { 0 } + if show_runtime { runtime.len() } else { 0 };
+    let spare = rows.saturating_sub(lines.len() + tail);
+    if show_context || show_runtime {
+        lines.extend(std::iter::repeat_n(Line::default(), spare));
+    }
+    if show_context {
         lines.extend(context);
     }
-    if tail > context_rows {
+    if show_runtime {
         lines.extend(runtime);
     }
-    frame.render_widget(Paragraph::new(lines), body);
-    if creature {
+    frame.render_widget(Paragraph::new(lines), area);
+    if let Some(at) = portrait {
         theme.seat(
-            Rect::new(body.x, body.y, super::view::CAT, CREATURE_ROWS as u16),
-            body,
+            Rect::new(
+                area.x + 1,
+                area.y + at as u16,
+                super::view::CAT,
+                PORTRAIT_ROWS as u16,
+            )
+            .intersection(area),
+            area,
         );
     }
+}
+
+pub(super) fn aside(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
+    let width = usize::from(area.width);
+    let rows = usize::from(area.height);
+    let mut lines = context(app, theme, width);
+    if app.usage_visible() {
+        lines.extend(
+            app.usage
+                .lines(theme, width, if rows >= 30 { 4 } else { 1 }),
+        );
+    }
+    if let Some(inspected) = &app.inspected {
+        lines.push(kit::section(theme, "THIS TASK"));
+        lines.extend(execution::tree(app, theme, &inspected.report, width));
+    }
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+fn history(app: &App, theme: &Theme, width: usize) -> Vec<Line<'static>> {
+    let finished: Vec<&RunView> = app
+        .runs
+        .iter()
+        .filter(|r| r.parent.is_none() && !unfinished(r.status))
+        .take(HISTORY_SHOWN)
+        .collect();
+    if finished.is_empty() {
+        return Vec::new();
+    }
+    let mut lines = vec![kit::heading(theme, "HISTORY", "ctrl+l", width)];
+    for run in finished {
+        let (symbol, style) = helper_mark(app, theme, run, 0);
+        let when = ago(elapsed(run.created_at))
+            .replace(" ago", "")
+            .replace("just now", "now");
+        let room = width.saturating_sub(when.chars().count() + 5);
+        let task = fit(&run.input, room, theme.glyphs.ellipsis);
+        let pad = width.saturating_sub(4 + Span::raw(task.as_str()).width() + when.chars().count());
+        lines.push(Line::from(vec![
+            Span::styled(format!("  {symbol} "), style),
+            Span::raw(task),
+            Span::raw(" ".repeat(pad)),
+            Span::styled(when, theme.muted),
+        ]));
+    }
+    lines.push(Line::default());
+    lines
 }
 
 fn strip(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
@@ -168,9 +227,15 @@ pub(super) fn helper_mark(
     }
 }
 
-fn agents(app: &App, theme: &Theme, width: usize, rows: usize) -> Vec<Line<'static>> {
-    if rows < 3 || app.agents.len() < 2 {
-        return Vec::new();
+fn agents(
+    app: &App,
+    theme: &Theme,
+    width: usize,
+    rows: usize,
+    pictured: bool,
+) -> (Vec<Line<'static>>, Option<usize>) {
+    if rows < 3 || app.agents.is_empty() {
+        return (Vec::new(), None);
     }
     let g = theme.glyphs;
     let mut tops: HashMap<&str, &RunView> = HashMap::new();
@@ -196,7 +261,13 @@ fn agents(app: &App, theme: &Theme, width: usize, rows: usize) -> Vec<Line<'stat
         .collect();
     ranked.sort_by_key(|(rank, _)| *rank);
 
-    let mut out = vec![Line::styled("AGENTS", theme.muted)];
+    let mut out = vec![kit::heading(
+        theme,
+        "AGENTS",
+        &app.agents.len().to_string(),
+        width,
+    )];
+    let mut portrait = None;
     let mut shown = 0;
     let named: HashSet<&str> = app.agents.iter().map(|a| a.name.as_str()).collect();
     for (rank, agent) in &ranked {
@@ -207,55 +278,60 @@ fn agents(app: &App, theme: &Theme, width: usize, rows: usize) -> Vec<Line<'stat
             .filter(|run| unfinished(run.status) || chosen);
         let helpers = run.map_or_else(Vec::new, |run| helpers(app, run.id));
         let shown_helpers = helpers.len().min(HELPERS_SHOWN);
-        let used =
-            1 + usize::from(chosen) + shown_helpers + usize::from(helpers.len() > shown_helpers);
+        let big = chosen && pictured;
+        let own = match (chosen, big) {
+            (_, true) => PORTRAIT_ROWS + 1,
+            (true, false) => 2,
+            _ => 1,
+        };
+        let used = own + shown_helpers + usize::from(helpers.len() > shown_helpers);
         if out.len() + used > rows.saturating_sub(1) && shown > 0 {
             break;
         }
         shown += 1;
         let (symbol, symbol_style) = mark(app, theme, agent, *rank, shown);
         let (state, state_style) = status(app, theme, agent);
-        let room = width.saturating_sub(3);
-        if chosen {
-            let bar = if theme.unicode { "▌" } else { "|" };
-            let name = format!(
-                "{bar} {}",
-                fit(&agent.name.to_string(), room.saturating_sub(1), g.ellipsis)
-            );
-            let mut first = vec![Span::styled(name, theme.accent.patch(theme.selected))];
-            let spare = width.saturating_sub(first[0].width());
-            first.push(Span::styled(" ".repeat(spare), theme.selected));
-            out.push(Line::from(first));
-            let text = format!("  {symbol} {state}");
-            let mut second = vec![
-                Span::styled("  ", theme.selected),
-                Span::styled(symbol.to_owned(), symbol_style.patch(theme.selected)),
-                Span::styled(
-                    format!(" {}", fit(state, room.saturating_sub(2), g.ellipsis)),
-                    state_style.patch(theme.selected),
-                ),
-            ];
-            let spare = width.saturating_sub(text.chars().count());
-            second.push(Span::styled(" ".repeat(spare), theme.selected));
-            out.push(Line::from(second));
+        if big {
+            out.push(Line::default());
+            portrait = Some(out.len());
+            out.extend(pictured_row(app, theme, agent, width, symbol, symbol_style));
+        } else if chosen {
+            out.push(kit::row(
+                theme,
+                true,
+                vec![Span::styled(agent.name.to_string(), theme.accent)],
+                width,
+            ));
+            out.push(kit::row(
+                theme,
+                true,
+                vec![
+                    Span::styled(format!("{symbol} "), symbol_style),
+                    Span::styled(state, state_style),
+                ],
+                width,
+            ));
         } else {
-            let state_room = state.chars().count();
-            let name_room = room.saturating_sub(state_room + 1).max(4);
-            let name = fit(&agent.name.to_string(), name_room, g.ellipsis);
-            let pad = room.saturating_sub(name.chars().count() + state_room);
-            out.push(Line::from(vec![
-                Span::styled(format!("{symbol} "), symbol_style),
+            let mut spans = vec![Span::styled(format!("{symbol} "), symbol_style)];
+            if let Some(face) = app.face(theme, &agent.name) {
+                spans.extend([face, Span::raw(" ")]);
+            }
+            let taken: usize = spans.iter().map(Span::width).sum::<usize>() + 2;
+            let state_width = state.chars().count();
+            let room = width.saturating_sub(taken + state_width + 1).max(4);
+            let name = fit(agent.name.as_str(), room, g.ellipsis);
+            let pad = width.saturating_sub(taken + Span::raw(name.as_str()).width() + state_width);
+            spans.extend([
                 Span::styled(name, theme.strong),
                 Span::raw(" ".repeat(pad.max(1))),
                 Span::styled(state, state_style),
-            ]));
+            ]);
+            out.push(kit::row(theme, false, spans, width));
         }
         let last = shown_helpers.saturating_sub(1);
         for (offset, helper) in helpers.iter().take(shown_helpers).enumerate() {
-            let elbow = match (
-                theme.unicode,
-                offset == last && helpers.len() == shown_helpers,
-            ) {
+            let end = offset == last && helpers.len() == shown_helpers;
+            let elbow = match (theme.unicode, end) {
                 (false, _) => "`- ",
                 (true, true) => "└─ ",
                 (true, false) => "├─ ",
@@ -267,40 +343,129 @@ fn agents(app: &App, theme: &Theme, width: usize, rows: usize) -> Vec<Line<'stat
             } else {
                 "helper".to_owned()
             };
-            let state = label(helper.status);
-            let name_room = width.saturating_sub(6 + state.chars().count()).max(4);
-            let name = fit(&who, name_room, g.ellipsis);
-            let pad = width.saturating_sub(
-                1 + elbow.chars().count() + 2 + name.chars().count() + state.chars().count(),
-            );
-            out.push(Line::from(vec![
-                Span::styled(format!(" {elbow}"), theme.muted),
+            let mut spans = vec![
+                Span::styled(format!("  {elbow}"), theme.muted),
                 Span::styled(format!("{symbol} "), style),
-                Span::styled(name, Style::new()),
+            ];
+            if let Some(face) = app.face(theme, &helper.agent) {
+                spans.extend([face, Span::raw(" ")]);
+            }
+            let taken: usize = spans.iter().map(Span::width).sum();
+            let state = label(helper.status);
+            let room = width
+                .saturating_sub(taken + state.chars().count() + 1)
+                .max(4);
+            let name = fit(&who, room, g.ellipsis);
+            let pad = width
+                .saturating_sub(taken + Span::raw(name.as_str()).width() + state.chars().count());
+            spans.extend([
+                Span::raw(name),
                 Span::raw(" ".repeat(pad.max(1))),
                 Span::styled(state, theme.muted),
-            ]));
+            ]);
+            out.push(Line::from(spans));
         }
         if helpers.len() > shown_helpers {
-            let more = format!("   {} {} more", g.ellipsis, helpers.len() - shown_helpers);
+            let more = format!("     {} {} more", g.ellipsis, helpers.len() - shown_helpers);
             out.push(Line::styled(more, theme.muted));
+        }
+        if big {
+            out.push(Line::default());
         }
     }
     if shown < ranked.len() {
-        let more = format!("{} {} more in Team", g.ellipsis, ranked.len() - shown);
+        let more = format!("  {} {} more in Team", g.ellipsis, ranked.len() - shown);
         out.push(Line::styled(more, theme.muted));
     }
     out.push(Line::default());
-    out
+    (out, portrait)
+}
+
+fn pictured_row(
+    app: &App,
+    theme: &Theme,
+    agent: &AgentView,
+    width: usize,
+    symbol: &'static str,
+    symbol_style: Style,
+) -> Vec<Line<'static>> {
+    let g = theme.glyphs;
+    let (state, state_style) = status(app, theme, agent);
+    let mut picture = company(app, theme, false);
+    let said = (picture.len() > PORTRAIT_ROWS)
+        .then(|| picture.pop())
+        .flatten();
+    let art = usize::from(super::view::CAT) + 1;
+    let room = width.saturating_sub(art + 2);
+    let words = [
+        Vec::new(),
+        vec![Span::styled(
+            fit(agent.name.as_str(), room, g.ellipsis),
+            theme.accent,
+        )],
+        vec![
+            Span::styled(format!("{symbol} "), symbol_style),
+            Span::styled(fit(state, room.saturating_sub(2), g.ellipsis), state_style),
+        ],
+    ];
+    let mut words = words.into_iter();
+    let mut lines: Vec<Line<'static>> = picture
+        .into_iter()
+        .take(PORTRAIT_ROWS)
+        .map(|line| {
+            let used = line.width();
+            let mut spans = vec![Span::styled(
+                kit::bar_glyph(theme),
+                theme.accent.bg_of(theme.selected),
+            )];
+            spans.extend(line.spans);
+            spans.push(Span::raw(" ".repeat(art.saturating_sub(used + 1))));
+            spans.extend(words.next().unwrap_or_default());
+            let taken: usize = spans.iter().map(Span::width).sum();
+            spans.push(Span::raw(" ".repeat(width.saturating_sub(taken))));
+            for span in &mut spans {
+                span.style = span.style.bg_of(theme.selected);
+            }
+            Line::from(spans)
+        })
+        .collect();
+    if let Some(said) = said {
+        let text = fit(&said.to_string(), width.saturating_sub(2), g.ellipsis);
+        lines.push(Line::styled(format!("  {text}"), theme.muted));
+    }
+    lines
 }
 
 fn context(app: &App, theme: &Theme, width: usize) -> Vec<Line<'static>> {
     let Some(view) = app.inspected.as_ref().and_then(|i| i.context.as_deref()) else {
         return Vec::new();
     };
-    let mut lines = vec![Line::styled("CONTEXT", theme.muted)];
-    lines.push(inspector::bar(theme, view, width.saturating_sub(1)));
-    lines.push(Line::styled(inspector::used(view), theme.muted));
+    let used = view.reported_input.unwrap_or(view.estimated);
+    let about = if view.reported_input.is_some() {
+        ""
+    } else {
+        "~"
+    };
+    let aside = format!(
+        "{about}{}/{}",
+        inspector::kilo(used),
+        inspector::kilo(view.budget)
+    );
+    let mut lines = vec![kit::heading(theme, "CONTEXT", &aside, width)];
+    lines.push(inspector::bar(theme, view, width));
+    let styles = inspector::styles(theme);
+    let mut legend = Vec::new();
+    let mut taken = 0;
+    for (index, tokens) in inspector::totals(view).into_iter().enumerate() {
+        let name = inspector::PARTS[index];
+        if tokens == 0 || taken + name.len() + 3 > width {
+            continue;
+        }
+        taken += name.len() + 3;
+        legend.push(Span::styled(inspector::glyph(theme, index), styles[index]));
+        legend.push(Span::styled(format!(" {name} "), theme.muted));
+    }
+    lines.push(Line::from(legend));
     lines.push(Line::default());
     lines
 }
@@ -325,24 +490,38 @@ pub(super) fn helpers(app: &App, parent: RunId) -> Vec<&RunView> {
     kept
 }
 
-pub(super) fn swarm(app: &App, theme: &Theme, width: usize) -> Option<Line<'static>> {
-    if app.wide.get() {
+pub(super) fn bar(app: &App, theme: &Theme, width: usize) -> Option<Line<'static>> {
+    if app.agents.len() < 2 {
         return None;
     }
-    let run = app.active_run()?;
-    let helpers = helpers(app, run.id);
-    if helpers.is_empty() {
-        return None;
-    }
+    let mut ranked: Vec<(Rank, &AgentView)> = app
+        .agents
+        .iter()
+        .map(|agent| (rank_of(app, agent), agent))
+        .collect();
+    ranked.sort_by_key(|(rank, agent)| (agent.name != app.selected, *rank));
     let mut spans = Vec::new();
-    for (offset, helper) in helpers.iter().enumerate() {
-        let (symbol, style) = helper_mark(app, theme, helper, offset);
-        spans.push(Span::styled(format!("{symbol} "), style));
-        spans.push(Span::styled(format!("{}  ", helper.agent), theme.muted));
+    let mut used = 0;
+    for (offset, (rank, agent)) in ranked.into_iter().enumerate() {
+        let chosen = agent.name == app.selected;
+        let (symbol, style) = mark(app, theme, agent, rank, offset);
+        let mut item = Vec::new();
+        if chosen {
+            item.push(Span::styled(kit::bar_glyph(theme), theme.accent));
+        }
+        if let Some(face) = app.face(theme, &agent.name) {
+            item.extend([face, Span::raw(" ")]);
+        }
+        let name = if chosen { theme.accent } else { theme.muted };
+        item.push(Span::styled(format!("{} ", agent.name), name));
+        item.push(Span::styled(symbol, style));
+        item.push(Span::raw("   "));
+        let size: usize = item.iter().map(Span::width).sum();
+        if used + size > width && offset > 0 {
+            break;
+        }
+        used += size;
+        spans.extend(item);
     }
-    let mut line = Line::from(spans);
-    while line.width() > width && line.spans.len() > 2 {
-        line.spans.truncate(line.spans.len() - 2);
-    }
-    Some(line)
+    Some(Line::from(spans))
 }

@@ -12,6 +12,7 @@ use super::{
     prefs::Prefs,
     setup::{Hidden, Setup},
     tasks::{self, TaskPage},
+    welcome,
 };
 use super::{
     chats::{self, Chats},
@@ -45,6 +46,7 @@ pub(super) enum View {
     Work,
     Memory,
     Team,
+    Runs,
 }
 
 #[derive(Debug)]
@@ -259,7 +261,7 @@ pub(super) enum Effect {
 /// Palette actions as `(command, description)`.
 const CANCELLING: &str = "cancelling…";
 
-pub(super) const ACTIONS: [(&str, &str); 27] = [
+pub(super) const ACTIONS: [(&str, &str); 28] = [
     ("new", "create an agent: new <name> <purpose>"),
     ("switch", "switch agent"),
     ("conversation", "start a new conversation"),
@@ -275,6 +277,10 @@ pub(super) const ACTIONS: [(&str, &str); 27] = [
     ("cancel", "stop the running task"),
     ("work", "open Work"),
     ("team", "open Team"),
+    (
+        "runs",
+        "open Runs: what each task did and what was repaired",
+    ),
     ("memory", "open Memory"),
     ("settings", "theme, mascot, keys, provider and privacy"),
     ("model", "change the model for this workspace"),
@@ -303,6 +309,7 @@ pub(super) fn shortcut(action: &str) -> &'static str {
         "copy" => "ctrl+y",
         "raw" => "ctrl+r",
         "agents" => "ctrl+t",
+        "runs" => "ctrl+l",
         "editor" => "ctrl+e",
         "attach" => "@",
         _ => "",
@@ -378,6 +385,11 @@ pub(super) struct App {
     pub greeted: Option<u64>,
     pub raw: bool,
     pub team_index: usize,
+    pub run_index: usize,
+    pub peek: Option<Box<TaskPage>>,
+    peeking: Option<RunId>,
+    pub starter: Option<usize>,
+    pub quiet: bool,
     /// Whether Team spells out the model's endpoint.
     pub model_details: bool,
     pub memory: MemoryPage,
@@ -439,6 +451,11 @@ impl App {
             greeted: None,
             raw: false,
             team_index: 0,
+            run_index: 0,
+            peek: None,
+            peeking: None,
+            starter: None,
+            quiet: false,
             model_details: false,
             memory: MemoryPage::new(),
             awaiting: None,
@@ -641,6 +658,7 @@ impl App {
         avatars: Option<Duration>,
     ) -> Option<Duration> {
         let work = self.overlay.is_none() && self.view == View::Work;
+        let animated = self.overlay.is_none() && self.view != View::Memory;
         // A speech line expires even where there is no room for the cat.
         let shown = mascot_drawn || self.pet.says().is_some();
         let pet = shown.then(|| self.pet.frame(self.pet_facts()).1).flatten();
@@ -657,7 +675,7 @@ impl App {
             .then(|| self.usage.due(now))
             .flatten()
             .filter(|wait| !wait.is_zero());
-        let pulse = (work && self.pulsing()).then(|| {
+        let pulse = (animated && self.pulsing()).then(|| {
             let into =
                 now.saturating_duration_since(self.epoch).as_millis() % motion::TICK.as_millis();
             motion::TICK - Duration::from_millis(into as u64)
@@ -671,7 +689,7 @@ impl App {
     pub(super) fn pulsing(&self) -> bool {
         !self.pet.still
             && !self.pet.strained
-            && !self.conversation.is_empty()
+            && (self.view != View::Work || !self.conversation.is_empty())
             && self.runs.iter().any(|run| unfinished(run.status))
     }
 
@@ -682,6 +700,7 @@ impl App {
 
     pub(super) fn usage_visible(&self) -> bool {
         self.prefs.usage
+            && self.prefs.rail
             && self.wide.get()
             && self.view == View::Work
             && self.overlay.is_none()
@@ -866,6 +885,7 @@ impl App {
     }
 
     pub(super) fn update(&mut self, message: Msg) -> Vec<Effect> {
+        self.quiet = false;
         let talking = self.selected.clone();
         let mut effects = self.handle(message);
         // A creature says hello when you turn to it.
@@ -874,6 +894,7 @@ impl App {
         }
         effects.extend(self.profile_effect());
         effects.extend(self.memory_effect());
+        effects.extend(self.peek_effect());
         effects.extend(self.lookups());
         effects
     }
@@ -881,12 +902,95 @@ impl App {
     /// Memory is read only while it is on screen.
     fn memory_effect(&mut self) -> Option<Effect> {
         let changed = self.memory.stale || self.memory.unpeeked();
-        let wanted = self.view == View::Memory && changed && self.workspace.is_some();
+        let shown = matches!(self.view, View::Memory | View::Team);
+        let wanted = shown && changed && self.workspace.is_some();
         wanted.then(|| {
             self.memory.stale = false;
             self.memory.looked();
             Effect::Memory(self.memory.ask(None))
         })
+    }
+
+    fn peek_effect(&mut self) -> Option<Effect> {
+        let (query, index) = match &self.overlay {
+            None if self.view == View::Runs => ("", self.run_index),
+            Some(Overlay::History { query, index }) => (query.as_str(), *index),
+            _ => return None,
+        };
+        let run = tasks::matching(&self.runs, query).get(index)?.id;
+        if self.peeking == Some(run) {
+            return None;
+        }
+        self.peeking = Some(run);
+        Some(Effect::Open(run))
+    }
+
+    fn runs_key(&mut self, code: KeyCode) -> Vec<Effect> {
+        let found = tasks::matching(&self.runs, "");
+        let last = found.len().saturating_sub(1);
+        let at = self.run_index.min(last);
+        let chosen = found.get(at).map(|run| (run.id, run.status));
+        self.run_index = at;
+        match code {
+            KeyCode::Up => self.run_index = at.saturating_sub(1),
+            KeyCode::Down => self.run_index = (at + 1).min(last),
+            KeyCode::Enter => {
+                if let Some((run, _)) = chosen {
+                    return self.open(run, false);
+                }
+            }
+            KeyCode::Char('c') => {
+                if let Some((run, _)) = chosen {
+                    self.lens_wanted = true;
+                    return self.open(run, false);
+                }
+            }
+            KeyCode::Char('s') => {
+                if let Some((run, status)) = chosen
+                    && unfinished(status)
+                {
+                    return self.open(run, true);
+                }
+            }
+            KeyCode::Char('/') => {
+                self.overlay = Some(Overlay::History {
+                    query: String::new(),
+                    index: 0,
+                });
+            }
+            KeyCode::Char('?') => self.overlay = Some(Overlay::Help),
+            _ => {}
+        }
+        vec![]
+    }
+
+    fn starter_key(&mut self, code: KeyCode) -> Option<Vec<Effect>> {
+        let fresh = self.conversation.is_empty() && self.runs.is_empty();
+        if !fresh || !self.composer.is_empty() {
+            self.starter = None;
+            return None;
+        }
+        let last = welcome::STARTERS.len() - 1;
+        match (code, self.starter) {
+            (KeyCode::Down, at) => {
+                self.starter = Some(at.map_or(0, |at| (at + 1).min(last)));
+            }
+            (KeyCode::Up, Some(at)) => self.starter = at.checked_sub(1),
+            (KeyCode::Enter, Some(at)) => {
+                self.starter = None;
+                if at == last {
+                    return Some(self.new_agent(NewAgent::new()));
+                }
+                if let Some((text, _)) = welcome::STARTERS.get(at) {
+                    self.composer.insert(text);
+                }
+            }
+            _ => {
+                self.starter = None;
+                return None;
+            }
+        }
+        Some(vec![])
     }
 
     fn lookups(&mut self) -> Vec<Effect> {
@@ -977,9 +1081,10 @@ impl App {
             Msg::Tick => self.refresh().into_iter().collect(),
             Msg::Usage(Ok(sampled)) => {
                 if self.usage_visible() {
-                    self.usage.record(sampled);
+                    self.quiet = !self.usage.record(sampled);
                 } else {
                     self.usage.asked = false;
+                    self.quiet = true;
                 }
                 vec![]
             }
@@ -1118,6 +1223,8 @@ impl App {
                             if std::mem::take(&mut self.lens_wanted) {
                                 return vec![Effect::Context(id, None)];
                             }
+                        } else if self.peeking == Some(id) {
+                            self.peek = Some(Box::new(TaskPage::new(report)));
                         }
                     }
                 }
@@ -1287,6 +1394,13 @@ impl App {
         // Rules and notes may have changed elsewhere; what shows them asks again.
         self.profile = None;
         self.memory.stale = true;
+        if self
+            .peek
+            .as_ref()
+            .is_some_and(|p| unfinished(p.report.run.status))
+        {
+            self.peeking = None;
+        }
 
         // The daemon's record replaces any reason heard earlier on a follow stream.
         for run in &self.runs {
@@ -1472,6 +1586,7 @@ impl App {
             }
             KeyCode::Char('b') if control => return self.act("agents", ""),
             KeyCode::Char('t') if control => return self.act("agents", ""),
+            KeyCode::Char('l') if control => return self.act("runs", ""),
             KeyCode::Char('c') if control => return self.interrupt(),
             KeyCode::Char('d') if control && self.composer.is_empty() => self.quit = true,
             KeyCode::Char('k') if control => {
@@ -1481,7 +1596,7 @@ impl App {
                 self.overlay = Some(Overlay::Question);
             }
             KeyCode::Tab => self.cycle(1),
-            KeyCode::BackTab => self.cycle(2),
+            KeyCode::BackTab => self.cycle(3),
             KeyCode::Esc => {
                 self.notice = None;
                 self.view = View::Work;
@@ -1492,6 +1607,7 @@ impl App {
                 return match self.view {
                     View::Work => self.compose(code, key.modifiers),
                     View::Team => self.team(code),
+                    View::Runs => self.runs_key(code),
                     View::Memory => {
                         if code == KeyCode::Char('?') {
                             self.overlay = Some(Overlay::Help);
@@ -1522,7 +1638,8 @@ impl App {
     fn translated(&self, mut key: KeyEvent) -> KeyEvent {
         let listing = match &self.overlay {
             None => {
-                self.view == View::Team || self.view == View::Memory && self.memory.typing.is_none()
+                matches!(self.view, View::Team | View::Runs)
+                    || self.view == View::Memory && self.memory.typing.is_none()
             }
             Some(Overlay::Settings { .. } | Overlay::Task(_) | Overlay::Permissions(_)) => true,
             Some(Overlay::Setup(setup)) => setup.listing(),
@@ -1546,7 +1663,7 @@ impl App {
     }
 
     fn cycle(&mut self, steps: usize) {
-        let views = [View::Work, View::Memory, View::Team];
+        let views = [View::Work, View::Memory, View::Team, View::Runs];
         let current = views.iter().position(|v| *v == self.view).unwrap_or(0);
         self.show(views[(current + steps) % views.len()]);
         self.notice = None;
@@ -1586,6 +1703,12 @@ impl App {
             .get(..self.composer.cursor())
             .unwrap_or_default();
         let starts_word = before.chars().next_back().is_none_or(char::is_whitespace);
+        if !control
+            && !alt
+            && let Some(effects) = self.starter_key(code)
+        {
+            return effects;
+        }
         match code {
             KeyCode::Char('@') if starts_word && !control => {
                 let attaching = !self.composer.is_empty();
@@ -1673,8 +1796,12 @@ impl App {
             .map(|r| r.id);
         // The row after the last agent is "+ new".
         match code {
-            KeyCode::Up => self.team_index = self.team_index.saturating_sub(1),
-            KeyCode::Down => self.team_index = (self.team_index + 1).min(self.agents.len()),
+            KeyCode::Up | KeyCode::Left => {
+                self.team_index = self.team_index.saturating_sub(1);
+            }
+            KeyCode::Down | KeyCode::Right => {
+                self.team_index = (self.team_index + 1).min(self.agents.len());
+            }
             // A working agent shows its task; a free one takes a new one.
             KeyCode::Enter => match (chosen, current) {
                 (_, Some(run)) => return self.open(run, false),
@@ -2227,6 +2354,17 @@ impl App {
             "cancel" => return self.interrupt(),
             "work" => self.show(View::Work),
             "team" => self.show(View::Team),
+            "runs" => {
+                let shown = (self.view == View::Work).then(|| self.latest()).flatten();
+                self.show(View::Runs);
+                if let Some((run, _)) = shown {
+                    self.run_index = tasks::matching(&self.runs, "")
+                        .iter()
+                        .position(|r| r.id == run)
+                        .unwrap_or(0);
+                    return self.open(run, false);
+                }
+            }
             "memory" => self.show(View::Memory),
             "settings" => self.overlay = Some(Overlay::Settings { index: 0 }),
             "model" => {

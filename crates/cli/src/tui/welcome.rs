@@ -1,0 +1,158 @@
+use super::{
+    app::{App, unfinished},
+    attention, kit,
+    layout::centered,
+    tasks::label,
+    theme::{Figure, Theme, ends, fit},
+    view::companion,
+};
+use protocol::state::RunState;
+use ratatui::{
+    Frame,
+    layout::Rect,
+    text::{Line, Span},
+};
+
+pub(super) const STARTERS: [(&str, &str); 3] = [
+    ("help me understand this codebase", "reads files"),
+    ("remember that we deploy on Tuesdays", "saves a note"),
+    ("make a new agent", "opens /new"),
+];
+const WORDMARK: &str = "r e n .";
+const MOTTO: &str = "work. remember. continue.";
+
+fn greeting(app: &App, theme: &Theme) -> (&'static str, String) {
+    let working = app.runs.iter().filter(|r| unfinished(r.status)).count();
+    let (title, subtitle) = if app.exploring {
+        (
+            "have a look around.",
+            "No model yet. /model sets one up.".to_owned(),
+        )
+    } else if app.runs.is_empty() {
+        let ready = if app.agents.len() > 1 {
+            "Your agents are ready."
+        } else {
+            "Your first agent is ready."
+        };
+        ("what are we working on?", ready.to_owned())
+    } else if working == 0 {
+        ("hey, you're back.", "Nothing is running.".to_owned())
+    } else {
+        let subtitle = format!("{working} working {} progress saved", theme.glyphs.sep);
+        ("hey, you're back.", subtitle)
+    };
+    (title, app.pet.says().map_or(subtitle, str::to_owned))
+}
+
+fn starters(app: &App, theme: &Theme, width: usize) -> Vec<Line<'static>> {
+    let mut lines = vec![kit::section(theme, "  START WITH")];
+    lines.extend(STARTERS.iter().enumerate().map(|(index, (text, does))| {
+        let chosen = app.starter == Some(index);
+        let room = width.saturating_sub(does.len() + 5);
+        let text = fit(text, room, theme.glyphs.ellipsis);
+        let pad = width.saturating_sub(4 + text.chars().count() + does.len());
+        let style = if chosen { theme.accent } else { theme.strong };
+        kit::row(
+            theme,
+            chosen,
+            vec![
+                Span::styled(text, style),
+                Span::raw(" ".repeat(pad.max(1))),
+                Span::styled((*does).to_owned(), theme.muted),
+            ],
+            width,
+        )
+    }));
+    lines
+}
+
+fn recent(app: &App, theme: &Theme, width: u16, limit: usize) -> Vec<Line<'static>> {
+    let g = theme.glyphs;
+    let room = usize::from(width);
+    let mut lines = attention::away(app, theme, room, limit.min(5), None);
+    if !lines.is_empty() {
+        lines.push(Line::default());
+    }
+    lines.push(kit::section(theme, "RECENT"));
+    let runs = app.runs.iter().filter(|r| r.parent.is_none());
+    lines.extend(runs.take(limit).map(|run| {
+        let (mark, style) = match run.status {
+            RunState::Completed => (g.done, theme.accent),
+            RunState::Failed | RunState::Cancelled => ("!", theme.attention),
+            RunState::Queued | RunState::Running | RunState::Waiting => (g.online, theme.accent),
+        };
+        let who = format!("@{} {} {}", run.agent, g.sep, label(run.status));
+        let space = room.saturating_sub(who.chars().count() + 4);
+        ends(
+            vec![
+                Span::styled(format!("{mark} "), style),
+                Span::raw(fit(&run.input, space, g.ellipsis)),
+            ],
+            vec![Span::styled(who, theme.muted)],
+            width,
+        )
+    }));
+    lines
+}
+
+pub(super) fn draw(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
+    let (title, subtitle) = greeting(app, theme);
+    let width = area.width.min(64);
+    let area = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y,
+        width,
+        area.height,
+    );
+    let figure: Option<Figure> = app.prefs.mascot.then(|| companion(app));
+    let words = [
+        Line::styled(WORDMARK, theme.accent),
+        Line::styled(MOTTO, theme.muted),
+        Line::default(),
+        Line::styled(title, theme.strong),
+        Line::styled(subtitle, theme.muted),
+    ];
+    let mut lines = Vec::new();
+    let mut seat = None;
+    let large = area.width >= 60 && area.height >= 22;
+    match figure {
+        Some(figure) if area.height >= 12 && area.width >= 44 => {
+            let mut picture = theme.figure(figure, large);
+            let art = picture.iter().map(Line::width).max().unwrap_or(0);
+            seat = Some((art as u16, picture.len() as u16));
+            let top = picture.len().saturating_sub(words.len() + 1) / 2;
+            for (row, line) in picture.iter_mut().enumerate() {
+                let Some(text) = row.checked_sub(top).and_then(|at| words.get(at)) else {
+                    continue;
+                };
+                let room = usize::from(area.width).saturating_sub(art + 3);
+                line.spans
+                    .push(Span::raw(" ".repeat(art + 3 - line.width())));
+                line.spans.push(Span::styled(
+                    fit(&text.to_string(), room, theme.glyphs.ellipsis),
+                    text.style,
+                ));
+            }
+            lines.extend(picture);
+        }
+        _ => lines.extend(words),
+    }
+    lines.push(Line::default());
+    let limit = usize::from(area.height)
+        .saturating_sub(lines.len() + 2)
+        .clamp(1, 6);
+    if app.runs.is_empty() {
+        lines.extend(starters(app, theme, usize::from(area.width)));
+    } else {
+        lines.extend(recent(app, theme, area.width, limit));
+    }
+    if lines.len() > usize::from(area.height) && seat.is_some() {
+        let drop = seat.map_or(0, |(_, rows)| usize::from(rows) + 1);
+        lines.drain(..drop.min(lines.len()));
+        seat = None;
+    }
+    let top = centered(frame, area, lines);
+    if let Some((width, rows)) = seat {
+        theme.seat(Rect::new(area.x, area.y + top, width, rows), area);
+    }
+}

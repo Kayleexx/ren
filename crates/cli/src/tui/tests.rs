@@ -352,7 +352,7 @@ fn essential_controls_stay_visible_at_every_size() -> TestResult {
     let mut app = app()?;
     for (width, height) in [(120, 40), (80, 24), (60, 18), (44, 14), (34, 10), (30, 8)] {
         let shown = screen(&app, width, height)?;
-        for expected in ["ren.", "@main", "give your"] {
+        for expected in ["work", "@main", "Message"] {
             assert!(
                 shown.contains(expected),
                 "{width}x{height} {expected}\n{shown}"
@@ -516,6 +516,8 @@ fn setting_up_later_opens_the_workspace_and_asks_for_a_model_when_needed() -> Te
     assert!(!app.quit && app.overlay.is_none());
 
     press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.view, View::Work);
     type_text(&mut app, "hello");
     press(&mut app, KeyCode::Enter);
     assert!(screen(&app, 80, 24)?.contains("Your draft is kept"));
@@ -1244,10 +1246,11 @@ fn avatars_follow_records_hide_with_the_mascot_and_stop_for_reduced_motion() -> 
 #[test]
 fn the_team_profile_shows_model_access_and_only_its_own_actions() -> TestResult {
     let mut app = app()?;
+    press(&mut app, KeyCode::BackTab);
     let effects = press(&mut app, KeyCode::BackTab);
-    assert!(
-        matches!(effects.as_slice(), [Effect::Permissions { agent, change: None }] if agent.as_str() == "main")
-    );
+    assert!(effects.iter().any(
+        |e| matches!(e, Effect::Permissions { agent, change: None } if agent.as_str() == "main")
+    ));
     assert!(press(&mut app, KeyCode::Char('x')).is_empty(), "asked once");
     let rule = |tool: &str, permission| protocol::PermissionView {
         tool: tool.into(),
@@ -1262,9 +1265,9 @@ fn the_team_profile_shows_model_access_and_only_its_own_actions() -> TestResult 
     ));
     let shown = screen(&app, 120, 40)?;
     for expected in [
-        "allows   read files",
-        "asks     ask other agents",
-        "model    ",
+        "+ read files",
+        "ask other agents (asks first)",
+        "model ",
         "enter talk",
     ] {
         assert!(shown.contains(expected), "{expected}\n{shown}");
@@ -1287,7 +1290,7 @@ fn the_team_profile_shows_model_access_and_only_its_own_actions() -> TestResult 
         };
     }
     let short = screen(&app, 120, 40)?;
-    assert!(short.contains("model    qwen3.5:4b "), "{short}");
+    assert!(short.contains("model qwen3.5:4b "), "{short}");
     assert!(
         !short.contains("127.0.0.1") && !short.contains("ollama"),
         "{short}"
@@ -1300,7 +1303,8 @@ fn the_team_profile_shows_model_access_and_only_its_own_actions() -> TestResult 
     }
     let next = press(&mut app, KeyCode::Down);
     assert!(
-        matches!(next.as_slice(), [Effect::Permissions { agent, .. }] if agent.as_str() == "sora")
+        next.iter()
+            .any(|e| matches!(e, Effect::Permissions { agent, .. } if agent.as_str() == "sora"))
     );
     for (width, height) in [(44, 18), (80, 24), (200, 60)] {
         assert!(screen(&app, width, height)?.contains("@sora"));
@@ -1536,9 +1540,15 @@ fn the_agent_list_ranks_by_need_and_work_and_nests_helpers() -> TestResult {
         .skip_while(|l| !l.contains("AGENTS"))
         .skip(1)
         .collect();
-    let at = |name: &str| rows.iter().position(|l| l.contains(name));
     assert!(shown.contains("AGENTS"), "{shown}");
-    assert!(at("mori") < at("main"), "working before idle:\n{shown}");
+    let listed = |name: &str| {
+        rows.iter()
+            .position(|l| l.chars().take(35).collect::<String>().contains(name))
+    };
+    assert!(
+        listed("mori") < listed("main"),
+        "working before idle:\n{shown}"
+    );
     assert!(
         rows.iter().any(|l| l.contains("`- ") && l.contains("sora")),
         "{shown}"
@@ -1556,11 +1566,15 @@ fn the_agent_list_ranks_by_need_and_work_and_nests_helpers() -> TestResult {
 }
 
 #[test]
-fn the_agent_list_is_bounded_with_thousands_of_agents_and_a_lone_agent_has_none() -> TestResult {
+fn the_agent_list_is_bounded_with_thousands_of_agents_and_complete_with_one() -> TestResult {
     let mut app = app()?;
     app.agents.truncate(1);
     beside_a_conversation(&mut app)?;
-    assert!(!screen(&app, 140, 36)?.contains("AGENTS"));
+    let alone = screen(&app, 140, 36)?;
+    assert!(
+        alone.contains("AGENTS") && !alone.contains("more in Team"),
+        "{alone}"
+    );
 
     app.agents = (0..5_000)
         .map(|n| agent(&format!("a{n}")))
@@ -1796,6 +1810,7 @@ fn a_repair_is_shown_from_the_record_and_a_redone_helper_is_listed_once() -> Tes
             steps: vec![
                 step("@mori: document auth", protocol::StepAction::Kept),
                 step("@sora: document storage", protocol::StepAction::Redone),
+                step("@mori: document network", protocol::StepAction::Kept),
             ],
         }],
         spent: protocol::Spend::default(),
@@ -1806,18 +1821,304 @@ fn a_repair_is_shown_from_the_record_and_a_redone_helper_is_listed_once() -> Tes
         .map(ToString::to_string)
         .collect();
     let at = |text: &str| drawn.iter().position(|l| l.contains(text));
+    let row = |text: &str| at(text).map(|at| drawn[at].clone()).unwrap_or_default();
+    assert!(row("document auth").contains("kept"), "{drawn:?}");
     assert!(
-        at("@mori") < at("repair boundary: storage.txt"),
+        row("document storage  ").is_empty() && row("document network").contains("kept"),
+        "a step kept after a redone one still says kept: {drawn:?}"
+    );
+    assert!(
+        drawn
+            .iter()
+            .any(|l| l.contains("running again") && l.contains("document storage")),
         "{drawn:?}"
     );
-    assert!(at("repair boundary") < at("@sora"), "{drawn:?}");
+    assert!(
+        at("document auth") < at("running again") && at("running again") < at("document network"),
+        "steps stay in the order they first ran: {drawn:?}"
+    );
+    assert!(!drawn.iter().any(|l| l.contains("boundary")), "{drawn:?}");
 
     app.inspected = Some(Box::new(super::inspector::Inspected {
         report: Box::new(report),
         context: None,
     }));
     let shown = screen(&app, 140, 36)?;
-    assert!(shown.contains("selective repair"), "{shown}");
-    assert!(shown.contains("1 preserved - 1 recomputed"), "{shown}");
+    assert!(shown.contains("Repairing - storage.txt changed"), "{shown}");
+    assert!(shown.contains("running again"), "{shown}");
+    Ok(())
+}
+
+fn drawn(
+    app: &App,
+    theme: &Theme,
+    width: u16,
+    height: u16,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let mut terminal = Terminal::new(TestBackend::new(width, height))?;
+    theme.next_frame();
+    terminal.draw(|frame| draw(app, theme, frame))?;
+    let buffer = terminal.backend().buffer();
+    Ok(buffer
+        .content
+        .chunks(usize::from(width))
+        .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>() + "\n")
+        .collect())
+}
+
+fn unicode(app: &App) -> Theme {
+    Theme::detect(app.prefs.theme, false, |name| match name {
+        "LANG" => Some("C.UTF-8".to_owned()),
+        "COLORTERM" => Some("truecolor".to_owned()),
+        _ => None,
+    })
+}
+
+fn populated() -> Result<App, Box<dyn std::error::Error>> {
+    let mut app = app()?;
+    app.agents.push(agent("mori")?);
+    let awkward = "日本語の長いタスク e\u{301} \u{1b}[2J \u{1b}]0;x\u{7} 👩‍👩‍👧 end";
+    let mut parent = task(1, "main", RunState::Running)?;
+    parent.input = awkward.into();
+    let mut helper = task(2, "sora", RunState::Waiting)?;
+    helper.parent = Some(parent.id);
+    let mut finished = task(3, "mori", RunState::Completed)?;
+    finished.result = Some(format!("# {awkward}\n\n```rust\nlet a = 1;\n```"));
+    app.runs = vec![parent.clone(), helper, finished];
+    answered(&mut app, &[awkward]);
+    app.conversation[0].run = parent.id;
+    remembered(&mut app, MemoryStatus::Current)?;
+    Ok(app)
+}
+
+#[test]
+fn every_screen_fits_every_size_with_awkward_text() -> TestResult {
+    let mut app = populated()?;
+    let plain = Theme::detect(app.prefs.theme, true, |_| None);
+    let fancy = unicode(&app);
+    let sizes = [
+        (1, 1),
+        (20, 6),
+        (40, 12),
+        (76, 24),
+        (112, 36),
+        (160, 44),
+        (250, 66),
+    ];
+    let check = |app: &App| -> TestResult {
+        for theme in [&plain, &fancy] {
+            for (width, height) in sizes {
+                let shown = drawn(app, theme, width, height)?;
+                assert!(!shown.contains('\u{1b}'), "{width}x{height}\n{shown}");
+            }
+        }
+        Ok(())
+    };
+    for view in [View::Work, View::Memory, View::Team, View::Runs] {
+        app.show(view);
+        check(&app)?;
+    }
+    let finished = app.runs[2].clone();
+    app.show(View::Runs);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    app.update(Msg::Opened(Ok(report(finished))));
+    assert!(matches!(app.overlay, Some(Overlay::Task(_))));
+    check(&app)?;
+    for overlay in [
+        Overlay::Help,
+        Overlay::Question,
+        Overlay::Settings { index: 0 },
+        Overlay::History {
+            query: String::new(),
+            index: 1,
+        },
+        Overlay::Inbox { index: 0 },
+    ] {
+        app.overlay = Some(overlay);
+        check(&app)?;
+    }
+    app.overlay = None;
+    app.runs.clear();
+    app.conversation.clear();
+    for view in [View::Work, View::Memory, View::Team, View::Runs] {
+        app.show(view);
+        check(&app)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn four_tabs_cycle_and_keep_drafts_and_selections() -> TestResult {
+    let mut app = populated()?;
+    type_text(&mut app, "half a thought");
+    for expected in [View::Memory, View::Team, View::Runs, View::Work] {
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.view, expected);
+    }
+    press(&mut app, KeyCode::BackTab);
+    assert_eq!(app.view, View::Runs);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::BackTab);
+    assert_eq!(app.view, View::Team);
+    press(&mut app, KeyCode::Right);
+    for (width, height) in [(40, 12), (250, 66)] {
+        screen(&app, width, height)?;
+    }
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.run_index, 1);
+    press(&mut app, KeyCode::BackTab);
+    assert_eq!(app.team_index, 1);
+    app.show(View::Work);
+    assert_eq!(app.composer, "half a thought");
+    Ok(())
+}
+
+#[test]
+fn runs_lists_by_state_previews_the_chosen_task_and_follows_ctrl_l() -> TestResult {
+    let mut app = populated()?;
+    let effects = control(&mut app, 'l');
+    assert_eq!(app.view, View::Runs);
+    let shown_run = app.conversation[0].run;
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::Open(run) if *run == shown_run)),
+        "{effects:?}"
+    );
+    app.update(Msg::Opened(Ok(report(app.runs[0].clone()))));
+    assert!(matches!(&app.overlay, Some(Overlay::Task(page)) if page.report.run.id == shown_run));
+    press(&mut app, KeyCode::Esc);
+    assert_eq!((app.view, app.overlay.is_none()), (View::Runs, true));
+
+    let listed = screen(&app, 140, 36)?;
+    let at = |text: &str| listed.find(text);
+    assert!(
+        at("RUNNING") < at("FINISHED") && at("FINISHED") < at("job 3"),
+        "{listed}"
+    );
+    press(&mut app, KeyCode::Down);
+    let asked = press(&mut app, KeyCode::Down);
+    let chosen = app.runs[2].id;
+    assert!(
+        asked
+            .iter()
+            .any(|e| matches!(e, Effect::Open(run) if *run == chosen)),
+        "{asked:?}"
+    );
+    app.update(Msg::Opened(Ok(report(app.runs[2].clone()))));
+    assert!(app.overlay.is_none(), "a preview takes no focus");
+    let preview = screen(&app, 140, 36)?;
+    assert!(preview.contains("enter opens this task"), "{preview}");
+    assert!(press(&mut app, KeyCode::Char('s')).is_empty(), "finished");
+    press(&mut app, KeyCode::Char('/'));
+    assert!(matches!(app.overlay, Some(Overlay::History { .. })));
+    Ok(())
+}
+
+#[test]
+fn a_starter_fills_the_composer_and_sends_nothing() -> TestResult {
+    let mut app = app()?;
+    assert!(screen(&app, 120, 40)?.contains("START WITH"));
+    assert!(press(&mut app, KeyCode::Down).is_empty());
+    let effects = press(&mut app, KeyCode::Enter);
+    assert!(
+        !effects.iter().any(|e| matches!(e, Effect::Submit { .. })),
+        "{effects:?}"
+    );
+    assert_eq!(app.composer, super::welcome::STARTERS[0].0);
+    Ok(())
+}
+
+#[test]
+fn team_draws_each_agents_own_creature_and_pages_the_cards() -> TestResult {
+    let mut app = app()?;
+    app.agents = (0..6u8)
+        .map(|n| {
+            let mut one = agent(&format!("agent{n}"))?;
+            one.avatar = protocol::Avatar {
+                creature: n,
+                ..protocol::Avatar::default()
+            };
+            Ok(one)
+        })
+        .collect::<Result<_, &'static str>>()?;
+    app.pet.still = true;
+    app.show(View::Team);
+    let theme = unicode(&app);
+    let shown = drawn(&app, &theme, 120, 40)?;
+    assert!(shown.contains("1-4 of 6"), "{shown}");
+    for (n, one) in app.agents.iter().take(4).enumerate() {
+        let art = theme.portrait(one.avatar, app.mood(one), None, None, None, false);
+        for row in art {
+            let row = row.to_string();
+            assert!(shown.contains(row.trim()), "agent{n} {row:?}\n{shown}");
+        }
+    }
+    assert!(!shown.contains("agent4"), "offscreen cards are not built");
+    for _ in 0..4 {
+        press(&mut app, KeyCode::Right);
+    }
+    assert!(drawn(&app, &theme, 120, 40)?.contains("agent4"));
+    Ok(())
+}
+
+#[test]
+fn memory_keeps_three_views_and_says_when_counts_are_capped() -> TestResult {
+    let mut app = app()?;
+    app.show(View::Memory);
+    remembered(&mut app, MemoryStatus::Current)?;
+    let list = screen(&app, 120, 40)?;
+    assert!(list.contains("all 1 "), "{list}");
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Right);
+    let connected = screen(&app, 120, 40)?;
+    assert!(
+        connected.contains("CAME FROM") && connected.contains("GIVEN TO"),
+        "{connected}"
+    );
+    if let Some(loaded) = &mut app.memory.loaded {
+        let note = loaded.notes[0].clone();
+        loaded.notes = vec![note; super::memory_view::LIMIT];
+    }
+    let full = screen(&app, 120, 40)?;
+    assert!(full.contains("all 100+"), "{full}");
+    Ok(())
+}
+
+#[test]
+fn stillness_and_low_memory_stop_sampling_and_an_unchanged_reading_is_not_redrawn() -> TestResult {
+    let mut app = populated()?;
+    screen(&app, 140, 36)?;
+    assert!(app.pulsing());
+    app.pet.still = true;
+    assert!(!app.pulsing());
+    app.pet.still = false;
+    app.pet.strained = true;
+    assert!(!app.pulsing() && app.sample_usage().is_none());
+    app.pet.strained = false;
+    assert!(app.sample_usage().is_some());
+
+    let now = std::time::Instant::now();
+    let sample = |seconds| {
+        Msg::Usage(Ok(super::usage::Sampled {
+            pid: 9,
+            tui: super::usage::Reading {
+                ticks: 0,
+                rss_kb: 2048,
+                at: now + std::time::Duration::from_secs(seconds),
+            },
+            daemon: None,
+        }))
+    };
+    app.update(sample(0));
+    assert!(!app.quiet, "the first numbers are new");
+    let mut settled = false;
+    for n in 1..80 {
+        app.update(sample(n * 2));
+        settled |= app.quiet;
+    }
+    assert!(settled, "a flat reading changes nothing on screen");
     Ok(())
 }

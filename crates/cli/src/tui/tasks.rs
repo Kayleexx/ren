@@ -1,9 +1,11 @@
 //! Finding a task, reading it and stopping it. Everything shown is the daemon's record.
 
 use super::{
+    app::elapsed,
     app::{App, unfinished},
-    execution, inspector, markdown,
-    theme::{Theme, fit, window, wrap},
+    execution, inspector, kit, markdown,
+    memory::ago,
+    theme::{Theme, fit, wrap},
 };
 use crate::output;
 use crossterm::event::KeyCode;
@@ -30,7 +32,8 @@ pub(super) fn label(status: RunState) -> &'static str {
 /// Tasks matching every word, searched in the agent, the state and the request.
 pub(super) fn matching<'a>(runs: &'a [RunView], query: &str) -> Vec<&'a RunView> {
     let query = query.to_lowercase();
-    runs.iter()
+    let mut found: Vec<&RunView> = runs
+        .iter()
         .filter(|run| {
             let open = if unfinished(run.status) {
                 "unfinished"
@@ -41,7 +44,9 @@ pub(super) fn matching<'a>(runs: &'a [RunView], query: &str) -> Vec<&'a RunView>
                 format!("@{} {} {open} {}", run.agent, label(run.status), run.input).to_lowercase();
             query.split_whitespace().all(|word| text.contains(word))
         })
-        .collect()
+        .collect();
+    found.sort_by_key(|run| !unfinished(run.status));
+    found
 }
 
 /// How much of a task is shown: the answer, then what it did, then the raw record.
@@ -187,24 +192,43 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
             .map(|line| Line::styled(line, style))
             .collect()
     };
-    let helper = if run.parent.is_some() {
-        format!(" {} helping another task", g.sep)
-    } else {
-        String::new()
-    };
-    let mut head = vec![
-        Span::styled(format!("@{}", run.agent), theme.accent),
-        Span::styled(
-            format!(" {} {}{helper}", g.sep, label(run.status)),
-            theme.muted,
-        ),
-    ];
+    let mut lines = plain(&run.input, theme.strong);
+    let (symbol, tone) = state_mark(app, theme, run);
+    let mut head = vec![Span::styled(
+        format!("{symbol} {}", label(run.status)),
+        tone,
+    )];
+    head.push(Span::styled(format!(" {} ", g.sep), theme.muted));
     if let Some(face) = app.face(theme, &run.agent) {
-        head.splice(0..0, [face, Span::raw(" ")]);
+        head.extend([face, Span::raw(" ")]);
     }
-    let mut lines = vec![Line::from(head), Line::default()];
-    lines.extend(plain(&format!("{} {}", g.pointer, run.input), theme.strong));
+    head.push(Span::styled(format!("@{}", run.agent), theme.accent));
+    let mut about = vec![format!("started {}", ago(elapsed(run.created_at)))];
+    if report.spent.model_calls > 0 {
+        about.push(format!("{} model call(s)", report.spent.model_calls));
+    }
+    match report.repairs.len() {
+        0 => {}
+        1 => about.push("repaired once".to_owned()),
+        n => about.push(format!("repaired {n} times")),
+    }
+    if run.parent.is_some() {
+        about.push("helping another task".to_owned());
+    }
+    let sep = format!(" {} ", g.sep);
+    head.push(Span::styled(
+        format!("{sep}{}", about.join(&sep)),
+        theme.muted,
+    ));
+    lines.push(Line::from(head));
     lines.push(Line::default());
+    lines.push(sections(theme, page));
+    lines.push(Line::default());
+    let asked = super::attention::asked(app, theme, run.id, width);
+    if !asked.is_empty() {
+        lines.extend(asked);
+        lines.push(Line::default());
+    }
     let tools: Vec<&RunStep> = report
         .steps
         .iter()
@@ -215,11 +239,6 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
             if let Some((text, good)) = super::inspector::validity(report) {
                 let style = if good { theme.muted } else { theme.attention };
                 lines.extend(plain(&format!("context: {text}"), style));
-                lines.push(Line::default());
-            }
-            if !report.children.is_empty() || !report.repairs.is_empty() {
-                lines.push(Line::styled("EXECUTION", theme.muted));
-                lines.extend(execution::tree(app, theme, report, width));
                 lines.push(Line::default());
             }
             match (&run.result, &run.error, &run.waiting) {
@@ -238,6 +257,11 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
             for step in tools.iter().filter(|s| s.status == "needs_resolution") {
                 let text = format!("May already have happened: {}", described(&step.label));
                 lines.extend(plain(&text, theme.attention));
+            }
+            if !report.children.is_empty() || !report.repairs.is_empty() {
+                lines.push(Line::default());
+                lines.push(Line::styled("EXECUTION", theme.muted));
+                lines.extend(execution::tree(app, theme, report, width));
             }
         }
         Detail::Steps => {
@@ -305,26 +329,14 @@ fn lens_head(view: &ContextView, theme: &Theme, width: usize) -> Vec<Line<'stati
         ]),
         inspector::bar(theme, view, width.min(60)),
     ];
-    let styles = inspector::styles(theme);
-    let sums = inspector::totals(view);
-    let mut legend: Vec<Span<'static>> = Vec::new();
-    for (index, name) in inspector::PARTS.iter().enumerate() {
-        if sums[index] == 0 {
-            continue;
-        }
-        legend.push(Span::styled(inspector::glyph(theme, index), styles[index]));
-        legend.push(Span::raw(format!(
-            " {name} {}   ",
-            inspector::kilo(sums[index])
-        )));
-    }
     let dot = if theme.unicode { "·" } else { "." };
-    legend.push(Span::styled(dot, theme.muted));
-    legend.push(Span::raw(format!(
-        " reserved for the answer {}",
-        inspector::kilo(view.reserved_output)
-    )));
-    lines.push(Line::from(legend));
+    lines.push(Line::styled(
+        format!(
+            "{dot} reserved for the answer {}",
+            inspector::kilo(view.reserved_output)
+        ),
+        theme.muted,
+    ));
     let counted = match view.reported_input {
         Some(measured) => format!(
             "{measured} input tokens, measured by the provider (window {})",
@@ -383,9 +395,17 @@ fn lens_head(view: &ContextView, theme: &Theme, width: usize) -> Vec<Line<'stati
     lines
 }
 
-fn lens_body(view: &ContextView, theme: &Theme, width: usize) -> Vec<Line<'static>> {
+fn lens_body(
+    page: &TaskPage,
+    view: &ContextView,
+    theme: &Theme,
+    width: usize,
+) -> Vec<Line<'static>> {
     let g = theme.glyphs;
-    let mut lines = lens_head(view, theme, width);
+    let mut lines = vec![sections(theme, page), Line::default()];
+    lines.extend(lens_head(view, theme, width));
+    lines.push(Line::default());
+    lines.extend(shares(theme, view, width));
     lines.push(Line::default());
     for block in &view.blocks {
         let name = match block.kind.as_str() {
@@ -407,7 +427,29 @@ fn lens_body(view: &ContextView, theme: &Theme, width: usize) -> Vec<Line<'stati
     lines
 }
 
-/// Only the keys that do something for this task.
+fn shares(theme: &Theme, view: &ContextView, width: usize) -> Vec<Line<'static>> {
+    let sums = inspector::totals(view);
+    let most = sums.iter().copied().max().unwrap_or(0);
+    let styles = inspector::styles(theme);
+    let cells = width.saturating_sub(24).min(28);
+    inspector::PARTS
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| sums[*index] > 0)
+        .map(|(index, name)| {
+            Line::from(vec![
+                Span::styled(
+                    format!("{} ", inspector::glyph(theme, index)),
+                    styles[index],
+                ),
+                Span::raw(format!("{name:<14}")),
+                Span::styled(format!("~{:<6}", inspector::kilo(sums[index])), theme.muted),
+                Span::styled(kit::meter(theme, sums[index], most, cells), styles[index]),
+            ])
+        })
+        .collect()
+}
+
 fn keys(page: &TaskPage, sep: &str) -> String {
     if page.confirming {
         return format!(
@@ -447,13 +489,13 @@ fn keys(page: &TaskPage, sep: &str) -> String {
     keys.join(&format!(" {sep} "))
 }
 
-/// The task, with its keys pinned to the last rows.
 pub(super) fn draw_page(
     app: &App,
     page: &TaskPage,
     theme: &Theme,
     frame: &mut Frame<'_>,
     area: Rect,
+    focused: bool,
 ) {
     let width = usize::from(area.width);
     let style = if page.confirming {
@@ -461,19 +503,25 @@ pub(super) fn draw_page(
     } else {
         theme.muted
     };
-    let keys = wrap(&keys(page, theme.glyphs.sep), width);
+    let hint = if focused {
+        keys(page, theme.glyphs.sep)
+    } else {
+        "enter opens this task".to_owned()
+    };
+    let keys = wrap(&hint, width);
     let pinned = (keys.len() as u16).min(area.height);
     let above = area.height - pinned;
     let lines = match &page.lens {
-        Some(view) => lens_body(view, theme, width),
+        Some(view) => lens_body(page, view, theme, width),
         None => body(app, page, theme, width),
     };
-    // A chosen helper is always on screen; otherwise the user scrolls.
-    let skip = if page.lens.is_some() || page.report.children.is_empty() {
-        usize::from(page.scroll).min(lines.len().saturating_sub(usize::from(above)))
-    } else {
-        let chosen = lines.len() - page.report.children.len() + page.helper;
+    let most = lines.len().saturating_sub(usize::from(above));
+    let helpers = page.report.children.len();
+    let skip = if page.lens.is_none() && page.helper > 0 && page.scroll == 0 {
+        let chosen = lines.len().saturating_sub(helpers) + page.helper;
         (chosen + 1).saturating_sub(usize::from(above))
+    } else {
+        usize::from(page.scroll).min(most)
     };
     let shown: Vec<Line<'static>> = lines.into_iter().skip(skip).collect();
     frame.render_widget(
@@ -487,55 +535,27 @@ pub(super) fn draw_page(
     );
 }
 
-/// The searchable list of this workspace's latest tasks.
-pub(super) fn history(
-    app: &App,
-    theme: &Theme,
-    query: &str,
-    index: usize,
-    width: u16,
-    room: usize,
-) -> Vec<Line<'static>> {
-    let g = theme.glyphs;
-    let width = usize::from(width);
-    let found = matching(&app.runs, query);
-    let search = if query.is_empty() {
-        Span::styled("type to search", theme.muted)
-    } else {
-        Span::raw(fit(query, width.saturating_sub(2), g.ellipsis))
+fn sections(theme: &Theme, page: &TaskPage) -> Line<'static> {
+    let current = match (&page.lens, page.detail) {
+        (Some(_), _) => 3,
+        (None, Detail::Summary) => 0,
+        (None, Detail::Steps) => 1,
+        (None, Detail::Diagnostics) => 2,
     };
-    let mut lines = vec![
-        Line::from(vec![
-            Span::styled(format!("{} ", g.pointer), theme.accent),
-            search,
-        ]),
-        Line::default(),
-    ];
-    if found.is_empty() {
-        let none = if app.runs.is_empty() {
-            "no tasks yet"
-        } else {
-            "no task matches"
-        };
-        lines.push(Line::styled(none, theme.muted));
-    }
-    for position in window(index, found.len(), room.saturating_sub(3).max(1)) {
-        let run = found[position];
-        let chosen = position == index;
-        let mark = if chosen { g.pointer } else { " " };
-        let nested = if run.parent.is_some() { "  " } else { "" };
-        let text = format!(
-            "{mark} {:<10} {nested}@{:<12} {}",
-            label(run.status),
-            run.agent,
-            run.input
-        );
-        let style = if chosen {
-            theme.accent.patch(theme.selected)
-        } else {
-            Style::new()
-        };
-        lines.push(Line::styled(fit(&text, width, g.ellipsis), style));
-    }
-    lines
+    let spans = ["summary", "steps", "diagnostics", "context"]
+        .into_iter()
+        .enumerate()
+        .flat_map(|(index, name)| {
+            let (text, style) = if index == current {
+                (format!("[ {name} ]"), theme.accent)
+            } else {
+                (format!("  {name}  "), theme.muted)
+            };
+            [Span::styled(text, style), Span::raw(" ")]
+        });
+    Line::from(spans.collect::<Vec<_>>())
+}
+
+pub(super) fn state_mark(app: &App, theme: &Theme, run: &RunView) -> (&'static str, Style) {
+    super::sidebar::helper_mark(app, theme, run, 0)
 }
