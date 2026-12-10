@@ -8,6 +8,7 @@ use super::{
     learn, parse_id,
     policy::enforce_in,
     recall::experience,
+    repair::TOKENS,
 };
 use crate::{
     model::{Message, ModelResponse, ToolCall},
@@ -87,11 +88,13 @@ impl Database {
 
     pub fn usage(&self, execution: &Execution) -> Result<Usage, StorageError> {
         let (steps, tokens): (u32, i64) = self.connection.query_row(
-            "SELECT count(*), coalesce(sum(
-                 coalesce(json_extract(i.response_json, '$.usage.input_tokens'), 0)
-               + coalesce(json_extract(i.response_json, '$.usage.output_tokens'), 0)), 0)
-             FROM model_invocations i JOIN attempts a ON a.id = i.attempt_id
-             WHERE a.task_id = ?1 AND i.status = 'completed'",
+            &format!(
+                "SELECT count(*), coalesce(sum(coalesce(nullif({TOKENS}, 0),
+                     length(i.response_json) / 4 + (SELECT coalesce(sum(b.tokens), 0)
+                         FROM context_blocks b WHERE b.invocation_id = i.id))), 0)
+                 FROM model_invocations i JOIN attempts a ON a.id = i.attempt_id
+                 WHERE a.task_id = ?1 AND i.status = 'completed'"
+            ),
             [execution.task.to_string()],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;

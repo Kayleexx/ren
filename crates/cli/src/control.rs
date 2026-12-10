@@ -98,6 +98,9 @@ pub(crate) async fn inspect(context: &Context, run: String) -> Result<(), Client
         report.spent.wasted_calls,
         report.spent.wasted_tokens
     );
+    if let Some(note) = report.spent.unreported() {
+        println!("{note}");
+    }
     if let Some(error) = &report.run.error {
         println!("failed: {}", output::line(error, 300));
     }

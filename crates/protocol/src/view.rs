@@ -325,6 +325,19 @@ pub struct Spend {
     pub tokens: u64,
     pub wasted_calls: u32,
     pub wasted_tokens: u64,
+    #[serde(default)]
+    pub unreported_calls: u32,
+}
+
+impl Spend {
+    pub fn unreported(&self) -> Option<String> {
+        (self.unreported_calls > 0).then(|| {
+            format!(
+                "{} call(s) did not report token use, so the totals leave them out",
+                self.unreported_calls
+            )
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

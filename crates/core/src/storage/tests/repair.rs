@@ -615,3 +615,29 @@ fn a_note_written_by_a_discarded_step_is_no_longer_current() -> Outcome {
     );
     Ok(())
 }
+
+#[test]
+fn a_call_without_reported_usage_counts_as_unknown_and_still_fills_the_budget() -> Outcome {
+    let (_temp, _lock, mut db, ws) = configured()?;
+    let (run, execution) = super::context::start(&mut db, ws, "go", 1)?;
+    let begun = db.begin_invocation(&execution, usize::MAX, |_| {
+        let block = crate::storage::snapshot::Block {
+            kind: "request",
+            source: String::new(),
+            revision: 0,
+            tokens: 400,
+            why: "the request",
+            after_seq: None,
+        };
+        Ok(((), "{}".to_owned(), vec![block]))
+    })?;
+    let Begin::Ready(invocation, ()) = begun else {
+        return Err("not ready".into());
+    };
+    db.complete(&execution, invocation, &answer("done", Vec::new()))?;
+    let spent = db.spend(run)?;
+    assert_eq!((spent.model_calls, spent.unreported_calls), (1, 1));
+    assert_eq!(spent.tokens, 0);
+    assert!(db.usage(&execution)?.tokens >= 400);
+    Ok(())
+}

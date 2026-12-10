@@ -292,6 +292,10 @@ pub(super) fn tree(
                 spent.wasted_calls, spent.wasted_tokens
             ));
         }
+        if let Some(note) = spent.unreported() {
+            text.push_str("; ");
+            text.push_str(&note);
+        }
         lines.extend(
             wrap(&text, width)
                 .into_iter()

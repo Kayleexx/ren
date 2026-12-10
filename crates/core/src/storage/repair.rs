@@ -7,7 +7,7 @@ use rusqlite::{OptionalExtension, params};
 
 const MAX_STEPS: usize = 40;
 const LABEL: usize = 80;
-const TOKENS: &str = "coalesce(json_extract(i.response_json, '$.usage.input_tokens'), 0)
+pub(super) const TOKENS: &str = "coalesce(json_extract(i.response_json, '$.usage.input_tokens'), 0)
     + coalesce(json_extract(i.response_json, '$.usage.output_tokens'), 0)";
 
 pub(super) struct Plan {
@@ -272,7 +272,7 @@ impl Database {
     }
 
     pub fn spend(&self, run: RunId) -> Result<Spend, StorageError> {
-        let (calls, tokens, kept_calls, kept_tokens): (u32, i64, u32, i64) =
+        let (calls, tokens, kept_calls, kept_tokens, unreported): (u32, i64, u32, i64, u32) =
             self.connection.query_row(
                 &format!(
                     "WITH RECURSIVE everything (id, live) AS (
@@ -293,16 +293,26 @@ impl Database {
                          coalesce(sum(CASE WHEN e.live AND EXISTS (
                              SELECT 1 FROM session_messages m
                              WHERE m.invocation_id = i.id AND m.superseded = 0)
-                             THEN {TOKENS} ELSE 0 END), 0)
+                             THEN {TOKENS} ELSE 0 END), 0),
+                         coalesce(sum({TOKENS} = 0), 0)
                      FROM everything e JOIN tasks t ON t.run_id = e.id
                      JOIN attempts a ON a.task_id = t.id
                      JOIN model_invocations i ON i.attempt_id = a.id
                      WHERE i.status = 'completed'"
                 ),
                 [run.to_string()],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
             )?;
         Ok(Spend {
+            unreported_calls: unreported,
             model_calls: calls,
             tokens: tokens.unsigned_abs(),
             wasted_calls: calls.saturating_sub(kept_calls),
