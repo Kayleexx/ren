@@ -36,10 +36,7 @@ fn version_help_and_usage_errors() -> TestResult {
     let home = tempfile::tempdir()?;
     let version = ren(home.path(), &["--version"])?;
     assert!(version.status.success());
-    assert_eq!(
-        text(&version)?.trim(),
-        concat!("ren ", env!("CARGO_PKG_VERSION"))
-    );
+    assert_eq!(text(&version)?.trim(), format!("ren {}", protocol::VERSION));
 
     let help = ren(home.path(), &["--help"])?;
     assert!(help.status.success());

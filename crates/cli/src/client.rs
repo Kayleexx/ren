@@ -3,7 +3,7 @@
 use protocol::{
     ErrorBody, ErrorCategory, MAX_FRAME_BYTES, Outcome, PROTOCOL_VERSION, ProtocolError,
     PullProgress, Request, RequestEnvelope, RequestId, Response, RunId, Update, decode_response,
-    encode,
+    encode, revision_time,
 };
 use runtime::{
     id::{IdSource, SystemIds},
@@ -99,7 +99,11 @@ impl Client {
     /// Starts `rend` in the background unless this version of it is already listening. One left
     /// by an older build is stopped first; its unfinished work resumes in the new one.
     pub(crate) async fn ensure_daemon(&self) -> Result<(), ClientError> {
-        match self.call(Request::Status).await {
+        match expect_reply!(self.call(Request::Status).await, Status) {
+            Ok(status) if status.revision_time < revision_time() => {
+                self.shutdown().await?;
+                eprintln!("restarting the daemon left by an older build of ren");
+            }
             Ok(_) => return Ok(()),
             Err(ClientError::NotRunning) => {}
             Err(ClientError::Protocol(ProtocolError::Version { received }))

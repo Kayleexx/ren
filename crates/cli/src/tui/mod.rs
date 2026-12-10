@@ -374,8 +374,8 @@ fn perform(
             Effect::Status => {
                 let daemon = match expect_reply!(client.call(Request::Status).await, Status) {
                     Ok(s) => format!(
-                        "daemon          running, pid {}, {}",
-                        s.pid, s.daemon_version
+                        "daemon          running, pid {}, {} ({})",
+                        s.pid, s.daemon_version, s.revision
                     ),
                     Err(error) => format!("daemon          {error}"),
                 };

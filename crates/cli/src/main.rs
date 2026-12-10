@@ -29,7 +29,11 @@ use clap::{Parser, Subcommand};
 use std::{path::PathBuf, process::ExitCode};
 
 #[derive(Debug, Parser)]
-#[command(name = "ren", version, about = "A local-first, stateful agent runtime")]
+#[command(
+    name = "ren",
+    version = protocol::VERSION,
+    about = "A local-first, stateful agent runtime"
+)]
 #[command(
     after_help = "Shorthand:\n  ren \"task\"          send a task to @main\n  \
     ren @name \"task\"    send a task to a named agent\n  \

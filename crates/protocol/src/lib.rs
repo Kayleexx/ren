@@ -13,6 +13,13 @@ pub mod state;
 mod view;
 mod work;
 
+pub const REVISION: &str = env!("REN_REVISION");
+pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("REN_REVISION"), ")");
+
+pub fn revision_time() -> u64 {
+    env!("REN_REVISION_TIME").parse().unwrap_or(0)
+}
+
 pub use envelope::{
     MAX_FRAME_BYTES, Outcome, PROTOCOL_VERSION, ProtocolError, RequestEnvelope, ResponseEnvelope,
     decode_request, decode_response, encode,

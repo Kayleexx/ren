@@ -21,7 +21,7 @@ use std::{
 };
 
 #[derive(Debug, Parser)]
-#[command(name = "rend", version, about = "The Ren daemon")]
+#[command(name = "rend", version = protocol::VERSION, about = "The Ren daemon")]
 struct Args {
     /// Data directory [env: REN_DATA_DIR]
     #[arg(long)]
@@ -122,6 +122,8 @@ fn run(args: Args) -> Result<(), DaemonError> {
 
     let status = DaemonStatus {
         daemon_version: env!("CARGO_PKG_VERSION").to_owned(),
+        revision: protocol::REVISION.to_owned(),
+        revision_time: protocol::revision_time(),
         pid: std::process::id(),
         schema_version: SCHEMA_VERSION,
     };

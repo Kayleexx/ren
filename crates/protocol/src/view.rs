@@ -8,6 +8,10 @@ use std::path::PathBuf;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DaemonStatus {
     pub daemon_version: String,
+    #[serde(default)]
+    pub revision: String,
+    #[serde(default)]
+    pub revision_time: u64,
     pub pid: u32,
     pub schema_version: u32,
 }

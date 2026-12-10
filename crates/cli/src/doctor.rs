@@ -44,7 +44,7 @@ impl Report {
 pub(crate) async fn run(data_dir: Option<PathBuf>, config: Option<PathBuf>) -> u8 {
     let env = |name: &str| env::var_os(name);
     let mut report = Report::default();
-    println!("ren {}", env!("CARGO_PKG_VERSION"));
+    println!("ren {}", protocol::VERSION);
 
     match paths::config_path(config, env) {
         Ok(location) => check_config(&mut report, &location),
@@ -130,8 +130,15 @@ async fn check_data(report: &mut Report, directory: &DataDir) {
     let daemon = match expect_reply!(client.call(Request::Status).await, Status) {
         Err(ClientError::NotRunning) => Ok("not running (started when needed)".to_owned()),
         Ok(status) => Ok(format!(
-            "running, pid {}, version {}",
-            status.pid, status.daemon_version
+            "running, pid {}, version {} ({}){}",
+            status.pid,
+            status.daemon_version,
+            status.revision,
+            if status.revision == protocol::REVISION {
+                ""
+            } else {
+                "; a different build from this ren, `ren shutdown` to replace it"
+            }
         )),
         Err(error) => Err(failure(ErrorCategory::DaemonUnavailable)(&error)),
     };
