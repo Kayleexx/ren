@@ -62,7 +62,7 @@ impl Default for Prefs {
             motion: true,
             vim: false,
             mouse: true,
-            rail: true,
+            rail: false,
             usage: true,
         }
     }

@@ -260,7 +260,8 @@ pub(super) enum Effect {
 /// Palette actions as `(command, description)`.
 const CANCELLING: &str = "cancelling…";
 
-pub(super) const ACTIONS: [(&str, &str); 29] = [
+pub(super) const ACTIONS: [(&str, &str); 30] = [
+    ("home", "the lounge: all your agents"),
     ("new", "create an agent: new <name> <purpose>"),
     ("ask", "give another agent part of your task"),
     ("switch", "switch agent"),
@@ -320,6 +321,7 @@ fn aliases(action: &str) -> &'static str {
         "new" => "add agent create",
         "switch" => "talk agent",
         "ask" => "delegate help helper invite",
+        "home" => "lounge welcome agents overview",
         "conversation" => "new chat session thread clear",
         "sessions" => "chats threads history find previous resume rename archive",
         "context" => "tokens lens what it saw inputs memory files",
@@ -366,6 +368,8 @@ pub(super) struct App {
     pub composer: Composer,
     pub suggest: Suggest,
     pub focus: Option<(Asked, usize)>,
+    pub home: bool,
+    pub tile: Option<usize>,
     drafts: HashMap<String, Composer>,
     pub preview: (String, Vec<AttachmentView>),
     pub inspected: Option<Box<Inspected>>,
@@ -437,6 +441,8 @@ impl App {
             composer: Composer::default(),
             suggest: Suggest::default(),
             focus: None,
+            home: false,
+            tile: None,
             drafts: HashMap::new(),
             preview: (String::new(), Vec::new()),
             inspected: None,
@@ -875,6 +881,7 @@ impl App {
             self.reading.follow();
         }
         self.view = View::Work;
+        self.home = false;
         self.refresh().into_iter().collect()
     }
 
@@ -1594,7 +1601,10 @@ impl App {
             }
         }
         if self.view == View::Work
-            && let Some(effects) = self.suggest_key(key).or_else(|| self.inline_key(key))
+            && let Some(effects) = self
+                .suggest_key(key)
+                .or_else(|| self.lounge_key(key))
+                .or_else(|| self.inline_key(key))
         {
             return effects;
         }
@@ -1832,6 +1842,7 @@ impl App {
             _ => new_request_id(),
         };
         self.pending = Some((id, request.clone(), self.composer.to_string()));
+        self.home = false;
         self.sending = true;
         vec![Effect::Submit { id, request }]
     }
@@ -2320,6 +2331,11 @@ impl App {
             "attach" => {
                 self.view = View::Work;
                 self.begin_mention(false);
+            }
+            "home" => {
+                self.show(View::Work);
+                self.home = true;
+                self.tile = None;
             }
             "ask" => {
                 self.view = View::Work;

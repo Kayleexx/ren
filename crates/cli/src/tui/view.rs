@@ -4,6 +4,7 @@ use super::{
     avatar::Mood,
     execution, inline,
     layout::inset,
+    lounge,
     markdown::{self, Block as Part},
     memory_view, overlay, runs, setup_view, sidebar, steps, suggest,
     tasks::described,
@@ -295,22 +296,21 @@ fn footer_line(app: &App, theme: &Theme, width: u16) -> Line<'static> {
         _ if app.overlay.is_some() => {
             format!("esc back {sep} ctrl+k actions {sep} ctrl+d detach")
         }
+        View::Work if app.lounging() => format!(
+            "left/right choose {sep} enter open {sep} / actions {sep} ctrl+k everything {sep} ? help"
+        ),
         View::Work if app.steps.focus.is_some() => {
             format!("up/down move {sep} enter open {sep} a all {sep} esc leave")
         }
         View::Work if app.conversation.is_empty() && app.runs.is_empty() => {
             format!("down picks a starter {sep} ? help {sep} ctrl+d detach")
         }
-        View::Work if app.active_run().is_some() && width >= SIDEBAR_AT => format!(
-            "ctrl+o steps {sep} ctrl+l history {sep} ctrl+t sidebar {sep} ctrl+c cancel {sep} ctrl+d detach"
-        ),
         View::Work if app.active_run().is_some() => {
-            format!("ctrl+c cancel {sep} ctrl+d detach")
+            format!("ctrl+c stop {sep} ctrl+k everything {sep} ctrl+d detach")
         }
-        View::Work if width >= SIDEBAR_AT && !app.conversation.is_empty() => format!(
-            "ctrl+o steps {sep} ctrl+l history {sep} ctrl+t sidebar {sep} ? help {sep} ctrl+d detach"
-        ),
-        View::Work => format!("? help {sep} ctrl+d detach"),
+        View::Work => {
+            format!("/ actions {sep} ctrl+k everything {sep} ? help {sep} ctrl+d detach")
+        }
         View::Memory => format!("{} {sep} ? help", app.memory.keys(sep)),
         View::Team => format!("{} {sep} ? help", team_keys(app, sep)),
         View::Runs => format!(
@@ -587,18 +587,14 @@ fn draw_work(
     body: Rect,
     notice: Option<Line<'static>>,
 ) -> Vec<u16> {
-    let wide = body.width >= SIDEBAR_AT && body.height >= 10;
-    app.wide.set(wide);
+    let lounging = app.lounging();
+    let wide = app.prefs.rail && !lounging && body.width >= SIDEBAR_AT && body.height >= 10;
+    app.wide.set(body.width >= SIDEBAR_AT && body.height >= 10);
     let very_wide = body.width >= ASIDE_AT && body.height >= 20 && !app.conversation.is_empty();
     let mut joints = Vec::new();
     let mut center = body;
     if wide {
-        let side = if app.prefs.rail {
-            sidebar::WIDTH
-        } else {
-            sidebar::STRIP
-        };
-        let split = super::kit::split_rail(theme, frame, body, side + 1);
+        let split = super::kit::split_rail(theme, frame, body, sidebar::WIDTH + 1);
         joints.push(split.joint);
         sidebar::draw(app, theme, frame, pad_top(split.rail), !very_wide);
         center = split.main;
@@ -621,7 +617,9 @@ fn draw_work(
         Constraint::Length(height),
     ])
     .areas(center);
-    if app.conversation.is_empty() {
+    if lounging {
+        lounge::draw(app, theme, frame, talk);
+    } else if app.conversation.is_empty() {
         welcome::draw(app, theme, frame, talk);
     } else {
         conversation(app, theme, frame, talk, wide);
@@ -708,7 +706,13 @@ fn conversation(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect, wid
                         .find(|r| r.id == message.run)
                         .map_or_else(|| app.selected.to_string(), |r| r.agent.to_string());
                     lines.push(Line::default());
-                    lines.push(Line::styled(who, theme.accent));
+                    let face = protocol::AgentName::try_from(who.clone())
+                        .ok()
+                        .and_then(|name| app.face(theme, &name));
+                    let mut spans: Vec<Span<'static>> =
+                        face.into_iter().flat_map(|f| [f, Span::raw(" ")]).collect();
+                    spans.push(Span::styled(who, theme.accent));
+                    lines.push(Line::from(spans));
                 }
                 steps::lines(
                     app,

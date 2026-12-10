@@ -1600,6 +1600,7 @@ fn escape_keeps_typed_words_and_only_leaves_the_rename() -> TestResult {
 }
 
 fn beside_a_conversation(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
+    app.prefs.rail = true;
     answered(app, &["done."]);
     screen(app, 140, 36)?;
     Ok(())
@@ -1677,6 +1678,7 @@ fn the_agent_list_is_bounded_with_thousands_of_agents_and_complete_with_one() ->
 #[test]
 fn the_agent_key_leaves_for_team_where_there_is_no_room_for_the_list() -> TestResult {
     let mut app = app()?;
+    app.prefs.rail = true;
     answered(&mut app, &["done."]);
     screen(&app, 90, 30)?;
     control(&mut app, 't');
@@ -2172,6 +2174,7 @@ fn memory_keeps_three_views_and_says_when_counts_are_capped() -> TestResult {
 #[test]
 fn stillness_and_low_memory_stop_sampling_and_an_unchanged_reading_is_not_redrawn() -> TestResult {
     let mut app = populated()?;
+    app.prefs.rail = true;
     screen(&app, 140, 36)?;
     assert!(app.pulsing());
     app.pet.still = true;
@@ -2281,5 +2284,25 @@ fn a_report_offers_to_talk_to_the_helper_or_have_it_summed_up() -> TestResult {
             ..
         }] if agent.is_main()
     ));
+    Ok(())
+}
+
+#[test]
+fn the_lounge_shows_every_agent_and_opens_the_chosen_one() -> TestResult {
+    let mut app = app()?;
+    app.runs = vec![task(1, "sora", RunState::Completed)?];
+    app.home = true;
+    let shown = screen(&app, 120, 36)?;
+    for expected in ["good to see you again.", "sora", "see findings", "talk"] {
+        assert!(shown.contains(expected), "{expected}\n{shown}");
+    }
+    for width in [1, 24, 60, 250] {
+        screen(&app, width, 12)?;
+    }
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.selected.as_str(), "sora");
+    assert!(!app.lounging() || app.conversation.is_empty());
+    assert!(!app.home);
     Ok(())
 }

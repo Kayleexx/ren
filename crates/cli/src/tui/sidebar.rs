@@ -18,7 +18,6 @@ use ratatui::{
 use std::collections::{HashMap, HashSet};
 
 pub(super) const WIDTH: u16 = 30;
-pub(super) const STRIP: u16 = 3;
 const HELPERS_SHOWN: usize = 5;
 const PORTRAIT_ROWS: usize = 5;
 const HISTORY_SHOWN: usize = 3;
@@ -33,10 +32,6 @@ enum Rank {
 }
 
 pub(super) fn draw(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect, extras: bool) {
-    if !app.prefs.rail {
-        strip(app, theme, frame, area);
-        return;
-    }
     let width = usize::from(area.width);
     let rows = usize::from(area.height);
     let context = if extras {
@@ -149,29 +144,6 @@ fn history(app: &App, theme: &Theme, width: usize) -> Vec<Line<'static>> {
     }
     lines.push(Line::default());
     lines
-}
-
-fn strip(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
-    let g = theme.glyphs;
-    let mut lines = vec![Line::styled(
-        if theme.unicode { "»" } else { ">" },
-        theme.muted,
-    )];
-    lines.push(Line::default());
-    for agent in app
-        .agents
-        .iter()
-        .take(usize::from(area.height).saturating_sub(3))
-    {
-        let (mark, style) = mark(app, theme, agent, rank_of(app, agent), 0);
-        let chosen = agent.name == app.selected;
-        let tick = if chosen { g.pointer } else { " " };
-        lines.push(Line::from(vec![
-            Span::styled(mark, style),
-            Span::styled(tick, theme.accent),
-        ]));
-    }
-    frame.render_widget(Paragraph::new(lines), area);
 }
 
 fn rank_of(app: &App, agent: &AgentView) -> Rank {

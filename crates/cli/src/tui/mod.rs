@@ -14,6 +14,7 @@ mod inline;
 mod inspector;
 mod kit;
 mod layout;
+mod lounge;
 mod markdown;
 mod memory;
 mod memory_view;
@@ -123,6 +124,7 @@ fn mouse(capture: bool) -> io::Result<()> {
 pub(crate) async fn run(context: &Context, start: Start) -> Result<(), ClientError> {
     let (directory, _) = context.directory()?;
     let mut app = App::new(start, directory);
+    app.home = true;
     let ended = session(context, &mut app).await;
     if let Some(workspace) = &app.workspace {
         // Failing to save only repeats the news next time.
