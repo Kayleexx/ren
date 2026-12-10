@@ -66,10 +66,11 @@ ren "which database does the design use?"
 ## In the workspace
 
 - **Home:** Ren opens on your agents, what each is doing and what happened while you were away. `left`/`right` choose one, `enter` opens it, `/home` brings you back.
-- **Ask another agent:** `/ask sora`, then write the task. Its report appears in the current conversation, marked outdated if what it read later changes. `@sora` on its own switches to Sora; inside a longer message it is only a mention.
+- **Talk to another agent:** `@sora` on its own switches to Sora. `@sora check the tests` switches and sends that there. A name later in a message is only a mention. The line above the message box says who will receive it before you press `enter`, and a name that matches nobody sends nothing.
+- **Ask another agent:** `/ask @sora read Cargo.toml` hands over the task and stays in this conversation (`/ask sora` alone lets you write it next). The report appears here, marked outdated if what it read later changes. From a shell: `ren ask @sora "check the tests"`; `ren @sora` opens Sora.
 - **Permissions:** a question appears where the work stopped. `left`/`right` choose, `enter` confirms; nothing is chosen for you.
 - **Write:** `alt+enter` adds a line, `ctrl+left`/`right` move by word, `shift` selects, `ctrl+p`/`n` bring back earlier messages, `ctrl+e` opens `$EDITOR`. Drafts are kept per agent, also after you close Ren.
-- **Attach:** type `@` and pick a file (agents are listed there too). Add `#10-40` for lines. Up to five files and 32 KiB; they are sent with that message only.
+- **Attach:** type `@` and pick a file (agents are listed first; write `@./name` for a file named like an agent). Add `#10-40` for lines. Up to five files and 32 KiB; they are sent with that message only.
 - **Actions:** `/` in an empty message lists them as you type.
 - **Find:** `ctrl+k`, then type. `tab` narrows to one kind of result. `/sessions` lists conversations (`ctrl+e` rename, `ctrl+x` archive).
 - **Runs:** every task, running ones first. A task shows its answer, the helpers it asked, and after a change which steps were kept, run again or thrown away. `ctrl+l` jumps there from a conversation; `/` searches.
@@ -95,7 +96,7 @@ ren permissions main read_file deny       # allow, ask or deny, per agent and to
 
 Without a terminal, a task that needs an answer exits with status 3 and says how to answer; nothing is approved by itself. In the workspace, `ctrl+a` answers.
 
-`ren shutdown` (or `/shutdown` in the workspace) stops the daemon. Unfinished tasks resume when it next starts. Upgrading Ren restarts an older daemon automatically and migrates its data; there is no downgrade.
+`ren shutdown` (or `/shutdown` in the workspace) stops the daemon. Unfinished tasks resume when it next starts. After an upgrade the next command replaces an idle daemon from the older build and migrates its data; if it still has unfinished tasks, Ren says so and `ren shutdown` replaces it when you are ready. `ren doctor` shows both builds. There is no downgrade.
 
 Setup lists installed models and, when Ollama is running, optional downloads that fit your machine. Nothing is downloaded without confirmation, and Ren never installs software. `/settings` changes the theme, mascot, animations, keys and mouse; `/model` changes the model.
 
@@ -131,7 +132,7 @@ With a local model, Ren also learns from finished conversations when nothing els
 
 Forgetting erases the note, its index entry and what was derived from it, and the tasks that carried it are never sent to a model again. Your task history and any backups still hold what was said.
 
-If something a task was given changes before its answer is accepted (a note it could read, a file it read, or what a helper relied on), Ren re-runs the searches and file reads the task made and compares what they return. It keeps the model turns, tool results and finished helpers that are still valid and redoes the rest from the earliest turn that used something stale, at most three times. A rule or decision added meanwhile is simply appended. Work after a step that may already have had an outside effect is never repeated. `ren inspect <task>` lists what was kept, refreshed or discarded, with token counts. This checks that the answer used current information, not that it is correct.
+If something a task was given changes before its answer is accepted (a note it could read, a file it read, or what a helper relied on), Ren re-runs the searches and file reads the task made and compares what they return. It keeps the model turns, tool results and finished helpers that are still valid and redoes the rest from the earliest turn that used something stale, at most three times. A rule or decision added meanwhile is simply appended. A note the agent saved during a discarded step is set aside for you to accept or reject. Work after a step that may already have had an outside effect is never repeated. `ren inspect <task>` lists what was kept, refreshed or discarded, with token counts. This checks that the answer used current information, not that it is correct.
 
 ## Resources
 
@@ -154,7 +155,12 @@ Ren adapts to the machine by itself: it runs fewer things at once when memory is
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
-cargo test --release -p cli --test agents -- --ignored --nocapture   # performance
+cargo test --release -p cli --test agents performance -- --ignored --nocapture
+cargo build --release --workspace && scripts/e2e.py                  # real terminal, needs tmux
+scripts/bench.py target/release                                      # what the workspace costs while open
+REN_REAL_MODEL=qwen3.5:4b cargo test --release -p cli --test agents real_model -- --ignored --nocapture
 ```
+
+The last one needs Ollama with that model installed; it downloads nothing.
 
 No license has been chosen yet, so all rights are reserved.

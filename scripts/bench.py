@@ -42,11 +42,25 @@ def measure(name, pid, fd, duration):
     )
 
 
+def prepare(base, env):
+    work = Path(base, "work")
+    work.mkdir()
+    for name, line in (("storage", "PostgreSQL"), ("authentication", "tokens"), ("networking", "tcp")):
+        (work / f"{name}.txt").write_text(f"{name}: {line}\n")
+
+    def ren(*arguments):
+        subprocess.run([bin_dir / "ren", *arguments], cwd=work, env=env, check=True, stdout=subprocess.DEVNULL)
+
+    ren("settings", "--script", root / "fixtures/mock/helpers.json", "--no-verify")
+    for agent in ("sora", "mori", "nami"):
+        ren("new", agent, f"Document the {agent} area")
+    ren("permissions", "main", "delegate", "allow")
+
+
 def run(reduced):
     with tempfile.TemporaryDirectory() as base:
-        env = dict(os.environ, REN_BIN=str(bin_dir))
-        subprocess.run([root / "scripts/showcase.sh", base], env=env, check=True, stdout=subprocess.DEVNULL)
-        env.update(REN_DATA_DIR=f"{base}/data", TERM="xterm-256color", COLORTERM="truecolor")
+        env = dict(os.environ, REN_DATA_DIR=f"{base}/data", TERM="xterm-256color", COLORTERM="truecolor")
+        prepare(base, env)
         if reduced:
             env["REN_REDUCED_MOTION"] = "1"
         pid, fd = pty.fork()
