@@ -111,7 +111,7 @@ pub(super) fn draw(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) 
     let bottom = area.bottom();
     let row = |y: u16| Rect::new(x, y.min(bottom), width, u16::from(y < bottom));
     let ellipsis = theme.glyphs.ellipsis;
-    let mut y = area.y + u16::from(area.height >= 20);
+    let mut y = area.y + u16::from(area.height >= 20) + area.height.saturating_sub(24) / 2;
 
     let working = app
         .runs

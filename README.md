@@ -15,6 +15,7 @@ What works today:
 - Memory that lasts across conversations: facts, methods and a record of past tasks, each with its source and history, which you can search, correct and forget.
 - A terminal workspace with Work, Memory, Team and Runs views (`tab` moves between them). `ctrl+k` finds actions, agents, conversations, tasks, notes and files.
 - Attaching a file to a question with `@path` or `@path#10-40`, shown before you send it.
+- Handing a task to another agent yourself, with its report shown in the conversation you asked from.
 - Conversations you can search, resume, rename and archive.
 - A view of what each task was given, and a check that it was still current when the answer was accepted; if not, only the affected steps are redone.
 - Read-only tools: list, read and search files inside the workspace, arithmetic and SHA-256. Agents cannot write files, run commands or browse the web.
@@ -64,12 +65,16 @@ ren "which database does the design use?"
 
 ## In the workspace
 
+- **Home:** Ren opens on your agents, what each is doing and what happened while you were away. `left`/`right` choose one, `enter` opens it, `/home` brings you back.
+- **Ask another agent:** `/ask sora`, then write the task. Its report appears in the current conversation, marked outdated if what it read later changes. Typing `@sora` in an ordinary message only mentions it.
+- **Permissions:** a question appears where the work stopped. `left`/`right` choose, `enter` confirms; nothing is chosen for you.
 - **Write:** `alt+enter` adds a line, `ctrl+left`/`right` move by word, `shift` selects, `ctrl+p`/`n` bring back earlier messages, `ctrl+e` opens `$EDITOR`. Drafts are kept per agent, also after you close Ren.
-- **Attach:** type `@` and pick a file. Add `#10-40` for lines. Up to five files and 32 KiB; they are sent with that message only.
+- **Attach:** type `@` and pick a file (agents are listed there too). Add `#10-40` for lines. Up to five files and 32 KiB; they are sent with that message only.
+- **Actions:** `/` in an empty message lists them as you type.
 - **Find:** `ctrl+k`, then type. `tab` narrows to one kind of result. `/sessions` lists conversations (`ctrl+e` rename, `ctrl+x` archive).
 - **Runs:** every task, running ones first. A task shows its answer, the helpers it asked, and after a change which steps were kept, run again or thrown away. `ctrl+l` jumps there from a conversation; `/` searches.
 - **Context:** `c` on a task, or `/context`, shows exactly what the model was given, split into instructions, conversation, memory and results.
-- **Sidebar:** on a wide terminal it shows your agent's creature, the agents with their helpers nested under them, how full the context is, and the CPU and memory of Ren and its daemon (`ctrl+t` collapses it, `/usage` hides the last part).
+- **Sidebar:** off by default. On a wide terminal `ctrl+t` shows your agent's creature, the agents with their helpers nested under them, how full the context is, and the CPU and memory of Ren and its daemon (`/usage` hides the last part).
 - **Steps:** `ctrl+o` moves through the tool steps in a conversation; `enter` opens one to see its inputs.
 - **Memory:** notes are listed by kind; each shows its full text, where it came from, how it changed and which tasks were given it. `left`/`right` switch between remembered, changes and connections.
 - **Agents:** in Team, arrows choose an agent, `enter` talks or inspects, `t` tasks, `m` notes, `p` permissions, `s` stop.

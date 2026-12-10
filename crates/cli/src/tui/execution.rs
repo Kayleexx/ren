@@ -280,9 +280,6 @@ pub(super) fn tree(
         lines.extend(steps(theme, repair, live, width, repair.steps.len()));
         lines.extend(totals(theme, repair, width));
     }
-    if tools.is_empty() && report.children.is_empty() && report.repairs.is_empty() {
-        lines.push(Line::styled("no tools or helpers used", theme.muted));
-    }
     let spent = report.spent;
     if spent.model_calls > 0 {
         let mut text = format!(
