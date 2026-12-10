@@ -1,0 +1,281 @@
+use super::*;
+
+#[test]
+fn shutdown_needs_an_explicit_confirmation() -> TestResult {
+    let mut app = app()?;
+    press(&mut app, KeyCode::Char('/'));
+    type_text(&mut app, "shutdown");
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
+    assert!(screen(&app, 80, 24)?.contains("Stop the background daemon?"));
+    assert!(app.update(Msg::Paste("\n".into())).is_empty());
+    press(&mut app, KeyCode::Esc);
+    assert!(app.overlay.is_none() && !app.quit);
+
+    press(&mut app, KeyCode::Char('/'));
+    type_text(&mut app, "shutdown");
+    press(&mut app, KeyCode::Enter);
+    let effects = press(&mut app, KeyCode::Enter);
+    assert!(matches!(effects.as_slice(), [Effect::Shutdown]));
+    app.update(Msg::Stopped(Ok(())));
+    assert!(app.quit);
+    Ok(())
+}
+
+#[test]
+fn questions_news_and_delegated_work_come_from_records_and_need_a_deliberate_answer() -> TestResult
+{
+    let mut app = app()?;
+    let run = |n: u128, agent: &str, parent: Option<u128>, status| -> Result<_, &'static str> {
+        Ok(protocol::RunView {
+            id: RunId::new(Uuid::from_u128(n)),
+            agent: AgentName::try_from(agent.to_owned())?,
+            input: format!("job {n}"),
+            status,
+            result: None,
+            error: None,
+            created_at: protocol::Timestamp(0),
+            parent: parent.map(|p| RunId::new(Uuid::from_u128(p))),
+            waiting: (status == RunState::Waiting).then(|| "waiting on other agents".to_owned()),
+        })
+    };
+    let parent = run(1, "main", None, RunState::Waiting)?;
+    let operation = protocol::OperationId::new(Uuid::from_u128(9));
+    app.update(Msg::Snapshot(Ok(Box::new(Snapshot {
+        agent: AgentName::main(),
+        agents: app.agents.clone(),
+        runs: vec![parent.clone(), run(2, "sora", Some(1), RunState::Running)?],
+        conversation: Some(vec![MessageView {
+            run: parent.id,
+            run_status: RunState::Waiting,
+            role: Role::User,
+            content: "big job".into(),
+            report: None,
+            tools: Vec::new(),
+        }]),
+        activity: Some(protocol::ActivityView {
+            cursor: protocol::EventCursor(5),
+            approvals: vec![protocol::ApprovalView {
+                operation,
+                run: parent.id,
+                agent: AgentName::main(),
+                tool: "delegate".into(),
+                arguments: "{\"agent\":\"sora\"}".into(),
+                kind: protocol::ApprovalKind::Permission,
+            }],
+            items: vec![protocol::ActivityItem {
+                kind: protocol::ActivityKind::Completed,
+                run: run(3, "sora", None, RunState::Completed)?,
+            }],
+        }),
+    }))));
+    let shown = screen(&app, 100, 30)?;
+    assert!(shown.contains("@main needs your answer"), "{shown}");
+    assert!(shown.contains("waiting on other agents"), "{shown}");
+    assert!(
+        shown.contains("@sora job 2") && shown.contains("working"),
+        "{shown}"
+    );
+
+    control(&mut app, 'a');
+    assert!(screen(&app, 100, 30)?.contains("agent: sora"));
+    // Neither Enter nor a paste approves anything.
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
+    assert!(app.update(Msg::Paste("a".into())).is_empty());
+    // Nor does a shortcut: pressing ctrl+a again must not mean "always allow".
+    for shortcut in ['a', 'o', 'y', 'n'] {
+        assert!(
+            control(&mut app, shortcut).is_empty(),
+            "ctrl+{shortcut} answered"
+        );
+    }
+    assert!(matches!(app.overlay, Some(Overlay::Question(_))));
+    // And ctrl+d detaches without answering, as the footer says.
+    assert!(control(&mut app, 'd').is_empty() && app.quit);
+    app.quit = false;
+    control(&mut app, 'a');
+    let effects = press(&mut app, KeyCode::Char('o'));
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::Send(Request::Decide { operation: id, decision: protocol::Decision::AllowOnce })]
+            if *id == operation
+    ));
+    assert!(app.overlay.is_none() && app.attention.approvals().is_empty());
+    assert!(screen(&app, 100, 30)?.contains("1 update while you were away"));
+
+    press(&mut app, KeyCode::Char('/'));
+    type_text(&mut app, "inbox");
+    press(&mut app, KeyCode::Enter);
+    assert!(screen(&app, 100, 30)?.contains("@sora finished"));
+
+    let data = tempfile::tempdir()?;
+    let workspace = WorkspaceId::new(Uuid::nil());
+    app.attention.save(data.path(), workspace)?;
+    app.attention.since = None;
+    app.attention.load(data.path(), workspace);
+    assert_eq!(app.attention.since(), protocol::EventCursor(5));
+    // Small terminals must still draw every new page.
+    app.question(None);
+    screen(&app, 30, 9)?;
+    Ok(())
+}
+
+#[test]
+fn permissions_change_only_by_a_deliberate_arrow_and_show_what_the_daemon_says() -> TestResult {
+    let mut app = app()?;
+    press(&mut app, KeyCode::Char('/'));
+    type_text(&mut app, "permissions");
+    let effects = press(&mut app, KeyCode::Enter);
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::Permissions { change: None, .. }]
+    ));
+    let rules = vec![protocol::PermissionView {
+        tool: "delegate".into(),
+        permission: protocol::Permission::Ask,
+    }];
+    app.update(Msg::Permissions(AgentName::main(), Ok(rules)));
+    let shown = screen(&app, 100, 30)?;
+    assert!(
+        shown.contains("Ask other agents") && shown.contains("[ask]"),
+        "{shown}"
+    );
+
+    press(&mut app, KeyCode::Down);
+    for code in [KeyCode::Enter, KeyCode::Char(' '), KeyCode::Char('a')] {
+        assert!(press(&mut app, code).is_empty(), "{code:?} changed a rule");
+    }
+    assert!(app.update(Msg::Paste("a\n".into())).is_empty());
+    let effects = press(&mut app, KeyCode::Right);
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::Permissions { change: Some((tool, protocol::Permission::Deny)), .. }]
+            if tool == "delegate"
+    ));
+    // Nothing is shown as changed until the daemon answers.
+    assert!(screen(&app, 100, 30)?.contains("[ask]"));
+
+    // The first row picks the agent.
+    press(&mut app, KeyCode::Up);
+    let effects = press(&mut app, KeyCode::Right);
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::Permissions { agent, change: None }] if agent.as_str() == "sora"
+    ));
+    screen(&app, 30, 9)?;
+    // Every rule stays on a short screen, with the warning about denying.
+    let all = [
+        "list_files",
+        "read_file",
+        "search_files",
+        "calculate",
+        "sha256",
+        "delegate",
+    ]
+    .map(|tool| protocol::PermissionView {
+        tool: tool.into(),
+        permission: protocol::Permission::Allow,
+    });
+    let sora = AgentName::try_from("sora".to_owned())?;
+    app.update(Msg::Permissions(sora, Ok(all.into())));
+    let small = screen(&app, 50, 18)?;
+    assert!(small.contains("Ask other agents"), "{small}");
+    assert!(small.contains("deny ends tasks"), "{small}");
+    Ok(())
+}
+
+#[test]
+fn enter_alone_never_answers_a_permission_question() -> TestResult {
+    let mut app = app()?;
+    let run = RunId::new(Uuid::from_u128(1));
+    app.conversation = vec![said(run, None)];
+    app.attention.apply(Some(protocol::ActivityView {
+        cursor: protocol::EventCursor::START,
+        items: Vec::new(),
+        approvals: vec![protocol::ApprovalView {
+            operation: protocol::OperationId::new(Uuid::from_u128(2)),
+            run,
+            agent: AgentName::main(),
+            tool: "delegate".into(),
+            arguments: r#"{"agent":"sora"}"#.into(),
+            kind: protocol::ApprovalKind::Permission,
+        }],
+    }));
+    assert!(screen(&app, 100, 30)?.contains("Allow once"));
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
+    type_text(&mut app, "hi");
+    press(&mut app, KeyCode::Right);
+    assert!(
+        !press(&mut app, KeyCode::Enter)
+            .iter()
+            .any(|e| matches!(e, Effect::Send(Request::Decide { .. })))
+    );
+    app.composer.clear();
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Right);
+    assert!(matches!(
+        press(&mut app, KeyCode::Enter).as_slice(),
+        [Effect::Send(Request::Decide {
+            decision: protocol::Decision::Deny,
+            ..
+        })]
+    ));
+    Ok(())
+}
+
+#[test]
+fn switching_while_work_runs_or_a_question_waits_cancels_and_grants_nothing() -> TestResult {
+    let mut app = app()?;
+    app.runs = vec![task(1, "main", RunState::Running)?];
+    app.update(Msg::Update(
+        RunId::new(Uuid::from_u128(1)),
+        Update::Draft {
+            text: "half an answer".into(),
+        },
+    ));
+    asked(&mut app)?;
+    for name in ["@sora", "@main", "@sora"] {
+        type_text(&mut app, name);
+        let effects = press(&mut app, KeyCode::Enter);
+        assert!(
+            effects
+                .iter()
+                .all(|e| !matches!(e, Effect::Send(_) | Effect::Submit { .. })),
+            "{name}: {effects:?}"
+        );
+    }
+    assert_eq!(app.selected.as_str(), "sora");
+    assert!(!screen(&app, 100, 30)?.contains("half an answer"));
+    assert_eq!(app.attention.approvals().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn an_answer_only_ever_applies_to_the_request_on_screen() -> TestResult {
+    let mut app = app()?;
+    asked(&mut app)?;
+    control(&mut app, 'a');
+    let replaced = protocol::ActivityView {
+        cursor: protocol::EventCursor(6),
+        approvals: vec![protocol::ApprovalView {
+            operation: protocol::OperationId::new(Uuid::from_u128(10)),
+            run: RunId::new(Uuid::from_u128(2)),
+            agent: AgentName::main(),
+            tool: "delegate".into(),
+            arguments: "{\"agent\":\"sora\"}".into(),
+            kind: protocol::ApprovalKind::Permission,
+        }],
+        items: vec![],
+    };
+    app.update(Msg::Snapshot(Ok(Box::new(Snapshot {
+        agent: AgentName::main(),
+        agents: app.agents.clone(),
+        runs: vec![],
+        conversation: Some(vec![]),
+        activity: Some(replaced),
+    }))));
+    assert!(app.overlay.is_none());
+    let effects = press(&mut app, KeyCode::Char('o'));
+    assert!(!effects.iter().any(|e| matches!(e, Effect::Send(_))));
+    Ok(())
+}

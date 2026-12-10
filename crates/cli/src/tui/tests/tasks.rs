@@ -1,0 +1,353 @@
+use super::*;
+
+#[test]
+fn history_opens_a_finished_task_and_status_is_a_screen() -> TestResult {
+    let mut app = app()?;
+    let finished = protocol::RunView {
+        id: RunId::new(Uuid::from_u128(7)),
+        agent: AgentName::try_from("sora".to_owned())?,
+        input: "old question".into(),
+        status: RunState::Completed,
+        result: None,
+        error: None,
+        created_at: protocol::Timestamp(0),
+        parent: None,
+        waiting: None,
+    };
+    app.runs = vec![finished.clone()];
+    press(&mut app, KeyCode::Char('/'));
+    type_text(&mut app, "history");
+    press(&mut app, KeyCode::Enter);
+    assert!(screen(&app, 80, 24)?.contains("old question"));
+    let effects = press(&mut app, KeyCode::Enter);
+    assert!(matches!(effects.as_slice(), [Effect::Open(id)] if *id == finished.id));
+    app.update(Msg::Opened(Ok(report(protocol::RunView {
+        result: Some("old answer".into()),
+        ..finished
+    }))));
+    assert!(screen(&app, 80, 24)?.contains("old answer"));
+    press(&mut app, KeyCode::Esc);
+
+    press(&mut app, KeyCode::Char('/'));
+    type_text(&mut app, "status");
+    let effects = press(&mut app, KeyCode::Enter);
+    assert!(matches!(effects.as_slice(), [Effect::Status]));
+    app.update(Msg::Status(vec!["cpus            4".into()]));
+    assert!(screen(&app, 80, 24)?.contains("cpus"));
+    Ok(())
+}
+
+#[test]
+fn any_task_is_found_read_and_stopped_without_typing_an_id() -> TestResult {
+    let mut app = app()?;
+    app.runs = vec![
+        task(2, "sora", RunState::Running)?,
+        task(1, "main", RunState::Completed)?,
+    ];
+    press(&mut app, KeyCode::Char('/'));
+    type_text(&mut app, "history");
+    press(&mut app, KeyCode::Enter);
+    type_text(&mut app, "sora working");
+    let shown = screen(&app, 80, 24)?;
+    assert!(
+        shown.contains("job 2") && !shown.contains("job 1"),
+        "{shown}"
+    );
+    let effects = press(&mut app, KeyCode::Enter);
+    assert!(matches!(effects.as_slice(), [Effect::Open(id)] if *id == app.runs[0].id));
+
+    let mut record = report(app.runs[0].clone());
+    record.steps = vec![protocol::RunStep {
+        label: "read_file {\"path\":\"Cargo.toml\"}".into(),
+        status: "succeeded".into(),
+    }];
+    app.update(Msg::Opened(Ok(record.clone())));
+    // Plain answer first, then what it did, then the raw record.
+    let summary = screen(&app, 100, 30)?;
+    assert!(summary.contains("No answer yet.") && !summary.contains("Cargo.toml"));
+    press(&mut app, KeyCode::Char('d'));
+    assert!(screen(&app, 100, 30)?.contains("read Cargo.toml"));
+    press(&mut app, KeyCode::Char('d'));
+    assert!(screen(&app, 100, 30)?.contains("attempts 1"));
+
+    // Stopping needs Enter after asking; anything else keeps the task.
+    assert!(press(&mut app, KeyCode::Char('s')).is_empty());
+    assert!(screen(&app, 100, 30)?.contains("enter stop"));
+    assert!(press(&mut app, KeyCode::Char('y')).is_empty());
+    press(&mut app, KeyCode::Char('s'));
+    // A newer record must not lose the question, and ctrl+c backs out of it.
+    app.update(Msg::Opened(Ok(record)));
+    assert!(control(&mut app, 'c').is_empty());
+    press(&mut app, KeyCode::Char('s'));
+    let effects = press(&mut app, KeyCode::Enter);
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::Send(Request::Cancel { run })] if *run == app.runs[0].id
+    ));
+
+    // A reply that arrives after the page was closed opens nothing.
+    press(&mut app, KeyCode::Esc);
+    app.update(Msg::Opened(Ok(report(app.runs[1].clone()))));
+    assert!(app.overlay.is_none());
+    // Reading a small terminal still shows the keys.
+    app.overlay = Some(Overlay::History {
+        query: String::new(),
+        index: 0,
+    });
+    press(&mut app, KeyCode::Enter);
+    app.update(Msg::Opened(Ok(report(app.runs[0].clone()))));
+    assert!(screen(&app, 40, 12)?.contains("s stop"));
+    Ok(())
+}
+
+#[test]
+fn actions_offer_only_what_can_be_done_and_open_from_any_page() -> TestResult {
+    let mut app = app()?;
+    assert!(app.actions("").iter().all(|(name, _)| *name != "cancel"));
+    app.runs = vec![task(1, "main", RunState::Running)?];
+    assert!(
+        app.actions("stop")
+            .iter()
+            .any(|(name, _)| *name == "cancel")
+    );
+    press(&mut app, KeyCode::Char('/'));
+    type_text(&mut app, "settings");
+    press(&mut app, KeyCode::Enter);
+    control(&mut app, 'k');
+    assert!(matches!(app.overlay, Some(Overlay::Palette { .. })));
+    assert!(screen(&app, 80, 24)?.contains("type an action, or anything you want to find"));
+    Ok(())
+}
+
+#[test]
+fn reading_older_text_stays_put_while_more_arrives_and_through_a_resize() -> TestResult {
+    let mut app = app()?;
+    let numbered: String = (0..80).map(|n| format!("- line {n:02}\n")).collect();
+    answered(&mut app, &[&numbered]);
+    assert!(screen(&app, 90, 30)?.contains("line 79"));
+    press(&mut app, KeyCode::PageUp);
+    press(&mut app, KeyCode::PageUp);
+    let first_line = |shown: &str| {
+        let at = shown.find("line ").map_or(0, |at| at + 5);
+        shown[at..at + 2].to_owned()
+    };
+    let before = screen(&app, 90, 30)?;
+    assert!(!before.contains("line 79"), "{before}");
+    let top = first_line(&before);
+
+    let more = format!("{numbered}- line 80\n- line 81\n");
+    answered(&mut app, &[&more, "a newer answer"]);
+    let after = screen(&app, 90, 30)?;
+    assert_eq!(first_line(&after), top, "{after}");
+    assert_eq!(first_line(&screen(&app, 60, 30)?), top);
+
+    // Another view and back.
+    press(&mut app, KeyCode::Tab);
+    screen(&app, 90, 30)?;
+    press(&mut app, KeyCode::BackTab);
+    assert_eq!(first_line(&screen(&app, 90, 30)?), top);
+
+    for _ in 0..20 {
+        press(&mut app, KeyCode::PageDown);
+    }
+    assert!(screen(&app, 90, 30)?.contains("a newer answer"));
+    assert!(app.reading.anchor.get().is_none(), "back to following");
+    Ok(())
+}
+
+#[test]
+fn answers_and_code_blocks_are_copied_as_written_and_raw_is_a_toggle() -> TestResult {
+    let mut app = app()?;
+    let answer = "## Run it\n\n```sh\n\tcargo test  \n```\n";
+    answered(&mut app, &["older", answer]);
+    assert!(!screen(&app, 90, 30)?.contains("## Run it"));
+    control(&mut app, 'r');
+    assert!(screen(&app, 90, 30)?.contains("## Run it"));
+    control(&mut app, 'r');
+
+    control(&mut app, 'y');
+    assert!(screen(&app, 90, 30)?.contains("code sh  cargo test"));
+    let whole = press(&mut app, KeyCode::Enter);
+    assert!(matches!(whole.as_slice(), [Effect::Copy(text)] if text == answer));
+    control(&mut app, 'y');
+    press(&mut app, KeyCode::Down);
+    let code = press(&mut app, KeyCode::Enter);
+    assert!(matches!(code.as_slice(), [Effect::Copy(text)] if text == "\tcargo test  \n"));
+    Ok(())
+}
+
+#[test]
+fn a_long_running_task_keeps_only_its_latest_steps() -> TestResult {
+    let mut app = app()?;
+    answered(&mut app, &["working"]);
+    app.conversation[0].run_status = RunState::Running;
+    let run = app.conversation[0].run;
+    app.runs = vec![task(0, "main", RunState::Running)?];
+    for n in 0..1_000 {
+        app.update(Msg::Update(
+            run,
+            Update::Tool {
+                call: format!("read file{n}"),
+                status: protocol::ToolStatus::Succeeded,
+            },
+        ));
+    }
+    let live = app.live.get(&run).ok_or("no live record")?;
+    assert_eq!((live.activity.len(), live.earlier), (200, 800));
+    assert_eq!(
+        live.activity.back().map(String::as_str),
+        Some("✓ read file999")
+    );
+    assert!(screen(&app, 100, 30)?.contains("file999"));
+    Ok(())
+}
+
+#[test]
+fn one_tool_step_opens_without_opening_the_others() -> TestResult {
+    let mut app = app()?;
+    answered(&mut app, &["done."]);
+    app.conversation[0].tools = vec![
+        r#"read_file {"path":"first.txt"}"#.into(),
+        r#"calculate {"expression":"6*7"}"#.into(),
+    ];
+    let shown = screen(&app, 140, 36)?;
+    assert!(!shown.contains("path: first.txt"), "{shown}");
+
+    control(&mut app, 'o');
+    press(&mut app, KeyCode::Up);
+    press(&mut app, KeyCode::Enter);
+    let shown = screen(&app, 140, 36)?;
+    assert!(shown.contains("path: first.txt"), "{shown}");
+    assert!(!shown.contains("expression: 6*7"), "{shown}");
+
+    type_text(&mut app, "hi");
+    assert!(
+        screen(&app, 140, 36)?.contains("> hi"),
+        "typing leaves the steps"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_repair_is_shown_from_the_record_and_a_redone_helper_is_listed_once() -> TestResult {
+    let mut app = app()?;
+    app.agents.push(agent("mori")?);
+    let mut parent = task(0, "main", RunState::Running)?;
+    parent.input = "write the guide".into();
+    let mut first = task(2, "sora", RunState::Completed)?;
+    first.parent = Some(parent.id);
+    let mut again = task(3, "sora", RunState::Running)?;
+    again.parent = Some(parent.id);
+    again.input = first.input.clone();
+    again.created_at = protocol::Timestamp(first.created_at.0 + 1);
+    app.runs = vec![parent.clone(), first, again.clone()];
+    assert_eq!(crate::tui::sidebar::helpers(&app, parent.id), [&again]);
+
+    answered(&mut app, &["working"]);
+    app.conversation[0].run = parent.id;
+    let step = |label: &str, action| protocol::RepairStep {
+        kind: "helper".into(),
+        label: label.into(),
+        action,
+    };
+    let report = protocol::RunReport {
+        run: parent,
+        attempts: 1,
+        recoveries: 0,
+        steps: Vec::new(),
+        children: vec![again],
+        approvals: Vec::new(),
+        redone: 1,
+        reason: Some("a file it read has changed".into()),
+        repairs: vec![protocol::RepairView {
+            generation: 1,
+            reason: "a file it read has changed".into(),
+            from_start: false,
+            changed: vec!["storage.txt".into()],
+            kept_calls: 5,
+            kept_tokens: 900,
+            dropped_calls: 3,
+            dropped_tokens: 400,
+            steps: vec![
+                step("@mori: document auth", protocol::StepAction::Kept),
+                step("@sora: document storage", protocol::StepAction::Redone),
+                step("@mori: document network", protocol::StepAction::Kept),
+            ],
+        }],
+        spent: protocol::Spend::default(),
+    };
+    let theme = Theme::detect(app.prefs.theme, true, |_| None);
+    let drawn: Vec<String> = crate::tui::execution::tree(&app, &theme, &report, 80)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let at = |text: &str| drawn.iter().position(|l| l.contains(text));
+    let row = |text: &str| at(text).map(|at| drawn[at].clone()).unwrap_or_default();
+    assert!(row("document auth").contains("kept"), "{drawn:?}");
+    assert!(
+        row("document storage  ").is_empty() && row("document network").contains("kept"),
+        "a step kept after a redone one still says kept: {drawn:?}"
+    );
+    assert!(
+        drawn
+            .iter()
+            .any(|l| l.contains("running again") && l.contains("document storage")),
+        "{drawn:?}"
+    );
+    assert!(
+        at("document auth") < at("running again") && at("running again") < at("document network"),
+        "steps stay in the order they first ran: {drawn:?}"
+    );
+    assert!(!drawn.iter().any(|l| l.contains("boundary")), "{drawn:?}");
+
+    app.inspected = Some(Box::new(crate::tui::inspector::Inspected {
+        report: Box::new(report),
+        context: None,
+    }));
+    let shown = screen(&app, 140, 36)?;
+    assert!(shown.contains("Repairing - storage.txt changed"), "{shown}");
+    assert!(shown.contains("running again"), "{shown}");
+    Ok(())
+}
+
+#[test]
+fn runs_lists_by_state_previews_the_chosen_task_and_follows_ctrl_l() -> TestResult {
+    let mut app = populated()?;
+    let effects = control(&mut app, 'l');
+    assert_eq!(app.view, View::Runs);
+    let shown_run = app.conversation[0].run;
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::Open(run) if *run == shown_run)),
+        "{effects:?}"
+    );
+    app.update(Msg::Opened(Ok(report(app.runs[0].clone()))));
+    assert!(matches!(&app.overlay, Some(Overlay::Task(page)) if page.report.run.id == shown_run));
+    press(&mut app, KeyCode::Esc);
+    assert_eq!((app.view, app.overlay.is_none()), (View::Runs, true));
+
+    let listed = screen(&app, 140, 36)?;
+    let at = |text: &str| listed.find(text);
+    assert!(
+        at("RUNNING") < at("FINISHED") && at("FINISHED") < at("job 3"),
+        "{listed}"
+    );
+    press(&mut app, KeyCode::Down);
+    let asked = press(&mut app, KeyCode::Down);
+    let chosen = app.runs[2].id;
+    assert!(
+        asked
+            .iter()
+            .any(|e| matches!(e, Effect::Open(run) if *run == chosen)),
+        "{asked:?}"
+    );
+    app.update(Msg::Opened(Ok(report(app.runs[2].clone()))));
+    assert!(app.overlay.is_none(), "a preview takes no focus");
+    let preview = screen(&app, 140, 36)?;
+    assert!(preview.contains("enter opens this task"), "{preview}");
+    assert!(press(&mut app, KeyCode::Char('s')).is_empty(), "finished");
+    press(&mut app, KeyCode::Char('/'));
+    assert!(matches!(app.overlay, Some(Overlay::History { .. })));
+    Ok(())
+}

@@ -1,0 +1,113 @@
+use super::*;
+
+#[test]
+fn memory_changes_name_the_revision_on_screen_and_forgetting_needs_enter() -> TestResult {
+    let mut app = app()?;
+    app.show(View::Memory);
+    let opened = app.update(Msg::Tick);
+    assert!(opened.iter().any(|e| matches!(e, Effect::Memory(_))));
+    remembered(&mut app, MemoryStatus::Current)?;
+    let list = screen(&app, 100, 30)?;
+    assert!(list.contains("The database is SQLite"), "{list}");
+    assert!(
+        list.contains("learning on") && !list.contains('\u{1b}'),
+        "{list}"
+    );
+
+    press(&mut app, KeyCode::Enter);
+    assert!(screen(&app, 100, 30)?.contains("you wrote this"));
+    press(&mut app, KeyCode::Char('e'));
+    type_text(&mut app, "!");
+    let sent = press(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(change(&sent), Some(Request::Revise { expected: 3, edit, .. })
+            if edit.content.as_deref().is_some_and(|c| c.ends_with('!'))),
+        "{sent:?}"
+    );
+    // Nothing on screen changes until the daemon has answered.
+    assert!(!screen(&app, 100, 30)?.contains("SQLite]0;x!"));
+
+    let asked = press(&mut app, KeyCode::Char('p'));
+    assert!(change(&asked).is_none(), "sharing is confirmed first");
+    let shared = press(&mut app, KeyCode::Enter);
+    assert!(matches!(
+        change(&shared),
+        Some(Request::Revise { edit, .. }) if edit.owner == Some(None)
+    ));
+
+    // Neither pasted text nor any other key confirms forgetting.
+    press(&mut app, KeyCode::Char('f'));
+    assert!(change(&app.update(Msg::Paste("\ny\n".to_owned()))).is_none());
+    assert!(change(&press(&mut app, KeyCode::Char('y'))).is_none());
+    press(&mut app, KeyCode::Char('f'));
+    assert!(screen(&app, 100, 30)?.contains("Forget this?"));
+    let gone = press(&mut app, KeyCode::Enter);
+    assert!(matches!(
+        change(&gone),
+        Some(Request::Forget { expected: 3, .. })
+    ));
+    Ok(())
+}
+
+#[test]
+fn memory_search_and_review_stay_in_the_view() -> TestResult {
+    let mut app = app()?;
+    app.show(View::Memory);
+    remembered(&mut app, MemoryStatus::Proposed)?;
+    // Letters typed into a search are not commands, and tab does not leave the view.
+    press(&mut app, KeyCode::Char('/'));
+    type_text(&mut app, "al");
+    assert!(change(&press(&mut app, KeyCode::Tab)).is_none());
+    assert_eq!(app.view, View::Memory);
+    let searched = press(&mut app, KeyCode::Enter);
+    assert!(
+        searched
+            .iter()
+            .any(|e| matches!(e, Effect::Memory(a) if a.query == "al"))
+    );
+
+    remembered(&mut app, MemoryStatus::Proposed)?;
+    press(&mut app, KeyCode::Enter);
+    assert!(screen(&app, 80, 30)?.contains("y accept"));
+    let rejected = press(&mut app, KeyCode::Char('n'));
+    assert!(matches!(
+        change(&rejected),
+        Some(Request::Review { accept: false, .. })
+    ));
+    // Escape steps back out: the note, then the search, then the view.
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Esc);
+    assert_eq!((app.view, app.memory.query.as_str()), (View::Memory, ""));
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.view, View::Work);
+    // The composer never received any of it.
+    assert_eq!(app.composer, "");
+    for (width, height) in [(30, 9), (44, 18), (80, 24), (160, 50)] {
+        app.show(View::Memory);
+        screen(&app, width, height)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn memory_keeps_three_views_and_says_when_counts_are_capped() -> TestResult {
+    let mut app = app()?;
+    app.show(View::Memory);
+    remembered(&mut app, MemoryStatus::Current)?;
+    let list = screen(&app, 120, 40)?;
+    assert!(list.contains("all 1 "), "{list}");
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Right);
+    let connected = screen(&app, 120, 40)?;
+    assert!(
+        connected.contains("CAME FROM") && connected.contains("GIVEN TO"),
+        "{connected}"
+    );
+    if let Some(loaded) = &mut app.memory.loaded {
+        let note = loaded.notes[0].clone();
+        loaded.notes = vec![note; crate::tui::memory_view::LIMIT];
+    }
+    let full = screen(&app, 120, 40)?;
+    assert!(full.contains("all 100+"), "{full}");
+    Ok(())
+}

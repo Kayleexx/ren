@@ -1,0 +1,233 @@
+use super::*;
+
+#[test]
+fn a_task_stays_in_the_composer_until_saved_and_retries_with_the_same_id() -> TestResult {
+    let mut app = app()?;
+    type_text(&mut app, "hello");
+    let first = press(&mut app, KeyCode::Enter);
+    let [Effect::Submit { id, .. }] = first.as_slice() else {
+        return Err("no submission".into());
+    };
+    assert!(press(&mut app, KeyCode::Enter).is_empty(), "no double send");
+
+    app.update(Msg::Submitted(Err(ClientError::Timeout)));
+    assert_eq!(app.composer, "hello");
+    assert!(app.offline);
+    let retry = press(&mut app, KeyCode::Enter);
+    assert!(matches!(retry.as_slice(), [Effect::Submit { id: again, .. }] if again == id));
+
+    app.update(Msg::Submitted(Ok(RunId::new(Uuid::nil()))));
+    assert!(app.composer.is_empty());
+    Ok(())
+}
+
+#[test]
+fn paste_never_runs_commands_and_literal_prefixes_are_sent() -> TestResult {
+    let mut app = app()?;
+    assert!(app.update(Msg::Paste("/detach\r\n@sora".into())).is_empty());
+    assert!(!app.quit && app.overlay.is_none());
+    assert_eq!(app.composer, "/detach\n@sora");
+
+    app.composer = "\\@sora hi".into();
+    let effects = press(&mut app, KeyCode::Enter);
+    let [
+        Effect::Submit {
+            request: Request::Submit { text, agent, .. },
+            ..
+        },
+    ] = effects.as_slice()
+    else {
+        return Err("no submission".into());
+    };
+    assert_eq!((text.as_str(), agent.as_str()), ("@sora hi", "main"));
+    Ok(())
+}
+
+#[test]
+fn switching_agents_keeps_each_draft_and_cancels_nothing() -> TestResult {
+    let mut app = app()?;
+    type_text(&mut app, "for main");
+    control(&mut app, 'k');
+    type_text(&mut app, "switch sr");
+    press(&mut app, KeyCode::Enter);
+    let effects = press(&mut app, KeyCode::Enter);
+    assert_eq!(app.selected.as_str(), "sora");
+    assert!(app.composer.is_empty());
+    assert!(!effects.iter().any(|e| matches!(e, Effect::Send(_))));
+    control(&mut app, 'k');
+    type_text(&mut app, "switch main");
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.composer, "for main");
+    Ok(())
+}
+
+#[test]
+fn mentioning_an_agent_never_switches_or_sends() -> TestResult {
+    let mut app = app()?;
+    type_text(&mut app, "compare with @so");
+    assert!(screen(&app, 100, 30)?.contains("AGENTS"));
+    assert!(
+        !press(&mut app, KeyCode::Enter)
+            .iter()
+            .any(|e| matches!(e, Effect::Submit { .. }))
+    );
+    assert_eq!(app.composer, "compare with @sora ");
+    assert_eq!(app.selected.as_str(), "main");
+    let effects = press(&mut app, KeyCode::Enter);
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::Submit {
+            request: Request::Submit { agent, .. },
+            ..
+        }] if agent.is_main()
+    ));
+    Ok(())
+}
+
+#[test]
+fn asking_for_help_sends_a_delegation_and_stays_here() -> TestResult {
+    let mut app = app()?;
+    type_text(&mut app, "@so");
+    press(&mut app, KeyCode::Right);
+    assert!(screen(&app, 100, 30)?.contains("Ask for help"));
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(
+        app.composer.helper.as_ref().map(AgentName::as_str),
+        Some("sora")
+    );
+    assert!(app.composer.is_empty());
+    type_text(&mut app, "list the tables");
+    assert!(screen(&app, 100, 30)?.contains("ask "));
+    let effects = press(&mut app, KeyCode::Enter);
+    let [
+        Effect::Submit {
+            request:
+                Request::Delegate {
+                    agent,
+                    helper,
+                    text,
+                    ..
+                },
+            ..
+        },
+    ] = effects.as_slice()
+    else {
+        return Err("no delegation".into());
+    };
+    assert_eq!(
+        (agent.as_str(), helper.as_str(), text.as_str()),
+        ("main", "sora", "list the tables")
+    );
+    app.update(Msg::Submitted(Ok(RunId::new(Uuid::nil()))));
+    assert!(app.composer.is_empty() && app.composer.helper.is_none());
+    assert_eq!(app.selected.as_str(), "main");
+    Ok(())
+}
+
+#[test]
+fn escape_closes_suggestions_and_keeps_the_text() -> TestResult {
+    let mut app = app()?;
+    type_text(&mut app, "/set");
+    assert!(screen(&app, 100, 30)?.contains("ACTIONS"));
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.composer, "/set");
+    assert!(!screen(&app, 100, 30)?.contains("ACTIONS"));
+    for width in [1, 20, 40, 200] {
+        screen(&app, width, 8)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn new_agent_form_validates_and_slash_new_prefills_it() -> TestResult {
+    let mut app = app()?;
+    press(&mut app, KeyCode::Char('/'));
+    type_text(&mut app, "new mori Help me");
+    press(&mut app, KeyCode::Enter);
+    let effects = press(&mut app, KeyCode::Enter);
+    assert!(matches!(effects.as_slice(), [Effect::Create { .. }]));
+
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.view, View::Team);
+    press(&mut app, KeyCode::Char('+'));
+    press(&mut app, KeyCode::Enter);
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
+    assert!(matches!(&app.overlay, Some(Overlay::NewAgent(form)) if form.error.is_some()));
+    Ok(())
+}
+
+#[test]
+fn escape_keeps_typed_words_and_only_leaves_the_rename() -> TestResult {
+    let mut app = app()?;
+    type_text(&mut app, "mail ");
+    press(&mut app, KeyCode::Char('@'));
+    type_text(&mut app, "bob");
+    press(&mut app, KeyCode::Esc);
+    assert!(app.composer == "mail @bob" && app.overlay.is_none());
+
+    app.composer.clear();
+    press(&mut app, KeyCode::Char('/'));
+    type_text(&mut app, "sessions");
+    press(&mut app, KeyCode::Enter);
+    app.update(Msg::Chats(Ok(vec![SessionView {
+        id: SessionId::new(Uuid::from_u128(3)),
+        agent: AgentName::main(),
+        title: "old title".into(),
+        tasks: 1,
+        updated_at: protocol::Timestamp(0),
+        current: true,
+        archived: false,
+        excerpt: None,
+    }])));
+    control(&mut app, 'e');
+    press(&mut app, KeyCode::Esc);
+    assert!(screen(&app, 90, 30)?.contains("old title"));
+    press(&mut app, KeyCode::Esc);
+    assert!(app.overlay.is_none());
+    Ok(())
+}
+
+#[test]
+fn a_starter_fills_the_composer_and_sends_nothing() -> TestResult {
+    let mut app = app()?;
+    assert!(screen(&app, 120, 40)?.contains("START WITH"));
+    assert!(press(&mut app, KeyCode::Down).is_empty());
+    let effects = press(&mut app, KeyCode::Enter);
+    assert!(
+        !effects.iter().any(|e| matches!(e, Effect::Submit { .. })),
+        "{effects:?}"
+    );
+    assert_eq!(app.composer, crate::tui::welcome::STARTERS[0].0);
+    Ok(())
+}
+
+#[test]
+fn a_report_offers_to_talk_to_the_helper_or_have_it_summed_up() -> TestResult {
+    let mut app = app()?;
+    app.conversation = vec![said(
+        RunId::new(Uuid::from_u128(1)),
+        Some(protocol::ReportView {
+            helper: AgentName::try_from("sora".to_owned())?,
+            run: RunId::new(Uuid::from_u128(2)),
+            outdated: true,
+        }),
+    )];
+    let shown = screen(&app, 110, 30)?;
+    for expected in ["reported back", "outdated", "Talk to sora", "Inspect"] {
+        assert!(shown.contains(expected), "{expected}\n{shown}");
+    }
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Right);
+    assert!(matches!(
+        press(&mut app, KeyCode::Enter).as_slice(),
+        [Effect::Submit {
+            request: Request::Submit { agent, .. },
+            ..
+        }] if agent.is_main()
+    ));
+    Ok(())
+}

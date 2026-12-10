@@ -1,0 +1,339 @@
+use super::*;
+
+#[test]
+fn onboarding_is_its_own_screen_with_one_step_per_choice() -> TestResult {
+    let mut app = App::new(Start::Work(None), "/work".into());
+    app.onboard();
+    app.update(Msg::Discovered(Ok(found(Some("may be too large")))));
+    let first = screen(&app, 90, 30)?;
+    for expected in [
+        "Use a local model",
+        "Connect a provider",
+        "Explore first",
+        "Ollama detected",
+    ] {
+        assert!(first.contains(expected), "{expected}\n{first}");
+    }
+    assert!(first.contains("may be too large"));
+    assert!(!first.contains("Custom endpoint"), "{first}");
+    // Nothing of the workspace shows behind it.
+    assert!(!first.contains("memory") && !first.contains("read-only"));
+
+    press(&mut app, KeyCode::Enter);
+    assert!(screen(&app, 90, 30)?.contains("which local model?"));
+    let effects = press(&mut app, KeyCode::Enter);
+    assert!(matches!(effects.as_slice(), [Effect::Probe(_)]));
+    app.update(Msg::Probed(Err(ClientError::Timeout)));
+    assert!(screen(&app, 90, 30)?.contains("which local model?"));
+
+    // A server of one's own is the last entry among the local models.
+    press(&mut app, KeyCode::End);
+    press(&mut app, KeyCode::Enter);
+    type_text(&mut app, "http://127.0.0.1:9999/v1");
+    press(&mut app, KeyCode::Enter);
+    type_text(&mut app, "some-model");
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Enter);
+    app.update(Msg::Probed(Err(ClientError::Timeout)));
+    // A failed check keeps what was typed.
+    assert!(screen(&app, 90, 30)?.contains("some-model"));
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Esc);
+    }
+    assert!(app.quit);
+    Ok(())
+}
+
+#[test]
+fn downloads_ask_first_can_be_cancelled_and_never_offer_what_cannot_run() -> TestResult {
+    let mut app = App::new(Start::Work(None), "/work".into());
+    app.onboard();
+    app.update(Msg::Discovered(Ok(found(None))));
+    let quick = press(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(quick.as_slice(), [Effect::Probe(_)]),
+        "an installed model is checked at once"
+    );
+    press(&mut app, KeyCode::Esc);
+    app.update(Msg::Discovered(Err(ClientError::Timeout)));
+    let list = screen(&app, 100, 32)?;
+    assert!(
+        list.contains("did not answer") || list.contains("time"),
+        "{list}"
+    );
+    for expected in [
+        "INSTALLED",
+        "small:3b",
+        "CAN BE DOWNLOADED",
+        "won't run here",
+    ] {
+        assert!(list.contains(expected), "{expected}\n{list}");
+    }
+    press(&mut app, KeyCode::End);
+    press(&mut app, KeyCode::Up);
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
+    assert!(screen(&app, 100, 32)?.contains("Pick one marked recommended"));
+
+    press(&mut app, KeyCode::Home);
+    press(&mut app, KeyCode::Char('/'));
+    type_text(&mut app, "small");
+    let narrowed = screen(&app, 100, 32)?;
+    assert!(
+        narrowed.contains("license") && !narrowed.contains("huge:70b"),
+        "{narrowed}"
+    );
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
+    assert!(screen(&app, 100, 32)?.contains("download small:3b?"));
+    let started = press(&mut app, KeyCode::Enter);
+    assert!(matches!(started.as_slice(), [Effect::Pull(name)] if name == "small:3b"));
+    app.update(Msg::Progress(PullProgress {
+        completed: 1_000_000_000,
+        total: 2_000_000_000,
+    }));
+    assert!(screen(&app, 100, 32)?.contains("50%"));
+    let cancelled = press(&mut app, KeyCode::Esc);
+    assert!(matches!(cancelled.as_slice(), [Effect::CancelPull]));
+    // A late result of the cancelled download changes nothing.
+    assert!(app.update(Msg::Pulled(Ok(()))).is_empty());
+
+    press(&mut app, KeyCode::Enter);
+    let checked = app.update(Msg::Pulled(Ok(())));
+    assert!(matches!(checked.first(), Some(Effect::Probe(_))));
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Esc);
+    }
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Down);
+    }
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
+    assert!(!app.quit && app.exploring && app.overlay.is_none());
+    Ok(())
+}
+
+#[test]
+fn settings_change_appearance_and_play_never_reaches_the_daemon() -> TestResult {
+    let mut app = app()?;
+    press(&mut app, KeyCode::Char('/'));
+    type_text(&mut app, "settings");
+    press(&mut app, KeyCode::Enter);
+    let shown = screen(&app, 90, 30)?;
+    for expected in [
+        "theme",
+        "mascot",
+        "animations",
+        "MODELS AND PROVIDERS",
+        "privacy",
+    ] {
+        assert!(shown.contains(expected), "{expected}\n{shown}");
+    }
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Down);
+    }
+    assert!(matches!(
+        press(&mut app, KeyCode::Enter).as_slice(),
+        [Effect::SavePrefs]
+    ));
+    assert_eq!(app.prefs.theme.label(), "light");
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Esc);
+    assert!(!app.prefs.mascot && !screen(&app, 90, 30)?.contains("/\\_/\\"));
+
+    for action in ["pat", "feed", "boop", "dance", "sleep"] {
+        press(&mut app, KeyCode::Char('/'));
+        type_text(&mut app, action);
+        assert!(press(&mut app, KeyCode::Enter).is_empty(), "{action}");
+        assert!(app.overlay.is_none() && app.composer.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn reduced_motion_from_the_environment_is_never_saved() -> TestResult {
+    let mut app = app()?;
+    app.load_prefs(Default::default(), true);
+    press(&mut app, KeyCode::Tab);
+    assert!(app.pet.still && app.prefs.motion && app.slid.is_none());
+    for _ in 0..2 {
+        press(&mut app, KeyCode::Esc);
+        control(&mut app, 'k');
+        type_text(&mut app, "quiet");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.pet.still);
+    }
+    assert!(app.prefs.motion);
+    Ok(())
+}
+
+#[test]
+fn setting_up_later_opens_the_workspace_and_asks_for_a_model_when_needed() -> TestResult {
+    let mut app = App::new(Start::Work(None), "/work".into());
+    app.onboard();
+    press(&mut app, KeyCode::End);
+    press(&mut app, KeyCode::Enter);
+    let home = screen(&app, 120, 40)?;
+    assert!(
+        home.contains("have a look around.") && home.contains("no model yet"),
+        "{home}"
+    );
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+    assert!(screen(&app, 80, 24)?.contains("main is created when you choose a model"));
+    let asked = press(&mut app, KeyCode::Char('+'));
+    assert!(matches!(asked.as_slice(), [Effect::Discover { .. }]));
+    assert!(screen(&app, 80, 24)?.contains("before creating agents"));
+    // Leaving setup returns to the workspace instead of quitting.
+    press(&mut app, KeyCode::Esc);
+    assert!(!app.quit && app.overlay.is_none());
+
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.view, View::Work);
+    type_text(&mut app, "hello");
+    press(&mut app, KeyCode::Enter);
+    assert!(screen(&app, 80, 24)?.contains("Your draft is kept"));
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.composer, "hello");
+    Ok(())
+}
+
+#[test]
+fn providers_are_searchable_and_the_key_is_never_shown_or_kept() -> TestResult {
+    let mut app = App::new(Start::Work(None), "/work".into());
+    app.onboard();
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    let all = screen(&app, 100, 36)?;
+    for name in [
+        "Anthropic",
+        "OpenAI",
+        "Google Gemini",
+        "DeepSeek",
+        "OpenRouter",
+        "Groq",
+        "Mistral",
+        "Custom endpoint",
+    ] {
+        assert!(all.contains(name), "{name}\n{all}");
+    }
+    // Typing narrows the list, including letters that are shortcuts elsewhere.
+    app.prefs.vim = true;
+    type_text(&mut app, "rout");
+    assert!(!screen(&app, 100, 36)?.contains("Anthropic"));
+    press(&mut app, KeyCode::Enter);
+    type_text(&mut app, "sk-secret-value");
+    let entry = screen(&app, 100, 36)?;
+    assert!(
+        entry.contains("***") && !entry.contains("sk-secret"),
+        "{entry}"
+    );
+    assert!(entry.contains("openrouter.ai") && entry.contains("may cost money"));
+    let asked = press(&mut app, KeyCode::Enter);
+    assert!(!format!("{asked:?}").contains("sk-secret"));
+    assert!(matches!(
+        asked.as_slice(),
+        [Effect::Connect { refresh: true, .. }]
+    ));
+    app.update(Msg::Listed(Err(ClientError::Timeout)));
+    // Going back to the key never brings it back.
+    assert!(!screen(&app, 100, 36)?.contains('*'));
+    press(&mut app, KeyCode::Enter);
+
+    let model = |id: &str, price| RemoteModel {
+        id: id.into(),
+        context_tokens: Some(128_000),
+        max_output_tokens: None,
+        tools: Some(true),
+        price,
+    };
+    let access = HostedProvider {
+        endpoint: Endpoint::try_from("https://openrouter.ai/api/v1".to_owned())?,
+        server: ServerKind::Generic,
+        api_key_env: None,
+        stored_key: true,
+    };
+    let list = ModelList {
+        models: vec![
+            model(
+                "a/paid",
+                Price::Paid {
+                    input: 2_000_000,
+                    output: 10_000_000,
+                },
+            ),
+            model("b/free", Price::Free),
+            model("c/unknown", Price::Unknown),
+        ],
+        fetched_at: 0,
+    };
+    app.update(Msg::Listed(Ok((access, list))));
+    let models = screen(&app, 100, 36)?;
+    for expected in [
+        "$2.00/$10.00 per M",
+        "free",
+        "price not published",
+        "128k context",
+    ] {
+        assert!(models.contains(expected), "{expected}\n{models}");
+    }
+    press(&mut app, KeyCode::Tab);
+    let free = screen(&app, 100, 36)?;
+    assert!(free.contains("b/free"));
+    assert!(
+        !free.contains("a/paid") && !free.contains("c/unknown"),
+        "{free}"
+    );
+    let chosen = press(&mut app, KeyCode::Enter);
+    let [
+        Effect::Probe(ModelSettings::OpenaiCompatible {
+            name, stored_key, ..
+        }),
+    ] = chosen.as_slice()
+    else {
+        return Err(format!("{chosen:?}").into());
+    };
+    assert!(name.as_str() == "b/free" && *stored_key);
+    Ok(())
+}
+
+#[test]
+fn a_local_model_that_cannot_keep_up_is_pointed_out_but_never_replaced() -> TestResult {
+    let mut app = app()?;
+    let local = ModelSettings::OpenaiCompatible {
+        name: "big".to_owned().try_into()?,
+        endpoint: Endpoint::try_from("http://127.0.0.1:11434/v1".to_owned())?,
+        api_key_env: None,
+        stored_key: false,
+        context_tokens: 8192,
+        max_output_tokens: 1024,
+        tools: true,
+        streaming: true,
+        server: ServerKind::Ollama,
+        keep_alive_secs: None,
+        max_concurrent: None,
+    };
+    if let Some(workspace) = &mut app.workspace {
+        workspace.model = local.clone();
+    }
+    app.runs = vec![protocol::RunView {
+        id: RunId::new(Uuid::from_u128(1)),
+        agent: AgentName::main(),
+        input: "q".into(),
+        status: RunState::Running,
+        result: None,
+        error: None,
+        created_at: protocol::Timestamp(0),
+        parent: None,
+        waiting: None,
+    }];
+    let shown = screen(&app, 100, 30)?;
+    assert!(
+        shown.contains("/model: lighter model or provider"),
+        "{shown}"
+    );
+    assert!(app.workspace.as_ref().is_some_and(|w| w.model == local));
+    // Waiting on the user or another agent is not the model's fault.
+    app.runs[0].waiting = Some("waiting for your permission".to_owned());
+    assert!(app.struggling().is_none());
+    Ok(())
+}
