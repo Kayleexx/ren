@@ -1,0 +1,412 @@
+use super::*;
+
+impl App {
+    pub(super) fn new_agent(&mut self, form: NewAgent) -> Vec<Effect> {
+        if self.exploring {
+            return self.need_model("Choose a model before creating agents.");
+        }
+        self.overlay = Some(Overlay::NewAgent(form));
+        vec![]
+    }
+
+    pub(super) fn permissions(&mut self, agent: AgentName) -> Vec<Effect> {
+        self.overlay = Some(Overlay::Permissions(Permissions::new(agent.clone())));
+        vec![Effect::Permissions {
+            agent,
+            change: None,
+        }]
+    }
+
+    /// Handles a key while an overlay is open; the overlay is restored unless it closes.
+    pub(super) fn overlay_key(&mut self, overlay: Overlay, key: KeyEvent) -> Vec<Effect> {
+        let cancel = key.code == KeyCode::Esc
+            || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL));
+        match overlay {
+            Overlay::Setup(mut setup) => {
+                let downloading = setup.downloading();
+                if cancel && !setup.back() {
+                    // Without a workspace there is nothing to go back to.
+                    self.quit = self.setup_only || (self.workspace.is_none() && !self.exploring);
+                    return vec![];
+                }
+                let effects = match (cancel, downloading) {
+                    (true, true) => vec![Effect::CancelPull],
+                    (true, false) => vec![],
+                    (false, _) => setup.key(key.code),
+                };
+                self.overlay = Some(Overlay::Setup(setup));
+                if matches!(effects.as_slice(), [Effect::Later]) {
+                    // On behalf of a command there is no workspace to look around in.
+                    self.quit = self.setup_only;
+                    self.exploring = self.workspace.is_none();
+                    self.overlay = None;
+                    return vec![];
+                }
+                effects
+            }
+            Overlay::Copy { index } => {
+                let found = self.copyable();
+                let last = found.len().saturating_sub(1);
+                let index = match key.code {
+                    _ if cancel => return vec![],
+                    KeyCode::Up => index.saturating_sub(1),
+                    KeyCode::Down => (index + 1).min(last),
+                    KeyCode::Enter => {
+                        return found
+                            .into_iter()
+                            .nth(index)
+                            .map(|(_, text)| Effect::Copy(text))
+                            .into_iter()
+                            .collect();
+                    }
+                    _ => index,
+                };
+                self.overlay = Some(Overlay::Copy { index });
+                vec![]
+            }
+            Overlay::Task(mut page) => {
+                // Ctrl+C backs out here; it never stops the task being read.
+                let code = if cancel { KeyCode::Esc } else { key.code };
+                let act = page.key(code);
+                let agent = page.report.run.agent.clone();
+                let run = page.report.run.id;
+                self.overlay = Some(Overlay::Task(page));
+                match act {
+                    tasks::Act::Stay => vec![],
+                    tasks::Act::Context(call) => vec![Effect::Context(run, call)],
+                    tasks::Act::Close => {
+                        self.overlay = None;
+                        vec![]
+                    }
+                    tasks::Act::Open(run) => self.open(run, false),
+                    tasks::Act::Talk => {
+                        self.overlay = None;
+                        self.select(agent)
+                    }
+                    tasks::Act::Answer => {
+                        self.question(Some(run));
+                        vec![]
+                    }
+                    tasks::Act::Stop(run) => vec![Effect::Send(Request::Cancel { run })],
+                }
+            }
+            ref other if cancel && !matches!(other, Overlay::Chats(_)) => vec![],
+            Overlay::Help | Overlay::Status(_) => vec![],
+            Overlay::Settings { mut index } => {
+                match key.code {
+                    KeyCode::Up => index = index.saturating_sub(1),
+                    KeyCode::Down => index = (index + 1).min(SETTINGS - 1),
+                    KeyCode::Enter | KeyCode::Char(' ') => return self.change_setting(index),
+                    _ => {}
+                }
+                self.overlay = Some(Overlay::Settings { index });
+                vec![]
+            }
+            Overlay::ConfirmShutdown => {
+                if key.code == KeyCode::Enter {
+                    self.notice = Some("stopping…".to_owned());
+                    return vec![Effect::Shutdown];
+                }
+                self.overlay = Some(Overlay::ConfirmShutdown);
+                vec![]
+            }
+            Overlay::History {
+                mut query,
+                mut index,
+            } => {
+                let found = tasks::matching(&self.runs, &query);
+                let chosen = found.get(index).map(|run| run.id);
+                match key.code {
+                    KeyCode::Up => index = index.saturating_sub(1),
+                    KeyCode::Down => index = (index + 1).min(found.len().saturating_sub(1)),
+                    KeyCode::Char(c) => {
+                        query.push(c);
+                        index = 0;
+                    }
+                    KeyCode::Backspace => {
+                        query.pop();
+                        index = 0;
+                    }
+                    _ => {}
+                }
+                self.overlay = Some(Overlay::History { query, index });
+                match chosen {
+                    Some(run) if key.code == KeyCode::Enter => self.open(run, false),
+                    _ => vec![],
+                }
+            }
+            Overlay::Permissions(mut page) => {
+                let ask = page.key(key.code, &self.agents);
+                let agent = page.agent.clone();
+                self.overlay = Some(Overlay::Permissions(page));
+                match ask {
+                    Ask::Nothing => vec![],
+                    Ask::Show(agent) => vec![Effect::Permissions {
+                        agent,
+                        change: None,
+                    }],
+                    Ask::Change(tool, permission) => vec![Effect::Permissions {
+                        agent,
+                        change: Some((tool, permission)),
+                    }],
+                }
+            }
+            Overlay::AgentPicker {
+                mut filter,
+                mut index,
+            } => {
+                let agents: Vec<AgentName> = self
+                    .picker_matches(&filter)
+                    .into_iter()
+                    .map(|a| a.name.clone())
+                    .collect();
+                match key.code {
+                    KeyCode::Enter | KeyCode::Tab => {
+                        return match agents.get(index) {
+                            Some(agent) => self.select(agent.clone()),
+                            None => vec![],
+                        };
+                    }
+                    KeyCode::Up => index = index.saturating_sub(1),
+                    KeyCode::Down => index = (index + 1).min(agents.len().saturating_sub(1)),
+                    KeyCode::Char(c) => {
+                        filter.push(c);
+                        index = 0;
+                    }
+                    KeyCode::Backspace => {
+                        if filter.pop().is_none() {
+                            return vec![];
+                        }
+                        index = 0;
+                    }
+                    _ => {}
+                }
+                self.overlay = Some(Overlay::AgentPicker { filter, index });
+                vec![]
+            }
+            Overlay::Chats(mut chats) => {
+                let act = chats.key(key.code, key.modifiers);
+                let (query, archived) = (chats.query.clone(), chats.archived);
+                self.overlay = Some(Overlay::Chats(chats));
+                match act {
+                    chats::Act::Stay => vec![],
+                    chats::Act::Close => {
+                        self.overlay = None;
+                        vec![]
+                    }
+                    chats::Act::Load => vec![Effect::Chats {
+                        query,
+                        archived,
+                        change: None,
+                    }],
+                    chats::Act::New => {
+                        self.overlay = None;
+                        self.act("conversation", "")
+                    }
+                    chats::Act::Resume(session) => self.resume(&session),
+                    chats::Act::Change(session, change) => vec![Effect::Chats {
+                        query,
+                        archived,
+                        change: Some((session, change)),
+                    }],
+                }
+            }
+            Overlay::Question(operation) => {
+                let Some(approval) = self.attention.approval(operation) else {
+                    return vec![];
+                };
+                if key.code == KeyCode::Esc {
+                    return vec![];
+                }
+                let Some(decision) = attention::answer(approval, key.code) else {
+                    self.overlay = Some(Overlay::Question(operation));
+                    return vec![];
+                };
+                // The daemon accepts one answer; another terminal may already have given it.
+                if let Some(activity) = &mut self.attention.activity {
+                    activity.approvals.retain(|a| a.operation != operation);
+                }
+                vec![Effect::Send(Request::Decide {
+                    operation,
+                    decision,
+                })]
+            }
+            Overlay::Inbox { mut index } => {
+                let items = self.attention.items();
+                let chosen = items.get(index).map(|item| item.run.id);
+                match key.code {
+                    KeyCode::Up => index = index.saturating_sub(1),
+                    KeyCode::Down => index = (index + 1).min(items.len().saturating_sub(1)),
+                    _ => {}
+                }
+                self.overlay = Some(Overlay::Inbox { index });
+                match chosen {
+                    Some(run) if key.code == KeyCode::Enter => self.open(run, false),
+                    _ => vec![],
+                }
+            }
+            Overlay::Palette(mut finder) => {
+                let mut items = finder.items(self);
+                match key.code {
+                    KeyCode::Enter => {
+                        if finder.index >= items.len() {
+                            return vec![];
+                        }
+                        let item = items.swap_remove(finder.index);
+                        return self.choose(item, finder);
+                    }
+                    KeyCode::Tab => finder.next_group(),
+                    KeyCode::Up => finder.index = finder.index.saturating_sub(1),
+                    KeyCode::Down => {
+                        finder.index = (finder.index + 1).min(items.len().saturating_sub(1));
+                    }
+                    KeyCode::Char(c) => {
+                        finder.input.push(c);
+                        finder.index = 0;
+                    }
+                    KeyCode::Backspace => {
+                        if finder.input.pop().is_none() {
+                            return vec![];
+                        }
+                        finder.index = 0;
+                    }
+                    _ => {}
+                }
+                self.overlay = Some(Overlay::Palette(finder));
+                vec![]
+            }
+            Overlay::NewAgent(mut form) => {
+                let field = if form.on_purpose {
+                    &mut form.purpose
+                } else {
+                    &mut form.name
+                };
+                let mut effects = vec![];
+                match key.code {
+                    KeyCode::Char(c) => field.push(c),
+                    KeyCode::Backspace => {
+                        field.pop();
+                    }
+                    KeyCode::Tab | KeyCode::BackTab | KeyCode::Up | KeyCode::Down => {
+                        form.on_purpose = !form.on_purpose;
+                    }
+                    KeyCode::Enter if !form.on_purpose => form.on_purpose = true,
+                    KeyCode::Enter => effects = self.create(&mut form),
+                    _ => {}
+                }
+                self.overlay = Some(Overlay::NewAgent(form));
+                effects
+            }
+        }
+    }
+
+    pub(super) fn choose(&mut self, item: Item, finder: Box<Finder>) -> Vec<Effect> {
+        match item {
+            Item::Action(_, _, Some(why)) => {
+                self.notice = Some(why.to_owned());
+                vec![]
+            }
+            Item::Action(action, ..) => self.act(action, &finder.input),
+            Item::Agent(agent, _) => self.select(agent),
+            Item::Session(session) => self.resume(&session),
+            Item::Task(run) => {
+                self.overlay = Some(Overlay::Palette(finder));
+                let effects = self.open(run.id, false);
+                if let Some(Overlay::Palette(finder)) = self.overlay.take() {
+                    self.back = Some(finder);
+                }
+                effects
+            }
+            Item::Memory(memory) => {
+                self.show(View::Memory);
+                self.memory.reveal(memory.id);
+                vec![]
+            }
+            Item::File(file) => {
+                let line = file.line.map_or_else(String::new, |n| format!("#{n}"));
+                let path = if file.path.contains(['.', '/']) {
+                    file.path
+                } else {
+                    format!("./{}", file.path)
+                };
+                self.view = View::Work;
+                self.composer.insert(&format!("@{path}{line} "));
+                vec![]
+            }
+        }
+    }
+
+    pub(super) fn resume(&mut self, session: &SessionView) -> Vec<Effect> {
+        let Some(workspace) = self.workspace.as_ref().map(|w| w.id) else {
+            return vec![];
+        };
+        self.overlay = None;
+        let mut effects = self.select(session.agent.clone());
+        self.conversation.clear();
+        self.steps.reset();
+        self.reading.follow();
+        effects.push(Effect::Send(Request::ChangeSession {
+            workspace,
+            session: session.id,
+            change: SessionChange::Open,
+        }));
+        effects
+    }
+
+    pub(super) fn change_setting(&mut self, index: usize) -> Vec<Effect> {
+        self.overlay = Some(Overlay::Settings { index });
+        match index {
+            1 => return self.permissions(self.selected.clone()),
+            2 => {
+                self.overlay = None;
+                return self.act("memory", "");
+            }
+            3 => self.prefs.theme = self.prefs.theme.next(),
+            4 => self.prefs.mascot = !self.prefs.mascot,
+            5 => self.set_motion(!self.prefs.motion),
+            6 => self.prefs.vim = !self.prefs.vim,
+            7 => {
+                self.overlay = Some(Overlay::Help);
+                return vec![];
+            }
+            8 => self.prefs.mouse = !self.prefs.mouse,
+            9 => return self.act("status", ""),
+            _ => {
+                self.onboard();
+                return vec![Effect::Discover { refresh: false }];
+            }
+        }
+        vec![Effect::SavePrefs]
+    }
+
+    pub(super) fn set_motion(&mut self, motion: bool) {
+        self.prefs.motion = motion;
+        self.pet.still = self.reduced_motion || !motion;
+    }
+
+    pub(super) fn create(&mut self, form: &mut NewAgent) -> Vec<Effect> {
+        let Some(workspace) = self.workspace.as_ref().map(|w| w.id) else {
+            return vec![];
+        };
+        let parsed = AgentName::try_from(form.name.clone())
+            .and_then(|name| Ok((name, Purpose::try_from(form.purpose.clone())?)));
+        match parsed {
+            Ok((name, purpose)) => {
+                form.error = None;
+                let request = Request::CreateAgent {
+                    workspace,
+                    name,
+                    purpose,
+                };
+                vec![Effect::Create {
+                    id: form.id,
+                    request,
+                }]
+            }
+            Err(error) => {
+                form.error = Some(error.to_owned());
+                vec![]
+            }
+        }
+    }
+}

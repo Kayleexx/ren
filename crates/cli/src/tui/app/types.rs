@@ -1,0 +1,223 @@
+use super::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::tui) enum View {
+    Work,
+    Memory,
+    Team,
+    Runs,
+}
+
+#[derive(Debug)]
+pub(in crate::tui) enum Overlay {
+    AgentPicker {
+        filter: String,
+        index: usize,
+    },
+    Palette(Box<Finder>),
+    Chats(Chats),
+    Help,
+    Status(Vec<String>),
+    Settings {
+        index: usize,
+    },
+    ConfirmShutdown,
+    /// The oldest open question.
+    Question(OperationId),
+    Inbox {
+        index: usize,
+    },
+    /// Latest tasks of every agent, narrowed by what is typed.
+    History {
+        query: String,
+        index: usize,
+    },
+    Task(TaskPage),
+    Permissions(Permissions),
+    Copy {
+        index: usize,
+    },
+    NewAgent(NewAgent),
+    Setup(Box<Setup>),
+}
+
+#[derive(Debug)]
+pub(in crate::tui) struct NewAgent {
+    pub name: String,
+    pub purpose: String,
+    pub on_purpose: bool,
+    pub error: Option<String>,
+    /// Kept across retries so a lost reply cannot create a second agent.
+    pub(super) id: RequestId,
+}
+
+impl NewAgent {
+    pub(super) fn new() -> Self {
+        Self {
+            name: String::new(),
+            purpose: String::new(),
+            on_purpose: false,
+            error: None,
+            id: new_request_id(),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct Pending {
+    pub(super) id: RequestId,
+    pub(super) request: Request,
+    pub(super) from: AgentName,
+    pub(super) draft: String,
+}
+
+#[derive(Debug, Default)]
+pub(in crate::tui) struct Live {
+    /// Whether the model has sent anything yet.
+    pub answered: bool,
+    pub draft: String,
+    pub activity: VecDeque<String>,
+    pub earlier: usize,
+    pub waiting: Option<String>,
+}
+
+pub(super) const ACTIVITY_KEPT: usize = 200;
+
+impl Live {
+    pub(super) fn note(&mut self, text: String) {
+        if self.activity.len() >= ACTIVITY_KEPT {
+            self.activity.pop_front();
+            self.earlier += 1;
+        }
+        self.activity.push_back(text);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::tui) struct Anchor {
+    pub run: RunId,
+    pub nth: usize,
+    pub line: usize,
+    pub height: usize,
+    pub width: u16,
+}
+
+/// No anchor means following the newest line; only the view, which knows the lines, sets one.
+#[derive(Debug, Default)]
+pub(in crate::tui) struct Reading {
+    pub anchor: Cell<Option<Anchor>>,
+    /// Lines still to move, positive upwards.
+    pub pending: Cell<isize>,
+}
+
+impl Reading {
+    pub(in crate::tui) fn scroll(&self, up: isize) {
+        self.pending.set(self.pending.get().saturating_add(up));
+    }
+
+    pub(in crate::tui) fn follow(&self) {
+        self.anchor.set(None);
+        self.pending.set(0);
+    }
+}
+
+#[derive(Debug)]
+pub(in crate::tui) struct Snapshot {
+    pub agent: AgentName,
+    pub agents: Vec<AgentView>,
+    pub runs: Vec<RunView>,
+    pub conversation: Option<Vec<MessageView>>,
+    pub activity: Option<ActivityView>,
+}
+
+#[derive(Debug)]
+pub(in crate::tui) enum Msg {
+    Found(String, SearchScope, Result<Box<SearchView>, ClientError>),
+    Chats(Result<Vec<SessionView>, ClientError>),
+    Previewed(String, Result<Vec<AttachmentView>, ClientError>),
+    Inspected(Result<Box<Inspected>, ClientError>),
+    Edited(Result<String, String>),
+    Listed(Result<(HostedProvider, ModelList), ClientError>),
+    Key(KeyEvent),
+    Paste(String),
+    Greet,
+    Tick,
+    Usage(Result<usage::Sampled, ClientError>),
+    Changed(Result<EventCursor, ClientError>),
+    Snapshot(Result<Box<Snapshot>, ClientError>),
+    Reconnected(Result<(), ClientError>),
+    Resolved(Result<WorkspaceView, ClientError>),
+    Submitted(Result<RunId, ClientError>),
+    Created(Result<AgentView, ClientError>),
+    Sent(Result<(), ClientError>),
+    Update(RunId, Update),
+    FollowEnded(RunId),
+    Discovered(Result<Discovery, ClientError>),
+    Progress(PullProgress),
+    Pulled(Result<(), ClientError>),
+    Probed(Result<ModelReport, ClientError>),
+    Status(Vec<String>),
+    Opened(Result<Box<RunReport>, ClientError>),
+    Context(Result<Box<ContextView>, ClientError>),
+    Memory(Result<Box<memory::Loaded>, ClientError>),
+    Permissions(AgentName, Result<Vec<PermissionView>, ClientError>),
+    Stopped(Result<(), ClientError>),
+}
+
+#[derive(Debug)]
+pub(in crate::tui) enum Effect {
+    Usage(Option<u32>),
+    Search {
+        query: String,
+        scope: SearchScope,
+    },
+    Chats {
+        query: String,
+        archived: bool,
+        change: Option<(SessionId, SessionChange)>,
+    },
+    Preview(String),
+    Inspect(RunId),
+    Edit(String),
+    Refresh,
+    Watch(EventCursor),
+    Reconnect,
+    Resolve,
+    Submit {
+        id: RequestId,
+        request: Request,
+    },
+    Create {
+        id: RequestId,
+        request: Request,
+    },
+    Follow(RunId),
+    Send(Request),
+    /// Saves a typed key, then lists the provider's models.
+    Connect {
+        provider: usize,
+        key: Hidden,
+        refresh: bool,
+    },
+    Discover {
+        refresh: bool,
+    },
+    Pull(String),
+    CancelPull,
+    /// Leave setup for another day.
+    Later,
+    SavePrefs,
+    Copy(String),
+    Probe(ModelSettings),
+    Setup(ModelSettings),
+    Status,
+    Open(RunId),
+    Context(RunId, Option<u32>),
+    Memory(Box<memory::Ask>),
+    Permissions {
+        agent: AgentName,
+        change: Option<(String, Permission)>,
+    },
+    Shutdown,
+    Suspend,
+}
