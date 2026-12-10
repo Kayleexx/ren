@@ -323,14 +323,25 @@ fn footer_line(app: &App, theme: &Theme, width: u16) -> Line<'static> {
     } else {
         String::new()
     };
+    let keys = highlighted(theme, &fit(&keys, usize::from(width), g.ellipsis));
     if left.is_empty() {
-        return Line::styled(fit(&keys, usize::from(width), g.ellipsis), theme.muted);
+        return Line::from(keys);
     }
-    ends(
-        vec![Span::styled(left, theme.muted)],
-        vec![Span::styled(keys, theme.muted)],
-        width,
-    )
+    ends(vec![Span::styled(left, theme.muted)], keys, width)
+}
+
+fn highlighted(theme: &Theme, keys: &str) -> Vec<Span<'static>> {
+    let sep = format!(" {} ", theme.glyphs.sep);
+    let mut spans = Vec::new();
+    for (n, hint) in keys.split(&sep).enumerate() {
+        if n > 0 {
+            spans.push(Span::styled(sep.clone(), theme.muted));
+        }
+        let (key, does) = hint.split_at(hint.find(' ').unwrap_or(hint.len()));
+        spans.push(Span::styled(key.to_owned(), theme.accent));
+        spans.push(Span::styled(does.to_owned(), theme.muted));
+    }
+    spans
 }
 
 /// What the keys do for the chosen row.
