@@ -124,9 +124,9 @@ fn report_to_parent(
     outcome: RunState,
     text: Option<&str>,
 ) -> Result<(), StorageError> {
-    let waiting_call: Option<(String, String, String, String, String)> = tx
+    let waiting_call: Option<(String, String, String, String, String, bool, String)> = tx
         .query_row(
-            "SELECT p.id, p.session_id, o.id, o.call_id, a.name FROM runs c
+            "SELECT p.id, p.session_id, o.id, o.call_id, a.name, p.asked, p.input FROM runs c
              JOIN runs p ON p.id = c.parent_run
              JOIN tool_operations o ON o.id = c.parent_operation
              JOIN sessions s ON s.id = c.session_id JOIN agents a ON a.id = s.agent_id
@@ -140,11 +140,13 @@ fn report_to_parent(
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
                 ))
             },
         )
         .optional()?;
-    let Some((parent, session, operation, call, agent)) = waiting_call else {
+    let Some((parent, session, operation, call, agent, asked, request)) = waiting_call else {
         return Ok(());
     };
     let succeeded = outcome == RunState::Completed;
@@ -156,6 +158,34 @@ fn report_to_parent(
         format!("error: @{agent} did not finish: {text}")
     };
     let parent: RunId = parse_id(parent)?;
+    if asked {
+        if !succeeded {
+            return finish(tx, parent, RunState::Failed, None, Some(&output));
+        }
+        let report = format!("@{agent} reported:\n{text}");
+        tx.execute(
+            "UPDATE tool_operations SET status = 'succeeded', outcome_json = ?2 WHERE id = ?1",
+            params![operation, serde_json::to_string(&output)?],
+        )?;
+        let session = parse_id(session)?;
+        append(
+            tx,
+            session,
+            parent,
+            &Message::new(Role::User, request),
+            None,
+        )?;
+        let answer = Message::new(Role::Assistant, report.clone());
+        append(tx, session, parent, &answer, None)?;
+        unblock(tx, parent)?;
+        let task: String = tx.query_row(
+            "SELECT id FROM tasks WHERE run_id = ?1",
+            [parent.to_string()],
+            |row| row.get(0),
+        )?;
+        set_task(tx, parse_id(task)?, TaskState::Running)?;
+        return finish(tx, parent, RunState::Completed, Some(&report), None);
+    }
     answer_call(tx, parent, &session, &operation, &call, succeeded, &output)?;
     unblock(tx, parent)
 }

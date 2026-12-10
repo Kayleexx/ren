@@ -67,7 +67,9 @@ fn carried(tx: &Tx<'_>, run: RunId) -> Result<Vec<(String, String, Option<i64>)>
 
 fn earlier(tx: &Tx<'_>, execution: &Execution) -> Result<Vec<Earlier>, StorageError> {
     let mut statement = tx.prepare_cached(
-        "SELECT id, input, coalesce(result, '') FROM runs
+        "SELECT id, input, CASE WHEN outdated THEN
+             '[outdated: information behind this report has changed]' || char(10) ELSE '' END
+             || coalesce(result, '') FROM runs
          WHERE session_id = ?1 AND status = 'completed' AND withheld = 0 AND id != ?2
          ORDER BY rowid DESC LIMIT ?3",
     )?;
@@ -217,12 +219,16 @@ impl Database {
             if enforce_in(tx, execution.run)? {
                 return Ok(Begin::Ended);
             }
+            let session = execution.session.to_string();
+            freshness::age_reports(tx, &session)?;
             let snapshot = match gather(tx, execution, history_bytes)? {
                 None => return Ok(Begin::Ended),
                 Some(Gathered::Repaired) => return Ok(Begin::Repaired),
                 Some(Gathered::Ready(snapshot)) => snapshot,
             };
-            let recalled = serde_json::to_string(&seen(&snapshot))?;
+            let mut used = seen(&snapshot);
+            used.reports = freshness::current_reports(tx, &session)?;
+            let recalled = serde_json::to_string(&used)?;
             let (request, record, blocks) = prepare(snapshot)
                 .map_err(|reason| StorageError::rejected(ErrorKind::InvalidInput, reason))?;
             let id = InvocationId::new(tx.new_id());

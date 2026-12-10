@@ -55,12 +55,15 @@ pub(super) struct Reads {
 pub(super) struct Seen {
     pub ranked: Vec<String>,
     pub earlier: Vec<String>,
+    #[serde(default)]
+    pub reports: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Owner {
     Request,
     Operation(OperationId),
+    Report(RunId),
 }
 
 #[derive(Clone, Debug)]
@@ -414,11 +417,75 @@ fn upstream_holds(tx: &Tx<'_>, run: RunId) -> Result<bool, StorageError> {
     Ok(true)
 }
 
+pub(super) fn age_reports(tx: &Tx<'_>, session: &str) -> Result<(), StorageError> {
+    let mut statement = tx.prepare_cached(
+        "SELECT p.id, c.id FROM runs p JOIN runs c ON c.parent_run = p.id
+         WHERE p.session_id = ?1 AND p.asked = 1 AND p.outdated = 0
+           AND p.status = 'completed' AND c.status = 'completed'",
+    )?;
+    let reports = statement
+        .query_map([session], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (report, child) in reports {
+        if !completed_holds(tx, parse_id(child)?)? {
+            tx.execute("UPDATE runs SET outdated = 1 WHERE id = ?1", [report])?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn current_reports(tx: &Tx<'_>, session: &str) -> Result<Vec<String>, StorageError> {
+    let mut statement = tx.prepare_cached(
+        "SELECT id FROM runs WHERE session_id = ?1 AND asked = 1 AND outdated = 0
+           AND status = 'completed' ORDER BY rowid",
+    )?;
+    let reports = statement
+        .query_map([session], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    Ok(reports)
+}
+
+fn used_reports(tx: &Tx<'_>, run: RunId) -> Result<Vec<String>, StorageError> {
+    let stored: Option<String> = tx.query_row(
+        "SELECT recalled FROM runs WHERE id = ?1",
+        [run.to_string()],
+        |row| row.get(0),
+    )?;
+    Ok(match stored {
+        Some(stored) => serde_json::from_str::<Seen>(&stored)?.reports,
+        None => Vec::new(),
+    })
+}
+
+fn reports_hold(tx: &Tx<'_>, run: RunId) -> Result<bool, StorageError> {
+    let used = used_reports(tx, run)?;
+    if used.is_empty() {
+        return Ok(true);
+    }
+    let session: String = tx.query_row(
+        "SELECT session_id FROM runs WHERE id = ?1",
+        [run.to_string()],
+        |row| row.get(0),
+    )?;
+    age_reports(tx, &session)?;
+    let current = current_reports(tx, &session)?;
+    Ok(used.iter().all(|report| current.contains(report)))
+}
+
 pub(super) fn assess(tx: &Tx<'_>, run: RunId) -> Result<Verdict, StorageError> {
     let read = read_of(tx, run)?;
     let Some(since) = read.since else {
         return Ok(Verdict::Fresh);
     };
+    if !reports_hold(tx, run)? {
+        return Ok(Verdict::Redo(Redo {
+            reason: "information behind another agent's answer changed",
+            boundary: Boundary::Start,
+            changed: Vec::new(),
+        }));
+    }
     let found = changes(tx, &read.workspace, &read.agent, Some(run), since)?;
     let listed = |found: &[Change]| {
         let others: Vec<&Change> = found
@@ -634,10 +701,21 @@ impl Database {
                 .iter()
                 .filter_map(|owner| match owner {
                     Owner::Operation(id) => Some(id.to_string()),
-                    Owner::Request => None,
+                    Owner::Request | Owner::Report(_) => None,
                 })
                 .collect();
+            let mut reported = false;
+            for owner in stale {
+                if let Owner::Report(report) = owner {
+                    tx.execute(
+                        "UPDATE runs SET outdated = 1 WHERE id = ?1",
+                        [report.to_string()],
+                    )?;
+                    reported = true;
+                }
+            }
             let from_start = tx.repair() != Repair::Selective
+                || reported
                 || stale.contains(&Owner::Request)
                 || operations.is_empty();
             let boundary = if from_start {
@@ -659,6 +737,25 @@ impl Database {
         self.write(|tx| {
             let mut found = Vec::new();
             collect(tx, run, None, &mut found)?;
+            for report in used_reports(tx, run)? {
+                let child: Option<String> = tx
+                    .query_row(
+                        "SELECT id FROM runs WHERE parent_run = ?1 AND status = 'completed'",
+                        [&report],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                let Some(child) = child else {
+                    continue;
+                };
+                let report: RunId = parse_id(report)?;
+                let mut read = Vec::new();
+                collect(tx, parse_id(child)?, None, &mut read)?;
+                found.extend(read.into_iter().map(|observed| Observed {
+                    owner: Owner::Report(report),
+                    ..observed
+                }));
+            }
             Ok(found)
         })
     }

@@ -46,7 +46,9 @@ impl Database {
         self.write(|tx| {
             owned(tx, execution)?;
             let (input, unread): (String, bool) = tx.query_row(
-                "SELECT input, attached IS NULL AND parent_run IS NULL FROM runs WHERE id = ?1",
+                "SELECT input, attached IS NULL AND (parent_run IS NULL
+                     OR (SELECT asked FROM runs p WHERE p.id = runs.parent_run))
+                 FROM runs WHERE id = ?1",
                 [&run],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?;

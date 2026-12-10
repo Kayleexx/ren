@@ -245,23 +245,31 @@ impl Runtime {
                 if resource::disk_is_low(&self.inner.data_dir) {
                     return Err(refuse(ErrorKind::Storage, DISK_LOW));
                 }
-                let refused = self
-                    .attachments(workspace, agent.clone(), text.as_str())
-                    .await?
-                    .into_iter()
-                    .find_map(|file| {
-                        let missing = file.problem.as_deref() == Some(NOT_A_FILE);
-                        let problem = file.problem.filter(|_| !missing)?;
-                        Some(format!("cannot attach @{}: {problem}", file.path))
-                    });
-                if let Some(refused) = refused {
-                    return Err(refuse(ErrorKind::InvalidInput, refused));
-                }
+                self.check_attachments(workspace, agent.clone(), text.as_str())
+                    .await?;
                 let (run, agent) = store
                     .call(move |db| db.submit(workspace, &agent, &text, request_id))
                     .await
                     .map_err(storage_error)?;
                 self.inner.wake(agent);
+                Response::Accepted(run)
+            }
+            Request::Delegate {
+                workspace,
+                agent,
+                helper,
+                text,
+            } => {
+                if resource::disk_is_low(&self.inner.data_dir) {
+                    return Err(refuse(ErrorKind::Storage, DISK_LOW));
+                }
+                self.check_attachments(workspace, helper.clone(), text.as_str())
+                    .await?;
+                let (run, helper) = store
+                    .call(move |db| db.ask_helper(workspace, &agent, &helper, &text, request_id))
+                    .await
+                    .map_err(storage_error)?;
+                self.inner.wake(helper);
                 Response::Accepted(run)
             }
             Request::Sessions {
@@ -506,6 +514,27 @@ impl Runtime {
                 .map_err(storage_error)
         } else {
             Ok(found)
+        }
+    }
+
+    async fn check_attachments(
+        &self,
+        workspace: WorkspaceId,
+        agent: AgentName,
+        text: &str,
+    ) -> Result<(), ErrorBody> {
+        let refused = self
+            .attachments(workspace, agent, text)
+            .await?
+            .into_iter()
+            .find_map(|file| {
+                let missing = file.problem.as_deref() == Some(NOT_A_FILE);
+                let problem = file.problem.filter(|_| !missing)?;
+                Some(format!("cannot attach @{}: {problem}", file.path))
+            });
+        match refused {
+            Some(refused) => Err(refuse(ErrorKind::InvalidInput, refused)),
+            None => Ok(()),
         }
     }
 

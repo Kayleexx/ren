@@ -1,6 +1,7 @@
 mod context;
 mod memory;
 mod repair;
+mod reports;
 mod sessions;
 
 use super::{migrate, notice, *};

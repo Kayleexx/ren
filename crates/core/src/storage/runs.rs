@@ -1,9 +1,12 @@
 //! Client-facing run operations: submit, cancel, list and read conversations.
 
-use super::{Database, StorageError, execution::pin_config, finish::finish, parse_id};
+use super::{
+    Database, StorageError, Tx, execution::pin_config, finish::finish, freshness::age_reports,
+    parse_id,
+};
 use protocol::{
-    AgentId, AgentName, ErrorKind, EventKind, MessageId, MessageView, RequestId, Role, RunId,
-    RunView, SessionId, TaskId, TaskText, Timestamp, WorkspaceId,
+    AgentId, AgentName, ErrorKind, EventKind, MessageId, MessageView, ReportView, RequestId, Role,
+    RunId, RunView, SessionId, TaskId, TaskText, Timestamp, WorkspaceId,
     state::{AgentState, RunState},
 };
 use rusqlite::{OptionalExtension, Row, params};
@@ -69,26 +72,7 @@ impl Database {
                     ),
                 ));
             }
-            let current: Option<String> = tx
-                .query_row(
-                    "SELECT id FROM sessions
-                     WHERE agent_id = ?1 AND delegated = 0 AND archived = 0
-                     ORDER BY opened DESC, rowid DESC LIMIT 1",
-                    [agent.id.to_string()],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            let session: SessionId = match current {
-                Some(id) => parse_id(id)?,
-                None => {
-                    let id = SessionId::new(tx.new_id());
-                    tx.execute(
-                        "INSERT INTO sessions (id, agent_id, created_at) VALUES (?1, ?2, ?3)",
-                        params![id.to_string(), agent.id.to_string(), tx.now().0],
-                    )?;
-                    id
-                }
-            };
+            let session = tx.session_of(agent.id)?;
             let run = RunId::new(tx.new_id());
             tx.execute(
                 "INSERT INTO runs (id, session_id, request_id, status, created_at, input)
@@ -204,11 +188,15 @@ impl Database {
 
     /// The newest part of the agent's current session, oldest first. Tool output is omitted.
     pub fn conversation(
-        &self,
+        &mut self,
         workspace: WorkspaceId,
         agent: &AgentName,
     ) -> Result<Vec<MessageView>, StorageError> {
         let agent = self.agent(workspace, agent)?;
+        self.write(|tx| {
+            let session = tx.session_of(agent.id)?;
+            age_reports(tx, &session.to_string())
+        })?;
         // Queued runs have no message yet; their input is shown from the run itself.
         let mut statement = self.connection.prepare(
             "WITH current AS
@@ -217,11 +205,12 @@ impl Database {
                  ORDER BY opened DESC, rowid DESC LIMIT 1),
              recent AS
                 (SELECT id FROM runs WHERE session_id IN current ORDER BY rowid DESC LIMIT 50)
-             SELECT r.id, r.status, m.role, m.content, m.tool_calls_json, r.rowid, m.seq
+             SELECT r.id, r.status, m.role, m.content, m.tool_calls_json, r.rowid, m.seq,
+                    r.asked, r.outdated
                 FROM session_messages m JOIN runs r ON r.id = m.run_id
                 WHERE m.run_id IN recent AND m.role != 'tool' AND m.superseded = 0
              UNION ALL
-             SELECT r.id, r.status, 'user', r.input, NULL, r.rowid, 0 FROM runs r
+             SELECT r.id, r.status, 'user', r.input, NULL, r.rowid, 0, 0, 0 FROM runs r
                 WHERE r.id IN recent
                 AND NOT EXISTS (SELECT 1 FROM session_messages m WHERE m.run_id = r.id)
              ORDER BY 6 DESC, 7 DESC",
@@ -246,8 +235,16 @@ impl Database {
             if bytes > CONVERSATION_BYTES {
                 break;
             }
+            let run: RunId = parse_id(row.get(0)?)?;
+            let asked: bool = row.get(7)?;
+            let report = if asked && role == "assistant" {
+                self.report_of(run, row.get(8)?)?
+            } else {
+                None
+            };
             messages.push(MessageView {
-                run: parse_id(row.get(0)?)?,
+                report,
+                run,
                 run_status: RunState::parse(&status).ok_or(StorageError::Value(status))?,
                 role: Role::parse(&role).ok_or(StorageError::Value(role))?,
                 content,
@@ -256,6 +253,51 @@ impl Database {
         }
         messages.reverse();
         Ok(messages)
+    }
+
+    fn report_of(&self, run: RunId, outdated: bool) -> Result<Option<ReportView>, StorageError> {
+        let found: Option<(String, String)> = self
+            .connection
+            .query_row(
+                "SELECT c.id, a.name FROM runs c JOIN sessions s ON s.id = c.session_id
+                 JOIN agents a ON a.id = s.agent_id WHERE c.parent_run = ?1",
+                [run.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        found
+            .map(|(child, name)| {
+                Ok(ReportView {
+                    helper: AgentName::try_from(name.clone())
+                        .map_err(|_| StorageError::Value(name))?,
+                    run: parse_id(child)?,
+                    outdated,
+                })
+            })
+            .transpose()
+    }
+}
+
+impl Tx<'_> {
+    pub(super) fn session_of(&self, agent: AgentId) -> Result<SessionId, StorageError> {
+        let current: Option<String> = self
+            .query_row(
+                "SELECT id FROM sessions
+                 WHERE agent_id = ?1 AND delegated = 0 AND archived = 0
+                 ORDER BY opened DESC, rowid DESC LIMIT 1",
+                [agent.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(id) = current {
+            return parse_id(id);
+        }
+        let id = SessionId::new(self.new_id());
+        self.execute(
+            "INSERT INTO sessions (id, agent_id, created_at) VALUES (?1, ?2, ?3)",
+            params![id.to_string(), agent.to_string(), self.now().0],
+        )?;
+        Ok(id)
     }
 }
 

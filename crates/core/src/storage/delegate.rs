@@ -5,10 +5,14 @@ use super::{
     Database, Execution, MAX_PENDING_RUNS, RunConfig, StorageError, Tx,
     execution::{owned, pin_config, run_status, set_task},
     finish::unfinished_children,
+    parse_id,
+    policy::permission_of,
 };
+use crate::tool::Tool;
 use protocol::{
-    AgentName, EventKind, MessageId, OperationId, RunId, SessionId, TaskId, TaskText,
-    state::{AttemptState, RunState, TaskState, WaitReason},
+    AgentId, AgentName, ErrorKind, EventKind, MessageId, OperationId, Permission, RequestId, RunId,
+    SessionId, TaskId, TaskText, WorkspaceId,
+    state::{AgentState, AttemptState, RunState, TaskState, WaitReason},
 };
 use rusqlite::{OptionalExtension, params};
 
@@ -82,7 +86,100 @@ impl Database {
             if exists.is_some() {
                 return Ok(Ok(()));
             }
-            create_child(tx, execution, operation, &agent, &task)
+            let parent = Parent {
+                run: execution.run,
+                session: execution.session,
+                config: &execution.config,
+            };
+            create_child(tx, &parent, operation, &agent, &task)
+        })
+    }
+
+    pub fn ask_helper(
+        &mut self,
+        workspace: WorkspaceId,
+        agent: &AgentName,
+        helper: &AgentName,
+        task: &TaskText,
+        request: RequestId,
+    ) -> Result<(RunId, AgentId), StorageError> {
+        let refuse = |reason: String| StorageError::rejected(ErrorKind::InvalidInput, reason);
+        let owner = self.agent(workspace, agent)?;
+        let helper = self.agent(workspace, helper)?;
+        if owner.id == helper.id {
+            return Err(refuse(format!("@{agent} cannot ask itself for help")));
+        }
+        if [owner.status, helper.status].contains(&AgentState::Disabled) {
+            return Err(refuse("agent is disabled".to_owned()));
+        }
+        if permission_of(
+            &self.connection,
+            &owner.id.to_string(),
+            Tool::Delegate.name(),
+        )? == Permission::Deny
+        {
+            return Err(refuse(format!(
+                "@{agent} is not allowed to ask other agents; change it under permissions"
+            )));
+        }
+        self.write(|tx| {
+            let repeated: Option<String> = tx
+                .query_row(
+                    "SELECT id FROM runs WHERE request_id = ?1",
+                    [request.to_string()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(run) = repeated {
+                return Ok((parse_id(run)?, helper.id));
+            }
+            let session = tx.session_of(owner.id)?;
+            let run = RunId::new(tx.new_id());
+            let input = format!("ask @{}: {}", helper.name, task.as_str());
+            tx.execute(
+                "INSERT INTO runs (id, session_id, request_id, status, created_at, input, asked)
+                 VALUES (?1, ?2, ?3, 'waiting', ?4, ?5, 1)",
+                params![
+                    run.to_string(),
+                    session.to_string(),
+                    request.to_string(),
+                    tx.now().0,
+                    input
+                ],
+            )?;
+            let own_task = TaskId::new(tx.new_id());
+            tx.execute(
+                "INSERT INTO tasks (id, run_id, status, wait_reason, created_at)
+                 VALUES (?1, ?2, 'waiting', 'dependency', ?3)",
+                params![own_task.to_string(), run.to_string(), tx.now().0],
+            )?;
+            let operation = OperationId::new(tx.new_id());
+            let arguments = serde_json::json!({
+                "agent": helper.name.as_str(),
+                "task": task.as_str(),
+            });
+            tx.execute(
+                "INSERT INTO tool_operations
+                 (id, task_id, tool, arguments_json, status, created_at, call_id, effect)
+                 VALUES (?1, ?2, ?3, ?4, 'intent', ?5, ?1, 'internal')",
+                params![
+                    operation.to_string(),
+                    own_task.to_string(),
+                    Tool::Delegate.name(),
+                    arguments.to_string(),
+                    tx.now().0
+                ],
+            )?;
+            pin_config(tx, run)?;
+            let config = config_of(tx, run)?;
+            let parent = Parent {
+                run,
+                session,
+                config: &config,
+            };
+            create_child(tx, &parent, operation, &helper.name, task)?.map_err(refuse)?;
+            tx.event(EventKind::RunWaiting { run })?;
+            Ok((run, helper.id))
         })
     }
 
@@ -126,9 +223,24 @@ impl Database {
     }
 }
 
+struct Parent<'a> {
+    run: RunId,
+    session: SessionId,
+    config: &'a RunConfig,
+}
+
+fn config_of(tx: &Tx<'_>, run: RunId) -> Result<RunConfig, StorageError> {
+    let pinned: String = tx.query_row(
+        "SELECT config_json FROM runs WHERE id = ?1",
+        [run.to_string()],
+        |row| row.get(0),
+    )?;
+    Ok(serde_json::from_str(&pinned)?)
+}
+
 fn create_child(
     tx: &Tx<'_>,
-    execution: &Execution,
+    parent: &Parent<'_>,
     operation: OperationId,
     agent: &AgentName,
     task: &TaskText,
@@ -138,7 +250,7 @@ fn create_child(
              SELECT 1 FROM tool_operations o LEFT JOIN session_messages m
                  ON m.invocation_id = o.invocation_id AND m.superseded = 1
              WHERE o.id = c.parent_operation AND (o.superseded = 1 OR m.seq IS NOT NULL))",
-        [execution.run.to_string()],
+        [parent.run.to_string()],
         |row| row.get(0),
     )?;
     if children >= MAX_CHILDREN {
@@ -152,7 +264,7 @@ fn create_child(
          FROM agents a WHERE a.name = ?2 AND a.workspace_id =
              (SELECT workspace_id FROM agents WHERE id =
                  (SELECT agent_id FROM sessions WHERE id = ?1))",
-        params![execution.session.to_string(), agent.as_str()],
+        params![parent.session.to_string(), agent.as_str()],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     if pending >= MAX_PENDING_RUNS {
@@ -174,7 +286,7 @@ fn create_child(
             operation.to_string(),
             tx.now().0,
             task.as_str(),
-            execution.run.to_string(),
+            parent.run.to_string(),
             operation.to_string()
         ],
     )?;
@@ -198,15 +310,10 @@ fn create_child(
     )?;
     pin_config(tx, run)?;
     // The child uses its parent's model, so a switch in between cannot move the work.
-    let pinned: String = tx.query_row(
-        "SELECT config_json FROM runs WHERE id = ?1",
-        [run.to_string()],
-        |row| row.get(0),
-    )?;
-    let mut config: RunConfig = serde_json::from_str(&pinned)?;
-    config.model = execution.config.model.clone();
-    config.model_version = execution.config.model_version;
-    config.root = execution.config.root.clone();
+    let mut config = config_of(tx, run)?;
+    config.model = parent.config.model.clone();
+    config.model_version = parent.config.model_version;
+    config.root = parent.config.root.clone();
     tx.execute(
         "UPDATE runs SET config_json = ?2 WHERE id = ?1",
         params![run.to_string(), serde_json::to_string(&config)?],

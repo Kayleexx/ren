@@ -124,6 +124,14 @@ pub struct MessageView {
     pub content: String,
     /// Names and arguments of tools this assistant turn requested.
     pub tools: Vec<String>,
+    pub report: Option<ReportView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportView {
+    pub helper: AgentName,
+    pub run: RunId,
+    pub outdated: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

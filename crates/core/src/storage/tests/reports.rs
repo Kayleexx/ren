@@ -1,0 +1,128 @@
+use super::context::{call_model, correct, draft, finish_with, outdated, roles, start};
+use super::*;
+use protocol::{Permission, Urgency};
+
+type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn ask(db: &mut Database, ws: WorkspaceId, n: u128) -> Outcome<RunId> {
+    let (run, _) = db.ask_helper(
+        ws,
+        &AgentName::main(),
+        &name("sora")?,
+        &task("what is the limit")?,
+        request(n),
+    )?;
+    Ok(run)
+}
+
+fn team(db: &mut Database, ws: WorkspaceId) -> Outcome {
+    another(db, ws, "sora", 100).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn answer_as_helper(db: &mut Database, parent: RunId) -> Outcome {
+    let child = db.inspect_run(parent)?.children[0].id;
+    let helper = db.claim(child)?.ok_or("helper not claimed")?;
+    let (invocation, _) = call_model(db, &helper)?;
+    assert_eq!(finish_with(db, &helper, invocation)?, Committed::Accepted);
+    Ok(())
+}
+
+#[test]
+fn a_report_lands_in_the_asking_conversation_without_a_model_call() -> Outcome {
+    let (_temp, _lock, mut db, ws) = configured()?;
+    team(&mut db, ws)?;
+    let parent = ask(&mut db, ws, 1)?;
+    assert_eq!(ask(&mut db, ws, 1)?, parent);
+    assert_eq!(db.run(parent)?.status, RunState::Waiting);
+    assert!(db.claim(parent)?.is_none());
+
+    answer_as_helper(&mut db, parent)?;
+
+    let report = db.inspect_run(parent)?;
+    assert_eq!(report.run.status, RunState::Completed);
+    assert_eq!(report.spent.model_calls, 1);
+    assert_eq!(report.children.len(), 1);
+    let said = db.conversation(ws, &AgentName::main())?;
+    assert_eq!(said.len(), 2);
+    let shown = said[1].report.as_ref().ok_or("no report")?;
+    assert_eq!(shown.helper.as_str(), "sora");
+    assert!(!shown.outdated);
+    assert!(said[1].content.starts_with("@sora reported:"));
+
+    let (_, next) = start(&mut db, ws, "and what follows from it?", 2)?;
+    let history = db.transcript(&next, usize::MAX)?;
+    assert!(
+        history
+            .iter()
+            .any(|e| e.message.content.starts_with("@sora reported:"))
+    );
+    Ok(())
+}
+
+#[test]
+fn a_report_stops_holding_when_what_the_helper_read_changes() -> Outcome {
+    let (_temp, _lock, mut db, ws) = configured()?;
+    team(&mut db, ws)?;
+    let theirs = draft("the limit is 10", Urgency::Knowledge, Some("sora"))?;
+    let fact = db.remember(ws, &theirs, request(1))?.id;
+    let parent = ask(&mut db, ws, 2)?;
+    answer_as_helper(&mut db, parent)?;
+
+    let (_, next) = start(&mut db, ws, "use that report", 3)?;
+    let (invocation, _) = call_model(&mut db, &next)?;
+    correct(&mut db, ws, fact, 1, "the limit is 20")?;
+    assert!(outdated(finish_with(&mut db, &next, invocation)?));
+    assert_eq!(roles(&db, &next)?.last(), Some(&Role::User));
+
+    let said = db.conversation(ws, &AgentName::main())?;
+    assert!(
+        said.iter()
+            .any(|m| m.report.as_ref().is_some_and(|r| r.outdated))
+    );
+    let history = db.transcript(&next, usize::MAX)?;
+    assert!(
+        history
+            .iter()
+            .any(|e| e.message.content.starts_with("[outdated:"))
+    );
+    let (invocation, _) = call_model(&mut db, &next)?;
+    assert_eq!(
+        finish_with(&mut db, &next, invocation)?,
+        Committed::Accepted
+    );
+    Ok(())
+}
+
+#[test]
+fn a_denial_wins_over_asking_and_cancelling_stops_the_helper() -> Outcome {
+    let (_temp, _lock, mut db, ws) = configured()?;
+    team(&mut db, ws)?;
+    db.set_permission(ws, &AgentName::main(), "delegate", Permission::Deny)?;
+    assert!(ask(&mut db, ws, 1).is_err());
+    assert_eq!(count(&db, "SELECT count(*) FROM runs")?, 0);
+
+    db.set_permission(ws, &AgentName::main(), "delegate", Permission::Ask)?;
+    let parent = ask(&mut db, ws, 2)?;
+    assert!(!db.needs_user(parent)?);
+    let child = db.inspect_run(parent)?.children[0].id;
+    db.cancel(parent)?;
+    assert_eq!(db.run(child)?.status, RunState::Cancelled);
+    let said = db.conversation(ws, &AgentName::main())?;
+    assert!(said.iter().all(|m| m.report.is_none()));
+    Ok(())
+}
+
+#[test]
+fn a_failed_helper_fails_the_request_with_its_reason() -> Outcome {
+    let (_temp, _lock, mut db, ws) = configured()?;
+    team(&mut db, ws)?;
+    let parent = ask(&mut db, ws, 1)?;
+    let child = db.inspect_run(parent)?.children[0].id;
+    let helper = db.claim(child)?.ok_or("helper not claimed")?;
+    db.fail(&helper, "the model is gone")?;
+    let run = db.run(parent)?;
+    assert_eq!(run.status, RunState::Failed);
+    assert!(run.error.is_some_and(|e| e.contains("the model is gone")));
+    Ok(())
+}

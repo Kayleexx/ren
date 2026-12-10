@@ -58,6 +58,12 @@ pub enum Request {
         agent: AgentName,
         text: TaskText,
     },
+    Delegate {
+        workspace: WorkspaceId,
+        agent: AgentName,
+        helper: AgentName,
+        text: TaskText,
+    },
     /// Streams [`Update`]s until the run finishes. Disconnecting does not cancel it.
     /// Stops the daemon. Unfinished runs stay recorded and resume when it next starts.
     Shutdown,

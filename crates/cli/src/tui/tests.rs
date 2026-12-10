@@ -181,6 +181,7 @@ fn renders_draft_memory_offline_and_sanitizes_output() -> TestResult {
             run_status: RunState::Running,
             role: Role::User,
             content: "evil \u{1b}[2J text".into(),
+            report: None,
             tools: Vec::new(),
         }]),
     }))));
@@ -793,6 +794,7 @@ fn questions_news_and_delegated_work_come_from_records_and_need_a_deliberate_ans
             run_status: RunState::Waiting,
             role: Role::User,
             content: "big job".into(),
+            report: None,
             tools: Vec::new(),
         }]),
         activity: Some(protocol::ActivityView {
@@ -1116,6 +1118,7 @@ fn answered(app: &mut App, answers: &[&str]) {
             run_status: RunState::Completed,
             role: Role::Assistant,
             content: (*content).to_owned(),
+            report: None,
             tools: Vec::new(),
         })
         .collect();

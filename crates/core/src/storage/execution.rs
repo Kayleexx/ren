@@ -517,8 +517,10 @@ pub(super) fn transcript(
     max_bytes: usize,
 ) -> Result<Vec<Entry>, StorageError> {
     let mut statement = connection.prepare(
-        "SELECT m.run_id, m.role, m.content, m.tool_calls_json, m.tool_call_id, m.invocation_id,
-                m.seq
+        "SELECT m.run_id, m.role, CASE WHEN r.outdated AND m.role = 'assistant' THEN
+                    '[outdated: information behind this report has changed]' || char(10)
+                    ELSE '' END || m.content,
+                m.tool_calls_json, m.tool_call_id, m.invocation_id, m.seq
          FROM session_messages m JOIN runs r ON r.id = m.run_id
          WHERE m.session_id = ?1 AND m.superseded = 0
            AND (r.status = 'completed' AND r.withheld = 0 OR r.id = ?2)

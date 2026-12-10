@@ -142,9 +142,10 @@ impl Database {
             .collect::<Result<Vec<_>, _>>()?;
         let mut statement = self.connection.prepare(&format!(
             "{SELECT_RUN} WHERE r.parent_run = ?1 AND EXISTS (
-                 SELECT 1 FROM tool_operations o JOIN session_messages m
-                     ON m.invocation_id = o.invocation_id AND m.superseded = 0
-                 WHERE o.id = r.parent_operation AND o.superseded = 0)
+                 SELECT 1 FROM tool_operations o
+                 WHERE o.id = r.parent_operation AND o.superseded = 0
+                   AND (o.invocation_id IS NULL OR EXISTS (SELECT 1 FROM session_messages m
+                       WHERE m.invocation_id = o.invocation_id AND m.superseded = 0)))
              ORDER BY r.rowid"
         ))?;
         let ids = statement
