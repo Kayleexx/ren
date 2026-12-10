@@ -126,3 +126,26 @@ fn a_failed_helper_fails_the_request_with_its_reason() -> Outcome {
     assert!(run.error.is_some_and(|e| e.contains("the model is gone")));
     Ok(())
 }
+
+#[test]
+fn an_asked_task_is_remembered_and_queued_for_learning() -> Outcome {
+    let (_temp, _lock, mut db, ws) = configured()?;
+    team(&mut db, ws)?;
+    db.set_learning(ws, true)?;
+    let (parent, _) = db.ask_helper(
+        ws,
+        &AgentName::main(),
+        &name("sora")?,
+        &task("note that we deploy only on Tuesdays")?,
+        request(1),
+    )?;
+    answer_as_helper(&mut db, parent)?;
+
+    let experiences = "SELECT count(*) FROM memories m JOIN evidence e ON e.memory_id = m.id
+                       JOIN agents a ON a.id = m.agent_id
+                       WHERE m.kind = 'experience' AND a.name = 'main'";
+    assert_eq!(count(&db, experiences)?, 1);
+    let job = db.next_learn_job()?.ok_or("nothing queued")?;
+    assert!(job.transcript.contains("deploy only on Tuesdays"));
+    Ok(())
+}

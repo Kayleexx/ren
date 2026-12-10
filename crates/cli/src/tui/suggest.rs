@@ -167,7 +167,13 @@ impl App {
                 self.act(name, "")
             }
             Choice::Agent(agent, _) => {
-                let how = usize::from(self.suggest.asking);
+                let how = if self.suggest.asking {
+                    1
+                } else if self.addressing() {
+                    2
+                } else {
+                    0
+                };
                 self.use_agent(agent, how)
             }
             Choice::File(path) => {
@@ -182,6 +188,12 @@ impl App {
                 Vec::new()
             }
         }
+    }
+
+    fn addressing(&self) -> bool {
+        self.composer.helper.is_none()
+            && self.composer.cursor() == self.composer.len()
+            && matches!(self.trigger(), Some(Trigger::Mention { start: 0, .. }))
     }
 
     fn complete(&mut self, text: &str) {
@@ -290,6 +302,9 @@ pub(super) fn draw(app: &App, theme: &Theme, frame: &mut Frame<'_>, above: Rect,
     let sep = theme.glyphs.sep;
     let hint = match &choices[at] {
         Choice::Agent(..) if app.suggest.asking => "enter ask".to_owned(),
+        Choice::Agent(agent, _) if app.addressing() => {
+            format!("enter talk to @{agent} {sep} right: ask or mention {sep} esc")
+        }
         Choice::Agent(..) => format!("enter mention {sep} right: ask or open {sep} esc"),
         Choice::File(_) => format!("enter attach {sep} #10-40 for lines {sep} esc"),
         Choice::Command(..) => format!("enter run {sep} esc"),

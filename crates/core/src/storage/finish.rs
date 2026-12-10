@@ -3,7 +3,8 @@
 use super::{
     StorageError, Tx,
     execution::{append, run_status, set_agent, set_task},
-    parse_id,
+    learn, parse_id,
+    recall::experience,
 };
 use crate::model::Message;
 use protocol::{
@@ -184,6 +185,8 @@ fn report_to_parent(
             |row| row.get(0),
         )?;
         set_task(tx, parse_id(task)?, TaskState::Running)?;
+        experience(tx, parent, &report)?;
+        learn::enqueue(tx, parent, session)?;
         return finish(tx, parent, RunState::Completed, Some(&report), None);
     }
     answer_call(tx, parent, &session, &operation, &call, succeeded, &output)?;

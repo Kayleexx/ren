@@ -2326,3 +2326,84 @@ fn another_agent_finishing_is_announced_without_switching() -> TestResult {
     assert_eq!(app.selected.as_str(), "main");
     Ok(())
 }
+
+#[test]
+fn a_name_on_its_own_switches_to_that_agent_without_sending() -> TestResult {
+    for typed in ["@so", "@sora ", "@SORA "] {
+        let mut app = app()?;
+        type_text(&mut app, typed);
+        let effects = press(&mut app, KeyCode::Enter);
+        assert!(
+            !effects.iter().any(|e| matches!(e, Effect::Submit { .. })),
+            "{typed}"
+        );
+        assert_eq!(app.selected.as_str(), "sora", "{typed}");
+        assert!(app.composer.is_empty(), "{typed}");
+        type_text(&mut app, "@main");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.selected.is_main(), "{typed}");
+    }
+    Ok(())
+}
+
+#[test]
+fn switching_to_an_agent_with_nothing_said_stays_in_its_conversation() -> TestResult {
+    let mut app = app()?;
+    app.runs = vec![task(1, "main", RunState::Completed)?];
+    app.home = true;
+    assert!(app.lounging());
+    type_text(&mut app, "@sora");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.selected.as_str(), "sora");
+    assert!(!app.lounging(), "{}", screen(&app, 100, 30)?);
+    Ok(())
+}
+
+#[test]
+fn every_creature_in_the_sidebar_is_drawn_exactly_as_it_is_elsewhere() -> TestResult {
+    let mut app = app()?;
+    app.prefs.rail = true;
+    app.pet.still = true;
+    app.selected = AgentName::try_from("sora".to_owned())?;
+    answered(&mut app, &["done."]);
+    let theme = unicode(&app);
+    let mut terminal = Terminal::new(TestBackend::new(160, 66))?;
+    terminal.draw(|frame| draw(&app, &theme, frame))?;
+    let buffer = terminal.backend().buffer();
+    for agent in &app.agents {
+        let art = if agent.name == app.selected {
+            theme.figure(super::view::companion(&app), false)
+        } else {
+            super::lounge::portrait(&app, &theme, agent)
+        };
+        let pixels: Vec<_> = art
+            .iter()
+            .take(5)
+            .enumerate()
+            .flat_map(|(y, line)| {
+                line.spans
+                    .iter()
+                    .flat_map(|span| span.content.chars().map(|c| (c, span.style)))
+                    .enumerate()
+                    .filter(|(_, (c, _))| "█▀▄".contains(*c))
+                    .map(move |(x, (c, style))| (x as u16, y as u16, c.to_string(), style))
+            })
+            .collect();
+        assert!(!pixels.is_empty());
+        let intact = (0..40).any(|left| {
+            (0..60).any(|top| {
+                pixels.iter().all(|(x, y, symbol, style)| {
+                    let cell = &buffer[(left + x, top + y)];
+                    cell.symbol() == symbol
+                        && style.fg.is_none_or(|fg| cell.fg == fg)
+                        && style.bg.is_none_or(|bg| cell.bg == bg)
+                })
+            })
+        });
+        assert!(intact, "@{} was altered by the sidebar", agent.name);
+    }
+    for (width, height) in [(106, 10), (106, 18), (112, 24), (250, 66)] {
+        screen(&app, width, height)?;
+    }
+    Ok(())
+}

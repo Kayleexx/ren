@@ -180,7 +180,7 @@ impl Database {
             }
             accept_response(tx, execution, invocation, response)?;
             experience(tx, execution.run, &response.content)?;
-            learn::enqueue(tx, execution)?;
+            learn::enqueue(tx, execution.run, execution.session)?;
             finish(
                 tx,
                 execution.run,

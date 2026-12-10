@@ -18,7 +18,7 @@ const WIDTH: u16 = 96;
 
 impl App {
     pub(super) fn lounging(&self) -> bool {
-        (self.home || self.conversation.is_empty()) && !self.runs.is_empty() && !self.exploring
+        self.home && !self.runs.is_empty() && !self.exploring
     }
 
     fn chosen_tile(&self) -> usize {
@@ -85,7 +85,7 @@ fn action(app: &App, agent: &AgentView) -> &'static str {
     }
 }
 
-fn portrait(app: &App, theme: &Theme, agent: &AgentView) -> Vec<Line<'static>> {
+pub(super) fn portrait(app: &App, theme: &Theme, agent: &AgentView) -> Vec<Line<'static>> {
     let figure = if agent.name.is_main() {
         Figure::Ren(app.pet.frame(app.pet_facts()).0)
     } else {

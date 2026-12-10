@@ -558,17 +558,8 @@ pub(super) fn companion(app: &App) -> Figure {
 
 /// Company during a conversation, with whatever it has to say.
 pub(super) fn company(app: &App, theme: &Theme, inline: bool) -> Vec<Line<'static>> {
-    let facts = app.pet_facts();
     let mut cat = theme.figure(companion(app), false);
-    let slow = facts.slow.then(|| {
-        if app.workspace.as_ref().is_some_and(|w| w.model.is_local()) {
-            "the gpu is having a moment."
-        } else {
-            "still thinking out there."
-        }
-    });
-    let hint = app.pet.unmet().then_some("ctrl+g says hi");
-    if let Some(said) = app.pet.says().or(slow).or(hint) {
+    if let Some(said) = remark(app) {
         if inline {
             cat[2].spans.push(Span::raw("   "));
             cat[2]
@@ -579,6 +570,19 @@ pub(super) fn company(app: &App, theme: &Theme, inline: bool) -> Vec<Line<'stati
         }
     }
     cat
+}
+
+pub(super) fn remark(app: &App) -> Option<&str> {
+    let facts = app.pet_facts();
+    let slow = facts.slow.then(|| {
+        if app.workspace.as_ref().is_some_and(|w| w.model.is_local()) {
+            "the gpu is having a moment."
+        } else {
+            "still thinking out there."
+        }
+    });
+    let hint = app.pet.unmet().then_some("ctrl+g says hi");
+    app.pet.says().or(slow).or(hint)
 }
 
 fn column(area: Rect) -> Rect {

@@ -2,7 +2,7 @@
 //! every turn since the last one, published at most once.
 
 use super::{
-    Database, Execution, StorageError, Tx, freshness,
+    Database, StorageError, Tx, freshness,
     memory::{Note, checked, duplicate, evidence, load, normal, save},
     parse_id,
     policy::permission_of,
@@ -10,8 +10,8 @@ use super::{
 };
 use crate::tool::Tool;
 use protocol::{
-    Author, LearningView, MemoryId, MemoryKind, MemoryStatus, ModelSettings, Permission, SessionId,
-    Urgency, WorkspaceId,
+    Author, LearningView, MemoryId, MemoryKind, MemoryStatus, ModelSettings, Permission, RunId,
+    SessionId, Urgency, WorkspaceId,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -101,8 +101,8 @@ fn worth_learning(input: &str) -> bool {
 }
 
 /// Queues the finished turn, as part of accepting it.
-pub(super) fn enqueue(tx: &Tx<'_>, execution: &Execution) -> Result<(), StorageError> {
-    let run = execution.run.to_string();
+pub(super) fn enqueue(tx: &Tx<'_>, run: RunId, session: SessionId) -> Result<(), StorageError> {
+    let run = run.to_string();
     let found: (String, String, bool) = tx.query_row(
         "SELECT a.workspace_id, r.input,
              r.parent_run IS NULL AND r.withheld = 0 AND NOT EXISTS (
@@ -125,7 +125,7 @@ pub(super) fn enqueue(tx: &Tx<'_>, execution: &Execution) -> Result<(), StorageE
          FROM session_messages WHERE session_id = ?1
          ON CONFLICT (session_id) DO UPDATE
              SET upto_seq = excluded.upto_seq, attempts = 0, error = NULL",
-        params![execution.session.to_string(), run],
+        params![session.to_string(), run],
     )?;
     Ok(())
 }

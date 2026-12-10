@@ -1826,6 +1826,18 @@ impl App {
                 }
             }
         }
+        if self.composer.helper.is_none()
+            && let Some(name) = self.composer.trim().strip_prefix('@')
+            && let Some(agent) = self
+                .agents
+                .iter()
+                .find(|a| a.name.as_str().eq_ignore_ascii_case(name))
+                .map(|a| a.name.clone())
+        {
+            self.composer.clear();
+            self.typed();
+            return self.select(agent);
+        }
         if self.exploring && !self.composer.trim().is_empty() {
             return self.need_model("Choose a model to send this. Your draft is kept.");
         }
