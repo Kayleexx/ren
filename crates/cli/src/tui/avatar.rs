@@ -7,7 +7,7 @@ use super::{
 use protocol::Avatar;
 
 pub(super) const SMALL_WIDTH: usize = 13;
-pub(super) const LARGE_WIDTH: usize = 23;
+pub(super) const LARGE_WIDTH: usize = 19;
 // Terminal rows; a pixel is half a cell, so close to square.
 pub(super) const SMALL_ROWS: usize = 5;
 pub(super) const LARGE_ROWS: usize = 9;

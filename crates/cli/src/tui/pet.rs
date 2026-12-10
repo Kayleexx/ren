@@ -592,7 +592,7 @@ pub(super) fn pixels(pose: Pose, large: bool) -> Grid {
     let spare = height.saturating_sub(rows.len());
     let top = if pose.lifted { 0 } else { spare };
     // Room on the right for the tail.
-    let margin: usize = if large { 3 } else { 1 };
+    let margin: usize = if large { 5 } else { 1 };
     let third = rows.len() / 3;
     let mut canvas = vec![vec![Ink::Empty; WIDTH * scale]; height];
     for (number, row) in rows.iter().enumerate().take(height - top) {
