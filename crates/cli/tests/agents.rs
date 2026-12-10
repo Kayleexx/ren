@@ -260,6 +260,42 @@ fn agents_routing_and_reserved_words() -> TestResult {
 }
 
 #[test]
+fn delegation_returns_to_the_asking_conversation_in_both_directions() -> TestResult {
+    let ren = Ren::new()?;
+    use_mock(&ren)?;
+    ren.ok(&["new", "sora", "Research."])?;
+    let question = "which database does the design use?";
+    let answer = "Ren keeps its state in a SQLite database.";
+    let from_sora = ren.ok(&["ask", "@main", question, "--from", "@sora"])?;
+    assert!(from_sora.contains(answer), "{from_sora}");
+    let from_main = ren.ok(&["ask", "sora", question])?;
+    assert!(from_main.contains(answer), "{from_main}");
+    assert_eq!(ren.code(&["ask", "main", "x"])?, Some(2));
+    assert_eq!(ren.code(&["ask", "nobody", "x"])?, Some(2));
+
+    let work = ren.json(&["work", "--json"])?;
+    let runs = work["runs"].as_array().ok_or("no runs")?;
+    assert_eq!(runs.len(), 4, "{work}");
+    assert!(
+        runs.iter().all(|run| run["status"] == "completed"),
+        "{work}"
+    );
+
+    ren.kill_daemon()?;
+    for (asker, helper) in [("sora", "main"), ("main", "sora")] {
+        let history = ren.history_of(asker)?;
+        let said: Vec<&str> = history.iter().map(|(_, text, _)| text.as_str()).collect();
+        assert_eq!(said.len(), 2, "@{asker}: {said:?}");
+        assert_eq!(said[0], format!("ask @{helper}: {question}"));
+        assert!(
+            said[1].starts_with(&format!("@{helper} reported:")) && said[1].contains(answer),
+            "@{asker}: {said:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn clients_are_woken_by_changes_instead_of_polling() -> TestResult {
     use protocol::{
         EventCursor, Outcome, PROTOCOL_VERSION, Request, RequestEnvelope, Response,

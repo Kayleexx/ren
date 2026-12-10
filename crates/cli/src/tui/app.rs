@@ -20,6 +20,7 @@ use super::{
     finder::{Finder, Item},
     inline::Asked,
     inspector::Inspected,
+    intent::{self, Intent},
     motion,
     prefs::Place,
     steps::Steps,
@@ -104,6 +105,14 @@ impl NewAgent {
             id: new_request_id(),
         }
     }
+}
+
+#[derive(Debug)]
+struct Pending {
+    id: RequestId,
+    request: Request,
+    from: AgentName,
+    draft: String,
 }
 
 #[derive(Debug, Default)]
@@ -403,8 +412,7 @@ pub(super) struct App {
     pub memory: MemoryPage,
     /// A task the user asked to see, and whether to ask about stopping it.
     awaiting: Option<(RunId, bool)>,
-    /// A submission awaiting acknowledgment, and its text.
-    pending: Option<(RequestId, Request, String)>,
+    pending: Option<Pending>,
     pub sending: bool,
     refreshing: bool,
     /// Something changed while a refresh was in flight.
@@ -828,7 +836,7 @@ impl App {
         self.conversation.last().map(|m| (m.run, m.run_status))
     }
 
-    pub(super) fn restore(&mut self, place: Place) {
+    pub(super) fn restore(&mut self, mut place: Place) {
         if let Ok(agent) = AgentName::try_from(place.agent) {
             self.selected = agent;
         }
@@ -837,6 +845,9 @@ impl App {
             .into_iter()
             .map(|(agent, draft)| (agent, Composer::from(draft.as_str())))
             .collect();
+        for (agent, helper) in std::mem::take(&mut place.helpers) {
+            self.drafts.entry(agent).or_default().helper = AgentName::try_from(helper).ok();
+        }
         self.composer = self
             .drafts
             .remove(self.selected.as_str())
@@ -844,17 +855,25 @@ impl App {
     }
 
     pub(super) fn place(&self) -> Place {
-        let mut drafts: std::collections::BTreeMap<String, String> = self
+        let all = self
             .drafts
             .iter()
-            .map(|(agent, draft)| (agent.clone(), draft.to_string()))
-            .collect();
-        drafts.insert(self.selected.to_string(), self.composer.to_string());
-        drafts.retain(|_, draft| !draft.is_empty());
-        Place {
+            .map(|(agent, draft)| (agent.as_str(), draft))
+            .filter(|(agent, _)| *agent != self.selected.as_str())
+            .chain([(self.selected.as_str(), &self.composer)]);
+        let mut place = Place {
             agent: self.selected.to_string(),
-            drafts,
+            ..Place::default()
+        };
+        for (agent, draft) in all {
+            if !draft.is_empty() {
+                place.drafts.insert(agent.to_owned(), draft.to_string());
+            }
+            if let Some(helper) = &draft.helper {
+                place.helpers.insert(agent.to_owned(), helper.to_string());
+            }
         }
+        place
     }
 
     pub(super) fn open(&mut self, run: RunId, stop: bool) -> Vec<Effect> {
@@ -881,6 +900,8 @@ impl App {
             self.steps.reset();
             self.inspected = None;
             self.reading.follow();
+            self.focus = None;
+            self.starter = None;
         }
         self.view = View::Work;
         self.home = false;
@@ -1160,13 +1181,7 @@ impl App {
                 match result {
                     Ok(run) => {
                         // Only now is the task saved, so only now does it leave the composer.
-                        if let Some((_, _, text)) = self.pending.take() {
-                            self.composer.remember(&text);
-                            if self.composer == text {
-                                self.composer.clear();
-                                self.suggest = Suggest::default();
-                            }
-                        }
+                        self.acknowledged();
                         self.notice = None;
                         self.reading.follow();
                         self.pet.react(Act::Bounce);
@@ -1175,10 +1190,19 @@ impl App {
                         effects
                     }
                     Err(error) => {
+                        let elsewhere = self
+                            .pending
+                            .as_ref()
+                            .filter(|sent| sent.from != self.selected)
+                            .map(|sent| sent.from.clone());
                         if let ClientError::Refused(_) = error {
                             self.pending = None;
                         }
                         self.failed(&error);
+                        if let Some(from) = elsewhere {
+                            self.notice =
+                                Some(format!("not sent: {error}. your text is still in @{from}"));
+                        }
                         vec![]
                     }
                 }
@@ -1188,6 +1212,9 @@ impl App {
                 self.pet.react(Act::Bounce);
                 self.pet.say(format!("hi, i'm {}.", agent.name));
                 self.notice = Some(format!("created @{}", agent.name));
+                if !self.agents.iter().any(|a| a.name == agent.name) {
+                    self.agents.push(agent.clone());
+                }
                 self.select(agent.name)
             }
             Msg::Created(Err(error)) => {
@@ -1439,7 +1466,9 @@ impl App {
             Some(conversation) => self.conversation = conversation,
             None => {
                 self.notice = Some(format!("no agent named {}", self.selected));
-                self.selected = AgentName::main();
+                let mut effects = self.select(AgentName::main());
+                effects.extend(self.watch());
+                return effects;
             }
         }
         self.live.retain(|id, _| {
@@ -1779,6 +1808,7 @@ impl App {
             KeyCode::Char('n') if control => self.composer.recall(false),
             KeyCode::Char('b') if alt => self.composer.go(Move::WordLeft, false),
             KeyCode::Char('f') if alt => self.composer.go(Move::WordRight, false),
+            KeyCode::Char('@') if self.suggest.asking && self.composer == "@" => {}
             KeyCode::Char(c) if !control && !alt => {
                 self.composer.insert(c.encode_utf8(&mut [0; 4]));
             }
@@ -1805,84 +1835,136 @@ impl App {
         vec![]
     }
 
+    pub(super) fn intent(&self) -> Intent<'_> {
+        intent::read(
+            &self.composer,
+            self.composer.command,
+            self.composer.helper.as_ref(),
+            &self.agents,
+        )
+    }
+
     pub(super) fn submit(&mut self) -> Vec<Effect> {
-        if self.composer.command
-            && let Some(line) = self.composer.strip_prefix('/').map(str::to_owned)
-        {
-            let word = line.split_whitespace().next().unwrap_or_default();
-            match ACTIONS.into_iter().find(|(name, _)| *name == word) {
-                Some((name, _)) => {
+        let draft = self.composer.to_string();
+        let helper = self.composer.helper.clone();
+        match intent::read(&draft, self.composer.command, helper.as_ref(), &self.agents) {
+            Intent::Nothing => vec![],
+            Intent::Action(line) => self.run_line(line),
+            Intent::Switch(agent) => {
+                self.composer.set(String::new());
+                self.typed();
+                self.switch_to(agent)
+            }
+            Intent::UnknownAgent(name) => {
+                self.notice = Some(format!(
+                    "no agent named @{name}; start with \\ to send it as text"
+                ));
+                vec![]
+            }
+            Intent::Send(text) => self.send(self.selected.clone(), None, text),
+            Intent::SendTo(agent, text) => self.send(agent, None, text),
+            Intent::Delegate(helper, text) => self.send(self.selected.clone(), Some(helper), text),
+        }
+    }
+
+    fn run_line(&mut self, line: &str) -> Vec<Effect> {
+        let word = line.split_whitespace().next().unwrap_or_default();
+        match ACTIONS.into_iter().find(|(name, _)| *name == word) {
+            Some((name, _)) => {
+                self.composer.clear();
+                self.typed();
+                self.act(name, line)
+            }
+            None => {
+                self.notice = Some(format!("there is no action called /{word}"));
+                if word == line {
                     self.composer.clear();
                     self.typed();
-                    return self.act(name, &line);
                 }
-                None => {
-                    self.notice = Some(format!("there is no action called /{word}"));
-                    if word == line {
-                        self.composer.clear();
-                        self.typed();
-                    }
-                    return vec![];
-                }
+                vec![]
             }
         }
-        if self.composer.helper.is_none()
-            && let Some(name) = self.composer.trim().strip_prefix('@')
-            && let Some(agent) = self
-                .agents
-                .iter()
-                .find(|a| a.name.as_str().eq_ignore_ascii_case(name))
-                .map(|a| a.name.clone())
-        {
-            self.composer.clear();
-            self.typed();
-            return self.select(agent);
+    }
+
+    pub(super) fn switch_to(&mut self, agent: AgentName) -> Vec<Effect> {
+        if agent == self.selected {
+            self.notice = Some(format!("you are already talking to @{agent}"));
         }
-        if self.exploring && !self.composer.trim().is_empty() {
+        self.select(agent)
+    }
+
+    fn send(&mut self, agent: AgentName, helper: Option<AgentName>, text: &str) -> Vec<Effect> {
+        if self.exploring {
             return self.need_model("Choose a model to send this. Your draft is kept.");
         }
         let Some(workspace) = self.workspace.as_ref().map(|w| w.id) else {
             return vec![];
         };
-        if self.sending || self.composer.trim().is_empty() {
+        if self.sending {
             return vec![];
         }
-        // `\@` and `\/` send a literal first character.
-        let literal = self
-            .composer
-            .strip_prefix('\\')
-            .filter(|rest| rest.starts_with(['@', '/', '?']))
-            .unwrap_or(&*self.composer);
-        let text = match TaskText::try_from(literal.to_owned()) {
+        let text = match TaskText::try_from(text.to_owned()) {
             Ok(text) => text,
             Err(error) => {
                 self.notice = Some(error.to_owned());
                 return vec![];
             }
         };
-        let agent = self.selected.clone();
-        let request = match self.composer.helper.clone() {
+        let request = match helper {
             Some(helper) => Request::Delegate {
                 workspace,
-                agent,
+                agent: agent.clone(),
                 helper,
                 text,
             },
             None => Request::Submit {
                 workspace,
-                agent,
+                agent: agent.clone(),
                 text,
             },
         };
         // Retrying an unacknowledged task reuses its id, so it cannot run twice.
         let id = match &self.pending {
-            Some((id, previous, _)) if *previous == request => *id,
+            Some(pending) if pending.request == request => pending.id,
             _ => new_request_id(),
         };
-        self.pending = Some((id, request.clone(), self.composer.to_string()));
-        self.home = false;
+        self.pending = Some(Pending {
+            id,
+            request: request.clone(),
+            from: self.selected.clone(),
+            draft: self.composer.to_string(),
+        });
         self.sending = true;
-        vec![Effect::Submit { id, request }]
+        let mut effects = if agent == self.selected {
+            vec![]
+        } else {
+            self.select(agent)
+        };
+        self.home = false;
+        effects.push(Effect::Submit { id, request });
+        effects
+    }
+
+    fn acknowledged(&mut self) {
+        let Some(sent) = self.pending.take() else {
+            return;
+        };
+        let here = sent.from == self.selected;
+        let composer = if here {
+            Some(&mut self.composer)
+        } else {
+            self.drafts.get_mut(sent.from.as_str())
+        };
+        let Some(composer) = composer else {
+            return;
+        };
+        composer.remember(&sent.draft);
+        if *composer == sent.draft {
+            composer.clear();
+            if here {
+                self.suggest = Suggest::default();
+            }
+        }
     }
 
     fn team(&mut self, code: KeyCode) -> Vec<Effect> {
@@ -2365,7 +2447,9 @@ impl App {
                 self.attention.read = true;
                 self.overlay = Some(Overlay::Inbox { index: 0 });
             }
-            "switch" => self.picker(arguments.next().unwrap_or_default()),
+            "switch" => {
+                self.picker(arguments.next().unwrap_or_default().trim_start_matches('@'));
+            }
             "attach" => {
                 self.view = View::Work;
                 self.begin_mention(false);
@@ -2382,12 +2466,10 @@ impl App {
             }
             "ask" => {
                 self.view = View::Work;
-                let named = arguments.next().and_then(|name| {
-                    self.agents
-                        .iter()
-                        .find(|a| a.name.as_str() == name && a.name != self.selected)
-                        .map(|a| a.name.clone())
-                });
+                let named = arguments
+                    .next()
+                    .and_then(|name| intent::find(&self.agents, name.trim_start_matches('@')))
+                    .filter(|name| *name != self.selected);
                 match named {
                     Some(agent) => self.composer.helper = Some(agent),
                     None => self.begin_mention(true),

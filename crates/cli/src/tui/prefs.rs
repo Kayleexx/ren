@@ -89,6 +89,7 @@ const PLACE: &str = "resume.json";
 pub(super) struct Place {
     pub agent: String,
     pub drafts: std::collections::BTreeMap<String, String>,
+    pub helpers: std::collections::BTreeMap<String, String>,
 }
 
 fn places(directory: &Path) -> std::collections::BTreeMap<String, Place> {

@@ -83,8 +83,17 @@ impl App {
             Some(Trigger::Mention { query, .. }) => {
                 let name = query.split('#').next().unwrap_or_default();
                 let mut agents = self.picker_matches(name);
-                agents.retain(|a| a.name != self.selected);
-                agents.sort_by_key(|a| !a.name.as_str().starts_with(&name.to_ascii_lowercase()));
+                if self.suggest.asking {
+                    agents.retain(|a| a.name != self.selected);
+                }
+                let wanted = name.to_ascii_lowercase();
+                agents.sort_by_key(|a| {
+                    (
+                        a.name.as_str() != wanted,
+                        !a.name.as_str().starts_with(&wanted),
+                        a.name == self.selected,
+                    )
+                });
                 let agents = agents
                     .into_iter()
                     .map(|a| Choice::Agent(a.name.clone(), a.purpose.to_string()));
@@ -153,13 +162,14 @@ impl App {
                 };
                 self.suggest.menu = Some((agent.clone(), 1));
             }
-            KeyCode::Enter | KeyCode::Tab => return Some(self.accept(choices[at].clone())),
+            KeyCode::Tab => return Some(self.accept(choices[at].clone(), false)),
+            KeyCode::Enter => return Some(self.accept(choices[at].clone(), true)),
             _ => return None,
         }
         Some(Vec::new())
     }
 
-    fn accept(&mut self, choice: Choice) -> Vec<Effect> {
+    fn accept(&mut self, choice: Choice, enter: bool) -> Vec<Effect> {
         match choice {
             Choice::Command(name, _) => {
                 self.composer.clear();
@@ -169,7 +179,7 @@ impl App {
             Choice::Agent(agent, _) => {
                 let how = if self.suggest.asking {
                     1
-                } else if self.addressing() {
+                } else if enter && self.standalone() {
                     2
                 } else {
                     0
@@ -190,10 +200,10 @@ impl App {
         }
     }
 
-    fn addressing(&self) -> bool {
-        self.composer.helper.is_none()
-            && self.composer.cursor() == self.composer.len()
-            && matches!(self.trigger(), Some(Trigger::Mention { start: 0, .. }))
+    fn standalone(&self) -> bool {
+        self.composer.cursor() == self.composer.len()
+            && matches!(self.trigger(), Some(Trigger::Mention { start, .. })
+                if self.composer[..start].trim().is_empty())
     }
 
     fn complete(&mut self, text: &str) {
@@ -217,7 +227,7 @@ impl App {
             }
             _ => {
                 self.complete("");
-                self.select(agent)
+                self.switch_to(agent)
             }
         }
     }
@@ -302,8 +312,8 @@ pub(super) fn draw(app: &App, theme: &Theme, frame: &mut Frame<'_>, above: Rect,
     let sep = theme.glyphs.sep;
     let hint = match &choices[at] {
         Choice::Agent(..) if app.suggest.asking => "enter ask".to_owned(),
-        Choice::Agent(agent, _) if app.addressing() => {
-            format!("enter talk to @{agent} {sep} right: ask or mention {sep} esc")
+        Choice::Agent(agent, _) if app.standalone() => {
+            format!("enter switch to @{agent} {sep} tab write to them {sep} right: ask")
         }
         Choice::Agent(..) => format!("enter mention {sep} right: ask or open {sep} esc"),
         Choice::File(_) => format!("enter attach {sep} #10-40 for lines {sep} esc"),

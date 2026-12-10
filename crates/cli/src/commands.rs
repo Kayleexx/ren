@@ -135,7 +135,7 @@ async fn run(cli: Cli) -> Result<u8, ClientError> {
     match command {
         None => tui::run(&context, tui::Start::Work(None)).await?,
         Some(Command::Open { agent }) => {
-            let agent = AgentName::try_from(agent).map_err(usage)?;
+            let agent = named(&agent)?;
             tui::run(&context, tui::Start::Work(Some(agent))).await?;
         }
         Some(Command::Memory { command: None }) if context.interactive() => {
@@ -162,7 +162,15 @@ async fn run(cli: Cli) -> Result<u8, ClientError> {
             task,
             detach,
         }) => {
-            return submit(&context, agent, task.join(" "), detach).await;
+            return submit(&context, &agent, None, task.join(" "), detach).await;
+        }
+        Some(Command::Ask {
+            helper,
+            task,
+            from,
+            detach,
+        }) => {
+            return submit(&context, &from, Some(&helper), task.join(" "), detach).await;
         }
         Some(Command::Resume { run }) => return control::resume(&context, run).await,
         Some(Command::Stop { run }) => control::stop(&context, run).await?,
@@ -308,16 +316,26 @@ async fn offer_agent(
     create(context, name.to_string(), purpose.trim().to_owned()).await
 }
 
+fn named(agent: &str) -> Result<AgentName, ClientError> {
+    let name = agent.strip_prefix('@').unwrap_or(agent);
+    AgentName::try_from(name.to_owned()).map_err(usage)
+}
+
 async fn submit(
     context: &Context,
-    agent: String,
+    agent: &str,
+    helper: Option<&str>,
     task: String,
     detach: bool,
 ) -> Result<u8, ClientError> {
-    let agent = AgentName::try_from(agent).map_err(usage)?;
+    let agent = named(agent)?;
+    let helper = helper.map(named).transpose()?;
     let text = TaskText::try_from(task).map_err(usage)?;
     let workspace = context.workspace().await?;
     offer_agent(context, &workspace, &agent).await?;
+    if let Some(helper) = &helper {
+        offer_agent(context, &workspace, helper).await?;
+    }
     if !context.cli.json {
         eprintln!(
             "@{agent} · {} · {}",
@@ -325,10 +343,18 @@ async fn submit(
             output::line(&workspace.model.describe(), 80)
         );
     }
-    let request = Request::Submit {
-        workspace: workspace.id,
-        agent,
-        text,
+    let request = match helper {
+        Some(helper) => Request::Delegate {
+            workspace: workspace.id,
+            agent,
+            helper,
+            text,
+        },
+        None => Request::Submit {
+            workspace: workspace.id,
+            agent,
+            text,
+        },
     };
     let id = new_request_id();
     let accepted = match context.client.call_as(id, request.clone()).await {

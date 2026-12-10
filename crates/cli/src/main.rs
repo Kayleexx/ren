@@ -33,10 +33,12 @@ use std::{path::PathBuf, process::ExitCode};
 #[command(
     after_help = "Shorthand:\n  ren \"task\"          send a task to @main\n  \
     ren @name \"task\"    send a task to a named agent\n  \
+    ren @name           open the workspace on that agent\n  \
     ren -- memory       send a reserved word as a task\n\n\
     With no arguments, ren opens the workspace.\n\n\
     Examples:\n  ren new sora \"Review Rust code\"\n  \
     ren @sora \"explain @src/main.rs#1-40\"\n  \
+    ren ask @sora \"check the tests\"\n  \
     ren run main \"summarise the readme\" --detach --json\n  \
     ren inspect <task> --context\n\n\
     Exit codes: 0 done, 1 failed, 2 usage, 3 needs an answer, 4 no daemon, 130 interrupted."
@@ -90,6 +92,21 @@ pub(crate) enum Command {
     },
     /// List recent tasks
     Work,
+    #[command(about = "Hand a task to another agent; its report returns to your conversation")]
+    Ask {
+        #[arg(help = "Agent that does the work, such as sora")]
+        helper: String,
+        #[arg(help = "What it should do", required = true)]
+        task: Vec<String>,
+        #[arg(
+            help = "Agent whose conversation receives the report",
+            long,
+            default_value = "main"
+        )]
+        from: String,
+        #[arg(help = "Return the task id once it is saved, without waiting", long)]
+        detach: bool,
+    },
     /// Open the workspace on one agent
     Open { agent: String },
     /// Choose the model and workspace

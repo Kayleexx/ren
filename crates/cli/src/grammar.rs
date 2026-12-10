@@ -3,8 +3,9 @@
 use std::ffi::OsString;
 
 /// First words that are always commands, never tasks.
-const RESERVED: [&str; 19] = [
+const RESERVED: [&str; 20] = [
     "run",
+    "ask",
     "new",
     "team",
     "work",
@@ -71,14 +72,24 @@ pub(crate) fn rewrite(arguments: Vec<OsString>) -> Result<Vec<OsString>, String>
     let mut options = arguments[..first].to_vec();
     let mut agent = "main".to_owned();
     let mut index = first;
-    if let Some(name) = text.strip_prefix('@') {
-        if name.is_empty() {
-            return Err("missing agent name after @".to_owned());
-        }
-        agent = name.to_owned();
-        index += 1;
-    }
     let mut words = Vec::new();
+    let mut named = false;
+    if let Some(mention) = text.strip_prefix('@') {
+        let (name, rest) = mention
+            .split_once(char::is_whitespace)
+            .unwrap_or((mention, ""));
+        if !name.contains(['.', '/', '#']) {
+            if name.is_empty() {
+                return Err("missing agent name after @".to_owned());
+            }
+            agent = name.to_owned();
+            named = true;
+            index += 1;
+            if !rest.trim().is_empty() {
+                words.push(rest.trim().into());
+            }
+        }
+    }
     let mut options_ended = false;
     while let Some(argument) = arguments.get(index) {
         let argument_text = argument.to_str().ok_or("arguments must be UTF-8")?;
@@ -96,6 +107,10 @@ pub(crate) fn rewrite(arguments: Vec<OsString>) -> Result<Vec<OsString>, String>
         index += 1;
     }
     if words.is_empty() {
+        if named {
+            options.extend(["open".into(), agent.into()]);
+            return Ok(options);
+        }
         return Err("missing task".to_owned());
     }
     options.extend(["run".into(), agent.into(), "--".into()]);
@@ -127,7 +142,14 @@ mod tests {
             run(&["@sora", "比較する"])?,
             ["run", "sora", "--", "比較する"]
         );
+        assert_eq!(run(&["@sora"])?, ["open", "sora"]);
+        assert_eq!(run(&["@sora fix it"])?, ["run", "sora", "--", "fix it"]);
+        assert_eq!(
+            run(&["@Cargo.toml", "explain"])?,
+            ["run", "main", "--", "@Cargo.toml", "explain"]
+        );
         assert_eq!(run(&["--", "memory"])?, ["run", "main", "--", "memory"]);
+        assert_eq!(run(&["ask", "@sora", "hi"])?, ["ask", "@sora", "hi"]);
         assert_eq!(
             run(&["--", "@sora", "-x"])?,
             ["run", "main", "--", "@sora", "-x"]
@@ -154,7 +176,7 @@ mod tests {
         ] {
             assert_eq!(run(line)?, line, "{line:?}");
         }
-        for line in [&["@sora"][..], &["@", "x"], &["hi", "--bogus"], &["--"]] {
+        for line in [&["@", "x"][..], &["hi", "--bogus"], &["--"]] {
             assert!(run(line).is_err(), "{line:?}");
         }
         Ok(())

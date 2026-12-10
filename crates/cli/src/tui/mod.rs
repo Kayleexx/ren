@@ -12,6 +12,7 @@ mod finder;
 mod highlight;
 mod inline;
 mod inspector;
+mod intent;
 mod kit;
 mod layout;
 mod lounge;

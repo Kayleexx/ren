@@ -3,6 +3,7 @@ use super::{
     attention,
     avatar::Mood,
     execution, inline,
+    intent::Intent,
     layout::inset,
     lounge,
     markdown::{self, Block as Part},
@@ -15,7 +16,8 @@ use super::{
 };
 use crate::output::clean;
 use protocol::{
-    AgentView, ModelSettings, Role, RunId, ServerKind, state::AgentState, state::RunState,
+    AgentName, AgentView, ModelSettings, Role, RunId, ServerKind, state::AgentState,
+    state::RunState,
 };
 use ratatui::{
     Frame,
@@ -440,6 +442,34 @@ fn composer_height(input: &Input, area: Rect) -> u16 {
     }
 }
 
+fn recipient(app: &App, theme: &Theme) -> Vec<Span<'static>> {
+    let here = Span::styled(format!("@{}", app.selected), theme.accent);
+    let other = |lead: &'static str, agent: &AgentName| {
+        vec![
+            Span::styled(lead, theme.attention),
+            Span::styled(format!("@{agent}"), theme.accent),
+        ]
+    };
+    let asking = |helper: &AgentName| {
+        let mut spans = other("ask ", helper);
+        spans.extend([Span::styled(" for ", theme.muted), here.clone()]);
+        spans
+    };
+    match app.intent() {
+        Intent::Delegate(helper, _) => asking(&helper),
+        Intent::SendTo(agent, _) if agent != app.selected => other("send to ", &agent),
+        Intent::Switch(agent) if agent != app.selected => other("switch to ", &agent),
+        Intent::UnknownAgent(name) if app.choices().is_empty() => vec![Span::styled(
+            format!("no agent @{}", clean(name)),
+            theme.attention,
+        )],
+        _ => match &app.composer.helper {
+            Some(helper) => asking(helper),
+            None => vec![here],
+        },
+    }
+}
+
 fn draw_composer(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect, input: &Input) {
     let g = theme.glyphs;
     let boxed = area.height >= input.lines.len() as u16 + 3 && area.width >= 40;
@@ -447,15 +477,7 @@ fn draw_composer(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect, in
     if let Some(face) = app.face(theme, &app.selected) {
         who.extend([face, Span::raw(" ")]);
     }
-    if let Some(helper) = &app.composer.helper {
-        who.push(Span::styled("ask ", theme.attention));
-        if let Some(face) = app.face(theme, helper) {
-            who.extend([face, Span::raw(" ")]);
-        }
-        who.push(Span::styled(format!("@{helper}"), theme.accent));
-        who.push(Span::styled(" for ", theme.muted));
-    }
-    who.push(Span::styled(format!("@{}", app.selected), theme.accent));
+    who.extend(recipient(app, theme));
     let inner = if boxed {
         let rect = Rect::new(area.x, area.y, area.width, area.height - 1);
         theme.panel(frame, rect, theme.surface)

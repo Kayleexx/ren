@@ -2407,3 +2407,281 @@ fn every_creature_in_the_sidebar_is_drawn_exactly_as_it_is_elsewhere() -> TestRe
     }
     Ok(())
 }
+
+fn submitted(effects: &[Effect]) -> Option<&Request> {
+    effects.iter().find_map(|e| match e {
+        Effect::Submit { request, .. } => Some(request),
+        _ => None,
+    })
+}
+
+fn sent(request: Option<&Request>) -> Option<(&str, Option<&str>, &str)> {
+    match request? {
+        Request::Submit { agent, text, .. } => Some((agent.as_str(), None, text.as_str())),
+        Request::Delegate {
+            agent,
+            helper,
+            text,
+            ..
+        } => Some((agent.as_str(), Some(helper.as_str()), text.as_str())),
+        _ => None,
+    }
+}
+
+fn file_found(app: &mut App, query: &str, path: &str) {
+    let found = protocol::SearchView {
+        files: vec![protocol::FileHit {
+            path: path.to_owned(),
+            line: None,
+            excerpt: String::new(),
+        }],
+        ..Default::default()
+    };
+    app.update(Msg::Found(
+        query.to_owned(),
+        protocol::SearchScope::FileNames,
+        Ok(Box::new(found)),
+    ));
+}
+
+#[test]
+fn naming_the_agent_you_are_with_never_attaches_a_file_of_that_name() -> TestResult {
+    let mut app = app()?;
+    type_text(&mut app, "@main");
+    file_found(&mut app, "main", "src/main.rs");
+    let effects = press(&mut app, KeyCode::Enter);
+    assert!(submitted(&effects).is_none());
+    assert!(app.composer.is_empty(), "{:?}", &*app.composer);
+    assert!(app.selected.is_main());
+    Ok(())
+}
+
+#[test]
+fn a_file_with_an_agents_name_is_still_offered_after_the_agent() -> TestResult {
+    let mut app = app()?;
+    type_text(&mut app, "@sora");
+    file_found(&mut app, "sora", "./sora");
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.composer, "@./sora ");
+    assert!(app.selected.is_main());
+    Ok(())
+}
+
+#[test]
+fn a_leading_name_switches_and_sends_the_rest_there() -> TestResult {
+    for typed in ["@sora fix the readme", "  @SORA: fix the readme"] {
+        let mut app = app()?;
+        type_text(&mut app, typed);
+        assert!(screen(&app, 100, 30)?.contains("send to @sora"), "{typed}");
+        let effects = press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            sent(submitted(&effects)),
+            Some(("sora", None, "fix the readme")),
+            "{typed}"
+        );
+        assert_eq!(app.selected.as_str(), "sora");
+        app.update(Msg::Submitted(Ok(RunId::new(Uuid::nil()))));
+        type_text(&mut app, "@main");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.composer.is_empty(), "the sent text came back");
+    }
+    Ok(())
+}
+
+#[test]
+fn switching_and_sending_keeps_the_other_draft_and_a_failure_keeps_the_text() -> TestResult {
+    let mut app = app()?;
+    type_text(&mut app, "@sora");
+    press(&mut app, KeyCode::Enter);
+    type_text(&mut app, "half written");
+    control(&mut app, 'k');
+    type_text(&mut app, "switch main");
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Enter);
+    type_text(&mut app, "@sora go");
+    let first = press(&mut app, KeyCode::Enter);
+    let [.., Effect::Submit { id, .. }] = first.as_slice() else {
+        return Err("no submission".into());
+    };
+    let id = *id;
+    assert_eq!(app.composer, "half written");
+    app.update(Msg::Submitted(Err(ClientError::Timeout)));
+    assert_eq!(app.composer, "half written");
+    app.offline = false;
+    app.composer.clear();
+    type_text(&mut app, "@main");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.composer, "@sora go");
+    let retry = press(&mut app, KeyCode::Enter);
+    assert!(
+        retry
+            .iter()
+            .any(|e| matches!(e, Effect::Submit { id: again, .. } if *again == id))
+    );
+    Ok(())
+}
+
+#[test]
+fn ask_with_a_task_delegates_in_one_step_and_stays_here() -> TestResult {
+    for typed in ["/ask @sora read Cargo.toml", "/ask sora read Cargo.toml"] {
+        let mut app = app()?;
+        type_text(&mut app, typed);
+        let effects = press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            sent(submitted(&effects)),
+            Some(("main", Some("sora"), "read Cargo.toml")),
+            "{typed}: {:?}",
+            &*app.composer
+        );
+        assert!(app.selected.is_main());
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unknown_name_is_pointed_out_and_nothing_is_sent() -> TestResult {
+    for typed in ["@mian", "@mian fix it", "@@main", "/ask @mian do it"] {
+        let mut app = app()?;
+        type_text(&mut app, typed);
+        press(&mut app, KeyCode::Esc);
+        let effects = press(&mut app, KeyCode::Enter);
+        assert!(submitted(&effects).is_none(), "{typed}");
+        assert_eq!(app.composer, typed);
+        assert!(screen(&app, 100, 30)?.contains("no agent"), "{typed}");
+    }
+    Ok(())
+}
+
+#[test]
+fn files_and_later_names_stay_part_of_a_message() -> TestResult {
+    for typed in [
+        "@Cargo.toml explain",
+        "@./sora explain",
+        "what about @sora's findings?",
+    ] {
+        let mut app = app()?;
+        type_text(&mut app, typed);
+        press(&mut app, KeyCode::Esc);
+        let effects = press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            sent(submitted(&effects)),
+            Some(("main", None, typed)),
+            "{typed}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_restart_restores_the_agent_its_drafts_and_a_pending_ask() -> TestResult {
+    let mut before = app()?;
+    type_text(&mut before, "for main");
+    control(&mut before, 'k');
+    type_text(&mut before, "switch sora");
+    press(&mut before, KeyCode::Enter);
+    press(&mut before, KeyCode::Enter);
+    type_text(&mut before, "/ask @main");
+    press(&mut before, KeyCode::Esc);
+    press(&mut before, KeyCode::Enter);
+    type_text(&mut before, "check this");
+    let mut after = app()?;
+    after.restore(before.place());
+    assert_eq!(after.selected.as_str(), "sora");
+    let effects = press(&mut after, KeyCode::Enter);
+    assert_eq!(
+        sent(submitted(&effects)),
+        Some(("sora", Some("main"), "check this"))
+    );
+    after.update(Msg::Submitted(Ok(RunId::new(Uuid::nil()))));
+    type_text(&mut after, "@main");
+    press(&mut after, KeyCode::Enter);
+    assert_eq!(after.composer, "for main");
+    Ok(())
+}
+
+#[test]
+fn a_snapshot_for_the_agent_left_behind_changes_nothing() -> TestResult {
+    let mut app = app()?;
+    app.update(Msg::Tick);
+    type_text(&mut app, "@sora");
+    press(&mut app, KeyCode::Enter);
+    let late = Snapshot {
+        agent: AgentName::main(),
+        agents: vec![],
+        runs: vec![],
+        conversation: Some(vec![MessageView {
+            report: None,
+            run: RunId::new(Uuid::nil()),
+            run_status: RunState::Completed,
+            role: Role::Assistant,
+            content: "main's answer".into(),
+            tools: vec![],
+        }]),
+        activity: None,
+    };
+    let effects = app.update(Msg::Snapshot(Ok(Box::new(late))));
+    assert_eq!(app.selected.as_str(), "sora");
+    assert!(app.conversation.is_empty() && app.agents.len() == 2);
+    assert!(effects.iter().any(|e| matches!(e, Effect::Refresh)));
+    Ok(())
+}
+
+#[test]
+fn names_sharing_a_prefix_and_a_new_agent_switch_exactly() -> TestResult {
+    let mut app = app()?;
+    app.update(Msg::Created(Ok(agent("so")?)));
+    assert_eq!(app.selected.as_str(), "so");
+    type_text(&mut app, "@sora");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.selected.as_str(), "sora");
+    type_text(&mut app, "@so");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.selected.as_str(), "so");
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
+    assert_eq!(app.selected.as_str(), "so");
+    Ok(())
+}
+
+#[test]
+fn switching_while_work_runs_or_a_question_waits_cancels_and_grants_nothing() -> TestResult {
+    let mut app = app()?;
+    app.runs = vec![task(1, "main", RunState::Running)?];
+    app.update(Msg::Update(
+        RunId::new(Uuid::from_u128(1)),
+        Update::Draft {
+            text: "half an answer".into(),
+        },
+    ));
+    asked(&mut app)?;
+    for name in ["@sora", "@main", "@sora"] {
+        type_text(&mut app, name);
+        let effects = press(&mut app, KeyCode::Enter);
+        assert!(
+            effects
+                .iter()
+                .all(|e| !matches!(e, Effect::Send(_) | Effect::Submit { .. })),
+            "{name}: {effects:?}"
+        );
+    }
+    assert_eq!(app.selected.as_str(), "sora");
+    assert!(!screen(&app, 100, 30)?.contains("half an answer"));
+    assert_eq!(app.attention.approvals().len(), 1);
+    Ok(())
+}
+
+fn asked(app: &mut App) -> TestResult {
+    app.attention.apply(Some(protocol::ActivityView {
+        cursor: protocol::EventCursor(5),
+        approvals: vec![protocol::ApprovalView {
+            operation: protocol::OperationId::new(Uuid::from_u128(9)),
+            run: RunId::new(Uuid::from_u128(1)),
+            agent: AgentName::try_from("main".to_owned())?,
+            tool: "delegate".into(),
+            arguments: "{\"agent\":\"sora\"}".into(),
+            kind: protocol::ApprovalKind::Permission,
+        }],
+        items: vec![],
+    }));
+    Ok(())
+}
