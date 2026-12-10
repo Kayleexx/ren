@@ -260,7 +260,8 @@ pub(super) enum Effect {
 /// Palette actions as `(command, description)`.
 const CANCELLING: &str = "cancelling…";
 
-pub(super) const ACTIONS: [(&str, &str); 30] = [
+pub(super) const ACTIONS: [(&str, &str); 31] = [
+    ("inspect", "what the latest task did"),
     ("home", "the lounge: all your agents"),
     ("new", "create an agent: new <name> <purpose>"),
     ("ask", "give another agent part of your task"),
@@ -322,6 +323,7 @@ fn aliases(action: &str) -> &'static str {
         "switch" => "talk agent",
         "ask" => "delegate help helper invite",
         "home" => "lounge welcome agents overview",
+        "inspect" => "steps tools helpers repair details",
         "conversation" => "new chat session thread clear",
         "sessions" => "chats threads history find previous resume rename archive",
         "context" => "tokens lens what it saw inputs memory files",
@@ -1412,6 +1414,7 @@ impl App {
             return self.refresh().into_iter().collect();
         }
         self.agents = snapshot.agents;
+        self.announce(&snapshot.runs);
         self.runs = snapshot.runs;
         self.attention.apply(snapshot.activity);
         self.notice_moods();
@@ -1471,6 +1474,29 @@ impl App {
         }
         effects.extend(self.watch());
         effects
+    }
+
+    fn announce(&mut self, latest: &[RunView]) {
+        let done = latest.iter().find(|run| {
+            run.parent.is_none()
+                && run.agent != self.selected
+                && !unfinished(run.status)
+                && self
+                    .runs
+                    .iter()
+                    .any(|old| old.id == run.id && unfinished(old.status))
+        });
+        let Some(run) = done else {
+            return;
+        };
+        let how = match run.status {
+            RunState::Completed => "finished",
+            RunState::Cancelled => "was stopped on",
+            _ => "could not finish",
+        };
+        let what: String = run.input.chars().take(48).collect();
+        self.notice = Some(format!("@{} {how} \"{what}\"  /home shows it", run.agent));
+        self.pet.react(Act::Bounce);
     }
 
     fn live_update(&mut self, run: RunId, update: Update) -> Vec<Effect> {
@@ -2331,6 +2357,11 @@ impl App {
             "attach" => {
                 self.view = View::Work;
                 self.begin_mention(false);
+            }
+            "inspect" => {
+                if let Some((run, _)) = self.latest() {
+                    return self.open(run, false);
+                }
             }
             "home" => {
                 self.show(View::Work);

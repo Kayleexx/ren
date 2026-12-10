@@ -2306,3 +2306,23 @@ fn the_lounge_shows_every_agent_and_opens_the_chosen_one() -> TestResult {
     assert!(!app.home);
     Ok(())
 }
+
+#[test]
+fn another_agent_finishing_is_announced_without_switching() -> TestResult {
+    let mut app = app()?;
+    app.runs = vec![task(1, "sora", RunState::Running)?];
+    app.update(Msg::Snapshot(Ok(Box::new(Snapshot {
+        activity: None,
+        agent: AgentName::main(),
+        agents: app.agents.clone(),
+        runs: vec![task(1, "sora", RunState::Completed)?],
+        conversation: Some(Vec::new()),
+    }))));
+    assert!(
+        app.notice
+            .as_deref()
+            .is_some_and(|n| n.starts_with("@sora finished"))
+    );
+    assert_eq!(app.selected.as_str(), "main");
+    Ok(())
+}
