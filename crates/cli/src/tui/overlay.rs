@@ -303,7 +303,10 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
             lines.push(rows.muted("enter stop    esc back"));
             ("shutdown", lines)
         }
-        Overlay::Question => ("a question", attention::question(app, theme, rows.width)),
+        Overlay::Question(operation) => (
+            "a question",
+            attention::question(app, theme, rows.width, *operation),
+        ),
         Overlay::Inbox { index } => {
             let mut lines = attention::away(app, theme, rows.width, room, Some(*index));
             if lines.is_empty() {

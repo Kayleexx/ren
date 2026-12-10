@@ -31,9 +31,9 @@ use crate::client::{ClientError, new_request_id};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use protocol::{
     ActivityView, AgentName, AgentView, ContextView, Discovery, ErrorKind, EventCursor,
-    HostedProvider, MessageView, ModelList, ModelReport, ModelSettings, Permission, PermissionView,
-    PullProgress, Purpose, Request, RequestId, Role, RunId, RunReport, RunView, TaskText,
-    Timestamp, ToolStatus, Update, WorkspaceView, state::AgentState, state::RunState,
+    HostedProvider, MessageView, ModelList, ModelReport, ModelSettings, OperationId, Permission,
+    PermissionView, PullProgress, Purpose, Request, RequestId, Role, RunId, RunReport, RunView,
+    TaskText, Timestamp, ToolStatus, Update, WorkspaceView, state::AgentState, state::RunState,
 };
 use protocol::{AttachmentView, SearchScope, SearchView, SessionChange, SessionId, SessionView};
 use ratatui::text::Span;
@@ -67,7 +67,7 @@ pub(super) enum Overlay {
     },
     ConfirmShutdown,
     /// The oldest open question.
-    Question,
+    Question(OperationId),
     Inbox {
         index: usize,
     },
@@ -887,6 +887,15 @@ impl App {
         vec![Effect::Open(run)]
     }
 
+    pub(super) fn question(&mut self, run: Option<RunId>) {
+        let approvals = self.attention.approvals();
+        let asked = approvals
+            .iter()
+            .find(|a| run.is_some_and(|run| a.run == run))
+            .or_else(|| approvals.first());
+        self.overlay = asked.map(|a| Overlay::Question(a.operation));
+    }
+
     fn permissions(&mut self, agent: AgentName) -> Vec<Effect> {
         self.overlay = Some(Overlay::Permissions(Permissions::new(agent.clone())));
         vec![Effect::Permissions {
@@ -1453,6 +1462,12 @@ impl App {
         self.announce(&snapshot.runs);
         self.runs = snapshot.runs;
         self.attention.apply(snapshot.activity);
+        if let Some(Overlay::Question(operation)) = self.overlay
+            && self.attention.approval(operation).is_none()
+        {
+            self.overlay = None;
+            self.notice = Some("that question was already answered".to_owned());
+        }
         self.notice_moods();
         // Rules and notes may have changed elsewhere; what shows them asks again.
         self.profile = None;
@@ -1690,7 +1705,7 @@ impl App {
                 self.overlay = Some(Overlay::Palette(Box::default()));
             }
             KeyCode::Char('a') if control && !self.attention.approvals().is_empty() => {
-                self.overlay = Some(Overlay::Question);
+                self.question(None);
             }
             KeyCode::Tab => self.cycle(1),
             KeyCode::BackTab => self.cycle(3),
@@ -2109,7 +2124,7 @@ impl App {
                         self.select(agent)
                     }
                     tasks::Act::Answer => {
-                        self.overlay = Some(Overlay::Question);
+                        self.question(Some(run));
                         vec![]
                     }
                     tasks::Act::Stop(run) => vec![Effect::Send(Request::Cancel { run })],
@@ -2236,16 +2251,15 @@ impl App {
                     }],
                 }
             }
-            Overlay::Question => {
-                let Some(approval) = self.attention.approvals().first() else {
+            Overlay::Question(operation) => {
+                let Some(approval) = self.attention.approval(operation) else {
                     return vec![];
                 };
                 if key.code == KeyCode::Esc {
                     return vec![];
                 }
-                let operation = approval.operation;
                 let Some(decision) = attention::answer(approval, key.code) else {
-                    self.overlay = Some(Overlay::Question);
+                    self.overlay = Some(Overlay::Question(operation));
                     return vec![];
                 };
                 // The daemon accepts one answer; another terminal may already have given it.
@@ -2452,7 +2466,7 @@ impl App {
                 form.on_purpose = !form.name.is_empty();
                 return self.new_agent(form);
             }
-            "approvals" => self.overlay = Some(Overlay::Question),
+            "approvals" => self.question(None),
             "inbox" => {
                 self.attention.read = true;
                 self.overlay = Some(Overlay::Inbox { index: 0 });

@@ -6,8 +6,8 @@ use super::{
     theme::{Theme, fit, window, wrap},
 };
 use protocol::{
-    ActivityKind, ActivityView, ApprovalKind, ApprovalView, Decision, EventCursor, RunId,
-    WorkspaceId, state::RunState,
+    ActivityKind, ActivityView, ApprovalKind, ApprovalView, Decision, EventCursor, OperationId,
+    RunId, WorkspaceId, state::RunState,
 };
 use ratatui::{
     crossterm::event::KeyCode,
@@ -42,6 +42,10 @@ impl Attention {
 
     pub(super) fn approvals(&self) -> &[ApprovalView] {
         self.activity.as_ref().map_or(&[], |a| &a.approvals)
+    }
+
+    pub(super) fn approval(&self, operation: OperationId) -> Option<&ApprovalView> {
+        self.approvals().iter().find(|a| a.operation == operation)
     }
 
     pub(super) fn items(&self) -> &[protocol::ActivityItem] {
@@ -102,8 +106,13 @@ pub(super) fn answer(approval: &ApprovalView, code: KeyCode) -> Option<Decision>
     }
 }
 
-pub(super) fn question(app: &App, theme: &Theme, width: usize) -> Vec<Line<'static>> {
-    let Some(approval) = app.attention.approvals().first() else {
+pub(super) fn question(
+    app: &App,
+    theme: &Theme,
+    width: usize,
+    operation: OperationId,
+) -> Vec<Line<'static>> {
+    let Some(approval) = app.attention.approval(operation) else {
         return vec![Line::styled("nothing is waiting for you", theme.muted)];
     };
     let (what, keys) = match approval.kind {

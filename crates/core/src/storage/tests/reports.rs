@@ -149,3 +149,53 @@ fn an_asked_task_is_remembered_and_queued_for_learning() -> Outcome {
     assert!(job.transcript.contains("deploy only on Tuesdays"));
     Ok(())
 }
+
+#[test]
+fn two_agents_asking_each_other_both_finish_in_their_own_conversation() -> Outcome {
+    let (_temp, _lock, mut db, ws) = configured()?;
+    team(&mut db, ws)?;
+    let from_main = ask(&mut db, ws, 1)?;
+    let (from_sora, _) = db.ask_helper(
+        ws,
+        &name("sora")?,
+        &AgentName::main(),
+        &task("check my numbers")?,
+        request(2),
+    )?;
+    answer_as_helper(&mut db, from_sora)?;
+    answer_as_helper(&mut db, from_main)?;
+
+    for (agent, parent, helper) in [("main", from_main, "sora"), ("sora", from_sora, "main")] {
+        let said = db.conversation(ws, &name(agent)?)?;
+        assert_eq!(said.len(), 2, "{agent}");
+        assert!(said.iter().all(|m| m.run == parent), "{agent}");
+        let report = said[1].report.as_ref().ok_or("no report")?;
+        assert_eq!(report.helper.as_str(), helper);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_report_survives_a_restart_and_lands_in_the_conversation_that_asked() -> Outcome {
+    let (_temp, _lock, mut db, ws) = configured()?;
+    team(&mut db, ws)?;
+    let parent = ask(&mut db, ws, 1)?;
+    let child = db.inspect_run(parent)?.children[0].id;
+    db.claim(child)?.ok_or("helper not claimed")?;
+    db.recover()?;
+    assert_eq!(db.run(parent)?.status, RunState::Waiting);
+
+    db.new_session(ws, &AgentName::main())?;
+    answer_as_helper(&mut db, parent)?;
+
+    assert!(db.conversation(ws, &AgentName::main())?.is_empty());
+    let asked_in = db
+        .sessions(ws, None, false)?
+        .into_iter()
+        .find(|s| s.agent.is_main() && !s.current && s.tasks == 1)
+        .ok_or("the asking conversation is gone")?;
+    db.change_session(ws, asked_in.id, &protocol::SessionChange::Open)?;
+    let said = db.conversation(ws, &AgentName::main())?;
+    assert!(said.iter().any(|m| m.report.is_some()));
+    Ok(())
+}

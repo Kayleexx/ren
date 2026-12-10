@@ -912,7 +912,7 @@ fn questions_news_and_delegated_work_come_from_records_and_need_a_deliberate_ans
             "ctrl+{shortcut} answered"
         );
     }
-    assert!(matches!(app.overlay, Some(Overlay::Question)));
+    assert!(matches!(app.overlay, Some(Overlay::Question(_))));
     // And ctrl+d detaches without answering, as the footer says.
     assert!(control(&mut app, 'd').is_empty() && app.quit);
     app.quit = false;
@@ -938,7 +938,7 @@ fn questions_news_and_delegated_work_come_from_records_and_need_a_deliberate_ans
     app.attention.load(data.path(), workspace);
     assert_eq!(app.attention.since(), protocol::EventCursor(5));
     // Small terminals must still draw every new page.
-    app.overlay = Some(Overlay::Question);
+    app.question(None);
     screen(&app, 30, 9)?;
     Ok(())
 }
@@ -2012,7 +2012,7 @@ fn every_screen_fits_every_size_with_awkward_text() -> TestResult {
     check(&app)?;
     for overlay in [
         Overlay::Help,
-        Overlay::Question,
+        Overlay::Question(protocol::OperationId::new(Uuid::nil())),
         Overlay::Settings { index: 0 },
         Overlay::History {
             query: String::new(),
@@ -2699,5 +2699,35 @@ fn opening_ren_on_a_named_agent_wins_over_where_it_was_left() -> TestResult {
     plain.restore(left.place());
     assert!(plain.selected.is_main());
     assert_eq!(plain.composer, "for main");
+    Ok(())
+}
+
+#[test]
+fn an_answer_only_ever_applies_to_the_request_on_screen() -> TestResult {
+    let mut app = app()?;
+    asked(&mut app)?;
+    control(&mut app, 'a');
+    let replaced = protocol::ActivityView {
+        cursor: protocol::EventCursor(6),
+        approvals: vec![protocol::ApprovalView {
+            operation: protocol::OperationId::new(Uuid::from_u128(10)),
+            run: RunId::new(Uuid::from_u128(2)),
+            agent: AgentName::main(),
+            tool: "delegate".into(),
+            arguments: "{\"agent\":\"sora\"}".into(),
+            kind: protocol::ApprovalKind::Permission,
+        }],
+        items: vec![],
+    };
+    app.update(Msg::Snapshot(Ok(Box::new(Snapshot {
+        agent: AgentName::main(),
+        agents: app.agents.clone(),
+        runs: vec![],
+        conversation: Some(vec![]),
+        activity: Some(replaced),
+    }))));
+    assert!(app.overlay.is_none());
+    let effects = press(&mut app, KeyCode::Char('o'));
+    assert!(!effects.iter().any(|e| matches!(e, Effect::Send(_))));
     Ok(())
 }
