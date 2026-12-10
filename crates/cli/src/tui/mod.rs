@@ -10,6 +10,7 @@ mod creatures;
 mod execution;
 mod finder;
 mod highlight;
+mod inline;
 mod inspector;
 mod kit;
 mod layout;

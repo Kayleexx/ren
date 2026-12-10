@@ -154,69 +154,20 @@ pub(super) fn question(app: &App, theme: &Theme, width: usize) -> Vec<Line<'stat
     lines
 }
 
-pub(super) fn asked(app: &App, theme: &Theme, run: RunId, width: usize) -> Vec<Line<'static>> {
-    let under = |mut id: RunId| {
-        for _ in 0..app.runs.len().min(16) + 1 {
-            if id == run {
-                return true;
-            }
-            match app.runs.iter().find(|r| r.id == id).and_then(|r| r.parent) {
-                Some(parent) => id = parent,
-                None => return false,
-            }
+pub(super) fn under(app: &App, mut id: RunId, root: RunId) -> bool {
+    for _ in 0..app.runs.len().min(16) + 1 {
+        if id == root {
+            return true;
         }
-        false
-    };
-    let Some(approval) = app.attention.approvals().iter().find(|a| under(a.run)) else {
-        return Vec::new();
-    };
-    let g = theme.glyphs;
-    let inner = width.saturating_sub(6).min(86);
-    let (title, keys) = match approval.kind {
-        ApprovalKind::Permission => (
-            format!(
-                "{} @{} wants to: {}",
-                g.alert,
-                approval.agent,
-                explained(&approval.tool).0.to_lowercase()
-            ),
-            format!(
-                "ctrl+a to answer {} o allow once {} a always {} d deny",
-                g.sep, g.sep, g.sep
-            ),
-        ),
-        ApprovalKind::Outcome => (
-            format!(
-                "{} This action may already have happened: @{} {}",
-                g.alert, approval.agent, approval.tool
-            ),
-            format!(
-                "ctrl+a to answer {} y it happened {} n it did not",
-                g.sep, g.sep
-            ),
-        ),
-    };
-    let bar = if theme.unicode { "┃" } else { "|" };
-    let styled = |text: &str, style: Style| -> Vec<Line<'static>> {
-        wrap(text, inner)
-            .into_iter()
-            .map(|line| {
-                Line::from(vec![
-                    Span::styled(format!("  {bar} "), theme.attention),
-                    Span::styled(line, style),
-                ])
-            })
-            .collect()
-    };
-    let mut lines = styled(&title, theme.attention);
-    for argument in readable(&approval.arguments) {
-        lines.extend(styled(&argument, Style::new()));
+        match app.runs.iter().find(|r| r.id == id).and_then(|r| r.parent) {
+            Some(parent) => id = parent,
+            None => return false,
+        }
     }
-    lines.extend(styled(&keys, theme.accent));
-    lines
+    false
 }
 
-fn readable(arguments: &str) -> Vec<String> {
+pub(super) fn readable(arguments: &str) -> Vec<String> {
     match serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(arguments) {
         Ok(fields) => fields
             .iter()

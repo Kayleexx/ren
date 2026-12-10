@@ -2204,3 +2204,82 @@ fn stillness_and_low_memory_stop_sampling_and_an_unchanged_reading_is_not_redraw
     assert!(settled, "a flat reading changes nothing on screen");
     Ok(())
 }
+
+fn said(run: RunId, report: Option<protocol::ReportView>) -> MessageView {
+    MessageView {
+        run,
+        run_status: RunState::Completed,
+        role: Role::Assistant,
+        content: "@sora reported:\nthe tables are runs and tasks".into(),
+        report,
+        tools: Vec::new(),
+    }
+}
+
+#[test]
+fn enter_alone_never_answers_a_permission_question() -> TestResult {
+    let mut app = app()?;
+    let run = RunId::new(Uuid::from_u128(1));
+    app.conversation = vec![said(run, None)];
+    app.attention.apply(Some(protocol::ActivityView {
+        cursor: protocol::EventCursor::START,
+        items: Vec::new(),
+        approvals: vec![protocol::ApprovalView {
+            operation: protocol::OperationId::new(Uuid::from_u128(2)),
+            run,
+            agent: AgentName::main(),
+            tool: "delegate".into(),
+            arguments: r#"{"agent":"sora"}"#.into(),
+            kind: protocol::ApprovalKind::Permission,
+        }],
+    }));
+    assert!(screen(&app, 100, 30)?.contains("Allow once"));
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
+    type_text(&mut app, "hi");
+    press(&mut app, KeyCode::Right);
+    assert!(
+        !press(&mut app, KeyCode::Enter)
+            .iter()
+            .any(|e| matches!(e, Effect::Send(Request::Decide { .. })))
+    );
+    app.composer.clear();
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Right);
+    assert!(matches!(
+        press(&mut app, KeyCode::Enter).as_slice(),
+        [Effect::Send(Request::Decide {
+            decision: protocol::Decision::Deny,
+            ..
+        })]
+    ));
+    Ok(())
+}
+
+#[test]
+fn a_report_offers_to_talk_to_the_helper_or_have_it_summed_up() -> TestResult {
+    let mut app = app()?;
+    app.conversation = vec![said(
+        RunId::new(Uuid::from_u128(1)),
+        Some(protocol::ReportView {
+            helper: AgentName::try_from("sora".to_owned())?,
+            run: RunId::new(Uuid::from_u128(2)),
+            outdated: true,
+        }),
+    )];
+    let shown = screen(&app, 110, 30)?;
+    for expected in ["reported back", "outdated", "Talk to sora", "Inspect"] {
+        assert!(shown.contains(expected), "{expected}\n{shown}");
+    }
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Right);
+    assert!(matches!(
+        press(&mut app, KeyCode::Enter).as_slice(),
+        [Effect::Submit {
+            request: Request::Submit { agent, .. },
+            ..
+        }] if agent.is_main()
+    ));
+    Ok(())
+}

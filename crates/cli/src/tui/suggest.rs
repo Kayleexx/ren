@@ -106,6 +106,7 @@ impl App {
     }
 
     pub(super) fn typed(&mut self) {
+        self.focus = None;
         self.suggest.index = 0;
         self.suggest.menu = None;
         let gone = self

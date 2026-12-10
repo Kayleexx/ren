@@ -1,0 +1,280 @@
+use super::{
+    app::{App, Effect},
+    attention::{readable, under},
+    permissions::explained,
+    theme::{Theme, wrap},
+};
+use protocol::{ApprovalKind, ApprovalView, Decision, OperationId, ReportView, Request, RunId};
+use ratatui::{
+    crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
+    style::{Modifier, Style},
+    text::{Line, Span},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Asked {
+    Approval(OperationId),
+    Report(RunId),
+}
+
+impl App {
+    pub(super) fn pending_here(&self) -> Option<&ApprovalView> {
+        self.attention.approvals().iter().find(|approval| {
+            self.conversation
+                .iter()
+                .any(|message| under(self, approval.run, message.run))
+        })
+    }
+
+    fn latest_report(&self) -> Option<(RunId, &ReportView)> {
+        let last = self.conversation.last()?;
+        Some((last.run, last.report.as_ref()?))
+    }
+
+    fn offer(&self) -> Option<(Asked, Vec<String>)> {
+        if let Some(approval) = self.pending_here() {
+            let names: &[&str] = match approval.kind {
+                ApprovalKind::Permission => &["Allow once", "Always allow", "Deny"],
+                ApprovalKind::Outcome => &["It happened", "It did not"],
+            };
+            let names = names.iter().map(|n| (*n).to_owned()).collect();
+            return Some((Asked::Approval(approval.operation), names));
+        }
+        let (run, report) = self.latest_report()?;
+        let owner = &self.selected;
+        Some((
+            Asked::Report(run),
+            vec![
+                format!("Continue with {owner}"),
+                format!("Ask {owner} to sum it up"),
+                format!("Talk to {}", report.helper),
+                "Inspect".to_owned(),
+            ],
+        ))
+    }
+
+    pub(super) fn focused(&self, asked: Asked) -> Option<usize> {
+        self.focus
+            .filter(|(held, _)| *held == asked && self.composer.is_empty())
+            .map(|(_, at)| at)
+    }
+
+    pub(super) fn inline_key(&mut self, key: KeyEvent) -> Option<Vec<Effect>> {
+        if key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT)
+            || !self.composer.is_empty()
+            || self.composer.helper.is_some()
+        {
+            return None;
+        }
+        let (asked, names) = self.offer()?;
+        let held = self.focused(asked);
+        match key.code {
+            KeyCode::Right => {
+                let next = held.map_or(0, |at| (at + 1).min(names.len() - 1));
+                self.focus = Some((asked, next));
+            }
+            KeyCode::Left => {
+                self.focus = Some((asked, held.map_or(0, |at| at.saturating_sub(1))));
+            }
+            KeyCode::Esc if held.is_some() => self.focus = None,
+            KeyCode::Enter => {
+                let at = held?;
+                self.focus = None;
+                return Some(match asked {
+                    Asked::Approval(operation) => self.decide(operation, at),
+                    Asked::Report(_) => self.follow_report(at),
+                });
+            }
+            _ => return None,
+        }
+        Some(Vec::new())
+    }
+
+    fn decide(&mut self, operation: OperationId, at: usize) -> Vec<Effect> {
+        let Some(approval) = self
+            .attention
+            .approvals()
+            .iter()
+            .find(|a| a.operation == operation)
+        else {
+            return Vec::new();
+        };
+        let decision = match (approval.kind, at) {
+            (ApprovalKind::Permission, 0) => Decision::AllowOnce,
+            (ApprovalKind::Permission, 1) => Decision::AllowAlways,
+            (ApprovalKind::Permission, _) => Decision::Deny,
+            (ApprovalKind::Outcome, 0) => Decision::Happened,
+            (ApprovalKind::Outcome, _) => Decision::DidNotHappen,
+        };
+        if let Some(activity) = &mut self.attention.activity {
+            activity.approvals.retain(|a| a.operation != operation);
+        }
+        vec![Effect::Send(Request::Decide {
+            operation,
+            decision,
+        })]
+    }
+
+    fn follow_report(&mut self, at: usize) -> Vec<Effect> {
+        let Some((_, report)) = self.latest_report() else {
+            return Vec::new();
+        };
+        let (helper, run) = (report.helper.clone(), report.run);
+        match at {
+            0 => Vec::new(),
+            1 => {
+                self.composer.set(format!(
+                    "Summarize the report from @{helper} above and say what follows from it."
+                ));
+                self.submit()
+            }
+            2 => self.select(helper),
+            _ => self.open(run, false),
+        }
+    }
+}
+
+fn buttons(
+    theme: &Theme,
+    names: &[String],
+    chosen: Option<usize>,
+    width: usize,
+) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut used = 0;
+    for (n, name) in names.iter().enumerate() {
+        let (label, style) = if chosen == Some(n) {
+            let style = theme
+                .accent
+                .add_modifier(Modifier::REVERSED | Modifier::BOLD);
+            (format!("{} {name} ", theme.glyphs.pointer), style)
+        } else {
+            (format!("  {name} "), theme.surface)
+        };
+        let size = Span::raw(label.as_str()).width() + 1;
+        if used + size > width && !spans.is_empty() {
+            lines.push(Line::from(std::mem::take(&mut spans)));
+            used = 0;
+        }
+        used += size;
+        spans.extend([Span::styled(label, style), Span::raw(" ")]);
+    }
+    lines.push(Line::from(spans));
+    lines
+}
+
+fn barred(theme: &Theme, style: Style, lines: Vec<Line<'static>>) -> Vec<Line<'static>> {
+    let bar = if theme.unicode { "┃" } else { "|" };
+    lines
+        .into_iter()
+        .map(|line| {
+            let mut spans = vec![Span::styled(format!("  {bar} "), style)];
+            spans.extend(line.spans);
+            Line::from(spans)
+        })
+        .collect()
+}
+
+pub(super) fn permission(
+    app: &App,
+    theme: &Theme,
+    approval: &ApprovalView,
+    width: usize,
+    here: bool,
+) -> Vec<Line<'static>> {
+    let inner = width.saturating_sub(4).clamp(1, 86);
+    let wrapped = |text: &str, style: Style| {
+        wrap(text, inner)
+            .into_iter()
+            .map(|l| Line::styled(l, style))
+            .collect::<Vec<_>>()
+    };
+    let agent = &approval.agent;
+    let title = match approval.kind {
+        ApprovalKind::Permission => format!(
+            "{} @{agent} wants to: {}",
+            theme.glyphs.alert,
+            explained(&approval.tool).0.to_lowercase()
+        ),
+        ApprovalKind::Outcome => format!(
+            "{} This action may already have happened: @{agent} {}",
+            theme.glyphs.alert, approval.tool
+        ),
+    };
+    let mut lines = wrapped(&title, theme.attention);
+    for argument in readable(&approval.arguments) {
+        lines.extend(wrapped(&argument, Style::new()));
+    }
+    if !here {
+        let keys = match approval.kind {
+            ApprovalKind::Permission => "o allow once, a always, d deny",
+            ApprovalKind::Outcome => "y it happened, n it did not",
+        };
+        lines.extend(wrapped(&format!("ctrl+a to answer: {keys}"), theme.accent));
+        return barred(theme, theme.attention, lines);
+    }
+    let asked = Asked::Approval(approval.operation);
+    let chosen = app.focused(asked);
+    let names: &[&str] = match approval.kind {
+        ApprovalKind::Permission => &["Allow once", "Always allow", "Deny"],
+        ApprovalKind::Outcome => &["It happened", "It did not"],
+    };
+    let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+    lines.extend(buttons(theme, &names, chosen, inner));
+    let always = if approval.tool == "delegate" {
+        format!("@{agent} may ask any agent without asking again. Undo in permissions.")
+    } else {
+        format!(
+            "every later such call by @{agent} in this workspace, until you change it in permissions."
+        )
+    };
+    let about = match (approval.kind, chosen) {
+        (ApprovalKind::Permission, Some(0)) => "Allow once: this request only.".to_owned(),
+        (ApprovalKind::Permission, Some(1)) => format!("Always allow: {always}"),
+        (ApprovalKind::Permission, Some(_)) => "Deny: the agent is told no.".to_owned(),
+        (ApprovalKind::Outcome, Some(_)) => "enter records your answer".to_owned(),
+        (_, None) if app.composer.is_empty() => {
+            "left/right choose, then enter. Nothing happens until you choose.".to_owned()
+        }
+        (_, None) => "send or clear your message to answer here, or press ctrl+a".to_owned(),
+    };
+    lines.extend(wrapped(&about, theme.muted));
+    barred(theme, theme.attention, lines)
+}
+
+pub(super) fn report_actions(app: &App, theme: &Theme, width: usize) -> Vec<Line<'static>> {
+    match app.offer() {
+        Some((asked @ Asked::Report(_), names)) => {
+            let inner = width.saturating_sub(2).max(1);
+            let mut lines = buttons(theme, &names, app.focused(asked), inner);
+            for line in &mut lines {
+                line.spans.insert(0, Span::raw("  "));
+            }
+            lines
+        }
+        _ => Vec::new(),
+    }
+}
+
+pub(super) fn report_header(app: &App, theme: &Theme, report: &ReportView) -> Vec<Line<'static>> {
+    let mut spans = Vec::new();
+    if let Some(face) = app.face(theme, &report.helper) {
+        spans.extend([face, Span::raw(" ")]);
+    }
+    spans.push(Span::styled(report.helper.to_string(), theme.accent));
+    spans.push(Span::styled(" reported back", theme.muted));
+    let mut lines = vec![Line::from(spans)];
+    if report.outdated {
+        lines.push(Line::styled(
+            format!(
+                "  {} outdated: something it read has changed since",
+                theme.glyphs.alert
+            ),
+            theme.attention,
+        ));
+    }
+    lines
+}

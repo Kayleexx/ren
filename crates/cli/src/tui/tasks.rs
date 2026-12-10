@@ -224,9 +224,15 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
     lines.push(Line::default());
     lines.push(sections(theme, page));
     lines.push(Line::default());
-    let asked = super::attention::asked(app, theme, run.id, width);
-    if !asked.is_empty() {
-        lines.extend(asked);
+    if let Some(approval) = app
+        .attention
+        .approvals()
+        .iter()
+        .find(|a| super::attention::under(app, a.run, run.id))
+    {
+        lines.extend(super::inline::permission(
+            app, theme, approval, width, false,
+        ));
         lines.push(Line::default());
     }
     let tools: Vec<&RunStep> = report

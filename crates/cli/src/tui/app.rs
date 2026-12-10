@@ -18,6 +18,7 @@ use super::{
     chats::{self, Chats},
     composer::{Composer, Move},
     finder::{Finder, Item},
+    inline::Asked,
     inspector::Inspected,
     motion,
     prefs::Place,
@@ -364,6 +365,7 @@ pub(super) struct App {
     pub attention: Attention,
     pub composer: Composer,
     pub suggest: Suggest,
+    pub focus: Option<(Asked, usize)>,
     drafts: HashMap<String, Composer>,
     pub preview: (String, Vec<AttachmentView>),
     pub inspected: Option<Box<Inspected>>,
@@ -434,6 +436,7 @@ impl App {
             attention: Attention::default(),
             composer: Composer::default(),
             suggest: Suggest::default(),
+            focus: None,
             drafts: HashMap::new(),
             preview: (String::new(), Vec::new()),
             inspected: None,
@@ -846,7 +849,7 @@ impl App {
         }
     }
 
-    fn open(&mut self, run: RunId, stop: bool) -> Vec<Effect> {
+    pub(super) fn open(&mut self, run: RunId, stop: bool) -> Vec<Effect> {
         self.awaiting = Some((run, stop));
         vec![Effect::Open(run)]
     }
@@ -1591,7 +1594,7 @@ impl App {
             }
         }
         if self.view == View::Work
-            && let Some(effects) = self.suggest_key(key)
+            && let Some(effects) = self.suggest_key(key).or_else(|| self.inline_key(key))
         {
             return effects;
         }
@@ -1766,7 +1769,7 @@ impl App {
         vec![]
     }
 
-    fn submit(&mut self) -> Vec<Effect> {
+    pub(super) fn submit(&mut self) -> Vec<Effect> {
         if self.composer.command
             && let Some(line) = self.composer.strip_prefix('/').map(str::to_owned)
         {

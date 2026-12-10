@@ -2,7 +2,7 @@ use super::{
     app::{Anchor, App, Overlay, SLIDE, View, elapsed},
     attention,
     avatar::Mood,
-    execution,
+    execution, inline,
     layout::inset,
     markdown::{self, Block as Part},
     memory_view, overlay, runs, setup_view, sidebar, steps, suggest,
@@ -696,7 +696,11 @@ fn conversation(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect, wid
                 lines.extend(user_block(theme, &message.content, width));
             }
             Role::Assistant => {
-                if labelled != Some(message.run) {
+                if let Some(report) = &message.report {
+                    labelled = Some(message.run);
+                    lines.push(Line::default());
+                    lines.extend(inline::report_header(app, theme, report));
+                } else if labelled != Some(message.run) {
                     labelled = Some(message.run);
                     let who = app
                         .runs
@@ -715,10 +719,17 @@ fn conversation(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect, wid
                     transcript.height,
                     &mut lines,
                 );
-                if !message.content.is_empty() {
+                let content = match &message.report {
+                    Some(_) => message
+                        .content
+                        .split_once('\n')
+                        .map_or(message.content.as_str(), |(_, said)| said),
+                    None => &message.content,
+                };
+                if !content.is_empty() {
                     transcript.text(&mut lines);
                     let inner = width.saturating_sub(2);
-                    transcript.parts(markdown::render(theme, &message.content, inner, app.raw));
+                    transcript.parts(markdown::render(theme, content, inner, app.raw));
                 }
             }
             Role::System | Role::Tool => {}
@@ -795,8 +806,18 @@ fn conversation(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect, wid
                 }
             }
         }
-        lines.extend(attention::tree(app, theme, message.run, width));
-        lines.extend(attention::asked(app, theme, message.run, width));
+        if message.report.is_none() {
+            lines.extend(attention::tree(app, theme, message.run, width));
+        }
+        if let Some(approval) = app
+            .pending_here()
+            .filter(|a| attention::under(app, a.run, message.run))
+        {
+            lines.extend(inline::permission(app, theme, approval, width, true));
+        }
+        if next.is_none() {
+            lines.extend(inline::report_actions(app, theme, width));
+        }
         if let Some(inspected) = app
             .inspected
             .as_ref()
