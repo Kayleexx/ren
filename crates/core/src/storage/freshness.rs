@@ -2,6 +2,7 @@ use super::{
     Database, Execution, StorageError, Tx,
     execution::{owned, record_response},
     finish::{finish, unfinished_children},
+    memory::demote_discarded,
     parse_id,
     policy::permission_of,
     recall::{recall_now, search_now},
@@ -615,6 +616,7 @@ pub(super) fn rewind(
         None
     };
     if let Some(refusal) = refusal {
+        demote_discarded(tx, run, false)?;
         finish(tx, run, RunState::Failed, None, Some(&refusal))?;
         return Ok(false);
     }
@@ -668,6 +670,7 @@ pub(super) fn rewind(
                  AND invocation_id IS NOT NULL)",
         [&id],
     )?;
+    demote_discarded(tx, run, true)?;
     for child in unfinished_children(tx, run)? {
         if !super::is_terminal(super::execution::run_status(tx, child)?) {
             finish(tx, child, RunState::Cancelled, None, None)?;

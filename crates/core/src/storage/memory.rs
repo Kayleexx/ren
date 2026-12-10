@@ -175,6 +175,53 @@ pub(super) fn save(
     Ok((revision, affected))
 }
 
+pub(super) fn demote_discarded(
+    tx: &Tx<'_>,
+    run: RunId,
+    keep_surviving: bool,
+) -> Result<(), StorageError> {
+    let kept = tx
+        .prepare_cached(
+            "SELECT json_extract(o.arguments_json, '$.content') FROM tool_operations o
+             JOIN tasks t ON t.id = o.task_id
+             WHERE t.run_id = ?1 AND o.tool = 'remember' AND o.superseded = 0 AND ?2",
+        )?
+        .query_map(params![run.to_string(), keep_surviving], |row| {
+            row.get::<_, Option<String>>(0)
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let kept: BTreeSet<String> = kept.iter().flatten().map(|text| normal(text)).collect();
+    let written = tx
+        .prepare_cached(
+            "WITH RECURSIVE gone(id) AS (
+                 SELECT r.id FROM runs r JOIN tool_operations o ON o.id = r.parent_operation
+                 WHERE r.parent_run = ?1 AND o.superseded = 1
+                 UNION SELECT r.id FROM runs r JOIN gone ON r.parent_run = gone.id)
+             SELECT DISTINCT m.id, e.run_id = ?1 FROM memories m
+             JOIN evidence e ON e.memory_id = m.id AND e.revision = 1
+             WHERE (e.run_id = ?1 OR e.run_id IN gone)
+               AND m.author = 'agent' AND m.status = 'current' AND m.revision = 1
+               AND NOT EXISTS (SELECT 1 FROM evidence other WHERE other.memory_id = m.id
+                   AND other.run_id IS NOT e.run_id)",
+        )?
+        .query_map([run.to_string()], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (id, own) in written {
+        let Some((note, revision)) = load(tx, &id)? else {
+            continue;
+        };
+        if own && kept.contains(&normal(&note.content)) {
+            continue;
+        }
+        let mut doubted = note.clone();
+        doubted.status = MemoryStatus::Proposed;
+        save(tx, &id, Some((&note, revision)), &doubted, None, None)?;
+    }
+    Ok(())
+}
+
 pub(super) fn evidence(
     tx: &Tx<'_>,
     id: &str,

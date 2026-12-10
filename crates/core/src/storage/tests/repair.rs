@@ -553,3 +553,65 @@ fn the_coarser_baselines_start_over_for_a_change_nobody_needed() -> Outcome {
     assert!(outdated(finish_with(&mut db, &w.resumed, w.synthesis)?));
     Ok(())
 }
+
+fn noted(db: &mut Database, execution: &Execution, id: &str, content: &str) -> Outcome {
+    let (invocation, _) = call_model(db, execution)?;
+    let remember = ToolCall {
+        id: id.to_owned(),
+        ..call("remember", serde_json::json!({ "content": content }))
+    };
+    db.record_tool_turn(execution, invocation, &answer("", vec![remember.clone()]))?;
+    let operation = db.begin_tool(execution, invocation, &remember, Effect::Internal)?;
+    db.remember_tool(
+        execution,
+        operation.id,
+        &remember.id,
+        protocol::MemoryKind::Fact,
+        content,
+        &[],
+    )?;
+    Ok(())
+}
+
+#[test]
+fn a_note_written_by_a_discarded_step_is_no_longer_current() -> Outcome {
+    let (_temp, _lock, mut db, ws) = configured()?;
+    let fact = db
+        .remember(
+            ws,
+            &draft("the limit is 10", Urgency::Knowledge, Some("main"))?,
+            request(2),
+        )?
+        .id;
+    let (run, execution) = super::context::start(&mut db, ws, "go", 1)?;
+    noted(&mut db, &execution, "before", "the task is about limits")?;
+    let (searching, _) = call_model(&mut db, &execution)?;
+    let search = call("recall_memory", serde_json::json!({}));
+    db.record_tool_turn(&execution, searching, &answer("", vec![search.clone()]))?;
+    let operation = db.begin_tool(&execution, searching, &search, Effect::ReadOnly)?;
+    db.recall_tool(&execution, operation.id, &search.id, "limit", None)?;
+    noted(&mut db, &execution, "after", "requests stop at 10")?;
+    let (last, _) = call_model(&mut db, &execution)?;
+    correct(&mut db, ws, fact, 1, "the limit is 20")?;
+    assert!(outdated(finish_with(&mut db, &execution, last)?));
+    assert_eq!(db.repairs(run)?.len(), 1);
+    let status = |text: &str| {
+        count(
+            &db,
+            &format!(
+                "SELECT count(*) FROM memories WHERE content = '{text}' AND status = 'current'"
+            ),
+        )
+    };
+    assert_eq!(status("the task is about limits")?, 1);
+    assert_eq!(status("requests stop at 10")?, 0);
+    assert_eq!(
+        count(
+            &db,
+            "SELECT count(*) FROM memories WHERE content = 'requests stop at 10'
+             AND status = 'proposed' AND revision = 2"
+        )?,
+        1
+    );
+    Ok(())
+}
