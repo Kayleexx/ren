@@ -137,7 +137,7 @@ Forgetting erases the note, its index entry and what was derived from it, and th
 
 Use **Connections** in Memory to follow relationships, see competing claims and open their source notes. Press `/` to find an entity by display name, `t` to choose when it was true or what Ren knew, the arrow keys to select, Enter to follow, Esc to go back, or `g` for the source note. Plain memory search stays available while connections update or when a query reaches its work limit.
 
-When learning is enabled, clear statements such as “Gateway uses SQLite” can appear under **Proposed** in Memory with the original quote. Accept a proposal to add the connection to that agent’s private memory. Ren reuses the conversation’s learning call for supported wording and can recognize simple statements without inference. Each learning pass can propose up to two connections. Ren keeps ambiguous names separate, and ordinary notes remain searchable even when Ren could not extract a relationship.
+When learning is enabled, clear statements such as “Gateway uses SQLite” can appear for review in **Memory** with the original quote. Accept a proposal to add the connection to that agent’s private memory. Ren reuses the conversation’s learning call for supported wording and can recognize simple statements without inference. Each learning pass can propose up to two connections. Ren keeps ambiguous names separate, and ordinary notes remain searchable even when Ren could not extract a relationship.
 
 ```sh
 ren memory add 'graph: gateway=Gateway | verifies_with | identity=Identity'
@@ -148,7 +148,7 @@ ren memory rebuild-connections
 
 Keys such as `gateway` identify entities within one scope. The text after `=` is a display name and searchable alias. Give unrelated entities different keys, even when they have the same name. The supported relationships are `uses`, `depends_on`, `verifies_with`, `part_of`, `replaces`, `connects_to`, and `primary_store`. The last is single-valued within a scope at a given time. Competing values remain visible with their sources.
 
-Append `| from_ms | until_ms` to a relationship if you know its valid interval, in Unix milliseconds. The end is exclusive. Use `*` for an open end. Omit the dates when the validity is unknown. The recorded sequence is Ren's ordering of note revisions. Pass it to a historical query to ask what Ren had recorded by then. Corrections keep earlier versions and forget removes their derived connections.
+Append `| from_ms | until_ms` to a relationship if you know its valid interval, in Unix milliseconds. The end is exclusive. Use `*` for an open end. Omit the dates when the validity is unknown. The recorded sequence is Ren's ordering of note revisions. Pass it to a historical query to ask what Ren had recorded by then. If you omit valid time, the query checks validity now and may include claims with unknown dates. Corrections keep earlier versions and forget removes their derived connections.
 
 Paste a multiline fact or pass it as one shell argument to record a point observation. A file snapshot captures its SHA-256 under the workspace read rules. Git evidence requires a full local commit ID in a repository at the workspace root and a regular tracked file. Ren stores the commit, blob and byte hash. Both kinds of snapshot are historical evidence and require an explicit valid time to retrieve. Agent queries about live workspace state can read the file through the existing permission-checked tools.
 

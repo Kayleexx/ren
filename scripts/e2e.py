@@ -153,10 +153,6 @@ def runs():
     return json.loads(ren("work", "--json"))["runs"]
 
 
-def run_of(text):
-    return next(r for r in runs() if text in r["input"])
-
-
 def finished(text, status="completed"):
     end = time.monotonic() + 20
     while time.monotonic() < end:
@@ -434,6 +430,81 @@ def graph_lag_and_recovery():
     assert indexed("Pending") == [first]
 
 
+def graph_dependent_repair():
+    ren("permissions", "sora", "shared_memory", "allow")
+    repair_script = [
+        {
+            "role": "user",
+            "contains": "assemble repair guide",
+            "reply": {"response": {"finish_reason": "tool_calls", "tool_calls": [
+                {"id": "auth", "name": "delegate", "arguments": {"agent": "sora", "task": "check Barrier"}},
+                {"id": "store", "name": "delegate", "arguments": {"agent": "mori", "task": "check Memento"}},
+            ]}},
+        },
+        say("Barrier confirms signed access", "check Barrier"),
+        say("Memento confirms AMBER", "Memento uses AMBER", 500),
+        say("Memento confirms COBALT", "Memento uses COBALT", 500),
+        {
+            "role": "tool",
+            "contains": "Memento confirms COBALT",
+            "delay_ms": 5000,
+            "reply": {"response": {"finish_reason": "stop", "content": "guide with COBALT"}},
+        },
+        {
+            "role": "tool",
+            "contains": "Barrier confirms signed access",
+            "delay_ms": 5000,
+            "reply": {"response": {"finish_reason": "stop", "content": "guide with AMBER and signed access"}},
+        },
+        {
+            "role": "tool",
+            "contains": "Memento confirms AMBER",
+            "reply": {"response": {"finish_reason": "stop", "content": "guide with AMBER and signed access"}},
+        },
+    ]
+    (base / "repair.json").write_text(json.dumps(repair_script))
+    ren("settings", "--script", str(base / "repair.json"), "--no-verify")
+    ren("memory", "add", "--shared", "graph: barrier=Barrier | verifies_with | signed=Signed")
+    source = json.loads(ren(
+        "memory", "add", "--shared", "graph: memento=Memento | uses | cobalt=COBALT", "--json",
+    ))["memories"][0]["id"]
+    start("@main")
+    send("assemble repair guide")
+    deadline = time.monotonic() + 15
+    cut = None
+    while time.monotonic() < deadline:
+        parents = [run for run in runs() if run["input"] == "assemble repair guide"]
+        if parents:
+            cut = json.loads(ren("inspect", parents[0]["id"], "--json"))["report"]
+            if len(cut["children"]) == 2 and all(child["status"] == "completed" for child in cut["children"]):
+                if cut["run"]["status"] != "running":
+                    children = [
+                        json.loads(ren("inspect", child["id"], "--json"))["report"]["run"]
+                        for child in cut["children"]
+                    ]
+                    raise AssertionError((cut, children, ren("inspect", parents[0]["id"], "--context")))
+                if any(step["label"] == "model call" and step["status"] == "intent" for step in cut["steps"]):
+                    break
+        time.sleep(0.05)
+    else:
+        raise AssertionError(f"helpers did not reach synthesis: {cut}")
+    affected = next(child["id"] for child in cut["children"] if child["agent"] == "mori")
+    old_answer = json.loads(ren("inspect", affected, "--json"))["report"]["run"]["result"]
+    assert old_answer == "Memento confirms COBALT", old_answer
+    ren("memory", "correct", source, "graph: memento=Memento | uses | amber=AMBER")
+    done = finished("assemble repair guide")
+    recorded = json.loads(ren("inspect", done["id"], "--json"))["report"]
+    repairs = [
+        step["action"] for repair in recorded["repairs"] for step in repair["steps"]
+        if step["kind"] == "helper"
+    ]
+    assert sorted(repairs) == ["kept", "redone"], recorded
+    assert recorded["run"]["result"] == "guide with AMBER and signed access", recorded
+    shows("guide with AMBER and signed access")
+    final_context = ren("inspect", done["id"], "--context")
+    assert "Memento confirms AMBER" in final_context and "Memento confirms COBALT" not in final_context, final_context
+
+
 def main():
     try:
         (work / "src").mkdir(parents=True)
@@ -447,6 +518,7 @@ def main():
         for journey in [
             switching, mentions, delegation, permissions, concurrency, command_line, connections,
             memory_lifecycle, temporal_evidence, sharing_and_revocation, graph_lag_and_recovery,
+            graph_dependent_repair,
         ]:
             try:
                 journey()
