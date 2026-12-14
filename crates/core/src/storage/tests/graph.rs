@@ -399,3 +399,37 @@ fn every_older_claim_is_reachable_page_by_page_without_splitting_a_note() -> Out
     assert_eq!(seen, expected);
     Ok(())
 }
+
+#[test]
+fn part_of_a_name_finds_only_what_the_reader_may_see() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    db.create_agent(
+        workspace,
+        &AgentName::try_from("sora".to_owned())?,
+        &Purpose::try_from("test".to_owned())?,
+        request(1),
+    )?;
+    let mine = "graph: gateway | primary_store | sqlite\ngraph: gateway | uses | sqlparser";
+    db.remember(workspace, &private(mine, "main")?, request(2))?;
+    db.remember(
+        workspace,
+        &private("graph: vault | uses | sqlcipher", "sora")?,
+        request(3),
+    )?;
+    for number in 0..200 {
+        let line = format!("graph: hub-{number} | uses | sqlite");
+        db.remember(workspace, &private(&line, "main")?, request(100 + number))?;
+    }
+    while db.project_connections()? {}
+    let main = AgentName::try_from("main".to_owned())?;
+    let found = db.entities(workspace, &main, "SQL")?;
+    let names: Vec<_> = found.matches.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["sqlite", "sqlparser"]);
+    assert!(!found.more);
+    let hubs = db.entities(workspace, &main, "hub-")?;
+    assert_eq!(hubs.matches.len(), 8);
+    assert!(hubs.more);
+    assert!(db.entities(workspace, &main, "cipher")?.matches.is_empty());
+    assert!(db.entities(workspace, &main, "").is_err());
+    Ok(())
+}

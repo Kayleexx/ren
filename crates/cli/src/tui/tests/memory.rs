@@ -127,3 +127,42 @@ fn connections_open_on_everything_known_whatever_note_is_selected() -> TestResul
     );
     Ok(())
 }
+
+#[test]
+fn typing_a_name_asks_once_at_a_time_and_enter_follows_the_suggestion() -> TestResult {
+    let mut app = app()?;
+    app.show(View::Memory);
+    remembered(&mut app, MemoryStatus::Current)?;
+    screen(&app, 120, 30)?;
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Char('/'));
+    let asked = |effects: &[Effect]| -> Vec<String> {
+        effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::Names(_, text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(asked(&press(&mut app, KeyCode::Char('s'))), ["s"]);
+    assert!(asked(&press(&mut app, KeyCode::Char('q'))).is_empty());
+    let found = protocol::EntitiesView {
+        matches: vec![protocol::EntityMatch {
+            entity: "sqlite".into(),
+            name: "SQLite".into(),
+            private: true,
+        }],
+        more: false,
+    };
+    let late = app.update(Msg::Names("s".into(), Ok(found.clone())));
+    assert_eq!(asked(&late), ["sq"]);
+    assert!(app.memory.suggestions().is_empty());
+    assert!(app.update(Msg::Names("sq".into(), Ok(found))).is_empty());
+    assert!(screen(&app, 120, 30)?.contains("SQLite · private"));
+    let followed = press(&mut app, KeyCode::Enter);
+    assert!(followed.iter().any(|e| matches!(e, Effect::Memory(ask)
+        if matches!(&ask.graph, Some((_, query)) if query.entity.as_deref() == Some("sqlite")))));
+    Ok(())
+}

@@ -207,6 +207,7 @@ pub(crate) async fn run(
             before,
         }) => {
             let agent = AgentName::try_from(agent).map_err(usage)?;
+            let names_for = agent.clone();
             let query = ConnectionQuery {
                 alias: Some(entity.clone()),
                 valid_at: valid_at.map(Timestamp),
@@ -232,7 +233,7 @@ pub(crate) async fn run(
                     agent,
                     query: ConnectionQuery {
                         alias: None,
-                        entity: Some(entity),
+                        entity: Some(entity.clone()),
                         ..query
                     },
                 };
@@ -268,6 +269,17 @@ pub(crate) async fn run(
                             "  {} · sha256 {} · observed {}",
                             evidence.locator, evidence.sha256, evidence.observed_at.0
                         );
+                    }
+                }
+                if view.claims.is_empty() {
+                    let request = Request::Entities {
+                        workspace,
+                        agent: names_for,
+                        text: entity,
+                    };
+                    let found = expect_reply!(context.client.call(request).await, Entities)?;
+                    for close in &found.matches {
+                        println!("did you mean {}?", close.name);
                     }
                 }
                 if view.lagging {

@@ -201,6 +201,7 @@ impl App {
             memory::Key::Ignored => None,
             memory::Key::Done => Some(vec![]),
             memory::Key::Open(run) => Some(self.open(run, false)),
+            memory::Key::Names(agent, text) => Some(vec![Effect::Names(agent, text)]),
             memory::Key::Ask(ask) => {
                 self.notice = None;
                 Some(vec![Effect::Memory(ask)])

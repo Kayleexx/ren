@@ -225,3 +225,16 @@ pub struct ConnectionsView {
     #[serde(default)]
     pub next: Option<i64>,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntityMatch {
+    pub entity: String,
+    pub name: String,
+    pub private: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntitiesView {
+    pub matches: Vec<EntityMatch>,
+    pub more: bool,
+}

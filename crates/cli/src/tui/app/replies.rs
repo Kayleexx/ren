@@ -272,6 +272,16 @@ impl App {
                 self.failed(&error);
                 vec![]
             }
+            Msg::Names(text, result) => {
+                if let Err(error) = &result {
+                    self.failed(error);
+                }
+                self.memory
+                    .named(text, result.ok())
+                    .map(|(agent, text)| Effect::Names(agent, text))
+                    .into_iter()
+                    .collect()
+            }
             Msg::Permissions(agent, result) => {
                 match result {
                     Ok(rules) => {

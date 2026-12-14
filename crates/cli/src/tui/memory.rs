@@ -4,9 +4,9 @@
 use crate::client::ClientError;
 use crossterm::event::KeyCode;
 use protocol::{
-    AgentName, Author, ConnectionQuery, ConnectionsView, LearningView, MemoryChange, MemoryDetail,
-    MemoryDraft, MemoryEdit, MemoryId, MemoryKind, MemoryStatus, MemoryView, Request, RunId,
-    Timestamp, Urgency, WorkspaceId,
+    AgentName, Author, ConnectionQuery, ConnectionsView, EntitiesView, EntityMatch, LearningView,
+    MemoryChange, MemoryDetail, MemoryDraft, MemoryEdit, MemoryId, MemoryKind, MemoryStatus,
+    MemoryView, Request, RunId, Timestamp, Urgency, WorkspaceId,
 };
 use std::cell::Cell;
 
@@ -62,6 +62,9 @@ pub(super) struct MemoryPage {
     pub mode: Mode,
     pub query: String,
     pub typing: Option<(Purpose, String)>,
+    pub names: Option<(String, EntitiesView)>,
+    pub pick: usize,
+    seeking: bool,
     /// Asked to forget; only Enter goes through with it.
     pub confirming: bool,
     pub open: Option<MemoryId>,
@@ -96,6 +99,7 @@ pub(super) enum Key {
     Done,
     Ask(Box<Ask>),
     Open(RunId),
+    Names(AgentName, String),
 }
 
 impl MemoryPage {
@@ -363,7 +367,33 @@ impl MemoryPage {
         Key::Ask(self.ask(None))
     }
 
+    fn choose_name(&mut self, code: KeyCode) -> Option<Key> {
+        let count = self.suggestions().len();
+        match code {
+            KeyCode::Up => self.pick = self.pick.saturating_sub(1),
+            KeyCode::Down => self.pick = (self.pick + 1).min(count.saturating_sub(1)),
+            KeyCode::Enter => {
+                let found = self.suggestions().get(self.pick)?.clone();
+                self.typing = None;
+                let query = ConnectionQuery {
+                    memory: None,
+                    alias: None,
+                    entity: Some(found.entity),
+                    private: Some(found.private),
+                    before: None,
+                    ..self.graph_query
+                };
+                return Some(self.follow(query, true));
+            }
+            _ => return None,
+        }
+        (count > 0).then_some(Key::Done)
+    }
+
     fn type_key(&mut self, code: KeyCode, workspace: WorkspaceId, agent: &AgentName) -> Key {
+        if let Some(key) = self.choose_name(code) {
+            return key;
+        }
         let Some((purpose, text)) = &mut self.typing else {
             return Key::Ignored;
         };
@@ -384,7 +414,42 @@ impl MemoryPage {
             }
             _ => {}
         }
-        Key::Done
+        self.seek()
+            .map_or(Key::Done, |(agent, text)| Key::Names(agent, text))
+    }
+
+    pub(super) fn suggestions(&self) -> &[EntityMatch] {
+        match (&self.typing, &self.names) {
+            (Some((Purpose::Entity, typed)), Some((asked, view))) if typed.trim() == asked => {
+                &view.matches
+            }
+            _ => &[],
+        }
+    }
+
+    fn seek(&mut self) -> Option<(AgentName, String)> {
+        let Some((Purpose::Entity, typed)) = &self.typing else {
+            return None;
+        };
+        let typed = typed.trim();
+        let known = self.names.as_ref().is_some_and(|(asked, _)| asked == typed);
+        if self.seeking || typed.is_empty() || known {
+            return None;
+        }
+        let ask = (self.graph_reader.clone()?, typed.to_owned());
+        self.seeking = true;
+        Some(ask)
+    }
+
+    pub(super) fn named(
+        &mut self,
+        text: String,
+        view: Option<EntitiesView>,
+    ) -> Option<(AgentName, String)> {
+        self.seeking = false;
+        self.pick = 0;
+        self.names = Some((text, view.unwrap_or_default()));
+        self.seek()
     }
 
     fn typed(

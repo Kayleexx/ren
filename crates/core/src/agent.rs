@@ -412,6 +412,16 @@ impl Runtime {
                     .await
                     .map_err(storage_error)?,
             )),
+            Request::Entities {
+                workspace,
+                agent,
+                text,
+            } => Response::Entities(
+                store
+                    .call(move |db| db.entities(workspace, &agent, &text))
+                    .await
+                    .map_err(storage_error)?,
+            ),
             Request::RebuildConnections => {
                 store
                     .call(Database::rebuild_connections)

@@ -430,6 +430,15 @@ fn perform(
                 let Some(workspace) = workspace else { return };
                 Msg::Memory(memory::load(&client, workspace, *ask).await)
             }
+            Effect::Names(agent, text) => {
+                let Some(workspace) = workspace else { return };
+                let request = Request::Entities {
+                    workspace,
+                    agent,
+                    text: text.clone(),
+                };
+                Msg::Names(text, expect_reply!(client.call(request).await, Entities))
+            }
             Effect::Usage(known) => return sample(&client, known, messages).await,
             Effect::Shutdown => Msg::Stopped(client.shutdown().await.map(|_| ())),
             Effect::Suspend

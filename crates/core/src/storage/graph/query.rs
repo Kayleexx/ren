@@ -9,14 +9,16 @@ use crate::{
     tool::Tool,
 };
 use protocol::{
-    AgentName, ConnectionClaim, ConnectionEvidence, ConnectionQuery, ConnectionsView, Permission,
-    Timestamp, WorkspaceId,
+    AgentName, ConnectionClaim, ConnectionEvidence, ConnectionQuery, ConnectionsView, EntitiesView,
+    EntityMatch, Permission, Timestamp, WorkspaceId,
 };
 use rusqlite::{OptionalExtension, params};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_LINKS: usize = 16;
 const OVERVIEW_WINDOW: usize = 64;
+const MAX_MATCHES: usize = 8;
+const NAMES_PER_READ: usize = 64;
 
 #[derive(Clone, Copy)]
 pub(super) struct Filter<'a> {
@@ -42,15 +44,7 @@ impl Database {
         }
         self.write(|tx| {
             let workspace = workspace.to_string();
-            let agent: String = tx
-                .query_row(
-                    "SELECT id FROM agents WHERE workspace_id = ?1 AND name = ?2 COLLATE NOCASE",
-                    params![workspace, agent.as_str()],
-                    |row| row.get(0),
-                )
-                .optional()?
-                .ok_or_else(|| invalid("unknown graph reader"))?;
-            let scopes = scopes(tx, &workspace, &agent)?;
+            let scopes = scopes(tx, &workspace, &reader(tx, &workspace, agent)?)?;
             Ok(bounded(tx, || {
                 let filter = Filter {
                     now: tx.now(),
@@ -65,6 +59,99 @@ impl Database {
             }))
         })
     }
+}
+
+impl Database {
+    pub fn entities(
+        &mut self,
+        workspace: WorkspaceId,
+        agent: &AgentName,
+        text: &str,
+    ) -> Result<EntitiesView, StorageError> {
+        if text.is_empty() || text.chars().count() > 80 || text.chars().any(char::is_control) {
+            return Err(invalid("invalid name search"));
+        }
+        let prefix = text.to_lowercase();
+        self.write(|tx| {
+            let workspace = workspace.to_string();
+            let scopes = scopes(tx, &workspace, &reader(tx, &workspace, agent)?)?;
+            Ok(
+                bounded(tx, || matching(tx, &scopes, &prefix))?.unwrap_or_else(|| EntitiesView {
+                    more: true,
+                    ..EntitiesView::default()
+                }),
+            )
+        })
+    }
+}
+
+fn reader(tx: &Tx<'_>, workspace: &str, agent: &AgentName) -> Result<String, StorageError> {
+    tx.query_row(
+        "SELECT id FROM agents WHERE workspace_id = ?1 AND name = ?2 COLLATE NOCASE",
+        params![workspace, agent.as_str()],
+        |row| row.get(0),
+    )
+    .optional()?
+    .ok_or_else(|| invalid("unknown graph reader"))
+}
+
+fn matching(tx: &Tx<'_>, scopes: &[String], prefix: &str) -> Result<EntitiesView, StorageError> {
+    let end = format!("{prefix}\u{10ffff}");
+    let now = tx.now().0;
+    let mut found = BTreeMap::new();
+    for scope in scopes {
+        let source = if lagging(tx, scope)? {
+            "knowledge_annotations"
+        } else {
+            "knowledge_edges"
+        };
+        for side in ["subject", "object"] {
+            let mut statement = tx.prepare_cached(&format!(
+                "SELECT e.{side}_alias, e.{side}, a.{side}_label FROM {source} e
+                 CROSS JOIN knowledge_annotations a ON a.seq = e.seq AND a.position = e.position
+                 CROSS JOIN memory_revisions r ON r.seq = a.seq
+                 CROSS JOIN memories m ON m.id = r.memory_id
+                 LEFT JOIN knowledge_observations evidence ON evidence.seq = a.seq
+                 WHERE e.scope = ?1 AND e.{side}_alias >= ?2 AND e.{side}_alias < ?3
+                   AND a.scope = CASE WHEN m.agent_id IS NULL THEN 'w:' || m.workspace_id ELSE 'a:' || m.agent_id END
+                   AND m.status = 'current' AND m.revision = r.revision AND evidence.seq IS NULL
+                   AND (a.valid_from IS NULL
+                     OR (a.valid_from <= ?4 AND (a.valid_until IS NULL OR ?4 < a.valid_until)))
+                 ORDER BY e.{side}_alias LIMIT {NAMES_PER_READ}"
+            ))?;
+            let mut from = prefix.to_owned();
+            let mut seen = BTreeSet::new();
+            while seen.len() <= MAX_MATCHES {
+                let rows = statement
+                    .query_map(params![scope, from, end, now], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?))
+                    })?
+                    .collect::<Result<Vec<(String, String, String)>, _>>()?;
+                let Some((last, ..)) = rows.last() else {
+                    break;
+                };
+                from = format!("{last}\u{1}");
+                for (alias, entity, name) in rows {
+                    let private = scope.starts_with("a:");
+                    seen.insert((private, entity.clone()));
+                    found.entry((alias, entity, private)).or_insert(name);
+                }
+            }
+        }
+    }
+    let mut listed = BTreeSet::new();
+    let mut matches: Vec<_> = found
+        .into_iter()
+        .filter(|((_, entity, private), _)| listed.insert((*private, entity.clone())))
+        .map(|((_, entity, private), name)| EntityMatch {
+            entity,
+            name,
+            private,
+        })
+        .collect();
+    let more = matches.len() > MAX_MATCHES;
+    matches.truncate(MAX_MATCHES);
+    Ok(EntitiesView { matches, more })
 }
 
 pub(super) fn scopes(

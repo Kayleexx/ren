@@ -1,11 +1,11 @@
 use crate::EventCursor;
 use crate::{
     ActivityView, AgentName, AgentView, AttachmentView, ConnectionQuery, ConnectionsView,
-    ContextView, DaemonStatus, Decision, Discovery, HostedProvider, LearningView, MemoryChange,
-    MemoryDetail, MemoryDraft, MemoryEdit, MemoryId, MemoryView, MessageView, ModelList,
-    ModelReport, ModelSettings, OperationId, Permission, PermissionView, PullProgress, Purpose,
-    RunId, RunReport, RunView, SearchScope, SearchView, SessionChange, SessionId, SessionView,
-    TaskText, Update, WorkspaceId, WorkspaceView,
+    ContextView, DaemonStatus, Decision, Discovery, EntitiesView, HostedProvider, LearningView,
+    MemoryChange, MemoryDetail, MemoryDraft, MemoryEdit, MemoryId, MemoryView, MessageView,
+    ModelList, ModelReport, ModelSettings, OperationId, Permission, PermissionView, PullProgress,
+    Purpose, RunId, RunReport, RunView, SearchScope, SearchView, SessionChange, SessionId,
+    SessionView, TaskText, Update, WorkspaceId, WorkspaceView,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -152,6 +152,11 @@ pub enum Request {
         agent: AgentName,
         query: ConnectionQuery,
     },
+    Entities {
+        workspace: WorkspaceId,
+        agent: AgentName,
+        text: String,
+    },
     RebuildConnections,
     MemoryTimeline {
         workspace: WorkspaceId,
@@ -213,6 +218,7 @@ pub enum Response {
     Memories(Vec<MemoryView>),
     MemoryDetail(Box<MemoryDetail>),
     Connections(Box<ConnectionsView>),
+    Entities(EntitiesView),
     Timeline(Vec<MemoryChange>),
     Learning(LearningView),
     Sessions(Vec<SessionView>),

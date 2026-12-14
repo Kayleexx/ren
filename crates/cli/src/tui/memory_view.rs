@@ -419,6 +419,30 @@ fn detail(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
                 .into_iter()
                 .map(|l| Line::styled(l, theme.strong)),
         );
+        if *purpose == Purpose::Entity {
+            for (index, found) in page.suggestions().iter().enumerate() {
+                let mark = if index == page.pick { ">" } else { " " };
+                let scope = if found.private { "private" } else { "shared" };
+                lines.push(Line::styled(
+                    format!("{mark} {} · {scope}", found.name),
+                    if index == page.pick {
+                        theme.strong
+                    } else {
+                        theme.muted
+                    },
+                ));
+            }
+            if page
+                .names
+                .as_ref()
+                .is_some_and(|(_, view)| view.more && !page.suggestions().is_empty())
+            {
+                lines.push(Line::styled(
+                    "  more names match · keep typing",
+                    theme.muted,
+                ));
+            }
+        }
         lines.push(Line::default());
     }
     let wanted = page.open.or(page.peek());

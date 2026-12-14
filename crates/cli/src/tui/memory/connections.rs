@@ -60,7 +60,10 @@ impl MemoryPage {
 
     pub(super) fn graph_key(&mut self, code: KeyCode) -> Option<Key> {
         match code {
-            KeyCode::Char('s' | '/') => self.typing = Some((Purpose::Entity, String::new())),
+            KeyCode::Char('s' | '/') => {
+                self.names = None;
+                self.typing = Some((Purpose::Entity, String::new()));
+            }
             KeyCode::Char('t') => self.typing = Some((Purpose::Time, String::new())),
             KeyCode::Char('o') => {
                 let query = ConnectionQuery {

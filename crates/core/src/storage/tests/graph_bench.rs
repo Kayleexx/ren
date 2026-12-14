@@ -110,6 +110,19 @@ async fn graph_scale_and_contention() -> TestResult {
         assert!(!found.claims.is_empty() && found.limited);
     }
     println!("overview query p50/p95/p99={:?}", percentiles(&mut samples));
+    for text in ["n", "node-1", "hub"] {
+        samples.clear();
+        for _ in 0..50 {
+            let start = Instant::now();
+            let found = db.entities(workspace, &main, text)?;
+            samples.push(start.elapsed());
+            assert!(!found.matches.is_empty(), "{text}");
+        }
+        println!(
+            "name search {text} p50/p95/p99={:?}",
+            percentiles(&mut samples)
+        );
+    }
     for n in 0..READERS {
         let reader = format!("reader{n}");
         another(&mut db, workspace, &reader, 40_000 + n as u128)
