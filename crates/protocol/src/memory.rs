@@ -165,4 +165,59 @@ pub struct LearningView {
     pub enabled: bool,
     pub pending: u32,
     pub last_error: Option<String>,
+    #[serde(default)]
+    pub connection_proposals: u32,
+    #[serde(default)]
+    pub last_usage: Option<LearningUsage>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LearningUsage {
+    pub estimated_input: usize,
+    pub reported_input: Option<u64>,
+    pub reported_output: Option<u64>,
+    pub cached_input: Option<u64>,
+    pub proposed_connections: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectionQuery {
+    pub memory: Option<MemoryId>,
+    pub entity: Option<String>,
+    pub alias: Option<String>,
+    pub private: Option<bool>,
+    pub valid_at: Option<Timestamp>,
+    pub recorded_through: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectionClaim {
+    pub memory: MemoryId,
+    pub revision: u32,
+    pub recorded_sequence: i64,
+    pub recorded_at: Timestamp,
+    pub subject: String,
+    pub subject_label: String,
+    pub predicate: String,
+    pub object: String,
+    pub object_label: String,
+    pub valid_from: Option<Timestamp>,
+    pub valid_until: Option<Timestamp>,
+    pub private: bool,
+    pub conflicting: bool,
+    pub evidence: Option<ConnectionEvidence>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectionEvidence {
+    pub locator: String,
+    pub sha256: String,
+    pub observed_at: Timestamp,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectionsView {
+    pub claims: Vec<ConnectionClaim>,
+    pub lagging: bool,
+    pub limited: bool,
 }

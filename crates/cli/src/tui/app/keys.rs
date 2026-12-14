@@ -195,6 +195,7 @@ impl App {
 
     /// `None` leaves the key to the shell.
     pub(super) fn memory_key(&mut self, code: KeyCode) -> Option<Vec<Effect>> {
+        self.memory.graph_reader = Some(self.selected.clone());
         let workspace = self.workspace.as_ref().map(|w| w.id)?;
         match self.memory.key(code, workspace, &self.selected) {
             memory::Key::Ignored => None,

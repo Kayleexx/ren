@@ -7,7 +7,7 @@ use protocol::{
 
 type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-fn draft(content: &str) -> MemoryDraft {
+pub(super) fn draft(content: &str) -> MemoryDraft {
     MemoryDraft {
         content: content.to_owned(),
         kind: MemoryKind::Fact,
@@ -17,14 +17,14 @@ fn draft(content: &str) -> MemoryDraft {
     }
 }
 
-fn private(content: &str, agent: &str) -> Outcome<MemoryDraft> {
+pub(super) fn private(content: &str, agent: &str) -> Outcome<MemoryDraft> {
     Ok(MemoryDraft {
         owner: Some(name(agent)?),
         ..draft(content)
     })
 }
 
-fn edit(content: &str) -> MemoryEdit {
+pub(super) fn edit(content: &str) -> MemoryEdit {
     MemoryEdit {
         content: Some(content.to_owned()),
         ..MemoryEdit::default()
@@ -32,7 +32,7 @@ fn edit(content: &str) -> MemoryEdit {
 }
 
 /// A claimed run asking `text`, as the model would see it.
-fn started(
+pub(super) fn started(
     database: &mut Database,
     workspace: WorkspaceId,
     agent: &str,
@@ -84,6 +84,30 @@ fn revision(database: &Database, key: &str) -> Outcome<i64> {
         [key],
         |row| row.get(0),
     )?)
+}
+
+#[test]
+fn lexical_order_is_independent_of_other_workspaces_and_private_notes() -> Outcome {
+    let (temp, _lock, mut db, workspace) = configured()?;
+    another(&mut db, workspace, "sora", 90)?;
+    let path = temp.path().join("project-b");
+    std::fs::create_dir(&path)?;
+    let other = db.resolve(&path, true)?.id;
+    db.remember(workspace, &private("postgres", "main")?, request(1))?;
+    db.remember(workspace, &private("sqlite", "main")?, request(2))?;
+    let run = started(&mut db, workspace, "main", "postgres sqlite", 3)?;
+    let search = |db: &mut Database| {
+        db.write(|tx| super::super::recall::search_now(tx, run.run, "postgres sqlite", None))
+    };
+    let before = search(&mut db)?;
+    assert_eq!(before.len(), 2);
+    for index in 0..12 {
+        let text = format!("sqlite documentation {index}");
+        db.remember(other, &draft(&text), request(100 + index))?;
+        db.remember(workspace, &private(&text, "sora")?, request(200 + index))?;
+    }
+    assert_eq!(search(&mut db)?, before);
+    Ok(())
 }
 
 #[test]
@@ -565,6 +589,22 @@ fn memory_cost() -> Outcome {
             size as u128 + 2_000_000,
         )?;
         timed("recall, nothing matches", &mut |_| {
+            recalled(&mut db, &run).map(drop)
+        })?;
+        answered(&mut db, &run, "done")?;
+        db.remember(
+            workspace,
+            &private(&format!("singularmark{size}"), "main")?,
+            request(size as u128 + 6_000_000),
+        )?;
+        let run = started(
+            &mut db,
+            workspace,
+            "main",
+            &format!("singularmark{size}"),
+            size as u128 + 7_000_000,
+        )?;
+        timed("recall, one note matches", &mut |_| {
             recalled(&mut db, &run).map(drop)
         })?;
         answered(&mut db, &run, "done")?;

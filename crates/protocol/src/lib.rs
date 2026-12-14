@@ -36,9 +36,10 @@ pub use local::{
     Price, PullProgress, RemoteModel,
 };
 pub use memory::{
-    Author, EvidenceView, LearningView, MAX_MEMORY_CHARS, MAX_TOPIC_CHARS, MAX_TOPICS,
-    MemoryChange, MemoryDetail, MemoryDraft, MemoryEdit, MemoryKind, MemoryStatus, MemoryView,
-    RevisionView, Urgency, UseView, topic,
+    Author, ConnectionClaim, ConnectionEvidence, ConnectionQuery, ConnectionsView, EvidenceView,
+    LearningUsage, LearningView, MAX_MEMORY_CHARS, MAX_TOPIC_CHARS, MAX_TOPICS, MemoryChange,
+    MemoryDetail, MemoryDraft, MemoryEdit, MemoryKind, MemoryStatus, MemoryView, RevisionView,
+    Urgency, UseView, topic,
 };
 pub use model::{Endpoint, EnvVarName, ModelName, ModelSettings, ServerKind};
 pub use request::{Request, Response};

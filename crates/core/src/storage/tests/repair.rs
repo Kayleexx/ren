@@ -46,12 +46,32 @@ fn answered_branches(db: &mut Database, parent: RunId) -> Outcome<()> {
 }
 
 fn workload(db: &mut Database, ws: WorkspaceId) -> Outcome<Workload> {
+    workload_with(db, ws, false)
+}
+
+fn workload_with(db: &mut Database, ws: WorkspaceId, graph: bool) -> Outcome<Workload> {
     db.set_permission(ws, &AgentName::main(), "delegate", Permission::Allow)?;
+    if graph {
+        db.set_permission(ws, &AgentName::main(), "shared_memory", Permission::Allow)?;
+    }
     let mut facts = Vec::new();
     for (n, (agent, _, fact)) in BRANCHES.iter().enumerate() {
         another(db, ws, agent, 100 + n as u128).map_err(|e| e.to_string())?;
-        let owned = draft(fact, Urgency::Knowledge, Some(agent))?;
+        let structured = [
+            "graph: storage | primary_store | postgres=PostgreSQL",
+            "graph: authentication | uses | tokens=Signed tokens",
+            "graph: networking | uses | tcp=TCP",
+        ];
+        let owned = if graph {
+            db.set_permission(ws, &name(agent)?, "shared_memory", Permission::Allow)?;
+            draft(structured[n], Urgency::Knowledge, None)?
+        } else {
+            draft(fact, Urgency::Knowledge, Some(agent))?
+        };
         facts.push(db.remember(ws, &owned, request(10 + n as u128))?.id);
+    }
+    if graph {
+        assert!(db.project_connections()?);
     }
     let (parent, _) = db.submit(
         ws,
@@ -81,6 +101,27 @@ fn workload(db: &mut Database, ws: WorkspaceId) -> Outcome<Workload> {
         resumed,
         synthesis,
     })
+}
+
+#[test]
+fn graph_repairs_only_the_affected_helper_when_projection_is_behind() -> Outcome {
+    let (_temp, _lock, mut db, ws) = configured()?;
+    let w = workload_with(&mut db, ws, true)?;
+    correct(
+        &mut db,
+        ws,
+        w.facts[0],
+        1,
+        "graph: storage | primary_store | sqlite=SQLite",
+    )?;
+    assert!(db.connections_pending()?);
+    assert!(outdated(finish_with(&mut db, &w.resumed, w.synthesis)?));
+    assert_eq!(
+        helper_actions(&db, w.parent)?,
+        [StepAction::Redone, StepAction::Kept, StepAction::Kept]
+    );
+    assert!(!db.repairs(w.parent)?[0].from_start);
+    Ok(())
 }
 
 fn helper_actions(db: &Database, parent: RunId) -> Outcome<Vec<StepAction>> {

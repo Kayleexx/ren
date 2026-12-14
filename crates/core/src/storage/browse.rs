@@ -4,7 +4,7 @@ use super::{
     Database, StorageError,
     memory::{invalid, words},
     parse_id,
-    recall::terms,
+    recall::{LEXICAL_SCORE, terms},
 };
 use protocol::{
     AgentName, Author, EvidenceView, MemoryChange, MemoryDetail, MemoryId, MemoryKind,
@@ -111,16 +111,15 @@ impl Database {
                 } else {
                     "AND r.revision = m.revision"
                 };
-                // bm25 is only available in the full-text query itself.
                 let sql = format!(
-                    "WITH hits AS MATERIALIZED (SELECT rowid, bm25(memory_text) AS score FROM memory_text
+                    "WITH hits AS MATERIALIZED (SELECT rowid, {LEXICAL_SCORE} AS score FROM memory_text
                                    WHERE memory_text MATCH ?2)
                      SELECT {COLUMNS} FROM hits
                      CROSS JOIN memory_revisions r ON r.seq = hits.rowid
                      CROSS JOIN memories m ON m.id = r.memory_id {revision}
                      LEFT JOIN agents a ON a.id = m.agent_id
                      WHERE m.workspace_id = ?1 AND {statuses}
-                     GROUP BY m.id ORDER BY min(hits.score), m.updated_at DESC LIMIT ?3"
+                     GROUP BY m.id ORDER BY max(hits.score) DESC, m.updated_at DESC, m.id DESC LIMIT ?3"
                 );
                 let mut statement = self.connection.prepare(&sql)?;
                 statement

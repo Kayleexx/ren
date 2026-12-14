@@ -3,10 +3,11 @@
 
 use super::{
     Database, StorageError, Tx, freshness,
+    learned_relations::{self, SOURCE_ELIGIBLE, Source, Suggestion, Usage},
     memory::{Note, checked, duplicate, evidence, load, normal, save},
     parse_id,
     policy::permission_of,
-    recall::terms,
+    recall::{LEXICAL_SCORE, terms},
 };
 use crate::tool::Tool;
 use protocol::{
@@ -29,6 +30,7 @@ pub struct LearnJob {
     pub transcript: String,
     /// Notes the model may say are outdated, with the revision it saw.
     pub known: Vec<Known>,
+    pub deterministic_only: bool,
     workspace: String,
     agent: String,
     done: i64,
@@ -37,6 +39,14 @@ pub struct LearnJob {
     /// What the user and tools said; a quote must come from here.
     sources: String,
     runs: Vec<(String, String)>,
+    relation_sources: Vec<Source>,
+    shared: bool,
+}
+
+impl LearnJob {
+    pub(crate) fn relation_sources(&self) -> &[Source] {
+        &self.relation_sources
+    }
 }
 
 #[derive(Debug)]
@@ -103,19 +113,37 @@ fn worth_learning(input: &str) -> bool {
 /// Queues the finished turn, as part of accepting it.
 pub(super) fn enqueue(tx: &Tx<'_>, run: RunId, session: SessionId) -> Result<(), StorageError> {
     let run = run.to_string();
-    let found: (String, String, bool) = tx.query_row(
+    let found: (String, String, bool, bool) = tx.query_row(
         "SELECT a.workspace_id, r.input,
-             r.parent_run IS NULL AND r.withheld = 0 AND NOT EXISTS (
+             r.withheld = 0,
+             r.parent_run IS NULL AND NOT EXISTS (
                  SELECT 1 FROM tool_operations o JOIN tasks t ON t.id = o.task_id
                  WHERE t.run_id = r.id AND o.tool = 'remember' AND o.status = 'succeeded')
          FROM runs r JOIN sessions s ON s.id = r.session_id JOIN agents a ON a.id = s.agent_id
          WHERE r.id = ?1",
         [&run],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
     )?;
-    let (workspace, input, eligible) = found;
-    if !eligible || !worth_learning(&input) || !enabled(tx, &workspace)? {
+    let (workspace, input, eligible, model_job) = found;
+    if !eligible
+        || !enabled(tx, &workspace)?
+        || super::graph::used(tx, super::parse_id(run.clone())?)?
+    {
         return Ok(());
+    }
+    if !model_job || !worth_learning(&input) {
+        let potential: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM session_messages WHERE run_id = ?1 AND superseded = 0
+             AND role IN ('user','tool') AND (instr(lower(content), ' uses ') OR
+                 instr(lower(content), ' depends on ') OR instr(lower(content), ' relies on ') OR
+                 instr(lower(content), ' verifies with ') OR instr(lower(content), ' part of ') OR
+                 instr(lower(content), ' connects to ') OR instr(lower(content), ' runs on ')))",
+            [&run],
+            |row| row.get(0),
+        )?;
+        if !potential {
+            return Ok(());
+        }
     }
     // The job starts after whatever came before it was ever queued.
     tx.execute(
@@ -163,6 +191,14 @@ impl Database {
             enabled: enabled(&self.connection, &workspace)?,
             pending,
             last_error,
+            connection_proposals: self.connection.query_row(
+                "SELECT count(*) FROM learned_connections p JOIN memories m ON m.id = p.memory_id
+                 WHERE m.workspace_id = ?1 AND m.status = 'proposed'", [&workspace], |row| row.get(0),
+            )?,
+            last_usage: self.connection.query_row(
+                &format!("SELECT j.usage {jobs} AND j.usage IS NOT NULL ORDER BY j.done_seq DESC LIMIT 1"),
+                params![MAX_ATTEMPTS, workspace], |row| row.get::<_, String>(0),
+            ).optional()?.map(|json| serde_json::from_str(&json)).transpose()?,
         })
     }
 
@@ -216,20 +252,40 @@ impl Database {
                 return Ok(None);
             };
             let mut statement = tx.prepare_cached(
-                "SELECT m.role, m.content, r.id, r.input FROM session_messages m
+                &format!("SELECT m.role, m.content, r.id, r.input, m.seq,
+                    r.parent_run IS NULL AND NOT EXISTS (
+                        SELECT 1 FROM tasks t JOIN tool_operations o ON o.task_id = t.id
+                        WHERE t.run_id = r.id AND o.tool = 'remember' AND o.status = 'succeeded' AND NOT o.superseded),
+                    ({SOURCE_ELIGIBLE})
+                 FROM session_messages m
                  JOIN runs r ON r.id = m.run_id
                  WHERE m.session_id = ?1 AND m.seq > ?2 AND m.seq <= ?3
                    AND r.status = 'completed' AND r.withheld = 0 AND m.superseded = 0
-                 ORDER BY m.seq",
+                 ORDER BY m.seq LIMIT 64"),
             )?;
             let mut rows = statement.query(params![session, done, upto])?;
             let (mut transcript, mut sources) = (String::new(), String::new());
             let mut runs: Vec<(String, String)> = Vec::new();
+            let mut excluded = std::collections::HashSet::new();
+            let mut relation_sources = Vec::new();
+            let mut deterministic_only = true;
+            let mut covered = None;
             while let Some(row) = rows.next()? {
+                let seq: i64 = row.get(4)?;
+                covered = Some(seq);
                 let (role, content): (String, String) = (row.get(0)?, row.get(1)?);
                 let run: String = row.get(2)?;
+                if excluded.contains(&run) {
+                    continue;
+                }
                 if !runs.iter().any(|(id, _)| *id == run) {
-                    runs.push((run, row.get(3)?));
+                    if super::graph::used(tx, super::parse_id(run.clone())?)? {
+                        excluded.insert(run);
+                        continue;
+                    }
+                    let input: String = row.get(3)?;
+                    deterministic_only &= !row.get::<_, bool>(5)? || !worth_learning(&input);
+                    runs.push((run.clone(), input));
                 }
                 if content.is_empty() {
                     continue;
@@ -239,6 +295,9 @@ impl Database {
                 if role != "assistant" {
                     sources.push_str(part);
                     sources.push('\n');
+                    if row.get::<_, bool>(6)? && part.len() == content.len() {
+                        relation_sources.push(Source { sequence: seq, run, text: part.to_owned() });
+                    }
                 }
                 transcript.push_str(&format!("{role}: {part}\n"));
             }
@@ -247,17 +306,18 @@ impl Database {
             let shared = permission_of(tx, &agent, Tool::SharedMemory.name())? == Permission::Allow;
             let known = match terms(&sources) {
                 Some(terms) => {
-                    let mut statement = tx.prepare_cached(
-                        "WITH hits AS MATERIALIZED (SELECT rowid, bm25(memory_text) AS score FROM memory_text
+                    let mut statement = tx.prepare_cached(&format!(
+                        "WITH hits AS MATERIALIZED (SELECT rowid, {LEXICAL_SCORE} AS score FROM memory_text
                                        WHERE memory_text MATCH ?1)
                          SELECT m.id, m.revision, m.content FROM hits
                          CROSS JOIN memory_revisions r ON r.seq = hits.rowid
                          CROSS JOIN memories m ON m.id = r.memory_id AND m.revision = r.revision
                          WHERE m.workspace_id = ?2 AND m.status = 'current'
                            AND m.kind != 'experience'
+                           AND NOT EXISTS (SELECT 1 FROM knowledge_annotations ka WHERE ka.seq = r.seq)
                            AND (m.agent_id = ?3 OR (m.agent_id IS NULL AND ?4))
-                         ORDER BY hits.score, m.id LIMIT ?5",
-                    )?;
+                         ORDER BY hits.score DESC, m.id LIMIT ?5",
+                    ))?;
                     statement
                         .query_map(
                             params![terms, workspace, agent, shared, MAX_KNOWN as i64],
@@ -278,23 +338,36 @@ impl Database {
                 model,
                 transcript,
                 known,
+                deterministic_only,
                 workspace,
                 agent,
                 done,
-                upto,
+                upto: covered.unwrap_or(upto),
                 read: freshness::log_position(tx)?,
                 sources,
                 runs,
+                relation_sources,
+                shared,
             }))
         })
     }
 
     pub fn learn_failed(&mut self, job: &LearnJob, reason: &str) -> Result<(), StorageError> {
+        self.learn_failed_with_usage(job, reason, None)
+    }
+
+    pub(crate) fn learn_failed_with_usage(
+        &mut self,
+        job: &LearnJob,
+        reason: &str,
+        usage: Option<&Usage>,
+    ) -> Result<(), StorageError> {
         let session = job.session.to_string();
         self.write(|tx| {
             tx.execute(
-                "UPDATE learn_jobs SET attempts = attempts + 1, error = ?2 WHERE session_id = ?1",
-                params![session, reason],
+                "UPDATE learn_jobs SET attempts = attempts + 1, error = ?2, usage = coalesce(?4, usage)
+                 WHERE session_id = ?1 AND done_seq = ?3",
+                params![session, reason, job.done, usage.map(|usage| serde_json::to_string(&usage.with_connections(0))).transpose()?],
             )?;
             Ok(())
         })
@@ -306,6 +379,17 @@ impl Database {
         job: &LearnJob,
         candidates: &[Candidate],
     ) -> Result<Published, StorageError> {
+        self.publish_extraction(job, candidates, &[], None, None)
+    }
+
+    pub(crate) fn publish_extraction(
+        &mut self,
+        job: &LearnJob,
+        candidates: &[Candidate],
+        relations: &[Suggestion],
+        usage: Option<&Usage>,
+        error: Option<&str>,
+    ) -> Result<Published, StorageError> {
         let session = job.session.to_string();
         self.write(|tx| {
             // Published already, switched off, or part of what was read has been forgotten.
@@ -314,7 +398,9 @@ impl Database {
                 [&session],
                 |row| row.get(0),
             )?;
-            if done != job.done || !enabled(tx, &job.workspace)? {
+            let shared = permission_of(tx, &job.agent, Tool::SharedMemory.name())? == Permission::Allow;
+            if done != job.done || !enabled(tx, &job.workspace)? || shared != job.shared
+                || model_of(tx, &job.workspace)?.as_ref() != Some(&job.model) {
                 return Ok(Published::Stale);
             }
             for (run, _) in &job.runs {
@@ -344,9 +430,11 @@ impl Database {
             for candidate in candidates {
                 written += usize::from(publish(tx, job, candidate)?);
             }
+            let proposed_connections = learned_relations::publish(tx, &job.workspace, &job.agent, job.session, &job.relation_sources, relations)?;
+            written += proposed_connections;
             tx.execute(
-                "UPDATE learn_jobs SET done_seq = ?2, error = NULL WHERE session_id = ?1",
-                params![session, job.upto],
+                "UPDATE learn_jobs SET done_seq = ?2, error = ?4, attempts = 0, usage = coalesce(?3, usage) WHERE session_id = ?1",
+                params![session, job.upto, usage.map(|usage| serde_json::to_string(&usage.with_connections(proposed_connections))).transpose()?, error],
             )?;
             Ok(Published::Done(written))
         })
@@ -354,6 +442,13 @@ impl Database {
 }
 
 fn publish(tx: &Tx<'_>, job: &LearnJob, candidate: &Candidate) -> Result<bool, StorageError> {
+    if candidate
+        .content
+        .lines()
+        .any(|line| line.starts_with("graph: ") || line.starts_with("graph-evidence: "))
+    {
+        return Ok(false);
+    }
     let Ok((content, topics)) = checked(&candidate.content, &candidate.topics) else {
         return Ok(false);
     };

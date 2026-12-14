@@ -1,4 +1,6 @@
 mod context;
+mod graph;
+mod graph_bench;
 mod memory;
 mod repair;
 mod reports;

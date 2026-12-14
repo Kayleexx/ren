@@ -61,6 +61,58 @@ fn a_report_lands_in_the_asking_conversation_without_a_model_call() -> Outcome {
 }
 
 #[test]
+fn an_asked_report_carries_graph_reads_into_a_later_model_call() -> Outcome {
+    let (_temp, _lock, mut db, ws) = configured()?;
+    team(&mut db, ws)?;
+    for agent in ["main", "sora"] {
+        db.set_permission(ws, &name(agent)?, "shared_memory", Permission::Allow)?;
+    }
+    let fact = db.remember(
+        ws,
+        &draft(
+            "graph: limit=Limit | uses | amber=Amber",
+            Urgency::Knowledge,
+            None,
+        )?,
+        request(1),
+    )?;
+    assert!(db.project_connections()?);
+    let report = ask(&mut db, ws, 2)?;
+    let child = db.inspect_run(report)?.children[0].id;
+    let helper = db.claim(child)?.ok_or("helper not claimed")?;
+    let Begin::Ready(invocation, snapshot) = db.begin_invocation(&helper, 32_768, |snapshot| {
+        Ok((snapshot, "{}".to_owned(), Vec::new()))
+    })?
+    else {
+        return Err("helper did not start".into());
+    };
+    assert_eq!(snapshot.connections.len(), 1);
+    assert_eq!(
+        db.complete(&helper, invocation, &answer("Amber", vec![]))?,
+        Committed::Accepted
+    );
+    let (_, next) = start(&mut db, ws, "continue that report", 3)?;
+    let (invocation, _) = call_model(&mut db, &next)?;
+    correct(
+        &mut db,
+        ws,
+        fact.id,
+        1,
+        "graph: limit=Limit | uses | cobalt=Cobalt",
+    )?;
+    assert!(outdated(finish_with(&mut db, &next, invocation)?));
+    let Begin::Ready(_, snapshot) = db.begin_invocation(&next, 32_768, |snapshot| {
+        Ok((snapshot, "{}".to_owned(), Vec::new()))
+    })?
+    else {
+        return Err("repair did not start".into());
+    };
+    assert!(snapshot.history.iter().all(|entry| entry.run != report));
+    assert!(snapshot.earlier.iter().all(|entry| entry.run != report));
+    Ok(())
+}
+
+#[test]
 fn a_report_stops_holding_when_what_the_helper_read_changes() -> Outcome {
     let (_temp, _lock, mut db, ws) = configured()?;
     team(&mut db, ws)?;

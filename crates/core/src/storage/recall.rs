@@ -25,6 +25,10 @@ const MAX_DECISIONS: usize = 8;
 const MAX_SEARCHED: usize = 10;
 const MAX_TERMS: usize = 12;
 
+pub(super) const LEXICAL_SCORE: &str =
+    "(length(CAST(highlight(memory_text, 0, char(1), char(2)) AS BLOB))
+    - length(CAST(memory_text.content AS BLOB))) * 1.0 / (64 + length(CAST(memory_text.content AS BLOB)))";
+
 /// Words too common to say what a text is about.
 const COMMON: &str = "the and for are was were with that this from have has had you your our what \
     which how why when where who does did can could would should will about into than then them \
@@ -75,6 +79,7 @@ struct Reader {
     agent: String,
     workspace: String,
     shared: bool,
+    delegated: bool,
 }
 
 struct Found {
@@ -83,27 +88,30 @@ struct Found {
 }
 
 fn reader(tx: &Tx<'_>, run: RunId) -> Result<Reader, StorageError> {
-    let (agent, workspace): (String, String) = tx.query_row(
-        "SELECT a.id, a.workspace_id FROM runs r JOIN sessions s ON s.id = r.session_id
+    let (agent, workspace, delegated): (String, String, bool) = tx.query_row(
+        "SELECT a.id, a.workspace_id, r.parent_run IS NOT NULL FROM runs r JOIN sessions s ON s.id = r.session_id
          JOIN agents a ON a.id = s.agent_id WHERE r.id = ?1",
         [run.to_string()],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
     let shared = permission_of(tx, &agent, Tool::SharedMemory.name())? == Permission::Allow;
     Ok(Reader {
         agent,
         workspace,
         shared,
+        delegated,
     })
 }
 
 // `?1` workspace, `?2` agent, `?3` whether shared notes may be read.
 const VISIBLE: &str = "m.workspace_id = ?1 AND m.status = 'current'
-    AND (m.agent_id = ?2 OR (m.agent_id IS NULL AND (?3 OR m.urgency = 'rule')))";
+    AND (m.agent_id = ?2 OR (m.agent_id IS NULL AND (?3 OR m.urgency = 'rule')))
+    AND (NOT ?6 OR NOT EXISTS (SELECT 1 FROM memory_revisions mr
+        JOIN knowledge_annotations ka ON ka.seq = mr.seq
+        WHERE mr.memory_id = m.id AND mr.revision = m.revision))";
 
 /// The parts of a note query; all fixed text from this module, never input. `?4` is `value`.
 struct Query<'a> {
-    with: &'a str,
     from: &'a str,
     condition: &'a str,
     order: &'a str,
@@ -117,23 +125,34 @@ fn query(
     limit: usize,
 ) -> Result<Vec<Found>, StorageError> {
     let Query {
-        with,
         from,
         condition,
         order,
     } = parts;
     let sql = format!(
-        "{with} SELECT m.id, m.revision, m.content, m.kind, m.urgency, m.author,
-                m.agent_id IS NULL
+        "SELECT m.id, m.revision, m.content, m.kind, m.urgency, m.author,
+                m.agent_id IS NULL, EXISTS (
+                    SELECT 1 FROM memory_revisions mr JOIN knowledge_annotations ka ON ka.seq = mr.seq
+                    WHERE mr.memory_id = m.id AND mr.revision = m.revision)
          FROM {from} WHERE {condition} AND {VISIBLE} ORDER BY {order} LIMIT ?5"
     );
     let mut statement = tx.prepare_cached(&sql)?;
     let limit = i64::try_from(limit).unwrap_or(i64::MAX);
     let rows = statement.query_map(
-        params![reader.workspace, reader.agent, reader.shared, value, limit],
+        params![
+            reader.workspace,
+            reader.agent,
+            reader.shared,
+            value,
+            limit,
+            reader.delegated
+        ],
         |row| {
-            let (content, kind, urgency, author): (String, String, String, String) =
+            let (mut content, kind, urgency, author): (String, String, String, String) =
                 (row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?);
+            if row.get::<_, bool>(7)? {
+                content = super::graph::plain(&content);
+            }
             let experience = kind == "experience";
             let mut label = match (urgency.as_str(), kind.as_str()) {
                 ("decision", _) => "decision",
@@ -170,13 +189,11 @@ fn search(
     limit: usize,
 ) -> Result<Vec<Found>, StorageError> {
     let parts = Query {
-        with: "WITH hits AS MATERIALIZED (SELECT rowid, bm25(memory_text) AS score FROM memory_text
-                             WHERE memory_text MATCH ?4)",
         // `CROSS JOIN` keeps the matches outermost, so cost follows them and not every note.
-        from: "hits CROSS JOIN memory_revisions r ON r.seq = hits.rowid
+        from: "memory_text CROSS JOIN memory_revisions r ON r.seq = memory_text.rowid
                CROSS JOIN memories m ON m.id = r.memory_id AND m.revision = r.revision",
-        condition,
-        order: "hits.score, m.updated_at DESC, m.id DESC",
+        condition: &format!("memory_text MATCH ?4 AND ({condition})"),
+        order: &format!("{LEXICAL_SCORE} DESC, m.updated_at DESC, m.id DESC"),
     };
     query(tx, reader, &parts, terms, limit)
 }
@@ -211,7 +228,6 @@ fn current_notes(
     )?;
     let listed = |condition, order, limit| {
         let parts = Query {
-            with: "",
             from: "memories m",
             condition,
             order,
@@ -334,7 +350,6 @@ pub(super) fn held(
 ) -> Result<Option<Recalled>, StorageError> {
     let reader = reader(tx, run)?;
     let parts = Query {
-        with: "",
         from: "memories m",
         condition: "m.id = ?4",
         order: "m.id",
@@ -377,6 +392,8 @@ impl Database {
             let found = searched(tx, &reader, query, topic.as_deref())?;
             depend_on(tx, run, &reader, &found)?;
             let versions: Vec<String> = found.iter().map(|f| f.recalled.version()).collect();
+            let (graph, related) =
+                super::graph::read_search(tx, run, query, topic.as_deref(), &versions)?;
             tx.execute(
                 "UPDATE tool_operations SET reads = ?2 WHERE id = ?1",
                 params![
@@ -385,14 +402,19 @@ impl Database {
                         seq: log_position(tx)?,
                         query: query.to_owned(),
                         topic: topic.clone(),
-                        found: versions
+                        found: versions,
+                        graph: Some(graph),
                     })?
                 ],
             )?;
-            let output = if found.is_empty() {
+            let output = if found.is_empty() && related.is_empty() {
                 "nothing remembered matches".to_owned()
             } else {
-                let lines: Vec<&str> = found.iter().map(|f| f.recalled.text.as_str()).collect();
+                let lines: Vec<&str> = found
+                    .iter()
+                    .map(|f| f.recalled.text.as_str())
+                    .chain(related.iter().map(|claim| claim.text.as_str()))
+                    .collect();
                 lines.join("\n")
             };
             answer_call(
@@ -437,12 +459,17 @@ impl Database {
                         }
                         None => {
                             let id = MemoryId::new(tx.new_id()).to_string();
+                            let review = super::graph::used(tx, execution.run)?;
                             let note = Note {
                                 workspace: reader.workspace.clone(),
                                 owner: Some(reader.agent.clone()),
                                 kind,
                                 urgency: Urgency::Knowledge,
-                                status: MemoryStatus::Current,
+                                status: if review {
+                                    MemoryStatus::Proposed
+                                } else {
+                                    MemoryStatus::Current
+                                },
                                 content,
                                 topics,
                                 author: Author::Agent,
@@ -451,7 +478,15 @@ impl Database {
                             let model = execution.config.model.identity();
                             save(tx, &id, None, &note, Some(&model), None)?;
                             evidence(tx, &id, 1, Some(&run), "", None)?;
-                            (true, "remembered".to_owned())
+                            (
+                                true,
+                                if review {
+                                    "proposed for review"
+                                } else {
+                                    "remembered"
+                                }
+                                .to_owned(),
+                            )
                         }
                     }
                 }
@@ -484,7 +519,7 @@ pub(super) fn experience(tx: &Tx<'_>, run: RunId, answer: &str) -> Result<(), St
         [run.to_string()],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    if skipped {
+    if skipped || super::graph::used(tx, run)? {
         return Ok(());
     }
     let reader = reader(tx, run)?;

@@ -1,11 +1,14 @@
 //! Learns from finished conversations when nothing else wants the machine.
 
+use crate::storage::learned_relations::{
+    Suggestion, Usage, deterministic, may_offer, valid_suggestion,
+};
 use crate::{
     agent::Inner,
     model::{FinishReason, Message, ModelProvider, ModelRequest, Role},
     resource::Pressure,
     secret::{Secret, redact},
-    storage::{Candidate, Database, LearnJob, Published, StorageError},
+    storage::{Candidate, LearnJob, Published, StorageError},
 };
 use protocol::MemoryKind;
 use serde::Deserialize;
@@ -16,6 +19,12 @@ const QUIET: Duration = Duration::from_secs(2);
 const PRESSURE_RETRY: Duration = Duration::from_secs(30);
 const DEADLINE: Duration = Duration::from_secs(5 * 60);
 const MAX_CANDIDATES: usize = 5;
+const MAX_LEARNING_OUTPUT: u32 = 1024;
+const MAX_RELATION_BYTES: usize = 256;
+const RELATIONS: &str = "Optionally add `relations` with at most two objects containing subject, predicate, object, and quote. \
+    Use uses, depends_on, verifies_with, part_of, or connects_to. Copy one exact affirmative user or tool sentence as quote. \
+    For 'Vault is required by Gateway' use Gateway, depends_on, Vault. Skip negation, plans, guesses, ambiguous references, \
+    pronouns and past changes. Leave relations empty when unsure. Keep the field under 256 UTF-8 bytes.";
 
 const INSTRUCTIONS: &str = "You keep long-term notes for an assistant. From the conversation, \
     pick only lasting facts and procedures worth knowing in a later conversation: preferences, \
@@ -32,6 +41,8 @@ const INSTRUCTIONS: &str = "You keep long-term notes for an assistant. From the 
 #[derive(Deserialize)]
 struct Reply {
     memories: Vec<serde_json::Value>,
+    #[serde(default)]
+    relations: serde_json::Value,
 }
 
 #[derive(Deserialize)]
@@ -47,14 +58,27 @@ struct Item {
 }
 
 /// Reads the first JSON object, whatever surrounds it. Malformed entries are skipped.
-fn parse(text: &str) -> Result<Vec<Candidate>, String> {
+fn parse(text: &str) -> Result<(Vec<Candidate>, Vec<Suggestion>), String> {
     let start = text.find('{').ok_or("the model did not reply with JSON")?;
     let reply = serde_json::Deserializer::from_str(&text[start..])
         .into_iter::<Reply>()
         .next()
         .ok_or("the model did not reply with JSON")?
         .map_err(|error| format!("unreadable reply: {error}"))?;
-    Ok(reply
+    let relations = if reply.relations.to_string().len() <= MAX_RELATION_BYTES {
+        reply
+            .relations
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(2)
+            .filter_map(|value| serde_json::from_value::<Suggestion>(value.clone()).ok())
+            .filter(valid_suggestion)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let memories = reply
         .memories
         .into_iter()
         .filter_map(|value| serde_json::from_value::<Item>(value).ok())
@@ -75,7 +99,8 @@ fn parse(text: &str) -> Result<Vec<Candidate>, String> {
             replaces: item.replaces.and_then(|n| n.checked_sub(1)),
         })
         .take(MAX_CANDIDATES)
-        .collect())
+        .collect();
+    Ok((memories, relations))
 }
 
 fn request(job: &LearnJob) -> ModelRequest {
@@ -88,13 +113,18 @@ fn request(job: &LearnJob) -> ModelRequest {
         let _ = writeln!(text, "{}. {}", index + 1, known.content);
     }
     let _ = write!(text, "\nConversation to learn from:\n{}", job.transcript);
+    let instructions = if may_offer(job.relation_sources()) {
+        format!("{INSTRUCTIONS}\n{RELATIONS}")
+    } else {
+        INSTRUCTIONS.to_owned()
+    };
     ModelRequest {
         messages: vec![
-            Message::new(Role::System, INSTRUCTIONS),
+            Message::new(Role::System, instructions),
             Message::new(Role::User, text),
         ],
         tools: Vec::new(),
-        max_output_tokens: job.model.token_limits().1,
+        max_output_tokens: job.model.token_limits().1.min(MAX_LEARNING_OUTPUT),
         terse_json: true,
     }
 }
@@ -105,6 +135,13 @@ enum Outcome {
     /// A job waits for memory to free up.
     Pressed,
     Worked,
+}
+
+struct Extraction {
+    candidates: Vec<Candidate>,
+    relations: Vec<Suggestion>,
+    usage: Option<Usage>,
+    error: Option<String>,
 }
 
 impl Inner {
@@ -120,13 +157,18 @@ impl Inner {
                     () = time::sleep(QUIET) => break,
                 }
             }
-            let outcome = tokio::select! {
-                () = self.shutdown.cancelled() => return,
-                outcome = self.learn_once() => outcome,
+            let outcome = loop {
+                let outcome = tokio::select! {
+                    () = self.shutdown.cancelled() => return,
+                    outcome = self.learn_once() => outcome,
+                };
+                if !matches!(outcome, Ok(Outcome::Worked)) {
+                    break outcome;
+                }
+                tokio::task::yield_now().await;
             };
             let wait = match outcome {
-                Ok(Outcome::Worked) => continue,
-                Ok(Outcome::Idle) => None,
+                Ok(Outcome::Idle | Outcome::Worked) => None,
                 Ok(Outcome::Pressed) => Some(PRESSURE_RETRY),
                 Err(error) => {
                     tracing::warn!(%error, "could not learn from a conversation");
@@ -145,15 +187,45 @@ impl Inner {
         if self.store.call(|db| db.has_foreground()).await? {
             return Ok(Outcome::Idle);
         }
-        let Some(job) = self.store.call(Database::next_learn_job).await? else {
+        if self.governor.pressure() != Pressure::Normal {
+            return Ok(Outcome::Pressed);
+        }
+        if self
+            .store
+            .call(|db| {
+                if db.has_foreground()? || !db.connections_pending()? {
+                    return Ok(false);
+                }
+                db.project_connections()
+            })
+            .await?
+        {
+            return Ok(Outcome::Worked);
+        }
+        let Some(job) = self
+            .store
+            .call(|db| {
+                if db.has_foreground()? {
+                    return Ok(None);
+                }
+                db.next_learn_job()
+            })
+            .await?
+        else {
             return Ok(Outcome::Idle);
         };
         if self.governor.pressure() != Pressure::Normal {
             return Ok(Outcome::Pressed);
         }
         // Nothing may be left to read, for example after forgetting: no model call then.
-        let result = if job.transcript.is_empty() {
-            Ok(Vec::new())
+        let relations = deterministic(job.relation_sources());
+        let result = if job.transcript.is_empty() || job.deterministic_only {
+            Ok(Extraction {
+                candidates: Vec::new(),
+                relations: Vec::new(),
+                usage: None,
+                error: None,
+            })
         } else {
             tokio::select! {
                 result = time::timeout(DEADLINE, self.extract(&job)) => {
@@ -165,11 +237,40 @@ impl Inner {
         };
         self.store
             .call(move |db| match result {
-                Ok(candidates) => match db.publish_learned(&job, &candidates)? {
-                    Published::Done(_) => Ok(()),
-                    Published::Stale => db.learn_failed(&job, "the notes changed meanwhile"),
-                },
-                Err(reason) => db.learn_failed(&job, &reason),
+                Ok(Extraction {
+                    candidates,
+                    relations: offered,
+                    usage,
+                    error,
+                }) => {
+                    if candidates.is_empty()
+                        && relations.is_empty()
+                        && offered.is_empty()
+                        && let Some(reason) = &error
+                    {
+                        return db.learn_failed_with_usage(&job, reason, usage.as_ref());
+                    }
+                    let mut ordered = offered;
+                    ordered.extend(relations);
+                    match db.publish_extraction(
+                        &job,
+                        &candidates,
+                        &ordered,
+                        usage.as_ref(),
+                        error.as_deref(),
+                    )? {
+                        Published::Done(_) => Ok(()),
+                        Published::Stale => db.learn_failed(&job, "the notes changed meanwhile"),
+                    }
+                }
+                Err(reason) => {
+                    if relations.is_empty() {
+                        db.learn_failed(&job, &reason)
+                    } else {
+                        db.publish_extraction(&job, &[], &relations, None, Some(&reason))?;
+                        Ok(())
+                    }
+                }
             })
             .await?;
         Ok(Outcome::Worked)
@@ -190,7 +291,7 @@ impl Inner {
         }
     }
 
-    async fn extract(&self, job: &LearnJob) -> Result<Vec<Candidate>, String> {
+    async fn extract(&self, job: &LearnJob) -> Result<Extraction, String> {
         let connected = self.provider(&job.model).await?;
         let key = connected.key.as_ref().map(Secret::expose);
         let _slot = connected
@@ -198,15 +299,37 @@ impl Inner {
             .acquire()
             .await
             .map_err(|_| "model queue closed".to_owned())?;
+        let request = request(job);
+        let equivalent_input = request
+            .messages
+            .iter()
+            .map(|message| message.content.len().div_ceil(3) + 4)
+            .sum();
         let response = connected
             .provider
-            .generate(&request(job), &|_| {})
+            .generate(&request, &|_| {})
             .await
             .map_err(|error| redact(&error.to_string(), key))?;
-        if response.finish_reason == FinishReason::Length {
-            return Err("the model ran out of output before finishing".to_owned());
-        }
-        parse(&redact(&response.content, key))
+        let usage = Some(Usage::new(equivalent_input, response.usage));
+        let result = if response.finish_reason == FinishReason::Length {
+            Err("the model ran out of output before finishing".to_owned())
+        } else {
+            parse(&redact(&response.content, key))
+        };
+        Ok(match result {
+            Ok((candidates, relations)) => Extraction {
+                candidates,
+                relations,
+                usage,
+                error: None,
+            },
+            Err(reason) => Extraction {
+                candidates: Vec::new(),
+                relations: Vec::new(),
+                usage,
+                error: Some(reason),
+            },
+        })
     }
 }
 
@@ -219,13 +342,26 @@ mod tests {
         let text = "```json\n{\"memories\":[{\"kind\":\"procedure\",\"content\":\"Run make\",\
                     \"topics\":[\"Build Steps\"],\"replaces\":1},{\"content\":5},\
                     {\"kind\":\"fact\",\"content\":\"x\",\"replaces\":0}]}\n```\nI skipped {the greeting}.";
-        let found = parse(text)?;
+        let (found, _) = parse(text)?;
         assert_eq!(found.len(), 2);
         assert_eq!(found[0].kind, MemoryKind::Method);
         assert_eq!(found[0].topics, ["build-steps"]);
         assert_eq!(found[0].replaces, Some(0));
         assert_eq!(found[1].replaces, None);
         assert!(parse("I found nothing.").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_relationships_leave_ordinary_learning_intact() -> Result<(), String> {
+        let malformed = r#"{"memories":[{"kind":"fact","content":"The staging host is marlin"}],"relations":{"quote":6}}"#;
+        let (memories, relations) = parse(malformed)?;
+        assert_eq!(memories.len(), 1);
+        assert!(relations.is_empty());
+        let inverted = r#"{"memories":[],"relations":[{"subject":"Gateway","predicate":"depends_on","object":"Vault","quote":"Vault is required by Gateway."}]}"#;
+        assert_eq!(parse(inverted)?.1.len(), 1);
+        let unsupported = inverted.replace(" is required", " is not required");
+        assert!(parse(&unsupported)?.1.is_empty());
         Ok(())
     }
 }

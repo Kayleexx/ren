@@ -7,8 +7,8 @@ use crate::{
 };
 use clap::{Args, Subcommand};
 use protocol::{
-    AgentName, MemoryDraft, MemoryEdit, MemoryId, MemoryKind, MemoryView, Request, Urgency,
-    WorkspaceId,
+    AgentName, ConnectionQuery, MemoryDraft, MemoryEdit, MemoryId, MemoryKind, MemoryView, Request,
+    Timestamp, Urgency, WorkspaceId,
 };
 use std::io::{self, BufRead, Write};
 
@@ -26,6 +26,19 @@ pub(crate) enum MemoryCommand {
     },
     /// Show a note with its sources, history and use
     Inspect { id: String },
+    #[command(about = "Explore recorded relationships as an agent")]
+    Connections {
+        #[arg(help = "Entity key or display name")]
+        entity: String,
+        #[arg(long, default_value = "main")]
+        agent: String,
+        #[arg(long, help = "Filter by valid time in Unix milliseconds")]
+        valid_at: Option<i64>,
+        #[arg(long, help = "Limit to claims recorded by this sequence")]
+        recorded_through: Option<i64>,
+    },
+    #[command(about = "Rebuild the local connection index in the background")]
+    RebuildConnections,
     /// Write something down for an agent or the project
     Add(AddArgs),
     /// Replace a note's text; the old text stays in its history
@@ -184,6 +197,95 @@ pub(crate) async fn run(
             let id = find(context, workspace, &id).await?;
             inspect(context, &detail(context, workspace, id).await?);
         }
+        Some(MemoryCommand::Connections {
+            entity,
+            agent,
+            valid_at,
+            recorded_through,
+        }) => {
+            let agent = AgentName::try_from(agent).map_err(usage)?;
+            let query = ConnectionQuery {
+                alias: Some(entity.clone()),
+                valid_at: valid_at.map(Timestamp),
+                recorded_through,
+                ..ConnectionQuery::default()
+            };
+            let request = Request::Connections {
+                workspace,
+                agent: agent.clone(),
+                query: query.clone(),
+            };
+            let mut view = expect_reply!(context.client.call(request).await, Connections)?;
+            if view.claims.is_empty()
+                && entity.bytes().all(|byte| {
+                    byte.is_ascii_lowercase()
+                        || byte.is_ascii_digit()
+                        || matches!(byte, b'-' | b'_')
+                })
+            {
+                let request = Request::Connections {
+                    workspace,
+                    agent,
+                    query: ConnectionQuery {
+                        alias: None,
+                        entity: Some(entity),
+                        ..query
+                    },
+                };
+                view = expect_reply!(context.client.call(request).await, Connections)?;
+            }
+            if context.cli.json {
+                output::json("connections", &view);
+            } else {
+                if let Some(valid_at) = valid_at {
+                    println!("When it was true · {valid_at} ms since Unix epoch");
+                }
+                if let Some(recorded_through) = recorded_through {
+                    println!("What Ren knew · through recorded entry {recorded_through}");
+                }
+                for claim in &view.claims {
+                    let conflict = if claim.conflicting {
+                        " · competing claim"
+                    } else {
+                        ""
+                    };
+                    println!(
+                        "{} — {} → {}  [{}@{}, recorded {}{}]",
+                        claim.subject_label,
+                        claim.predicate.replace('_', " "),
+                        claim.object_label,
+                        claim.memory,
+                        claim.revision,
+                        claim.recorded_sequence,
+                        conflict
+                    );
+                    if let Some(evidence) = &claim.evidence {
+                        println!(
+                            "  {} · sha256 {} · observed {}",
+                            evidence.locator, evidence.sha256, evidence.observed_at.0
+                        );
+                    }
+                }
+                if view.lagging {
+                    println!("connections are updating · use ren memory search for notes");
+                } else if view.claims.is_empty() && !view.limited {
+                    println!("no matching connections");
+                }
+                if view.limited {
+                    if view.claims.is_empty() {
+                        println!(
+                            "graph query limit reached · narrow the query or use ren memory search"
+                        );
+                    } else {
+                        println!("showing a bounded neighborhood");
+                    }
+                }
+            }
+        }
+        Some(MemoryCommand::RebuildConnections) => {
+            context.client.call(Request::RebuildConnections).await?;
+            println!("connections rebuild queued");
+        }
         Some(MemoryCommand::Add(add)) => {
             let owner = match add.agent {
                 Some(name) => Some(AgentName::try_from(name).map_err(usage)?),
@@ -238,6 +340,12 @@ pub(crate) async fn run(
             }
             let state = if view.enabled { "on" } else { "off" };
             println!("learning {state} · {} waiting", view.pending);
+            if view.connection_proposals > 0 {
+                println!(
+                    "{} suggested connections to review in Memory",
+                    view.connection_proposals
+                );
+            }
             if let Some(error) = view.last_error {
                 println!("last problem: {}", output::line(&error, 200));
             }

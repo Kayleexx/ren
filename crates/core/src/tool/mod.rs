@@ -1,6 +1,7 @@
 //! Registered tools. None changes anything outside Ren; any other name is never executed.
 
 mod calc;
+pub(crate) mod evidence;
 mod files;
 
 pub(crate) use files::MISSING;

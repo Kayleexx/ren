@@ -36,6 +36,7 @@ pub enum EventKind {
     RunRepaired { run: RunId },
     PermissionChanged { agent: AgentId },
     MemoryChanged { memory: MemoryId },
+    ConnectionsRebuilding,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

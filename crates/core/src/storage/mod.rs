@@ -11,7 +11,9 @@ mod events;
 mod execution;
 mod finish;
 mod freshness;
+pub(crate) mod graph;
 mod learn;
+pub(crate) mod learned_relations;
 mod lens;
 mod memory;
 mod migrate;
@@ -56,6 +58,10 @@ use std::{
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     str::FromStr,
+    sync::{
+        Arc,
+        atomic::{AtomicI32, Ordering},
+    },
     time::Duration,
 };
 use tokio::sync::watch;
@@ -113,6 +119,7 @@ pub struct Database {
     clock: Box<dyn Clock>,
     changes: watch::Sender<EventCursor>,
     repair: Repair,
+    graph_steps: Arc<AtomicI32>,
 }
 
 /// One `BEGIN IMMEDIATE` transaction with the identifier and time sources.
@@ -123,6 +130,7 @@ pub struct Tx<'a> {
     clock: &'a dyn Clock,
     last_event: Cell<Option<EventCursor>>,
     repair: Repair,
+    graph_steps: &'a AtomicI32,
 }
 
 impl Tx<'_> {
@@ -176,12 +184,22 @@ impl Database {
         connection.pragma_update(None, "synchronous", "FULL")?;
         connection.pragma_update(None, "foreign_keys", true)?;
         let migration = migrate::apply(&mut connection, migrate::MIGRATIONS)?;
+        let graph_steps = Arc::new(AtomicI32::new(-1));
+        let budget = Arc::clone(&graph_steps);
+        connection.progress_handler(
+            1000,
+            Some(move || {
+                let left = budget.load(Ordering::Relaxed);
+                left >= 0 && (left == 0 || budget.fetch_sub(1, Ordering::Relaxed) <= 1)
+            }),
+        )?;
         let database = Self {
             connection,
             ids,
             clock,
             changes: watch::Sender::new(EventCursor::START),
             repair: Repair::default(),
+            graph_steps,
         };
         Ok((database, migration))
     }
@@ -230,6 +248,7 @@ impl Database {
             clock: &*self.clock,
             last_event: Cell::new(None),
             repair: self.repair,
+            graph_steps: &self.graph_steps,
         };
         let value = change(&transaction)?;
         let last_event = transaction.last_event.get();

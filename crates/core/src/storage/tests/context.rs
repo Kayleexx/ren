@@ -231,6 +231,29 @@ fn a_topic_search_is_unsettled_by_a_note_nobody_classified() -> Outcome {
 }
 
 #[test]
+fn an_empty_graph_recall_tool_dependency_repairs_at_the_tool_boundary() -> Outcome {
+    let (_temp, _lock, mut db, ws) = configured()?;
+    let (_, execution) = start(&mut db, ws, "prepare the release", 1)?;
+    let (first, _) = call_model(&mut db, &execution)?;
+    let search = call("recall_memory", serde_json::json!({}));
+    db.record_tool_turn(&execution, first, &answer("", vec![search.clone()]))?;
+    let operation = db.begin_tool(&execution, first, &search, Effect::ReadOnly)?;
+    db.recall_tool(&execution, operation.id, &search.id, "gateway", None)?;
+    let (second, _) = call_model(&mut db, &execution)?;
+    note(
+        &mut db,
+        ws,
+        "graph: gateway=Gateway | verifies_with | vault=Vault",
+        Urgency::Knowledge,
+        2,
+    )?;
+    assert!(outdated(finish_with(&mut db, &execution, second)?));
+    let repairs = db.repairs(execution.run)?;
+    assert!(!repairs[0].from_start, "{repairs:?}");
+    Ok(())
+}
+
+#[test]
 fn a_new_decision_is_appended_and_a_changed_note_starts_the_run_over() -> Outcome {
     let (_temp, _lock, mut db, ws) = configured()?;
     let fact = note(

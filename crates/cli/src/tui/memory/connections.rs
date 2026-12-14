@@ -1,0 +1,119 @@
+use super::{Key, MemoryPage, Mode, Purpose};
+use crossterm::event::KeyCode;
+use protocol::{AgentName, ConnectionQuery, ConnectionsView};
+
+impl MemoryPage {
+    pub(in crate::tui) fn graph_focused(&self) -> bool {
+        self.mode == Mode::Connections
+            && (self.open.is_some()
+                || self.graph_query.entity.is_some()
+                || self.graph_query.alias.is_some()
+                || self.typing.is_some())
+    }
+
+    pub(in crate::tui) fn graph_time_label(&self) -> String {
+        match (self.graph_query.valid_at, self.graph_query.recorded_through) {
+            (None, None) => "Current information".to_owned(),
+            (Some(time), None) => format!("When it was true · {} Unix ms", time.0),
+            (None, Some(sequence)) => format!("What Ren knew · through record {sequence}"),
+            (Some(time), Some(sequence)) => format!(
+                "When it was true · {} Unix ms · through record {sequence}",
+                time.0
+            ),
+        }
+    }
+
+    pub(super) fn graph_request(&self) -> Option<(AgentName, ConnectionQuery)> {
+        if self.mode != Mode::Connections {
+            return None;
+        }
+        let mut query = self.graph_query.clone();
+        if query.entity.is_none() && query.alias.is_none() {
+            query.memory = self.open.or(self.peek());
+            query.memory?;
+        }
+        Some((self.graph_reader.clone()?, query))
+    }
+
+    pub(in crate::tui) fn connections(&self) -> Option<&ConnectionsView> {
+        let (sent, view) = self.loaded.as_ref()?.graph.as_ref()?;
+        (self.graph_request().as_ref() == Some(sent)).then_some(view.as_ref())
+    }
+
+    pub(super) fn follow(&mut self, query: ConnectionQuery, back: bool) -> Key {
+        if back {
+            if self.graph_back.len() >= 16 {
+                self.graph_back.remove(0);
+            }
+            self.graph_back
+                .push((self.graph_query.clone(), self.graph_index, self.scroll));
+        }
+        self.graph_query = query;
+        self.graph_index = 0;
+        self.scroll = 0;
+        self.graph_error = None;
+        Key::Ask(self.ask(None))
+    }
+
+    pub(super) fn graph_key(&mut self, code: KeyCode) -> Option<Key> {
+        match code {
+            KeyCode::Char('s' | '/') => self.typing = Some((Purpose::Entity, String::new())),
+            KeyCode::Char('t') => self.typing = Some((Purpose::Time, String::new())),
+            KeyCode::Char('b') | KeyCode::Esc if !self.graph_back.is_empty() => {
+                let (query, index, scroll) = self.graph_back.pop()?;
+                let ask = self.follow(query, false);
+                self.graph_index = index;
+                self.scroll = scroll;
+                return Some(ask);
+            }
+            KeyCode::Char('j') | KeyCode::Down
+                if self.graph_focused() && self.connections().is_some() =>
+            {
+                self.graph_index =
+                    (self.graph_index + 1).min(self.connections()?.claims.len().saturating_sub(1));
+                self.scroll = self.graph_index.saturating_sub(2) as u16;
+            }
+            KeyCode::Char('k') | KeyCode::Up
+                if self.graph_focused() && self.connections().is_some() =>
+            {
+                self.graph_index = self.graph_index.saturating_sub(1);
+                self.scroll = self.graph_index.saturating_sub(2) as u16;
+            }
+            KeyCode::Enter
+                if self.open.is_some()
+                    || self.graph_query.alias.is_some()
+                    || self.graph_query.entity.is_some() =>
+            {
+                let claim = self.connections()?.claims.get(self.graph_index)?;
+                let reverse = self.graph_query.entity.as_ref() == Some(&claim.object)
+                    || self.graph_query.alias.as_ref().is_some_and(|alias| {
+                        alias.eq_ignore_ascii_case(&claim.object_label)
+                            && !alias.eq_ignore_ascii_case(&claim.subject_label)
+                    });
+                let entity = if reverse {
+                    &claim.subject
+                } else {
+                    &claim.object
+                };
+                let query = ConnectionQuery {
+                    memory: None,
+                    entity: Some(entity.clone()),
+                    alias: None,
+                    private: Some(claim.private),
+                    ..self.graph_query
+                };
+                return Some(self.follow(query, true));
+            }
+            KeyCode::Char('g') => {
+                let id = self.connections()?.claims.get(self.graph_index)?.memory;
+                self.graph_source_return = Some((self.open, self.scroll));
+                self.mode = Mode::Remembered;
+                self.open = Some(id);
+                self.scroll = 0;
+                return Some(Key::Ask(self.ask(None)));
+            }
+            _ => return None,
+        }
+        Some(Key::Done)
+    }
+}

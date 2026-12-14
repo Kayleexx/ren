@@ -61,7 +61,22 @@ impl Database {
         while let Some(row) = rows.next()? {
             let (kind, source): (String, String) = (row.get(0)?, row.get(1)?);
             let revision: u32 = row.get(2)?;
+            let why: String = row.get(4)?;
             let (text, state) = match kind.as_str() {
+                "note"
+                    if why == super::graph::GRAPH_SOURCE
+                        && !super::graph::can_inspect(
+                            &self.connection,
+                            run,
+                            &source,
+                            revision,
+                        )? =>
+                {
+                    (
+                        "(connection no longer accessible)".to_owned(),
+                        BlockState::Withdrawn,
+                    )
+                }
                 "rule" | "note" | "change" => self.noted(&source, revision)?,
                 "conversation" => {
                     let (first, state) = self.turn_of(&source)?;
@@ -78,7 +93,7 @@ impl Database {
             blocks.push(BlockView {
                 kind,
                 text,
-                why: row.get(4)?,
+                why,
                 tokens: row.get(3)?,
                 state,
             });

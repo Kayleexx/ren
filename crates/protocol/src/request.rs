@@ -1,11 +1,11 @@
 use crate::EventCursor;
 use crate::{
-    ActivityView, AgentName, AgentView, AttachmentView, ContextView, DaemonStatus, Decision,
-    Discovery, HostedProvider, LearningView, MemoryChange, MemoryDetail, MemoryDraft, MemoryEdit,
-    MemoryId, MemoryView, MessageView, ModelList, ModelReport, ModelSettings, OperationId,
-    Permission, PermissionView, PullProgress, Purpose, RunId, RunReport, RunView, SearchScope,
-    SearchView, SessionChange, SessionId, SessionView, TaskText, Update, WorkspaceId,
-    WorkspaceView,
+    ActivityView, AgentName, AgentView, AttachmentView, ConnectionQuery, ConnectionsView,
+    ContextView, DaemonStatus, Decision, Discovery, HostedProvider, LearningView, MemoryChange,
+    MemoryDetail, MemoryDraft, MemoryEdit, MemoryId, MemoryView, MessageView, ModelList,
+    ModelReport, ModelSettings, OperationId, Permission, PermissionView, PullProgress, Purpose,
+    RunId, RunReport, RunView, SearchScope, SearchView, SessionChange, SessionId, SessionView,
+    TaskText, Update, WorkspaceId, WorkspaceView,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -147,6 +147,12 @@ pub enum Request {
         workspace: WorkspaceId,
         memory: MemoryId,
     },
+    Connections {
+        workspace: WorkspaceId,
+        agent: AgentName,
+        query: ConnectionQuery,
+    },
+    RebuildConnections,
     MemoryTimeline {
         workspace: WorkspaceId,
         limit: u32,
@@ -206,6 +212,7 @@ pub enum Response {
     Context(Box<ContextView>),
     Memories(Vec<MemoryView>),
     MemoryDetail(Box<MemoryDetail>),
+    Connections(Box<ConnectionsView>),
     Timeline(Vec<MemoryChange>),
     Learning(LearningView),
     Sessions(Vec<SessionView>),

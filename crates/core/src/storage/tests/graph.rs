@@ -1,0 +1,329 @@
+use super::{
+    memory::{draft, edit, private, started},
+    *,
+};
+
+type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+#[test]
+fn crossing_a_validity_boundary_rejects_a_result_without_any_new_write() -> Outcome {
+    let (temp, lock) = data()?;
+    let clock = Arc::new(ManualClock::new(Timestamp(10)));
+    let (mut db, _) = Database::open_with(
+        &lock,
+        Box::new(SequentialIds::default()),
+        Box::new(Shared(clock.clone())),
+    )?;
+    let workspace = db
+        .setup(
+            temp.path(),
+            &ModelSettings::Mock {
+                script: "/s".into(),
+            },
+            false,
+        )?
+        .id;
+    db.remember(workspace, &private(
+        "graph: gateway | primary_store | amber | 1 | 20\ngraph: gateway | primary_store | cobalt | 20", "main",
+    )?, request(1))?;
+    assert!(db.project_connections()?);
+    let run = started(&mut db, workspace, "main", "gateway", 2)?;
+    let (invocation, before) = graph_context(&mut db, &run)?;
+    assert!(before.connections[0].text.contains("amber"));
+    clock.set(Timestamp(20));
+    assert_eq!(
+        db.complete(&run, invocation, &answer("amber", vec![]))?,
+        Committed::Outdated("a knowledge connection changed")
+    );
+    let (_, after) = graph_context(&mut db, &run)?;
+    assert!(after.connections[0].text.contains("cobalt"));
+    Ok(())
+}
+
+#[test]
+fn a_failed_projection_batch_leaves_durable_work_for_restart() -> Outcome {
+    let (_temp, lock, mut db, workspace) = configured()?;
+    for (i, line) in [
+        "graph: gateway | uses | identity",
+        "graph: identity | uses | keys",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        db.remember(workspace, &private(line, "main")?, request(i as u128 + 1))?;
+    }
+    db.connection.execute_batch(
+        "CREATE TEMP TRIGGER fail_second_edge BEFORE INSERT ON knowledge_edges
+         WHEN (SELECT count(*) FROM knowledge_edges) = 1 BEGIN SELECT RAISE(ABORT, 'injected interruption'); END;",
+    )?;
+    assert!(db.project_connections().is_err());
+    assert_eq!(count(&db, "SELECT count(*) FROM knowledge_edges")?, 0);
+    assert_eq!(count(&db, "SELECT count(*) FROM knowledge_pending")?, 2);
+    drop(db);
+    let (mut db, _) = Database::open(&lock)?;
+    assert!(db.project_connections()?);
+    assert!(!db.project_connections()?);
+    assert_eq!(count(&db, "SELECT count(*) FROM knowledge_edges")?, 2);
+    Ok(())
+}
+
+#[test]
+fn a_cyclic_neighborhood_stops_at_two_hops_and_ignores_another_project() -> Outcome {
+    let (temp, _lock, mut db, workspace) = configured()?;
+    for (index, line) in [
+        "graph: gateway | depends_on | identity",
+        "graph: identity | depends_on | gateway",
+        "graph: identity | depends_on | tokens",
+        "graph: tokens | depends_on | unrelated",
+    ]
+    .iter()
+    .enumerate()
+    {
+        db.remember(
+            workspace,
+            &private(line, "main")?,
+            request(20 + index as u128),
+        )?;
+    }
+    assert!(db.project_connections()?);
+    let run = started(
+        &mut db,
+        workspace,
+        "main",
+        "describe the system and explain how gateway works",
+        1,
+    )?;
+    let (invocation, snapshot) = graph_context(&mut db, &run)?;
+    assert_eq!(snapshot.connections.len(), 3);
+    assert!(
+        snapshot
+            .connections
+            .iter()
+            .all(|claim| !claim.text.contains("unrelated"))
+    );
+    let path = temp.path().join("project-b");
+    std::fs::create_dir(&path)?;
+    let other = db.resolve(&path, true)?.id;
+    db.remember(
+        other,
+        &draft("graph: gateway | depends_on | another-project"),
+        request(9),
+    )?;
+    assert_eq!(
+        db.complete(&run, invocation, &answer("identity", vec![]))?,
+        Committed::Accepted
+    );
+    Ok(())
+}
+
+#[test]
+fn graph_budget_interrupts_a_read_without_poisoning_the_transaction() -> Outcome {
+    let (_temp, _lock, mut db, _) = configured()?;
+    db.write(|tx| {
+        let limited = super::super::graph::bounded(tx, || Ok(tx.query_row(
+            "WITH RECURSIVE counter(n) AS (VALUES (0) UNION ALL SELECT n + 1 FROM counter WHERE n < 1000000)
+             SELECT sum(n) FROM counter",
+            [], |row| row.get::<_, i64>(0),
+        )?))?;
+        assert!(limited.is_none());
+        let after: i64 = tx.query_row("SELECT 1", [], |row| row.get(0))?;
+        assert_eq!(after, 1);
+        Ok(())
+    })?;
+    Ok(())
+}
+
+#[test]
+fn graph_history_rebuild_and_forget_follow_the_source() -> Outcome {
+    use protocol::{ConnectionQuery, Timestamp};
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    another(&mut db, workspace, "sora", 90)?;
+    let main = name("main")?;
+    let sora = name("sora")?;
+    let note = db.remember(
+        workspace,
+        &private(
+            "Backend evidence\ngraph: production=Production | uses | postgres=PostgreSQL | 10",
+            "main",
+        )?,
+        request(1),
+    )?;
+    let mut query = ConnectionQuery {
+        memory: Some(note.id),
+        ..ConnectionQuery::default()
+    };
+    assert!(db.connections(workspace, &main, &query)?.lagging);
+    assert!(!db.connections(workspace, &sora, &query)?.lagging);
+    assert!(db.project_connections()?);
+    let old = db.connections(workspace, &main, &query)?;
+    assert_eq!(old.claims[0].object, "postgres");
+    assert!(db.connections(workspace, &sora, &query)?.claims.is_empty());
+    let note = db.revise(workspace, note.id, note.revision, &edit(
+        "Migration confirmed\ngraph: production=Production | uses | postgres=PostgreSQL | 10 | 20\ngraph: production=Production | uses | sqlite=SQLite | 20",
+    ))?;
+    let behind = db.connections(workspace, &main, &query)?;
+    assert!(behind.claims.is_empty() && behind.lagging);
+    assert!(db.project_connections()?);
+    let current = db.connections(workspace, &main, &query)?;
+    assert_eq!(current.claims[0].object, "sqlite");
+    query.valid_at = Some(Timestamp(19));
+    assert_eq!(
+        db.connections(workspace, &main, &query)?.claims[0].object,
+        "postgres"
+    );
+    query.valid_at = Some(Timestamp(25));
+    query.recorded_through = Some(old.claims[0].recorded_sequence);
+    assert_eq!(
+        db.connections(workspace, &main, &query)?.claims[0].object,
+        "postgres"
+    );
+    db.connection.execute("DELETE FROM knowledge_edges", [])?;
+    db.rebuild_connections()?;
+    while db.project_connections()? {}
+    assert_eq!(db.connections(workspace, &main, &query)?.claims, old.claims);
+    db.forget(workspace, note.id, note.revision)?;
+    assert!(db.connections(workspace, &main, &query)?.claims.is_empty());
+    assert_eq!(
+        db.connection
+            .query_row("SELECT count(*) FROM knowledge_annotations", [], |r| r
+                .get::<_, i64>(0))?,
+        0
+    );
+    Ok(())
+}
+
+fn graph_context(db: &mut Database, execution: &Execution) -> Outcome<(InvocationId, Snapshot)> {
+    match db.begin_invocation(execution, usize::MAX, |snapshot| {
+        Ok((snapshot, "{}".to_owned(), Vec::new()))
+    })? {
+        Begin::Ready(invocation, snapshot) => Ok((invocation, snapshot)),
+        _ => Err("expected a prepared call".into()),
+    }
+}
+
+#[test]
+fn a_graph_query_that_was_empty_rejects_a_new_match_before_projection() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    let run = started(&mut db, workspace, "main", "gateway", 1)?;
+    let (invocation, snapshot) = graph_context(&mut db, &run)?;
+    assert!(snapshot.connections.is_empty());
+    let fact = db.remember(
+        workspace,
+        &private(
+            "graph: gateway=Gateway | verifies_with | identity=Identity",
+            "main",
+        )?,
+        request(2),
+    )?;
+    assert!(db.connections_pending()?);
+    assert_eq!(
+        db.complete(&run, invocation, &answer("no verifier", vec![]))?,
+        Committed::Outdated("a knowledge connection changed")
+    );
+    let (invocation, snapshot) = graph_context(&mut db, &run)?;
+    assert_eq!(snapshot.connections[0].id, fact.id.to_string());
+    assert!(snapshot.connections[0].text.contains("Identity"));
+    assert!(db.project_connections()?);
+    assert_eq!(
+        db.complete(&run, invocation, &answer("Identity", vec![]))?,
+        Committed::Accepted
+    );
+    Ok(())
+}
+
+#[test]
+fn graph_context_carried_by_history_is_checked_and_a_stale_summary_is_omitted() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    let fact = db.remember(
+        workspace,
+        &private(
+            "graph: gateway=Gateway | verifies_with | amber=Amber",
+            "main",
+        )?,
+        request(1),
+    )?;
+    assert!(db.project_connections()?);
+    let first = started(&mut db, workspace, "main", "gateway", 2)?;
+    let (invocation, snapshot) = graph_context(&mut db, &first)?;
+    assert_eq!(snapshot.connections.len(), 1);
+    assert_eq!(
+        db.complete(&first, invocation, &answer("Amber", vec![]))?,
+        Committed::Accepted
+    );
+    let next = started(&mut db, workspace, "main", "continue the report", 3)?;
+    let (invocation, carried) = graph_context(&mut db, &next)?;
+    assert!(carried.history.iter().any(|entry| entry.run == first.run));
+    assert!(carried.earlier.iter().any(|entry| entry.run == first.run));
+    assert!(carried.connections.is_empty());
+    db.revise(
+        workspace,
+        fact.id,
+        fact.revision,
+        &edit("graph: gateway=Gateway | verifies_with | cobalt=Cobalt"),
+    )?;
+    assert_eq!(
+        db.complete(&next, invocation, &answer("Amber", vec![]))?,
+        Committed::Outdated("a knowledge connection changed")
+    );
+    let (_, repaired) = graph_context(&mut db, &next)?;
+    assert!(repaired.history.iter().all(|entry| entry.run != first.run));
+    assert!(repaired.earlier.iter().all(|entry| entry.run != first.run));
+    Ok(())
+}
+
+#[test]
+fn aliases_and_graph_paths_cannot_bridge_private_and_shared_scopes() -> Outcome {
+    use protocol::ConnectionQuery;
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    another(&mut db, workspace, "sora", 90)?;
+    for agent in ["main", "sora"] {
+        db.set_permission(workspace, &name(agent)?, "shared_memory", Permission::Allow)?;
+    }
+    db.remember(
+        workspace,
+        &draft("graph: gateway=Gateway | depends_on | identity=Identity"),
+        request(1),
+    )?;
+    db.remember(
+        workspace,
+        &private(
+            "graph: identity=Identity | depends_on | secret=Restricted",
+            "sora",
+        )?,
+        request(2),
+    )?;
+    db.remember(
+        workspace,
+        &private("graph: shadow=Identity | depends_on | vault=Vault", "sora")?,
+        request(3),
+    )?;
+    assert!(db.project_connections()?);
+    let query = ConnectionQuery {
+        alias: Some("IDENTITY".into()),
+        ..ConnectionQuery::default()
+    };
+    let main = db.connections(workspace, &name("main")?, &query)?;
+    assert_eq!(main.claims.len(), 1);
+    assert!(!main.lagging && !main.limited && !main.claims[0].private);
+    let run = started(&mut db, workspace, "main", "gateway", 4)?;
+    let (_, context) = graph_context(&mut db, &run)?;
+    assert_eq!(context.connections.len(), 1);
+    assert!(!context.connections[0].text.contains("Restricted"));
+    assert_eq!(
+        db.connections(workspace, &name("sora")?, &query)?
+            .claims
+            .len(),
+        3
+    );
+    db.set_permission(workspace, &name("main")?, "shared_memory", Permission::Deny)?;
+    let historical = ConnectionQuery {
+        recorded_through: Some(main.claims[0].recorded_sequence),
+        ..query
+    };
+    assert!(
+        db.connections(workspace, &name("main")?, &historical)?
+            .claims
+            .is_empty()
+    );
+    Ok(())
+}

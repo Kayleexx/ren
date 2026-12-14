@@ -402,6 +402,23 @@ impl Runtime {
                     .await
                     .map_err(storage_error)?,
             )),
+            Request::Connections {
+                workspace,
+                agent,
+                query,
+            } => Response::Connections(Box::new(
+                store
+                    .call(move |db| db.connections(workspace, &agent, &query))
+                    .await
+                    .map_err(storage_error)?,
+            )),
+            Request::RebuildConnections => {
+                store
+                    .call(Database::rebuild_connections)
+                    .await
+                    .map_err(storage_error)?;
+                Response::Done
+            }
             Request::MemoryTimeline { workspace, limit } => Response::Timeline(
                 store
                     .call(move |db| db.memory_timeline(workspace, limit))
@@ -412,8 +429,11 @@ impl Runtime {
                 if resource::disk_is_low(&self.inner.data_dir) {
                     return Err(refuse(ErrorKind::Storage, DISK_LOW));
                 }
+                let observation = self.graph_evidence(workspace, &draft.content).await?;
                 let view = store
-                    .call(move |db| db.remember(workspace, &draft, request_id))
+                    .call(move |db| {
+                        db.remember_observed(workspace, &draft, request_id, observation.as_ref())
+                    })
                     .await
                     .map_err(storage_error)?;
                 Response::Memories(vec![view])
@@ -424,8 +444,15 @@ impl Runtime {
                 expected,
                 edit,
             } => {
+                let observation = if let Some(content) = &edit.content {
+                    self.graph_evidence(workspace, content).await?
+                } else {
+                    None
+                };
                 let view = store
-                    .call(move |db| db.revise(workspace, memory, expected, &edit))
+                    .call(move |db| {
+                        db.revise_observed(workspace, memory, expected, &edit, observation.as_ref())
+                    })
                     .await
                     .map_err(storage_error)?;
                 Response::Memories(vec![view])
@@ -485,6 +512,25 @@ impl Runtime {
             .map_err(storage_error)?
             .root;
         Ok(Sandbox::new(root, self.inner.data_dir.clone()))
+    }
+
+    async fn graph_evidence(
+        &self,
+        workspace: WorkspaceId,
+        content: &str,
+    ) -> Result<Option<crate::tool::evidence::Observation>, ErrorBody> {
+        let target = crate::tool::evidence::target(content)
+            .map_err(|message| refuse(ErrorKind::InvalidInput, message))?;
+        let Some(target) = target else {
+            return Ok(None);
+        };
+        let sandbox = self.sandbox(workspace).await?;
+        let _slot = self.inner.governor.tool().await;
+        tokio::time::timeout(std::time::Duration::from_secs(5), target.observe(sandbox))
+            .await
+            .map_err(|_| refuse(ErrorKind::InvalidInput, "graph evidence read timed out"))?
+            .map(Some)
+            .map_err(|message| refuse(ErrorKind::InvalidInput, message))
     }
 
     async fn search(

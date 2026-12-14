@@ -1,6 +1,269 @@
 use super::*;
 
 #[test]
+fn delegated_file_evidence_can_propose_a_connection_without_an_extra_model_call() -> TestResult {
+    let (endpoint, requests) = fake_model(vec![
+        Some(
+            json!({"tool_calls":[{"id":"read", "type":"function","function":
+            {"name":"read_file","arguments":"{\"path\":\"storage.toml\"}"}}]}),
+        ),
+        Some(json!({"content":"Finished reading."})),
+    ])?;
+    let ren = Ren::new()?;
+    use_endpoint(&ren, &endpoint)?;
+    fs::write(ren.work().join("storage.toml"), "Gateway uses SQLite.\n")?;
+    ren.ok(&["new", "sora", "Reads project notes."])?;
+    ren.ok(&["memory", "learning", "on"])?;
+    ren.ok(&["ask", "@sora", "inspect", "--from", "main"])?;
+    requests.recv_timeout(DEADLINE)?;
+    requests.recv_timeout(DEADLINE)?;
+    let deadline = Instant::now() + DEADLINE;
+    while !ren
+        .ok(&["memory", "learning"])?
+        .contains("1 suggested connections")
+    {
+        assert!(
+            Instant::now() < deadline,
+            "no connection from the delegated read"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        requests.try_recv().is_err(),
+        "delegated extraction used a model call"
+    );
+    let notes = ren.json(&["memory", "search", "SQLite", "--json"])?;
+    let proposal = notes["memories"]
+        .as_array()
+        .and_then(|notes| notes.iter().find(|note| note["status"] == "proposed"))
+        .ok_or("no proposal")?;
+    assert_eq!(proposal["owner"], "sora");
+    let id = proposal["id"].as_str().ok_or("proposal id")?;
+    ren.ok(&["permissions", "sora", "read_file", "deny"])?;
+    assert_ne!(ren.code(&["memory", "accept", id])?, Some(0));
+    assert!(
+        ren.ok(&["memory", "connections", "Gateway", "--agent", "sora"])?
+            .contains("no matching connections")
+    );
+    Ok(())
+}
+
+#[test]
+fn prose_connections_stay_private_until_review_and_survive_restart() -> TestResult {
+    let reply = json!({"memories": [], "relations": [
+        {"subject":"Gateway","predicate":"depends_on","object":"Identity",
+         "quote":"Identity is required by Gateway."},
+        {"subject":"Gateway","predicate":"uses","object":"Ghost",
+         "quote":"Gateway uses Ghost."}
+    ]});
+    let (endpoint, requests) = fake_model(vec![
+        Some(json!({"content": "noted"})),
+        Some(json!({"content": reply.to_string()})),
+    ])?;
+    let ren = Ren::new()?;
+    use_endpoint(&ren, &endpoint)?;
+    ren.ok(&["new", "sora", "Checks evidence."])?;
+    ren.ok(&["memory", "learning", "on"])?;
+    ren.ok(&["Gateway uses SQLite. Identity is required by Gateway. Gateway will use Oracle."])?;
+    requests.recv_timeout(DEADLINE)?;
+    let learning = requests.recv_timeout(DEADLINE)?;
+    assert!(learning["tools"].is_null(), "{learning}");
+    let deadline = Instant::now() + DEADLINE;
+    while !ren
+        .ok(&["memory", "learning"])?
+        .contains("2 suggested connections")
+    {
+        assert!(
+            Instant::now() < deadline,
+            "connection proposals never published"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        ren.ok(&["memory", "connections", "Gateway"])?
+            .contains("no matching connections")
+    );
+    ren.kill_daemon()?;
+    let found = ren.json(&["memory", "search", "Identity", "--history", "--json"])?;
+    let note = found["memories"]
+        .as_array()
+        .and_then(|notes| {
+            notes
+                .iter()
+                .find(|note| note["status"] == "proposed" && note["kind"] == "fact")
+        })
+        .ok_or("no durable connection proposal")?;
+    let id = note["id"].as_str().ok_or("proposal has no id")?;
+    ren.ok(&["memory", "accept", id])?;
+    assert_ne!(ren.code(&["memory", "accept", id])?, Some(0));
+    assert!(
+        ren.ok(&["memory", "inspect", id])?
+            .contains("Identity is required by Gateway.")
+    );
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let graph = ren.ok(&["memory", "connections", "Gateway"])?;
+        if graph.contains("Identity") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "accepted relationship was not projected"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        ren.ok(&["memory", "connections", "Gateway", "--agent", "sora"])?
+            .contains("no matching connections")
+    );
+    ren.ok(&["memory", "forget", id, "--yes"])?;
+    ren.kill_daemon()?;
+    assert!(
+        ren.ok(&["memory", "connections", "Gateway"])?
+            .contains("no matching connections")
+    );
+    Ok(())
+}
+
+#[test]
+fn a_graph_claim_reaches_the_model_as_bounded_context() -> TestResult {
+    let (endpoint, requests) = fake_model(vec![Some(json!({"content": "COBALT"}))])?;
+    let ren = Ren::new()?;
+    use_endpoint(&ren, &endpoint)?;
+    ren.ok(&["memory", "learning", "off"])?;
+    ren.ok(&[
+        "memory",
+        "add",
+        "graph: gateway=Gateway | uses | cobalt=COBALT",
+    ])?;
+    assert!(ren.ok(&["What does Gateway use?"])?.contains("COBALT"));
+    let body = requests.recv_timeout(DEADLINE)?;
+    let prompt = body["messages"]
+        .as_array()
+        .and_then(|messages| messages.last())
+        .and_then(|message| message["content"].as_str())
+        .ok_or("missing user prompt")?;
+    assert!(prompt.contains("Gateway uses COBALT"), "{prompt}");
+    assert!(!prompt.contains("graph: "), "{prompt}");
+    assert!(requests.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
+fn file_and_git_graph_evidence_are_recorded_snapshots() -> TestResult {
+    let ren = Ren::new()?;
+    use_mock(&ren)?;
+    let git = |args: &[&str]| -> TestResult<String> {
+        let path = std::env::var_os("PATH").ok_or("PATH is missing")?;
+        let run = Command::new("git")
+            .env_clear()
+            .env("PATH", path)
+            .env("HOME", ren.temp.path())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .current_dir(ren.work())
+            .args(args)
+            .output()?;
+        if !run.status.success() {
+            return Err(String::from_utf8_lossy(&run.stderr).into_owned().into());
+        }
+        Ok(String::from_utf8(run.stdout)?)
+    };
+    git(&["init", "-q"])?;
+    let path = ren.work().join("storage.toml");
+    fs::write(&path, "database = 'postgresql'\n")?;
+    git(&["add", "storage.toml"])?;
+    git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "storage snapshot",
+    ])?;
+    let commit = git(&["rev-parse", "HEAD"])?;
+    let saved = ren.json(&[
+        "memory",
+        "add",
+        "graph: storage | primary_store | postgres=PostgreSQL\ngraph-evidence: file storage.toml",
+        "--json",
+    ])?;
+    let file_id = saved["memories"][0]["id"].as_str().ok_or("file note id")?;
+    let file_detail = ren.json(&["memory", "inspect", file_id, "--json"])?;
+    let snapshot_time = |detail: &Value| -> TestResult<String> {
+        let evidence = detail["memory"]["evidence"]
+            .as_array()
+            .ok_or("missing evidence")?;
+        let point = evidence
+            .iter()
+            .find(|item| {
+                item["source"]
+                    .as_str()
+                    .is_some_and(|source| source.contains("sha256"))
+            })
+            .ok_or("missing snapshot digest")?;
+        Ok(point["observed_at"]
+            .as_i64()
+            .ok_or("missing observation time")?
+            .to_string())
+    };
+    let file_time = snapshot_time(&file_detail)?;
+    fs::write(&path, "database = 'sqlite'\n")?;
+    let historical = format!(
+        "graph: storage | primary_store | postgres=PostgreSQL\ngraph-evidence: git {} storage.toml",
+        commit.trim()
+    );
+    let saved = ren.json(&["memory", "add", &historical, "--json"])?;
+    let git_id = saved["memories"][0]["id"].as_str().ok_or("Git note id")?;
+    let git_time = snapshot_time(&ren.json(&["memory", "inspect", git_id, "--json"])?)?;
+    let current = ren.json(&["memory", "connections", "storage", "--json"])?;
+    assert_eq!(current["connections"]["claims"], json!([]));
+    let wait = |when: &str, id: &str| -> TestResult<Value> {
+        let cutoff = Instant::now() + DEADLINE;
+        loop {
+            let view = ren.json(&[
+                "memory",
+                "connections",
+                "storage",
+                "--valid-at",
+                when,
+                "--json",
+            ])?;
+            if let Some(claim) = view["connections"]["claims"]
+                .as_array()
+                .and_then(|claims| claims.iter().find(|claim| claim["memory"] == id))
+            {
+                return Ok(claim.clone());
+            }
+            assert!(
+                Instant::now() < cutoff,
+                "evidence did not become queryable: {view}"
+            );
+            thread::sleep(Duration::from_millis(40));
+        }
+    };
+    let original = wait(&file_time, file_id)?;
+    let pinned = wait(&git_time, git_id)?;
+    assert_eq!(original["evidence"]["sha256"], pinned["evidence"]["sha256"]);
+    assert!(
+        pinned["evidence"]["locator"]
+            .as_str()
+            .ok_or("missing locator")?
+            .contains(commit.trim())
+    );
+    assert!(
+        ren.code(&[
+            "memory",
+            "add",
+            "graph: storage | uses | hidden\ngraph-evidence: file .git/config"
+        ])? != Some(0)
+    );
+    Ok(())
+}
+
+#[test]
 fn the_context_of_a_task_is_shown_as_recorded_until_forgotten() -> TestResult {
     let (endpoint, requests) = fake_model(vec![Some(json!({"content": "marlin"}))])?;
     let ren = Ren::new()?;

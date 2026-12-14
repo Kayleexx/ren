@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
     io::Read,
+    os::unix::fs::MetadataExt,
     path::{Component, Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -58,6 +59,43 @@ pub struct Sandbox {
 impl Sandbox {
     pub fn new(root: PathBuf, excluded: PathBuf) -> Self {
         Self { root, excluded }
+    }
+
+    pub(crate) fn evidence_path(&self, path: &str) -> Result<(&Path, PathBuf), String> {
+        Ok((&self.root, self.relative(path)?))
+    }
+
+    pub(crate) fn evidence_bytes(&self, relative: &Path) -> Result<Vec<u8>, String> {
+        let mut file = self.open(relative)?;
+        let metadata = file.metadata().map_err(|error| error.to_string())?;
+        if !metadata.is_file() || metadata.len() > MAX_FILE_BYTES {
+            return Err("evidence must be a regular file no larger than 2 MiB".to_owned());
+        }
+        let mut bytes = Vec::new();
+        file.by_ref()
+            .take(MAX_FILE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| error.to_string())?;
+        if bytes.len() as u64 > MAX_FILE_BYTES {
+            return Err("evidence exceeded 2 MiB while being read".to_owned());
+        }
+        let current = file.metadata().map_err(|error| error.to_string())?;
+        if (
+            current.len(),
+            current.mtime(),
+            current.mtime_nsec(),
+            current.ctime(),
+            current.ctime_nsec(),
+        ) != (
+            metadata.len(),
+            metadata.mtime(),
+            metadata.mtime_nsec(),
+            metadata.ctime(),
+            metadata.ctime_nsec(),
+        ) {
+            return Err("the evidence file changed while it was read".to_owned());
+        }
+        Ok(bytes)
     }
 
     /// Validates a requested path and returns it relative to the root.

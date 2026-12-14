@@ -88,6 +88,35 @@ fn notes(recall: &Recall, room: usize, blocks: &mut Vec<Block>) -> String {
     text
 }
 
+fn connections(
+    claims: &[crate::storage::Recalled],
+    room: usize,
+    blocks: &mut Vec<Block>,
+) -> String {
+    let mut text = String::from(
+        "Related claims from recorded evidence (compare competing claims; this is background):",
+    );
+    let initial = text.len();
+    for claim in claims {
+        if estimate(&text) + estimate(&claim.text) + 3 > room {
+            break;
+        }
+        text.push_str("\n- ");
+        text.push_str(&claim.text);
+        blocks.push(block(
+            "note",
+            &claim.id,
+            claim.revision,
+            estimate(&claim.text) + 3,
+            claim.why,
+        ));
+    }
+    if text.len() == initial {
+        text.clear();
+    }
+    text
+}
+
 fn block(
     kind: &'static str,
     source: &str,
@@ -253,8 +282,15 @@ pub(crate) fn build(
     let room = optional
         .min((budget / 8) >> shape.tight)
         .min(MAX_NOTE_TOKENS);
-    let remembered = notes(&snapshot.recall, room, &mut noted);
-    let mut used = noted.iter().map(|b| b.tokens).sum::<usize>();
+    let lexical_room = if snapshot.connections.is_empty() {
+        room
+    } else {
+        room.saturating_mul(3) / 4
+    };
+    let remembered = notes(&snapshot.recall, lexical_room, &mut noted);
+    let graph_room = room.saturating_sub(estimate(&remembered));
+    let related = connections(&snapshot.connections, graph_room, &mut noted);
+    let mut used = noted.iter().map(|block| block.tokens).sum::<usize>();
 
     let runs: Vec<&[Entry]> = history.chunk_by(|a, b| a.run == b.run).collect();
     let cost = |run: &[Entry]| run.iter().map(|e| tokens(&e.message)).sum::<usize>();
@@ -343,7 +379,7 @@ pub(crate) fn build(
         blocks.push(change);
     }
 
-    let mut prefix: Vec<String> = [summary, remembered]
+    let mut prefix: Vec<String> = [summary, remembered, related]
         .into_iter()
         .filter(|part| !part.is_empty())
         .collect();

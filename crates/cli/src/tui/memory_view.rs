@@ -34,6 +34,32 @@ pub(super) fn title(content: &str) -> &str {
 }
 
 fn headline(content: &str, width: usize, ellipsis: &str) -> String {
+    if let Some(graph) = content
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("graph: "))
+    {
+        let mut parts = graph.split('|').map(str::trim);
+        if let (Some(subject), Some(predicate), Some(object)) =
+            (parts.next(), parts.next(), parts.next())
+        {
+            let display = |name: &str| {
+                name.split_once('=')
+                    .map_or(name, |(_, label)| label)
+                    .to_owned()
+            };
+            return fit(
+                &format!(
+                    "{} {} {}",
+                    display(subject),
+                    predicate.replace('_', " "),
+                    display(object)
+                ),
+                width,
+                ellipsis,
+            );
+        }
+    }
     let title = title(content);
     let cut = fit(title, width, ellipsis);
     match cut.strip_suffix(ellipsis) {
@@ -67,7 +93,7 @@ pub(super) fn draw(app: &App, theme: &Theme, frame: &mut Frame<'_>, body: Rect) 
     let padded = |area: Rect| Rect::new(area.x, area.y + top, area.width, area.height - top);
     if !wide {
         let area = padded(body);
-        if page.open.is_some() {
+        if page.open.is_some() || page.graph_focused() {
             detail(app, theme, frame, area);
         } else if empty(page) && page.typing.is_none() {
             introduction(app, theme, frame, area);
@@ -234,6 +260,13 @@ fn list(theme: &Theme, page: &MemoryPage, frame: &mut Frame<'_>, area: Rect) {
         };
         let text = format!("  learning {on}{waiting} {} l switches", g.sep);
         foot.push(Line::styled(fit(&text, width, g.ellipsis), theme.muted));
+        if view.connection_proposals > 0 {
+            let text = format!(
+                "  Suggested connections to review · {}",
+                view.connection_proposals
+            );
+            foot.push(Line::styled(fit(&text, width, g.ellipsis), theme.attention));
+        }
         if let Some(problem) = view.last_error.as_deref() {
             let problem = format!("  learning had a problem: {problem}");
             foot.push(Line::styled(
@@ -315,6 +348,9 @@ fn rows(theme: &Theme, page: &MemoryPage, width: usize, room: usize) -> Vec<Line
                     theme.attention,
                 ));
             }
+            if note.content.lines().any(|line| line.starts_with("graph: ")) {
+                about.push(Span::styled(format!(" {} connections", g.sep), theme.muted));
+            }
             lines.extend(entry(
                 at == page.index,
                 Span::styled(format!("{glyph} "), style),
@@ -374,6 +410,8 @@ fn detail(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
             Purpose::Correct => "correct",
             Purpose::Topics => "topics",
             Purpose::Search => "search",
+            Purpose::Entity => "find entity",
+            Purpose::Time => "When it was true (Unix ms) · What Ren knew (record) · * for either",
         };
         lines.push(Line::styled(label, theme.accent));
         lines.extend(
@@ -389,18 +427,89 @@ fn detail(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
         .as_ref()
         .and_then(|l| l.detail.as_ref())
         .filter(|d| Some(d.memory.id) == wanted);
-    match found {
-        Some(detail) if page.mode == Mode::Connections => {
-            lines.extend(connections(app, theme, detail, width));
+    if page.mode == Mode::Connections {
+        lines.push(Line::styled(page.graph_time_label(), theme.muted));
+        if let Some(error) = page.graph_error {
+            lines.push(Line::styled(error, theme.muted));
         }
-        Some(detail) => lines.extend(note(page, theme, detail, width)),
-        None if wanted.is_some() || page.loaded.is_none() => {
-            lines.push(Line::styled("asking the daemon", theme.muted));
+        if let Some(graph) = page.connections() {
+            let arrow = if theme.unicode { "→" } else { "->" };
+            for (index, claim) in graph.claims.iter().enumerate() {
+                let selection = if index == page.graph_index { ">" } else { " " };
+                let text = format!(
+                    "{selection} {} {arrow} {} {arrow} {}{}",
+                    claim.subject_label,
+                    claim.predicate.replace('_', " "),
+                    claim.object_label,
+                    if claim.conflicting {
+                        " · competing claim"
+                    } else {
+                        ""
+                    }
+                );
+                lines.push(Line::styled(
+                    text,
+                    if index == page.graph_index {
+                        theme.accent
+                    } else {
+                        theme.strong
+                    },
+                ));
+                if index == page.graph_index {
+                    let valid = match (claim.valid_from, claim.valid_until) {
+                        (Some(start), Some(end)) => format!("valid {} to {}", start.0, end.0),
+                        (Some(start), None) => format!("valid from {}", start.0),
+                        _ => "valid dates unknown".to_owned(),
+                    };
+                    lines.push(Line::styled(
+                        format!(
+                            "  {valid} · learned {} · {}",
+                            since(claim.recorded_at),
+                            if claim.private { "private" } else { "shared" }
+                        ),
+                        theme.muted,
+                    ));
+                    if let Some(evidence) = &claim.evidence {
+                        lines.push(Line::styled(format!("  {}", evidence.locator), theme.muted));
+                    }
+                }
+            }
+            if graph.lagging {
+                lines.push(Line::styled(
+                    "Connections are updating. Search Memory for the source notes.",
+                    theme.muted,
+                ));
+            } else if graph.claims.is_empty() && !graph.limited {
+                lines.push(Line::styled("No matching connections", theme.muted));
+            }
+            if graph.limited {
+                let status = if graph.claims.is_empty() {
+                    "Graph query limit reached. Narrow the search or use Memory notes."
+                } else {
+                    "Showing a bounded neighborhood"
+                };
+                lines.push(Line::styled(status, theme.muted));
+            }
         }
-        None => {}
+        lines.push(Line::styled(
+            "/ search · ↑/↓ choose · enter follow · esc back · t time · g source",
+            theme.muted,
+        ));
+    }
+    if !page.graph_focused() {
+        match found {
+            Some(detail) if page.mode == Mode::Connections => {
+                lines.extend(connections(app, theme, detail, width));
+            }
+            Some(detail) => lines.extend(note(page, theme, detail, width)),
+            None if wanted.is_some() || page.loaded.is_none() => {
+                lines.push(Line::styled("asking the daemon", theme.muted));
+            }
+            None => {}
+        }
     }
     let most = lines.len().saturating_sub(usize::from(area.height));
-    let scroll = if page.open.is_some() {
+    let scroll = if page.open.is_some() || page.connections().is_some() {
         usize::from(page.scroll).min(most)
     } else {
         0

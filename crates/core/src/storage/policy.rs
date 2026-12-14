@@ -83,7 +83,7 @@ pub(super) fn enforce_in(tx: &Tx<'_>, run: RunId) -> Result<bool, StorageError> 
             continue;
         }
         // What a search covered stays recorded as it was read; it does not end the run.
-        let searched = ["scope:", "topic:", "unclassified:", "rules:"];
+        let searched = ["scope:", "topic:", "unclassified:", "rules:", "graph:"];
         if searched.iter().any(|kind| changed_key.starts_with(kind)) {
             continue;
         }

@@ -4,10 +4,13 @@
 use crate::client::ClientError;
 use crossterm::event::KeyCode;
 use protocol::{
-    AgentName, Author, LearningView, MemoryChange, MemoryDetail, MemoryDraft, MemoryEdit, MemoryId,
-    MemoryKind, MemoryStatus, MemoryView, Request, RunId, Urgency, WorkspaceId,
+    AgentName, Author, ConnectionQuery, ConnectionsView, LearningView, MemoryChange, MemoryDetail,
+    MemoryDraft, MemoryEdit, MemoryId, MemoryKind, MemoryStatus, MemoryView, Request, RunId,
+    Timestamp, Urgency, WorkspaceId,
 };
 use std::cell::Cell;
+
+mod connections;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -30,6 +33,8 @@ pub(super) enum Purpose {
     Add,
     Correct,
     Topics,
+    Entity,
+    Time,
 }
 
 #[derive(Debug)]
@@ -40,6 +45,7 @@ pub(super) struct Loaded {
     pub learning: LearningView,
     /// The open note, if it still exists.
     pub detail: Option<Box<MemoryDetail>>,
+    pub graph: Option<((AgentName, ConnectionQuery), Box<ConnectionsView>)>,
 }
 
 /// What to ask the daemon: optionally a change, then the state to show.
@@ -48,6 +54,7 @@ pub(super) struct Ask {
     pub change: Option<Box<Request>>,
     pub query: String,
     pub open: Option<MemoryId>,
+    pub graph: Option<(AgentName, ConnectionQuery)>,
 }
 
 #[derive(Debug, Default)]
@@ -68,6 +75,12 @@ pub(super) struct MemoryPage {
     pub sharing: bool,
     pub wide: Cell<bool>,
     peeked: Option<MemoryId>,
+    pub graph_reader: Option<AgentName>,
+    graph_query: ConnectionQuery,
+    graph_back: Vec<(ConnectionQuery, usize, u16)>,
+    pub graph_index: usize,
+    pub graph_error: Option<&'static str>,
+    graph_source_return: Option<(Option<MemoryId>, u16)>,
 }
 
 pub(super) const KINDS: [(&str, Option<MemoryKind>); 4] = [
@@ -99,6 +112,7 @@ impl MemoryPage {
             change: change.map(Box::new),
             query: self.query.clone(),
             open: self.open.or(self.peek()),
+            graph: self.graph_request(),
         })
     }
 
@@ -182,12 +196,31 @@ impl MemoryPage {
 
     pub(super) fn receive(&mut self, loaded: Box<Loaded>) {
         // A reply to an earlier search is not what is being looked for.
-        if loaded.query != self.query {
+        if loaded.query != self.query
+            || loaded.graph.as_ref().map(|(sent, _)| sent) != self.graph_request().as_ref()
+        {
             return;
         }
         if loaded.detail.is_none() && self.open.is_some() {
             self.open = None;
             self.confirming = false;
+        }
+        if let Some((_, graph)) = &loaded.graph {
+            let selected = self
+                .connections()
+                .and_then(|view| view.claims.get(self.graph_index));
+            self.graph_index = selected
+                .and_then(|old| {
+                    graph.claims.iter().position(|claim| {
+                        (
+                            claim.memory,
+                            &claim.predicate,
+                            &claim.subject,
+                            &claim.object,
+                        ) == (old.memory, &old.predicate, &old.subject, &old.object)
+                    })
+                })
+                .unwrap_or_else(|| self.graph_index.min(graph.claims.len().saturating_sub(1)));
         }
         self.loaded = Some(loaded);
         self.index = self.index.min(self.rows().saturating_sub(1));
@@ -219,8 +252,12 @@ impl MemoryPage {
     }
 
     pub(super) fn paste(&mut self, text: &str) {
-        if let Some((_, typed)) = &mut self.typing {
-            typed.push_str(&text.replace('\n', " "));
+        if let Some((purpose, typed)) = &mut self.typing {
+            if matches!(purpose, Purpose::Add | Purpose::Correct) {
+                typed.push_str(text);
+            } else {
+                typed.push_str(&text.replace('\n', " "));
+            }
         }
     }
 
@@ -256,6 +293,11 @@ impl MemoryPage {
         }
         if self.typing.is_some() {
             return self.type_key(code, workspace, agent);
+        }
+        if self.mode == Mode::Connections
+            && let Some(key) = self.graph_key(code)
+        {
+            return key;
         }
         if self.open.is_some() {
             return self.note_key(code, workspace, agent);
@@ -318,7 +360,7 @@ impl MemoryPage {
         let at = MODES.iter().position(|(m, _)| *m == self.mode).unwrap_or(0);
         self.mode = MODES[(at + step) % MODES.len()].0;
         self.index = 0;
-        Key::Done
+        Key::Ask(self.ask(None))
     }
 
     fn type_key(&mut self, code: KeyCode, workspace: WorkspaceId, agent: &AgentName) -> Key {
@@ -387,6 +429,40 @@ impl MemoryPage {
                     ..MemoryEdit::default()
                 },
             ),
+            Purpose::Entity => {
+                let query = ConnectionQuery {
+                    alias: (!text.is_empty()).then_some(text),
+                    entity: None,
+                    private: None,
+                    ..self.graph_query
+                };
+                return self.follow(query, true);
+            }
+            Purpose::Time => {
+                let mut fields = text.split_whitespace();
+                let valid_at = fields
+                    .next()
+                    .filter(|value| *value != "*")
+                    .map(str::parse)
+                    .transpose();
+                let recorded = fields
+                    .next()
+                    .filter(|value| *value != "*")
+                    .map(str::parse)
+                    .transpose();
+                if let (Ok(valid), Ok(recorded_through), None) = (valid_at, recorded, fields.next())
+                {
+                    let query = ConnectionQuery {
+                        valid_at: valid.map(Timestamp),
+                        recorded_through,
+                        ..self.graph_query.clone()
+                    };
+                    return self.follow(query, true);
+                }
+                self.graph_error =
+                    Some("Enter valid Unix milliseconds and a recorded sequence, or * for either");
+                return Key::Done;
+            }
         };
         Key::Ask(self.ask(request))
     }
@@ -405,6 +481,12 @@ impl MemoryPage {
     fn note_key(&mut self, code: KeyCode, workspace: WorkspaceId, agent: &AgentName) -> Key {
         match code {
             KeyCode::Esc => {
+                if let Some((open, scroll)) = self.graph_source_return.take() {
+                    self.mode = Mode::Connections;
+                    self.open = open;
+                    self.scroll = scroll;
+                    return Key::Ask(self.ask(None));
+                }
                 self.open = None;
                 return Key::Done;
             }
@@ -560,11 +642,25 @@ pub(super) async fn load(
         }
         None => None,
     };
+    let graph = if let Some((agent, query)) = ask.graph {
+        let request = Request::Connections {
+            workspace,
+            agent: agent.clone(),
+            query: query.clone(),
+        };
+        Some((
+            (agent, query),
+            expect_reply!(client.call(request).await, Connections)?,
+        ))
+    } else {
+        None
+    };
     Ok(Box::new(Loaded {
         query: ask.query,
         notes,
         changes,
         learning,
         detail,
+        graph,
     }))
 }

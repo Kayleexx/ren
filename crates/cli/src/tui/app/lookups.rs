@@ -25,6 +25,10 @@ impl App {
 
     /// Memory is read only while it is on screen.
     pub(super) fn memory_effect(&mut self) -> Option<Effect> {
+        if self.memory.graph_reader.as_ref() != Some(&self.selected) {
+            self.memory.graph_reader = Some(self.selected.clone());
+            self.memory.stale = true;
+        }
         let changed = self.memory.stale || self.memory.unpeeked();
         let shown = matches!(self.view, View::Memory | View::Team);
         let wanted = shown && changed && self.workspace.is_some();

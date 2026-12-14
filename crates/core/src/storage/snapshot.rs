@@ -3,6 +3,7 @@ use super::{
     attach::attached,
     execution::{owned, transcript},
     freshness::{self, Boundary, Redo, Seen, Verdict},
+    graph,
     policy::enforce_in,
     recall::{held, recall},
 };
@@ -26,6 +27,7 @@ pub struct Snapshot {
     pub changes: Vec<(i64, Recalled)>,
     pub earlier: Vec<Earlier>,
     pub files: Vec<Attached>,
+    pub connections: Vec<Recalled>,
 }
 
 #[derive(Debug)]
@@ -54,11 +56,11 @@ fn carried(tx: &Tx<'_>, run: RunId) -> Result<Vec<(String, String, Option<i64>)>
              WHERE t.run_id = ?1 AND EXISTS (SELECT 1 FROM session_messages m
                  WHERE m.invocation_id = i.id AND m.superseded = 0)
              ORDER BY i.rowid DESC LIMIT 1)
-           AND b.kind IN ('note', 'change')
+           AND b.kind IN ('note', 'change') AND b.why != ?2
          ORDER BY b.position",
     )?;
     let blocks = statement
-        .query_map([run.to_string()], |row| {
+        .query_map([run.to_string(), graph::GRAPH_SOURCE.to_owned()], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?))
         })?
         .collect::<Result<_, _>>()?;
@@ -175,12 +177,32 @@ fn gather(
             }
         }
     }
+    let connections = graph::read(tx, run, &recall)?;
+    let mut history = transcript(tx, execution, history_bytes)?;
+    let mut earlier = earlier(tx, execution)?;
+    if graph::has_used_claims(tx)? {
+        let mut seen = std::collections::HashSet::new();
+        let sources = earlier
+            .iter()
+            .map(|entry| entry.run)
+            .chain(history.iter().rev().map(|entry| entry.run))
+            .filter(|source| *source != run && seen.insert(*source));
+        let mut skipped = std::collections::HashSet::new();
+        for source in sources {
+            if !graph::history(tx, run, source)? {
+                skipped.insert(source);
+            }
+        }
+        history.retain(|entry| !skipped.contains(&entry.run));
+        earlier.retain(|entry| !skipped.contains(&entry.run));
+    }
     Ok(Some(Gathered::Ready(Snapshot {
-        history: transcript(tx, execution, history_bytes)?,
+        history,
         recall,
         changes,
-        earlier: earlier(tx, execution)?,
+        earlier,
         files: attached(tx, run)?,
+        connections,
     })))
 }
 

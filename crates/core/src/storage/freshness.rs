@@ -50,6 +50,8 @@ pub(super) struct Reads {
     pub query: String,
     pub topic: Option<String>,
     pub found: Vec<String>,
+    #[serde(default)]
+    pub graph: Option<super::graph::SearchRead>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -281,15 +283,30 @@ fn search_holds(tx: &Tx<'_>, run: RunId, operation: &Live) -> Result<bool, Stora
         return Ok(false);
     };
     let reads: Reads = serde_json::from_str(reads)?;
-    let mut found = search_now(tx, run, &reads.query, reads.topic.as_deref())?;
-    let mut before = reads.found;
-    found.sort();
-    before.sort();
-    if found != before {
+    let found = search_now(tx, run, &reads.query, reads.topic.as_deref())?;
+    if found != reads.found {
+        return Ok(false);
+    }
+    if let Some(graph) = &reads.graph
+        && !super::graph::search_holds(tx, run, graph)?
+    {
         return Ok(false);
     }
     let restricted = reads.topic.as_deref().and_then(protocol::topic).is_some();
     Ok(!restricted || !unclassified_since(tx, run, reads.seq)?)
+}
+
+pub(super) fn graph_searches_hold(tx: &Tx<'_>, run: RunId) -> Result<bool, StorageError> {
+    for operation in live_operations(tx, run)? {
+        if operation.tool == "recall_memory"
+            && let Some(reads) = &operation.reads
+            && serde_json::from_str::<Reads>(reads)?.graph.is_some()
+            && !search_holds(tx, run, &operation)?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn helper_holds(tx: &Tx<'_>, operation: &str) -> Result<bool, StorageError> {
@@ -393,6 +410,9 @@ fn stale_operations(tx: &Tx<'_>, run: RunId) -> Result<Option<StaleTurn>, Storag
 }
 
 fn completed_holds(tx: &Tx<'_>, run: RunId) -> Result<bool, StorageError> {
+    if !super::graph::holds(tx, run)? {
+        return Ok(false);
+    }
     let read = read_of(tx, run)?;
     if let Some(since) = read.since {
         let changed = changes(tx, &read.workspace, &read.agent, Some(run), since)?;
@@ -405,6 +425,9 @@ fn completed_holds(tx: &Tx<'_>, run: RunId) -> Result<bool, StorageError> {
 
 fn upstream_holds(tx: &Tx<'_>, run: RunId) -> Result<bool, StorageError> {
     for child in consumed(tx, run)? {
+        if !super::graph::holds(tx, child)? {
+            return Ok(false);
+        }
         let read = read_of(tx, child)?;
         if let Some(since) = read.since
             && !changes(tx, &read.workspace, &read.agent, Some(child), since)?.is_empty()
@@ -480,6 +503,13 @@ pub(super) fn assess(tx: &Tx<'_>, run: RunId) -> Result<Verdict, StorageError> {
     let Some(since) = read.since else {
         return Ok(Verdict::Fresh);
     };
+    if !super::graph::holds(tx, run)? {
+        return Ok(Verdict::Redo(Redo {
+            reason: "a knowledge connection changed",
+            boundary: Boundary::Start,
+            changed: Vec::new(),
+        }));
+    }
     if !reports_hold(tx, run)? {
         return Ok(Verdict::Redo(Redo {
             reason: "information behind another agent's answer changed",
@@ -677,6 +707,8 @@ pub(super) fn rewind(
         }
     }
     if turn.is_none() {
+        tx.execute("DELETE FROM knowledge_reads WHERE run_id = ?1", [&id])?;
+        tx.execute("DELETE FROM knowledge_history WHERE run_id = ?1", [&id])?;
         tx.execute(
             "UPDATE runs SET read_seq = NULL, attached = NULL, recalled = NULL WHERE id = ?1",
             [&id],

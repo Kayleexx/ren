@@ -177,6 +177,7 @@ fn remembered(app: &mut App, status: MemoryStatus) -> TestResult {
         replaces: None,
     };
     let loaded = Loaded {
+        graph: None,
         query: app.memory.query.clone(),
         notes: vec![note.clone()],
         changes: Vec::new(),
@@ -184,6 +185,8 @@ fn remembered(app: &mut App, status: MemoryStatus) -> TestResult {
             enabled: true,
             pending: 1,
             last_error: None,
+            connection_proposals: 0,
+            last_usage: None,
         },
         detail: Some(Box::new(MemoryDetail {
             memory: note,

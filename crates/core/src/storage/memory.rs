@@ -3,7 +3,8 @@
 //! A note's head, its immutable revision, the search index, the revisions readers depend on and
 //! the event are written together, so a crash can never leave them disagreeing.
 
-use super::{Database, StorageError, Tx, notice, parse_id, policy::enforce_in};
+use super::{Database, StorageError, Tx, graph, notice, parse_id, policy::enforce_in};
+use crate::tool::evidence::Observation;
 use protocol::{
     AgentName, Author, ErrorKind, EventKind, MAX_MEMORY_CHARS, MAX_TOPICS, MemoryDraft, MemoryEdit,
     MemoryId, MemoryKind, MemoryStatus, MemoryView, RequestId, RunId, Urgency, WorkspaceId,
@@ -96,6 +97,18 @@ pub(super) fn save(
     method: Option<&str>,
     request: Option<RequestId>,
 ) -> Result<(u32, Vec<RunId>), StorageError> {
+    save_observed(tx, id, previous, note, method, request, None)
+}
+
+fn save_observed(
+    tx: &Tx<'_>,
+    id: &str,
+    previous: Option<(&Note, u32)>,
+    note: &Note,
+    method: Option<&str>,
+    request: Option<RequestId>,
+    observation: Option<&Observation>,
+) -> Result<(u32, Vec<RunId>), StorageError> {
     let revision = previous.map_or(1, |(_, revision)| revision + 1);
     let now = tx.now().0;
     let topics = note.topics.join(" ");
@@ -151,16 +164,37 @@ pub(super) fn save(
             now
         ],
     )?;
+    let seq = tx.last_insert_rowid();
+    let annotated = graph::record(tx, seq, note, observation)?;
+    let lexical = if annotated {
+        graph::plain(&note.content)
+    } else {
+        note.content.clone()
+    };
     tx.execute(
         "INSERT INTO memory_text (rowid, content) VALUES (?1, ?2)",
-        params![tx.last_insert_rowid(), note.content],
+        params![seq, lexical],
     )?;
+    if let Some(observation) = observation {
+        tx.execute(
+            "INSERT INTO evidence VALUES (?1, ?2, NULL, ?3, NULL, ?4)",
+            params![
+                id,
+                revision,
+                format!("{} · sha256 {}", observation.locator, observation.digest),
+                observation.at.0
+            ],
+        )?;
+    }
     let mut keys = BTreeSet::new();
     if let Some((previous, _)) = previous {
         read_keys(previous, &mut keys);
         keys.insert(format!("mem:{id}"));
     }
     read_keys(note, &mut keys);
+    if annotated || previous.is_some_and(|(before, _)| before.content.contains("graph: ")) {
+        keys.extend(graph::changed_keys(tx, id, revision)?);
+    }
     let mut affected = Vec::new();
     for key in keys {
         for run in notice::advance(tx, &key)? {
@@ -361,6 +395,16 @@ impl Database {
         draft: &MemoryDraft,
         request: RequestId,
     ) -> Result<MemoryView, StorageError> {
+        self.remember_observed(workspace, draft, request, None)
+    }
+
+    pub(crate) fn remember_observed(
+        &mut self,
+        workspace: WorkspaceId,
+        draft: &MemoryDraft,
+        request: RequestId,
+        observation: Option<&Observation>,
+    ) -> Result<MemoryView, StorageError> {
         let (content, topics) = checked(&draft.content, &draft.topics)?;
         let workspace_id = workspace.to_string();
         let id = self.write(|tx| {
@@ -393,7 +437,7 @@ impl Database {
                 author: Author::User,
                 replaces: None,
             };
-            save(tx, &id, None, &note, None, Some(request))?;
+            save_observed(tx, &id, None, &note, None, Some(request), observation)?;
             evidence(tx, &id, 1, None, "you wrote this", None)?;
             Ok(id)
         })?;
@@ -407,6 +451,17 @@ impl Database {
         memory: MemoryId,
         expected: u32,
         edit: &MemoryEdit,
+    ) -> Result<MemoryView, StorageError> {
+        self.revise_observed(workspace, memory, expected, edit, None)
+    }
+
+    pub(crate) fn revise_observed(
+        &mut self,
+        workspace: WorkspaceId,
+        memory: MemoryId,
+        expected: u32,
+        edit: &MemoryEdit,
+        observation: Option<&Observation>,
     ) -> Result<MemoryView, StorageError> {
         let id = memory.to_string();
         self.write(|tx| {
@@ -422,7 +477,7 @@ impl Database {
             if let Some(owner) = &edit.owner {
                 after.owner = owner_id(tx, &after.workspace, owner.as_ref())?;
             }
-            if after == before {
+            if after == before && observation.is_none() {
                 return Ok(());
             }
             // Only new words make it the user's statement; retagging leaves whose it was.
@@ -430,7 +485,17 @@ impl Database {
             if reworded {
                 after.author = Author::User;
             }
-            let (next, _) = save(tx, &id, Some((&before, revision)), &after, None, None)?;
+            let retained = if !reworded && observation.is_none() {
+                tx.query_row(
+                    "SELECT o.locator, o.digest, o.observed_at FROM knowledge_observations o
+                     JOIN memory_revisions r ON r.seq = o.seq WHERE r.memory_id = ?1 AND r.revision = ?2",
+                    params![id, revision],
+                    |row| Ok(Observation { locator: row.get(0)?, digest: row.get(1)?, at: protocol::Timestamp(row.get(2)?) }),
+                ).optional()?
+            } else {
+                None
+            };
+            let (next, _) = save_observed(tx, &id, Some((&before, revision)), &after, None, None, observation.or(retained.as_ref()))?;
             if reworded {
                 evidence(tx, &id, next, None, "you corrected this", None)?;
             }
@@ -459,6 +524,18 @@ impl Database {
                 _ => None,
             };
             let mut closed = proposal.clone();
+            if accept && let Some(content) = super::learned_relations::approved(tx, &id, &proposal, revision)? {
+                closed.content = content;
+                closed.author = Author::User;
+                closed.status = MemoryStatus::Current;
+                let (next, _) = save(tx, &id, Some((&proposal, revision)), &closed, None, None)?;
+                tx.execute(
+                    "INSERT INTO evidence SELECT memory_id, ?2, run_id, source, quote, observed_at FROM evidence
+                     WHERE memory_id = ?1 AND revision = ?3",
+                    params![id, next, revision],
+                )?;
+                return Ok(());
+            }
             closed.status = if accept && target.is_none() {
                 MemoryStatus::Current
             } else {
@@ -519,7 +596,8 @@ impl Database {
                     let derived =
                         "SELECT m.id FROM evidence e JOIN memories m ON m.id = e.memory_id
                          WHERE e.run_id = ?1 AND m.status != 'forgotten'
-                         AND (m.kind = 'experience' OR m.status = 'proposed')";
+                         AND (m.kind = 'experience' OR m.status = 'proposed'
+                           OR EXISTS(SELECT 1 FROM learned_connections p WHERE p.memory_id = m.id))";
                     queue.extend(ids(tx, derived, &run)?);
                 }
                 let proposals =
@@ -549,6 +627,7 @@ fn carriers(tx: &Tx<'_>, id: &str) -> Result<Vec<String>, StorageError> {
         "WITH RECURSIVE held (run) AS (
              SELECT run_id FROM evidence WHERE memory_id = ?1 AND run_id IS NOT NULL
              UNION SELECT run_id FROM run_dependencies WHERE key = 'mem:' || ?1
+             UNION SELECT k.run_id FROM knowledge_history k JOIN held h ON k.source_run = h.run
              UNION SELECT r.parent_run FROM runs r JOIN held h ON r.id = h.run
                    WHERE r.parent_run IS NOT NULL)
          SELECT run FROM held",
@@ -557,6 +636,8 @@ fn carriers(tx: &Tx<'_>, id: &str) -> Result<Vec<String>, StorageError> {
 }
 
 fn erase(tx: &Tx<'_>, id: &str) -> Result<(), StorageError> {
+    tx.execute("DELETE FROM learned_connections WHERE memory_id = ?1", [id])?;
+    graph::forget(tx, id)?;
     tx.execute(
         "DELETE FROM memory_text WHERE rowid IN
              (SELECT seq FROM memory_revisions WHERE memory_id = ?1)",
