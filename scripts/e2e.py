@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import json, os, re, shlex, signal, sqlite3, subprocess, sys, tempfile, time
+import json, os, re, shlex, signal, socket, sqlite3, subprocess, sys, tempfile, time
 from pathlib import Path
 
 root = Path(__file__).resolve().parent.parent
@@ -8,7 +8,7 @@ ren_bin = bin_dir / "ren"
 temporary = tempfile.TemporaryDirectory(prefix="ren-e2e-")
 base = Path(temporary.name)
 work = base / "work"
-socket = base.name
+tmux_socket = base.name
 env = {
     "PATH": os.environ["PATH"],
     "HOME": str(base),
@@ -61,13 +61,13 @@ script = [
 def ren(*arguments):
     done = subprocess.run([ren_bin, *arguments], cwd=work, env=env, capture_output=True, text=True, timeout=30)
     if done.returncode != 0:
-        raise AssertionError(f"ren {arguments}: {done.returncode} {done.stderr}")
+        raise AssertionError(f"ren {arguments}: {done.returncode} {done.stderr or done.stdout}")
     return done.stdout
 
 
 def tmux(*arguments, missing_ok=False):
     done = subprocess.run(
-        ["tmux", "-f", "/dev/null", "-L", socket, *arguments],
+        ["tmux", "-f", "/dev/null", "-L", tmux_socket, *arguments],
         env=env, capture_output=True, text=True, timeout=15,
     )
     missing = ("no server running", "no such file or directory", "can't find pane", "can't find session")
@@ -416,6 +416,17 @@ def graph_lag_and_recovery():
     daemon = re.search(r"\bpid (\d+),", ren("doctor"))
     assert daemon, "isolated daemon PID unavailable"
     os.kill(int(daemon.group(1)), signal.SIGKILL)
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        with socket.socket(socket.AF_UNIX) as probe:
+            probe.settimeout(0.25)
+            try:
+                probe.connect(str(base / "data" / "rend.sock"))
+            except (ConnectionRefusedError, FileNotFoundError):
+                break
+        time.sleep(0.02)
+    else:
+        raise AssertionError("killed daemon still accepts connections")
     finished(tag)
     first, = indexed("Pending")
     deadline = time.monotonic() + 15
