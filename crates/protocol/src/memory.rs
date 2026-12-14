@@ -190,6 +190,8 @@ pub struct ConnectionQuery {
     pub recorded_through: Option<i64>,
     #[serde(default)]
     pub before: Option<i64>,
+    #[serde(default)]
+    pub periods: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

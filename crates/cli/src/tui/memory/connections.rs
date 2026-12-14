@@ -16,6 +16,9 @@ impl MemoryPage {
     }
 
     pub(in crate::tui) fn graph_time_label(&self) -> String {
+        if self.graph_query.periods {
+            return "Every period · dates are when each claim applied".to_owned();
+        }
         match (self.graph_query.valid_at, self.graph_query.recorded_through) {
             (None, None) => "Current information".to_owned(),
             (Some(time), None) => format!("When it was true · {} Unix ms", time.0),
@@ -65,6 +68,14 @@ impl MemoryPage {
                 self.typing = Some((Purpose::Entity, String::new()));
             }
             KeyCode::Char('t') => self.typing = Some((Purpose::Time, String::new())),
+            KeyCode::Char('h') => {
+                let query = ConnectionQuery {
+                    periods: !self.graph_query.periods,
+                    before: None,
+                    ..self.graph_query.clone()
+                };
+                return Some(self.follow(query, true));
+            }
             KeyCode::Char('o') => {
                 let query = ConnectionQuery {
                     before: Some(self.connections()?.next?),

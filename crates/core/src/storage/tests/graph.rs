@@ -433,3 +433,55 @@ fn part_of_a_name_finds_only_what_the_reader_may_see() -> Outcome {
     assert!(db.entities(workspace, &main, "").is_err());
     Ok(())
 }
+
+#[test]
+fn periods_from_separate_notes_read_together_and_only_overlaps_are_disputed() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    let main = AgentName::try_from("main".to_owned())?;
+    let mut lines = vec![
+        "graph: prod | primary_store | postgres | 10 | 20".to_owned(),
+        "graph: prod | primary_store | sqlite | 20".to_owned(),
+        "graph: prod | uses | rust".to_owned(),
+    ];
+    for (number, line) in lines.iter().enumerate() {
+        db.remember(
+            workspace,
+            &private(line, "main")?,
+            request(number as u128 + 1),
+        )?;
+    }
+    while db.project_connections()? {}
+    let mut query = protocol::ConnectionQuery {
+        entity: Some("prod".to_owned()),
+        ..Default::default()
+    };
+    let now = db.connections(workspace, &main, &query)?;
+    assert_eq!(now.claims.len(), 2);
+    assert!(now.claims.iter().all(|claim| !claim.conflicting));
+    query.periods = true;
+    let all = db.connections(workspace, &main, &query)?;
+    assert_eq!(all.claims.len(), 3);
+    assert!(all.claims.iter().all(|claim| !claim.conflicting));
+    lines = vec!["graph: prod | primary_store | mysql".to_owned()];
+    lines.extend((0..20).map(|n| format!("graph: prod | uses | library-{n}")));
+    for (number, line) in lines.iter().enumerate() {
+        db.remember(
+            workspace,
+            &private(line, "main")?,
+            request(number as u128 + 50),
+        )?;
+    }
+    while db.project_connections()? {}
+    let first = db.connections(workspace, &main, &query)?;
+    query.before = first.next;
+    let second = db.connections(workspace, &main, &query)?;
+    let disputed: Vec<_> = first
+        .claims
+        .iter()
+        .chain(&second.claims)
+        .filter(|claim| claim.conflicting)
+        .map(|claim| claim.object.as_str())
+        .collect();
+    assert_eq!(disputed, ["mysql", "sqlite"]);
+    Ok(())
+}

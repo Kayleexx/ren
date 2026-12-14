@@ -520,7 +520,7 @@ fn detail(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
             }
         }
         lines.push(Line::styled(
-            "/ search · ↑/↓ choose · enter follow · esc back · t time · g source",
+            "/ search · ↑/↓ choose · enter follow · esc back · t time · h all periods · g source",
             theme.muted,
         ));
     }

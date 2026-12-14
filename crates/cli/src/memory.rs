@@ -38,6 +38,8 @@ pub(crate) enum MemoryCommand {
         recorded_through: Option<i64>,
         #[arg(long, help = "Continue with claims older than this entry")]
         before: Option<i64>,
+        #[arg(long, help = "Include claims from every period, not only now")]
+        all_periods: bool,
     },
     #[command(about = "Rebuild the local connection index in the background")]
     RebuildConnections,
@@ -205,6 +207,7 @@ pub(crate) async fn run(
             valid_at,
             recorded_through,
             before,
+            all_periods,
         }) => {
             let agent = AgentName::try_from(agent).map_err(usage)?;
             let names_for = agent.clone();
@@ -213,6 +216,7 @@ pub(crate) async fn run(
                 valid_at: valid_at.map(Timestamp),
                 recorded_through,
                 before,
+                periods: all_periods,
                 ..ConnectionQuery::default()
             };
             let request = Request::Connections {

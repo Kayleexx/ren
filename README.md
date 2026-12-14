@@ -135,13 +135,14 @@ Forgetting erases the note, its index entry and what was derived from it, and th
 
 ### Connections
 
-Use **Connections** in Memory to follow relationships, see competing claims and open their source notes. Without a search it opens on the newest links and `o` shows older ones. Press `/` and type the start of a name to get suggestions, `t` to choose when it was true or what Ren knew, the arrow keys to select, Enter to follow, Esc to go back, or `g` for the source note. Plain memory search stays available while connections update or when a query reaches its work limit.
+Use **Connections** in Memory to follow relationships, see competing claims and open their source notes. Without a search it opens on the newest links and `o` shows older ones. Press `/` and type the start of a name to get suggestions, `t` to choose when it was true or what Ren knew, `h` to read every period side by side, the arrow keys to select, Enter to follow, Esc to go back, or `g` for the source note. Plain memory search stays available while connections update or when a query reaches its work limit.
 
 When learning is enabled, clear statements such as “Gateway uses SQLite” can appear for review in **Memory** with the original quote. Accept a proposal to add the connection to that agent’s private memory. Ren reuses the conversation’s learning call for supported wording and can recognize simple statements without inference. Each learning pass can propose up to two connections. Ren keeps ambiguous names separate, and ordinary notes remain searchable even when Ren could not extract a relationship.
 
 ```sh
 ren memory add 'graph: gateway=Gateway | verifies_with | identity=Identity'
 ren memory connections Gateway
+ren memory connections Gateway --all-periods
 ren memory connections Gateway --valid-at 1797206400000 --recorded-through 24
 ren memory rebuild-connections
 ```

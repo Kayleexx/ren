@@ -51,7 +51,9 @@ impl Database {
                     topic: None,
                 };
                 let (result, floor) = gather(tx, &scopes, query, false, filter)?;
-                Ok(finish(page(result, floor)))
+                let mut result = finish(page(result, floor));
+                disputes(tx, &scopes, query, &mut result, filter.now)?;
+                Ok(result)
             })?
             .unwrap_or_else(|| ConnectionsView {
                 limited: true,
@@ -281,6 +283,62 @@ fn page(mut result: ConnectionsView, floor: Option<i64>) -> ConnectionsView {
     result
 }
 
+fn disputes(
+    tx: &Tx<'_>,
+    scopes: &[String],
+    query: &ConnectionQuery,
+    result: &mut ConnectionsView,
+    now: Timestamp,
+) -> Result<(), StorageError> {
+    let mut statement = tx.prepare_cached(
+        "SELECT EXISTS (SELECT 1 FROM knowledge_annotations a
+         JOIN memory_revisions r ON r.seq = a.seq
+         JOIN memories m ON m.id = r.memory_id
+         LEFT JOIN knowledge_observations evidence ON evidence.seq = a.seq
+         WHERE a.scope = ?1 AND a.subject = ?2 AND a.predicate = 'primary_store' AND a.object <> ?3
+           AND a.scope = CASE WHEN m.agent_id IS NULL THEN 'w:' || m.workspace_id ELSE 'a:' || m.agent_id END
+           AND ((?7 IS NULL AND m.status = 'current' AND m.revision = r.revision)
+             OR (?7 IS NOT NULL AND m.status IN ('current','superseded') AND r.seq <= ?7
+               AND NOT EXISTS (SELECT 1 FROM memory_revisions newer WHERE newer.memory_id = m.id
+                   AND newer.revision > r.revision AND newer.seq <= ?7)))
+           AND CASE
+             WHEN NOT ?9 THEN (?8 IS NOT NULL OR evidence.seq IS NULL)
+               AND ((a.valid_from IS NULL AND ?8 IS NULL)
+                 OR (a.valid_from <= coalesce(?8, ?6) AND (a.valid_until IS NULL OR coalesce(?8, ?6) < a.valid_until)))
+             WHEN a.valid_from IS NULL AND ?4 IS NULL THEN 1
+             WHEN a.valid_from IS NULL THEN ?4 <= ?6 AND (?5 IS NULL OR ?6 < ?5)
+             WHEN ?4 IS NULL THEN a.valid_from <= ?6 AND (a.valid_until IS NULL OR ?6 < a.valid_until)
+             ELSE (a.valid_until IS NULL OR ?4 < a.valid_until) AND (?5 IS NULL OR a.valid_from < ?5)
+           END)",
+    )?;
+    for claim in &mut result.claims {
+        if claim.predicate != "primary_store" {
+            continue;
+        }
+        let Some(scope) = scopes
+            .iter()
+            .find(|scope| scope.starts_with("a:") == claim.private)
+        else {
+            continue;
+        };
+        claim.conflicting = statement.query_row(
+            params![
+                scope,
+                claim.subject,
+                claim.object,
+                claim.valid_from.map(|at| at.0),
+                claim.valid_until.map(|at| at.0),
+                now.0,
+                query.recorded_through,
+                query.valid_at.map(|at| at.0),
+                query.periods,
+            ],
+            |row| row.get(0),
+        )?;
+    }
+    Ok(())
+}
+
 fn lagging(tx: &Tx<'_>, scope: &str) -> Result<bool, StorageError> {
     Ok(tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM knowledge_pending p
@@ -374,9 +432,9 @@ fn collect(
              OR (?4 IS NOT NULL AND m.status IN ('current','superseded') AND r.seq <= ?4
                AND NOT EXISTS (SELECT 1 FROM memory_revisions newer WHERE newer.memory_id = m.id
                    AND newer.revision > r.revision AND newer.seq <= ?4)))
-           AND ((a.valid_from IS NULL AND ?5 IS NULL)
+           AND (?9 OR (a.valid_from IS NULL AND ?5 IS NULL)
              OR (a.valid_from <= coalesce(?5, ?6) AND (a.valid_until IS NULL OR coalesce(?5, ?6) < a.valid_until)))
-           AND (?5 IS NOT NULL OR evidence.seq IS NULL)
+           AND (?9 OR ?5 IS NOT NULL OR evidence.seq IS NULL)
            AND (?7 IS NULL OR instr(' ' || m.topics || ' ', ' ' || ?7 || ' ') > 0)
            AND c.seq < coalesce(?8, 9223372036854775807)
          ORDER BY c.seq DESC, c.position LIMIT ?3"
@@ -391,6 +449,7 @@ fn collect(
         filter.now.0,
         filter.topic,
         query.before,
+        query.periods,
     ])?;
     while let Some(row) = rows.next()? {
         let locator: Option<String> = row.get(12)?;
