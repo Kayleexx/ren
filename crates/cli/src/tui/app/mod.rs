@@ -56,7 +56,9 @@ mod types;
 use actions::CANCELLING;
 pub(super) use actions::{ACTIONS, shortcut};
 use types::Pending;
-pub(super) use types::{Anchor, Effect, Live, Msg, NewAgent, Overlay, Reading, Snapshot, View};
+pub(super) use types::{
+    Anchor, Effect, Field, Live, Msg, NewAgent, Overlay, Reading, Snapshot, View,
+};
 
 #[derive(Debug)]
 pub(super) struct App {
@@ -132,7 +134,7 @@ pub(super) struct App {
 }
 
 /// Rows of the settings panel that can be changed or opened.
-pub(super) const SETTINGS: usize = 10;
+pub(super) const SETTINGS: usize = 11;
 
 // Counted from the task's start: runs carry no finish time.
 const DONE_FOR: u64 = 600;
@@ -411,8 +413,9 @@ impl App {
     }
 
     pub(super) fn load_prefs(&mut self, prefs: Prefs, reduced_motion: bool) {
+        let motion = prefs.motion;
         self.prefs = prefs;
         self.reduced_motion = reduced_motion;
-        self.set_motion(prefs.motion);
+        self.set_motion(motion);
     }
 }

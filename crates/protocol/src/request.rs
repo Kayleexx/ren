@@ -1,6 +1,6 @@
 use crate::EventCursor;
 use crate::{
-    ActivityView, AgentName, AgentView, AttachmentView, ConnectionQuery, ConnectionsView,
+    ActivityView, AgentName, AgentView, AttachmentView, Avatar, ConnectionQuery, ConnectionsView,
     ContextView, DaemonStatus, Decision, Discovery, EntitiesView, HostedProvider, LearningView,
     MemoryChange, MemoryDetail, MemoryDraft, MemoryEdit, MemoryId, MemoryView, MessageView,
     ModelList, ModelReport, ModelSettings, OperationId, Permission, PermissionView, PullProgress,
@@ -49,6 +49,15 @@ pub enum Request {
         workspace: WorkspaceId,
         name: AgentName,
         purpose: Purpose,
+        #[serde(default)]
+        avatar: Option<Avatar>,
+    },
+    EditAgent {
+        workspace: WorkspaceId,
+        name: AgentName,
+        purpose: Option<Purpose>,
+        expected: u32,
+        avatar: Option<Avatar>,
     },
     ListAgents {
         workspace: WorkspaceId,

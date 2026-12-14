@@ -230,6 +230,7 @@ async fn create(context: &Context, name: String, purpose: String) -> Result<(), 
         workspace: workspace.id,
         name,
         purpose,
+        avatar: None,
     };
     let agent = expect_reply!(context.client.call(request).await, Agent)?;
     if context.cli.json {

@@ -815,6 +815,11 @@ const DRAGON: Creature = Creature {
     ascii: ['<', 'w', '>'],
 };
 
+pub(super) const NAMES: [&str; 17] = [
+    "cat", "bunny", "bear", "frog", "owl", "ghost", "fox", "axolotl", "panda", "corgi", "raccoon",
+    "bat", "duck", "penguin", "hamster", "capybara", "dragon",
+];
+
 // The position is stored with each agent: add creatures at the end only.
 pub(super) const ALL: [&Creature; 17] = [
     &CAT, &BUNNY, &BEAR, &FROG, &OWL, &GHOST, &FOX, &AXOLOTL, &PANDA, &CORGI, &RACCOON, &BAT,

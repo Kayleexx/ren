@@ -150,14 +150,14 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
     }
     let (_, explicit) = context.directory()?;
     let data = context.client.data_dir().to_path_buf();
-    let theme_for = |prefs: prefs::Prefs| {
+    let theme_for = |prefs: &prefs::Prefs| {
         theme::Theme::detect(prefs.theme, context.cli.no_color, |name| {
             std::env::var(name).ok()
         })
     };
     let reduced = std::env::var_os("REN_REDUCED_MOTION").is_some_and(|v| !v.is_empty());
     app.load_prefs(prefs::Prefs::load(&data), reduced);
-    let mut theme = theme_for(app.prefs);
+    let mut theme = theme_for(&app.prefs);
     let mut shown = app.prefs.theme;
     let mut download: Option<AbortHandle> = None;
     let mut sampled: Option<Instant> = None;
@@ -232,7 +232,7 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
         }
         if app.prefs.theme != shown {
             shown = app.prefs.theme;
-            theme = theme_for(app.prefs);
+            theme = theme_for(&app.prefs);
         }
         app.pet.now = Instant::now();
         // Memory is checked only when the loop is awake anyway, and rarely.

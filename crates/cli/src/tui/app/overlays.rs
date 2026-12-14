@@ -102,6 +102,22 @@ impl App {
                 self.overlay = Some(Overlay::Settings { index });
                 vec![]
             }
+            Overlay::YourName(mut name) => {
+                match key.code {
+                    KeyCode::Char(c) if name.chars().count() < 32 => name.push(c),
+                    KeyCode::Backspace => {
+                        name.pop();
+                    }
+                    KeyCode::Enter => {
+                        self.prefs.name = name.trim().to_owned();
+                        self.overlay = Some(Overlay::Settings { index: 10 });
+                        return vec![Effect::SavePrefs];
+                    }
+                    _ => {}
+                }
+                self.overlay = Some(Overlay::YourName(name));
+                vec![]
+            }
             Overlay::ConfirmShutdown => {
                 if key.code == KeyCode::Enter {
                     self.notice = Some("stopping…".to_owned());
@@ -276,21 +292,23 @@ impl App {
                 vec![]
             }
             Overlay::NewAgent(mut form) => {
-                let field = if form.on_purpose {
-                    &mut form.purpose
-                } else {
-                    &mut form.name
-                };
                 let mut effects = vec![];
                 match key.code {
-                    KeyCode::Char(c) => field.push(c),
+                    KeyCode::Char(c) => {
+                        if let Some(text) = form.text() {
+                            text.push(c);
+                        }
+                    }
                     KeyCode::Backspace => {
-                        field.pop();
+                        if let Some(text) = form.text() {
+                            text.pop();
+                        }
                     }
-                    KeyCode::Tab | KeyCode::BackTab | KeyCode::Up | KeyCode::Down => {
-                        form.on_purpose = !form.on_purpose;
-                    }
-                    KeyCode::Enter if !form.on_purpose => form.on_purpose = true,
+                    KeyCode::Tab | KeyCode::Down => form.step(true),
+                    KeyCode::BackTab | KeyCode::Up => form.step(false),
+                    KeyCode::Left if form.field == Field::Creature => form.turn(false),
+                    KeyCode::Right if form.field == Field::Creature => form.turn(true),
+                    KeyCode::Enter if form.field == Field::Name => form.field = Field::Purpose,
                     KeyCode::Enter => effects = self.create(&mut form),
                     _ => {}
                 }
@@ -371,6 +389,10 @@ impl App {
             }
             8 => self.prefs.mouse = !self.prefs.mouse,
             9 => return self.act("status", ""),
+            10 => {
+                self.overlay = Some(Overlay::YourName(self.prefs.name.clone()));
+                return vec![];
+            }
             _ => {
                 self.onboard();
                 return vec![Effect::Discover { refresh: false }];
@@ -388,16 +410,30 @@ impl App {
         let Some(workspace) = self.workspace.as_ref().map(|w| w.id) else {
             return vec![];
         };
-        let parsed = AgentName::try_from(form.name.clone())
-            .and_then(|name| Ok((name, Purpose::try_from(form.purpose.clone())?)));
-        match parsed {
-            Ok((name, purpose)) => {
-                form.error = None;
-                let request = Request::CreateAgent {
+        let avatar = form.avatar();
+        let request = AgentName::try_from(form.name.clone()).and_then(|name| {
+            let Some(editing) = &form.editing else {
+                return Ok(Request::CreateAgent {
                     workspace,
                     name,
-                    purpose,
-                };
+                    purpose: Purpose::try_from(form.purpose.clone())?,
+                    avatar: form.creature.and(avatar),
+                });
+            };
+            let purpose = (form.purpose != editing.purpose && !form.purpose.is_empty())
+                .then(|| Purpose::try_from(form.purpose.clone()))
+                .transpose()?;
+            Ok(Request::EditAgent {
+                workspace,
+                name,
+                purpose,
+                expected: editing.version,
+                avatar: form.creature.and(avatar),
+            })
+        });
+        match request {
+            Ok(request) => {
+                form.error = None;
                 vec![Effect::Create {
                     id: form.id,
                     request,

@@ -1,10 +1,11 @@
 use super::{Database, StorageError, parse_id, workspaces::insert_agent};
 use protocol::{
-    AgentName, AgentView, Avatar, ErrorKind, Purpose, RequestId, WorkspaceId, state::AgentState,
+    AgentName, AgentView, Avatar, ErrorKind, EventKind, Purpose, RequestId, WorkspaceId,
+    state::AgentState,
 };
 use rusqlite::{OptionalExtension, params};
 
-const SELECT: &str = "SELECT a.id, a.name, c.purpose, a.status, a.avatar FROM agents a
+const SELECT: &str = "SELECT a.id, a.name, c.purpose, a.status, a.avatar, c.version FROM agents a
     JOIN agent_config_versions c ON c.agent_id = a.id AND c.version =
         (SELECT max(version) FROM agent_config_versions WHERE agent_id = a.id)
     WHERE a.workspace_id = ?1";
@@ -20,6 +21,18 @@ impl Database {
         purpose: &Purpose,
         request: RequestId,
     ) -> Result<AgentView, StorageError> {
+        self.create_agent_as(workspace, name, purpose, None, request)
+    }
+
+    pub fn create_agent_as(
+        &mut self,
+        workspace: WorkspaceId,
+        name: &AgentName,
+        purpose: &Purpose,
+        avatar: Option<Avatar>,
+        request: RequestId,
+    ) -> Result<AgentView, StorageError> {
+        usable(avatar)?;
         self.workspace(workspace)?;
         self.write(|tx| {
             let repeated: Option<String> = tx
@@ -55,7 +68,67 @@ impl Database {
                 name.as_str(),
                 purpose.as_str(),
                 Some(request.to_string()),
+                avatar,
             )?;
+            Ok(())
+        })?;
+        self.agent(workspace, name)
+    }
+
+    pub fn edit_agent(
+        &mut self,
+        workspace: WorkspaceId,
+        name: &AgentName,
+        purpose: Option<&Purpose>,
+        expected: u32,
+        avatar: Option<Avatar>,
+    ) -> Result<AgentView, StorageError> {
+        usable(avatar)?;
+        self.write(|tx| {
+            let (id, stored, version, current): (String, u32, u32, String) = tx
+                .query_row(
+                    "SELECT a.id, a.avatar, c.version, c.purpose FROM agents a
+                     JOIN agent_config_versions c ON c.agent_id = a.id AND c.version =
+                         (SELECT max(version) FROM agent_config_versions WHERE agent_id = a.id)
+                     WHERE a.workspace_id = ?1 AND a.name = ?2 COLLATE NOCASE",
+                    params![workspace.to_string(), name.as_str()],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+                .optional()?
+                .ok_or_else(|| {
+                    StorageError::rejected(ErrorKind::UnknownAgent, format!("no agent `{name}`"))
+                })?;
+            let purpose = purpose.filter(|new| new.as_str() != current);
+            if purpose.is_some() && expected != version {
+                return Err(StorageError::rejected(
+                    ErrorKind::Conflict,
+                    format!("@{name} changed meanwhile; look again before saving"),
+                ));
+            }
+            let avatar = avatar.filter(|new| new.bits() != stored);
+            if avatar.is_some() && name.is_main() {
+                return Err(StorageError::rejected(
+                    ErrorKind::InvalidInput,
+                    "`main` always looks like Ren",
+                ));
+            }
+            if let Some(avatar) = avatar {
+                tx.execute(
+                    "UPDATE agents SET avatar = ?2 WHERE id = ?1",
+                    params![id, avatar.bits()],
+                )?;
+            }
+            if let Some(purpose) = purpose {
+                tx.execute(
+                    "INSERT INTO agent_config_versions VALUES (?1, ?2, ?3, '{}', ?4)",
+                    params![id, version + 1, purpose.as_str(), tx.now().0],
+                )?;
+            }
+            if purpose.is_some() || avatar.is_some() {
+                tx.event(EventKind::AgentEdited {
+                    agent: parse_id(id)?,
+                })?;
+            }
             Ok(())
         })?;
         self.agent(workspace, name)
@@ -121,8 +194,19 @@ impl Database {
                 purpose: row.get(2)?,
                 status: AgentState::parse(&status).ok_or(StorageError::Value(status))?,
                 avatar,
+                version: row.get(5)?,
             });
         }
         Ok(agents)
     }
+}
+
+fn usable(avatar: Option<Avatar>) -> Result<(), StorageError> {
+    if avatar.is_some_and(|avatar| !avatar.valid()) {
+        return Err(StorageError::rejected(
+            ErrorKind::InvalidInput,
+            "there is no such creature",
+        ));
+    }
+    Ok(())
 }

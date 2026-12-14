@@ -79,7 +79,7 @@ ren "which database does the design use?"
 - **Sidebar:** off by default. On a wide terminal `ctrl+t` shows your agents and their creatures, with helpers nested under them, how full the context is, and the CPU and memory of Ren and its daemon (`/usage` hides the last part).
 - **Steps:** `ctrl+o` moves through the tool steps in a conversation; `enter` opens one to see its inputs.
 - **Memory:** notes are listed by kind; each shows its full text, where it came from, how it changed and which tasks were given it. `left`/`right` switch between remembered, changes and connections.
-- **Agents:** in Team, arrows choose an agent, `enter` talks or inspects, `t` tasks, `m` notes, `p` permissions, `s` stop.
+- **Agents:** in Team, arrows choose an agent, `enter` talks or inspects, `t` tasks, `m` notes, `p` permissions, `s` stop, `e` edit. Editing changes an agent's purpose or creature and keeps its memory and conversations; tasks already submitted keep the old purpose. A new agent gets a random creature unless you pick one.
 
 `?` lists every key. For shell completion, load the output of `ren completions bash` (or `zsh`, `fish`).
 
@@ -99,7 +99,7 @@ Without a terminal, a task that needs an answer exits with status 3 and says how
 
 `ren shutdown` (or `/shutdown` in the workspace) stops the daemon. Unfinished tasks resume when it next starts. After an upgrade the next command replaces an idle daemon from the older build and migrates its data; if it still has unfinished tasks, Ren says so and `ren shutdown` replaces it when you are ready. `ren doctor` shows both builds. There is no downgrade.
 
-Setup lists installed models and, when Ollama is running, optional downloads that fit your machine. Nothing is downloaded without confirmation, and Ren never installs software. `/settings` changes the theme, mascot, animations, keys and mouse; `/model` changes the model.
+Setup lists installed models and, when Ollama is running, optional downloads that fit your machine. Nothing is downloaded without confirmation, and Ren never installs software. `/settings` changes the theme, mascot, animations, keys, mouse and the optional name Ren greets you by; `/model` changes the model.
 
 The workspace respects `NO_COLOR` and falls back to ASCII outside UTF-8 locales. `/quiet`, or `REN_REDUCED_MOTION=1`, keeps the mascot and avatars still.
 

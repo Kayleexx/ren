@@ -21,7 +21,7 @@ pub(super) const STARTERS: [(&str, &str); 3] = [
 const WORDMARK: &str = "r e n .";
 const MOTTO: &str = "work. remember. continue.";
 
-fn greeting(app: &App, theme: &Theme) -> (&'static str, String) {
+fn greeting(app: &App, theme: &Theme) -> (String, String) {
     let working = app.runs.iter().filter(|r| unfinished(r.status)).count();
     let (title, subtitle) = if app.exploring {
         (
@@ -40,6 +40,12 @@ fn greeting(app: &App, theme: &Theme) -> (&'static str, String) {
     } else {
         let subtitle = format!("{working} working {} progress saved", theme.glyphs.sep);
         ("hey, you're back.", subtitle)
+    };
+    let name = &app.prefs.name;
+    let title = match (name.is_empty(), title) {
+        (false, "hey, you're back.") => format!("welcome back, {name}."),
+        (false, "what are we working on?") => format!("what are we working on, {name}?"),
+        _ => title.to_owned(),
     };
     (title, app.pet.says().map_or(subtitle, str::to_owned))
 }

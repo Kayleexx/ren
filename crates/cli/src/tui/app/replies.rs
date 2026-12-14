@@ -23,12 +23,9 @@ impl App {
                         self.dismiss_suggestions();
                     }
                     Some(Overlay::NewAgent(form)) => {
-                        let field = if form.on_purpose {
-                            &mut form.purpose
-                        } else {
-                            &mut form.name
-                        };
-                        field.push_str(&text.replace('\n', " "));
+                        if let Some(field) = form.text() {
+                            field.push_str(&text.replace('\n', " "));
+                        }
                     }
                     Some(Overlay::Setup(setup)) => setup.paste(&text),
                     Some(_) => {}
@@ -128,7 +125,19 @@ impl App {
                 }
             }
             Msg::Created(Ok(agent)) => {
+                let edited = matches!(
+                    &self.overlay,
+                    Some(Overlay::NewAgent(form)) if form.editing.is_some()
+                );
                 self.overlay = None;
+                if edited {
+                    let saved = format!("saved @{}", agent.name);
+                    if let Some(known) = self.agents.iter_mut().find(|a| a.name == agent.name) {
+                        *known = agent;
+                    }
+                    self.notice = Some(saved);
+                    return self.refresh().into_iter().collect();
+                }
                 self.pet.react(Act::Bounce);
                 self.pet.say(format!("hi, i'm {}.", agent.name));
                 if !self.agents.iter().any(|a| a.name == agent.name) {
@@ -145,7 +154,7 @@ impl App {
                         form.error = Some(error.to_string());
                         if matches!(&error, ClientError::Refused(b) if b.kind == ErrorKind::DuplicateName)
                         {
-                            form.on_purpose = false;
+                            form.field = Field::Name;
                             form.id = new_request_id();
                         }
                     }

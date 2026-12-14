@@ -350,10 +350,14 @@ fn highlighted(theme: &Theme, keys: &str) -> Vec<Span<'static>> {
 pub(super) fn team_keys(app: &App, sep: &str) -> String {
     match app.agents.get(app.team_index) {
         Some(agent) if app.current_run(&agent.name).is_some() => {
-            format!("enter inspect {sep} s stop {sep} t tasks {sep} m memory {sep} p permissions")
+            format!(
+                "enter inspect {sep} s stop {sep} t tasks {sep} m memory {sep} p permissions {sep} e edit"
+            )
         }
         Some(_) => {
-            format!("enter talk {sep} t tasks {sep} m memory {sep} p permissions {sep} + new")
+            format!(
+                "enter talk {sep} t tasks {sep} m memory {sep} p permissions {sep} e edit {sep} + new"
+            )
         }
         None => format!("enter create {sep} ctrl+k actions"),
     }

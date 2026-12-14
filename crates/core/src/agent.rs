@@ -228,9 +228,26 @@ impl Runtime {
                 workspace,
                 name,
                 purpose,
+                avatar,
             } => Response::Agent(
                 store
-                    .call(move |db| db.create_agent(workspace, &name, &purpose, request_id))
+                    .call(move |db| {
+                        db.create_agent_as(workspace, &name, &purpose, avatar, request_id)
+                    })
+                    .await
+                    .map_err(storage_error)?,
+            ),
+            Request::EditAgent {
+                workspace,
+                name,
+                purpose,
+                expected,
+                avatar,
+            } => Response::Agent(
+                store
+                    .call(move |db| {
+                        db.edit_agent(workspace, &name, purpose.as_ref(), expected, avatar)
+                    })
                     .await
                     .map_err(storage_error)?,
             ),

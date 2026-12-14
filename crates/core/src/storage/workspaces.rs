@@ -152,6 +152,7 @@ fn ensure_main(tx: &Tx<'_>, workspace: WorkspaceId) -> Result<bool, StorageError
         AgentName::main().as_str(),
         MAIN_PURPOSE,
         None,
+        None,
     )?;
     Ok(true)
 }
@@ -162,6 +163,7 @@ pub(super) fn insert_agent(
     name: &str,
     purpose: &str,
     request: Option<String>,
+    avatar: Option<Avatar>,
 ) -> Result<AgentId, StorageError> {
     let id = AgentId::new(tx.new_id());
     // The tail of a v7 identifier is random.
@@ -177,7 +179,7 @@ pub(super) fn insert_agent(
             ready.as_str(),
             tx.now().0,
             request,
-            Avatar::pick(random).bits()
+            avatar.unwrap_or_else(|| Avatar::pick(random)).bits()
         ],
     )?;
     tx.execute(

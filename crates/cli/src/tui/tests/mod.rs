@@ -38,6 +38,7 @@ fn agent(name: &str) -> Result<AgentView, &'static str> {
         purpose: "General assistant.".into(),
         status: AgentState::Ready,
         avatar: protocol::Avatar::default(),
+        version: 1,
     })
 }
 

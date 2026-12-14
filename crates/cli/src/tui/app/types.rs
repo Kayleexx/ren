@@ -1,5 +1,5 @@
 use super::*;
-use protocol::EntitiesView;
+use protocol::{Avatar, EntitiesView};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::tui) enum View {
@@ -39,14 +39,31 @@ pub(in crate::tui) enum Overlay {
         index: usize,
     },
     NewAgent(NewAgent),
+    YourName(String),
     Setup(Box<Setup>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::tui) enum Field {
+    Name,
+    Purpose,
+    Creature,
+}
+
+#[derive(Debug)]
+pub(in crate::tui) struct Editing {
+    pub version: u32,
+    pub purpose: String,
+    pub avatar: Avatar,
 }
 
 #[derive(Debug)]
 pub(in crate::tui) struct NewAgent {
     pub name: String,
     pub purpose: String,
-    pub on_purpose: bool,
+    pub field: Field,
+    pub creature: Option<u8>,
+    pub editing: Option<Editing>,
     pub error: Option<String>,
     /// Kept across retries so a lost reply cannot create a second agent.
     pub(super) id: RequestId,
@@ -57,9 +74,79 @@ impl NewAgent {
         Self {
             name: String::new(),
             purpose: String::new(),
-            on_purpose: false,
+            field: Field::Name,
+            creature: None,
+            editing: None,
             error: None,
             id: new_request_id(),
+        }
+    }
+
+    pub(super) fn edit(agent: &AgentView) -> Self {
+        let purpose = if agent.purpose.ends_with('…') {
+            String::new()
+        } else {
+            agent.purpose.clone()
+        };
+        Self {
+            name: agent.name.to_string(),
+            purpose: purpose.clone(),
+            field: Field::Purpose,
+            editing: Some(Editing {
+                version: agent.version,
+                purpose,
+                avatar: agent.avatar,
+            }),
+            ..Self::new()
+        }
+    }
+
+    pub(in crate::tui) fn fixed_look(&self) -> bool {
+        self.editing.is_some() && self.name == "main"
+    }
+
+    pub(in crate::tui) fn avatar(&self) -> Option<Avatar> {
+        let Some(creature) = self.creature else {
+            return self.editing.as_ref().map(|editing| editing.avatar);
+        };
+        if let Some(editing) = &self.editing
+            && editing.avatar.creature == creature
+        {
+            return Some(editing.avatar);
+        }
+        let seed: u32 = self.id.to_string().bytes().map(u32::from).sum();
+        Some(Avatar {
+            creature,
+            colour: (seed % u32::from(Avatar::COLOURS)) as u8,
+            face: (seed % u32::from(Avatar::FACES)) as u8,
+        })
+    }
+
+    pub(super) fn step(&mut self, forward: bool) {
+        let mut fields = vec![Field::Purpose];
+        if self.editing.is_none() {
+            fields.insert(0, Field::Name);
+        }
+        if !self.fixed_look() {
+            fields.push(Field::Creature);
+        }
+        let at = fields.iter().position(|f| *f == self.field).unwrap_or(0);
+        let by = if forward { 1 } else { fields.len() - 1 };
+        self.field = fields[(at + by) % fields.len()];
+    }
+
+    pub(super) fn turn(&mut self, forward: bool) {
+        let count = u16::from(Avatar::CREATURES) + 1;
+        let at = self.creature.map_or(0, |creature| u16::from(creature) + 1);
+        let by = if forward { 1 } else { count - 1 };
+        self.creature = ((at + by) % count).checked_sub(1).map(|c| c as u8);
+    }
+
+    pub(super) fn text(&mut self) -> Option<&mut String> {
+        match self.field {
+            Field::Name => Some(&mut self.name),
+            Field::Purpose => Some(&mut self.purpose),
+            Field::Creature => None,
         }
     }
 }

@@ -41,7 +41,7 @@ impl ThemeName {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Prefs {
     pub theme: ThemeName,
@@ -52,6 +52,7 @@ pub(super) struct Prefs {
     pub mouse: bool,
     pub rail: bool,
     pub usage: bool,
+    pub name: String,
 }
 
 impl Default for Prefs {
@@ -64,6 +65,7 @@ impl Default for Prefs {
             mouse: true,
             rail: false,
             usage: true,
+            name: String::new(),
         }
     }
 }
@@ -77,8 +79,8 @@ impl Prefs {
             .unwrap_or_default()
     }
 
-    pub(super) fn save(self, directory: &Path) -> io::Result<()> {
-        std::fs::write(directory.join(FILE), serde_json::to_vec(&self)?)
+    pub(super) fn save(&self, directory: &Path) -> io::Result<()> {
+        std::fs::write(directory.join(FILE), serde_json::to_vec(self)?)
     }
 }
 

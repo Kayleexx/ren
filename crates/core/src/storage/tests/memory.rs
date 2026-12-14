@@ -663,3 +663,53 @@ fn memory_cost() -> Outcome {
     );
     Ok(())
 }
+
+#[test]
+fn editing_an_agent_changes_later_tasks_only_and_refuses_a_stale_save()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    let name = AgentName::try_from("sora".to_owned())?;
+    let chosen = protocol::Avatar {
+        creature: 16,
+        colour: 2,
+        face: 0,
+    };
+    let purpose = Purpose::try_from("review storage".to_owned())?;
+    let created = db.create_agent_as(workspace, &name, &purpose, Some(chosen), request(1))?;
+    assert_eq!((created.avatar, created.version), (chosen, 1));
+    let before = started(&mut db, workspace, "sora", "first", 2)?;
+    let next = Purpose::try_from("review networking".to_owned())?;
+    let edited = db.edit_agent(workspace, &name, Some(&next), 1, None)?;
+    assert_eq!(
+        (edited.id, edited.avatar, edited.version),
+        (created.id, chosen, 2)
+    );
+    assert_eq!(
+        db.edit_agent(workspace, &name, Some(&next), 1, None)?
+            .version,
+        2
+    );
+    let other = Purpose::try_from("something else".to_owned())?;
+    assert!(
+        db.edit_agent(workspace, &name, Some(&other), 1, None)
+            .is_err()
+    );
+    let odd = protocol::Avatar {
+        creature: 17,
+        colour: 0,
+        face: 0,
+    };
+    assert!(db.edit_agent(workspace, &name, None, 2, Some(odd)).is_err());
+    let main = AgentName::try_from("main".to_owned())?;
+    assert!(
+        db.edit_agent(workspace, &main, None, 1, Some(chosen))
+            .is_err()
+    );
+    let pinned: String = db.connection.query_row(
+        "SELECT config_json FROM runs WHERE id = ?1",
+        [before.run.to_string()],
+        |row| row.get(0),
+    )?;
+    assert!(pinned.contains("review storage") && !pinned.contains("review networking"));
+    Ok(())
+}

@@ -133,6 +133,7 @@ impl Client {
             workspace: self.workspace,
             name: AgentName::try_from(name.to_owned())?,
             purpose: Purpose::try_from("helps".to_owned())?,
+            avatar: None,
         })
         .await?;
         Ok(())

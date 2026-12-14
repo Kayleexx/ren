@@ -132,7 +132,14 @@ pub(super) fn draw(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) 
     centered(
         frame,
         row(y),
-        Line::styled("good to see you again.", theme.strong),
+        Line::styled(
+            if app.prefs.name.is_empty() {
+                "good to see you again.".to_owned()
+            } else {
+                format!("welcome back, {}.", app.prefs.name)
+            },
+            theme.strong,
+        ),
     );
     let facts = app.pet.says().map_or_else(
         || facts.join(&format!(" {} ", theme.glyphs.sep)),

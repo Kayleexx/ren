@@ -135,7 +135,9 @@ impl App {
                 let mut form = NewAgent::new();
                 form.name = arguments.next().unwrap_or_default().to_owned();
                 form.purpose = arguments.collect::<Vec<_>>().join(" ");
-                form.on_purpose = !form.name.is_empty();
+                if !form.name.is_empty() {
+                    form.field = Field::Purpose;
+                }
                 return self.new_agent(form);
             }
             "approvals" => self.question(None),

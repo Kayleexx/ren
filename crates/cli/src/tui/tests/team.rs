@@ -295,3 +295,54 @@ fn team_draws_each_agents_own_creature_and_pages_the_cards() -> TestResult {
     assert!(drawn(&app, &theme, 120, 40)?.contains("agent4"));
     Ok(())
 }
+
+#[test]
+fn a_creature_can_be_chosen_for_a_new_agent_and_changed_later() -> TestResult {
+    let mut app = app()?;
+    app.show(View::Team);
+    press(&mut app, KeyCode::Char('+'));
+    for c in "kite".chars() {
+        press(&mut app, KeyCode::Char(c));
+    }
+    press(&mut app, KeyCode::Enter);
+    for c in "watches".chars() {
+        press(&mut app, KeyCode::Char(c));
+    }
+    press(&mut app, KeyCode::Tab);
+    assert!(screen(&app, 110, 30)?.contains("surprise me"));
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Right);
+    assert!(screen(&app, 110, 30)?.contains("bunny"));
+    let effects = press(&mut app, KeyCode::Enter);
+    assert!(effects.iter().any(|e| matches!(e, Effect::Create { request: Request::CreateAgent { avatar: Some(avatar), .. }, .. }
+        if avatar.creature == 1 && avatar.valid())));
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char('e'));
+    assert!(screen(&app, 110, 30)?.contains("edit agent"));
+    press(&mut app, KeyCode::Char('!'));
+    let effects = press(&mut app, KeyCode::Enter);
+    assert!(effects.iter().any(|e| matches!(e, Effect::Create { request: Request::EditAgent { purpose: Some(purpose), avatar: None, expected: 1, .. }, .. }
+        if purpose.as_str().ends_with('!'))));
+    Ok(())
+}
+
+#[test]
+fn a_name_is_only_used_once_the_person_gives_one() -> TestResult {
+    let mut app = app()?;
+    assert!(screen(&app, 120, 36)?.contains("what are we working on?"));
+    app.act("settings", "");
+    for _ in 0..10 {
+        press(&mut app, KeyCode::Down);
+    }
+    press(&mut app, KeyCode::Enter);
+    for c in "Mira".chars() {
+        press(&mut app, KeyCode::Char(c));
+    }
+    let effects = press(&mut app, KeyCode::Enter);
+    assert!(matches!(effects.as_slice(), [Effect::SavePrefs]));
+    assert_eq!(app.prefs.name, "Mira");
+    press(&mut app, KeyCode::Esc);
+    assert!(screen(&app, 120, 36)?.contains("what are we working on, Mira?"));
+    Ok(())
+}

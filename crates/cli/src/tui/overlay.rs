@@ -1,8 +1,10 @@
 //! Pages that take over the workspace body, and menus that sit above the composer.
 
 use super::{
-    app::{App, Overlay, unfinished},
+    app::{App, Field, Overlay, unfinished},
     attention,
+    avatar::Mood,
+    creatures,
     layout::{introduction, readable, split},
     permissions,
     theme::{Figure, Theme, fit, window, wrap},
@@ -148,11 +150,24 @@ pub(super) fn menu(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
 
 /// A full page in place of the view and composer.
 pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
-    let pose = app
-        .prefs
-        .mascot
-        .then(|| Figure::Ren(app.pet.frame(app.pet_facts()).0));
+    let chosen = match open {
+        Overlay::NewAgent(form) => form.avatar(),
+        _ => None,
+    };
+    let pose = app.prefs.mascot.then(|| match chosen {
+        Some(avatar) => Figure::Agent {
+            avatar,
+            mood: Mood::Resting,
+            clock: None,
+            changed: None,
+            greeted: None,
+        },
+        None => Figure::Ren(app.pet.frame(app.pet_facts()).0),
+    });
     let beside = match open {
+        Overlay::NewAgent(form) if form.editing.is_some() => {
+            Some(("a little change.", "Same agent, same memory."))
+        }
         Overlay::NewAgent(_) => Some(("let's make a new friend.", "A name and a purpose.")),
         Overlay::Settings { .. } => Some((
             "make yourself at home.",
@@ -203,21 +218,58 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
                 let value: String = value.chars().skip(skip).collect();
                 rows.row(active, &format!("{name:<9}{value}"))
             };
+            let editing = form.editing.is_some();
             let mut lines = vec![
-                field(!form.on_purpose, "name", &form.name),
-                field(form.on_purpose, "purpose", &form.purpose),
-                Line::default(),
-                rows.muted("workspace model, own conversation, read-only"),
-                rows.muted("enter create    esc back"),
+                field(form.field == Field::Name, "name", &form.name),
+                field(form.field == Field::Purpose, "purpose", &form.purpose),
             ];
+            if !form.fixed_look() {
+                let species = match form.creature {
+                    Some(creature) => creatures::NAMES
+                        .get(usize::from(creature))
+                        .copied()
+                        .unwrap_or("surprise me"),
+                    None if editing => "as now",
+                    None => "surprise me",
+                };
+                let (left, right) = if theme.unicode {
+                    ('‹', '›')
+                } else {
+                    ('<', '>')
+                };
+                let active = form.field == Field::Creature;
+                lines.push(field(
+                    active,
+                    "creature",
+                    &format!("{left} {species} {right}"),
+                ));
+                if let Some(avatar) = form.avatar() {
+                    lines.push(Line::from(vec![
+                        Span::raw("           "),
+                        theme.face(avatar, Mood::Resting, None),
+                    ]));
+                }
+            }
+            lines.push(Line::default());
+            let (kept, save) = if editing {
+                ("running tasks keep their old purpose", "enter save")
+            } else {
+                (
+                    "workspace model, own conversation, read-only",
+                    "enter create",
+                )
+            };
+            lines.push(rows.muted(kept));
+            lines.push(rows.muted("tab next field    left/right creature"));
+            lines.push(rows.muted(&format!("{save}    esc back")));
             if let Some(error) = &form.error {
                 lines.extend(rows.prose(error, theme.error));
             }
-            ("new agent", lines)
+            (if editing { "edit agent" } else { "new agent" }, lines)
         }
         Overlay::Settings { index } => {
             let on = |value: bool| if value { "on" } else { "off" };
-            let prefs = app.prefs;
+            let prefs = &app.prefs;
             let model = app.workspace.as_ref().map_or_else(
                 || "not set up: enter to choose".to_owned(),
                 |w| w.model.describe(),
@@ -253,6 +305,15 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
                     format!("{} (click ren)", on(prefs.mouse)),
                 ),
                 ("RUNTIME", "status", "daemon and resources".to_owned()),
+                (
+                    "YOU",
+                    "your name",
+                    if prefs.name.is_empty() {
+                        "not set".to_owned()
+                    } else {
+                        prefs.name.clone()
+                    },
+                ),
             ];
             let mut lines = Vec::new();
             let mut group = "";
@@ -289,6 +350,15 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
                 .iter()
                 .flat_map(|l| rows.prose(l, Style::new()))
                 .collect(),
+        ),
+        Overlay::YourName(name) => (
+            "your name",
+            vec![
+                rows.row(true, name),
+                Line::default(),
+                rows.muted("only used to greet you, and kept on this computer"),
+                rows.muted("leave it empty for no name    enter save    esc back"),
+            ],
         ),
         Overlay::ConfirmShutdown => {
             let working = app.runs.iter().filter(|r| unfinished(r.status)).count();

@@ -96,6 +96,7 @@ mod tests {
                 purpose: "x".into(),
                 status: AgentState::Ready,
                 avatar: Avatar::default(),
+                version: 1,
             });
         }
         let [main, ma, sora] = [0, 1, 2].map(|n| agents[n].name.clone());

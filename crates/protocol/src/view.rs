@@ -33,6 +33,8 @@ pub struct AgentView {
     pub purpose: String,
     pub status: AgentState,
     pub avatar: Avatar,
+    #[serde(default)]
+    pub version: u32,
 }
 
 /// How an agent is drawn. Cosmetic only: it never reaches a prompt or a permission.
@@ -62,6 +64,10 @@ impl Avatar {
             colour: b % Self::COLOURS,
             face: c % Self::FACES,
         }
+    }
+
+    pub const fn valid(self) -> bool {
+        self.creature < Self::CREATURES && self.colour < Self::COLOURS && self.face < Self::FACES
     }
 
     // Parts are stored as chosen, so adding creatures changes nobody.

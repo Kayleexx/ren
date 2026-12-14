@@ -367,6 +367,11 @@ impl App {
                 }
             }
             KeyCode::Char('+') => return self.new_agent(NewAgent::new()),
+            KeyCode::Char('e') => {
+                if let Some(agent) = self.agents.get(self.team_index) {
+                    self.overlay = Some(Overlay::NewAgent(NewAgent::edit(agent)));
+                }
+            }
             KeyCode::Char('?') => self.overlay = Some(Overlay::Help),
             _ => {}
         }
