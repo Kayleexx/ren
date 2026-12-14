@@ -11,8 +11,8 @@ use super::{
 };
 use crate::tool::Tool;
 use protocol::{
-    Author, LearningView, MemoryId, MemoryKind, MemoryStatus, ModelSettings, Permission, RunId,
-    SessionId, Urgency, WorkspaceId,
+    AgentName, Author, LearningView, MemoryId, MemoryKind, MemoryStatus, ModelSettings, Permission,
+    RunId, SessionId, Urgency, WorkspaceId,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -179,6 +179,19 @@ impl Database {
             params![MAX_ATTEMPTS, workspace],
             |row| row.get(0),
         )?;
+        let agents = self
+            .connection
+            .prepare_cached(&format!(
+                "SELECT DISTINCT a.name {jobs} AND {PENDING} ORDER BY a.name LIMIT 4"
+            ))?
+            .query_map(params![MAX_ATTEMPTS, workspace], |row| {
+                row.get::<_, String>(0)
+            })?
+            .map(|name| {
+                let name = name?;
+                AgentName::try_from(name.clone()).map_err(|_| StorageError::Value(name))
+            })
+            .collect::<Result<_, StorageError>>()?;
         let last_error = self
             .connection
             .query_row(
@@ -190,6 +203,7 @@ impl Database {
         Ok(LearningView {
             enabled: enabled(&self.connection, &workspace)?,
             pending,
+            agents,
             last_error,
             connection_proposals: self.connection.query_row(
                 "SELECT count(*) FROM learned_connections p JOIN memories m ON m.id = p.memory_id

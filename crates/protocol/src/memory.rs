@@ -164,6 +164,8 @@ pub struct MemoryEdit {
 pub struct LearningView {
     pub enabled: bool,
     pub pending: u32,
+    #[serde(default)]
+    pub agents: Vec<AgentName>,
     pub last_error: Option<String>,
     #[serde(default)]
     pub connection_proposals: u32,

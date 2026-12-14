@@ -505,7 +505,9 @@ fn learning_is_off_unless_asked_and_skips_questions() -> Outcome {
 
     // Switching it off drops what was waiting.
     spoke(&mut db, workspace, "the staging host is marlin", 4)?;
-    assert_eq!(db.learning(workspace)?.pending, 1);
+    let waiting = db.learning(workspace)?;
+    assert_eq!(waiting.pending, 1);
+    assert_eq!(waiting.agents, [AgentName::try_from("main".to_owned())?]);
     db.set_learning(workspace, false)?;
     assert_eq!(db.learning(workspace)?.pending, 0);
     Ok(())

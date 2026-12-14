@@ -256,6 +256,10 @@ fn list(theme: &Theme, page: &MemoryPage, frame: &mut Frame<'_>, area: Rect) {
         let on = if view.enabled { "on" } else { "off" };
         let waiting = match view.pending {
             0 => String::new(),
+            _ if !view.agents.is_empty() => {
+                let names: Vec<_> = view.agents.iter().map(|a| format!("@{a}")).collect();
+                format!(" {} waiting to learn from {}", g.sep, names.join(" "))
+            }
             n => format!(" {} {n} waiting", g.sep),
         };
         let text = format!("  learning {on}{waiting} {} l switches", g.sep);

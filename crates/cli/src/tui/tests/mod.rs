@@ -185,6 +185,7 @@ fn remembered(app: &mut App, status: MemoryStatus) -> TestResult {
         learning: LearningView {
             enabled: true,
             pending: 1,
+            agents: Vec::new(),
             last_error: None,
             connection_proposals: 0,
             last_usage: None,
