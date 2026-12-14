@@ -38,6 +38,8 @@ jobs:
             command: cargo clippy --workspace --all-targets --locked -- -D warnings
           - task: test
             command: cargo test --workspace --locked
+          - task: terminal
+            command: cargo build --workspace --release --locked && timeout --signal=INT --kill-after=30s 180s python3 scripts/e2e.py
     env:
       RUSTC_WRAPPER: sccache
       SCCACHE_GHA_ENABLED: "true"
@@ -55,4 +57,6 @@ jobs:
         with:
           key: ${{ matrix.task }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - if: matrix.task == 'terminal'
+        run: sudo apt-get update && sudo apt-get install -y tmux
       - run: ${{ matrix.command }}

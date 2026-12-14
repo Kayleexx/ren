@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-import json, os, re, shutil, subprocess, sys, tempfile, time
+import json, os, re, shlex, signal, sqlite3, subprocess, sys, tempfile, time
 from pathlib import Path
 
 root = Path(__file__).resolve().parent.parent
 bin_dir = Path(sys.argv[1] if len(sys.argv) > 1 else root / "target/release").resolve()
 ren_bin = bin_dir / "ren"
-base = Path(tempfile.mkdtemp(prefix="ren-e2e-"))
+temporary = tempfile.TemporaryDirectory(prefix="ren-e2e-")
+base = Path(temporary.name)
 work = base / "work"
-socket = f"ren-e2e-{os.getpid()}"
+socket = base.name
 env = {
     "PATH": os.environ["PATH"],
     "HOME": str(base),
@@ -15,6 +16,7 @@ env = {
     "REN_REDUCED_MOTION": "1",
     "TERM": "xterm-256color",
     "LANG": "C.UTF-8",
+    "XDG_CONFIG_HOME": str(base / "config"),
 }
 
 
@@ -29,6 +31,8 @@ def say(text, contains, delay=0):
 
 script = [
     {"role": "tool", "reply": {"response": {"finish_reason": "stop", "content": "wrapped up after help"}}},
+    say("sharing report north", "team-sharing-north"),
+    say("sharing report south", "team-sharing-south"),
     say("answer-golf", "golf-question"),
     say("report-about-foxtrot", "foxtrot-task"),
     say("slow answer finished", "take-your-time", 4000),
@@ -61,19 +65,27 @@ def ren(*arguments):
     return done.stdout
 
 
-def tmux(*arguments):
-    return subprocess.run(["tmux", "-L", socket, *arguments], env=env, capture_output=True, text=True).stdout
+def tmux(*arguments, missing_ok=False):
+    done = subprocess.run(
+        ["tmux", "-f", "/dev/null", "-L", socket, *arguments],
+        env=env, capture_output=True, text=True, timeout=15,
+    )
+    missing = ("no server running", "no such file or directory", "can't find pane", "can't find session")
+    if done.returncode and not (missing_ok and any(message in done.stderr.lower() for message in missing)):
+        raise AssertionError(f"tmux {arguments}: {done.returncode} {done.stderr.strip()}")
+    return done.stdout
 
 
 def screen():
-    return tmux("capture-pane", "-t", "e", "-p")
+    return tmux("capture-pane", "-t", "e", "-p", missing_ok=True)
 
 
 def wait(condition, what, timeout=15):
-    end = time.time() + timeout
-    while time.time() < end:
-        if condition(screen()):
-            return screen()
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        captured = screen()
+        if condition(captured):
+            return captured
         time.sleep(0.05)
     raise AssertionError(f"timed out waiting for {what}\n{screen()}")
 
@@ -126,7 +138,7 @@ def send(text):
 
 
 def start(*arguments, size=("130", "40")):
-    command = " ".join([str(ren_bin), *arguments])
+    command = shlex.join([str(ren_bin), *arguments])
     tmux("new-session", "-d", "-s", "e", "-x", size[0], "-y", size[1], "-c", str(work), command)
     wait(lambda s: composer(s)[0], "the workspace")
 
@@ -146,8 +158,8 @@ def run_of(text):
 
 
 def finished(text, status="completed"):
-    end = time.time() + 20
-    while time.time() < end:
+    end = time.monotonic() + 20
+    while time.monotonic() < end:
         found = [r for r in runs() if text in r["input"]]
         if found and found[0]["status"] == status:
             return found[0]
@@ -285,30 +297,172 @@ def command_line():
     shows("answer-golf")
 
 
+def connections():
+    detach()
+    ren("memory", "add", "graph: gateway=Gateway | verifies_with | identity=Identity")
+    end = time.monotonic() + 10
+    while time.monotonic() < end:
+        found = json.loads(ren("memory", "connections", "Gateway", "--json"))["connections"]
+        if found["claims"]:
+            break
+        time.sleep(0.05)
+    assert [claim["object"] for claim in found["claims"]] == ["identity"], found
+    assert "no matching connections" in ren("memory", "connections", "Gateway", "--agent", "sora")
+    start("@main")
+    keys("Tab", "Right", "Right", "s")
+    tmux("send-keys", "-t", "e", "-l", "Gateway")
+    enter()
+    shows("Gateway → verifies with → Identity")
+    keys("g")
+    shows("WHERE IT CAME FROM")
+    keys("Escape")
+    shows("Current information")
+    tmux("resize-window", "-t", "e", "-x", "67", "-y", "24")
+    shows("Gateway → verifies with → Identity")
+    tmux("resize-window", "-t", "e", "-x", "130", "-y", "40")
+    keys("t")
+    shows("When it was true")
+    keys("Escape")
+    enter()
+    shows("Gateway → verifies with → Identity")
+
+
+def graph(entity, *arguments):
+    return json.loads(ren("memory", "connections", entity, *arguments, "--json"))["connections"]
+
+
+def indexed(entity, *arguments):
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        view = graph(entity, *arguments)
+        if not view["lagging"]:
+            return view["claims"]
+        time.sleep(0.05)
+    raise AssertionError(f"index did not settle for {entity!r}: {view}")
+
+
+def memory_lifecycle():
+    detach()
+    ren("new", "archivist", "Keeps records.")
+    added = json.loads(ren("memory", "add", "--agent", "archivist", "The release file is anvil.", "--json"))
+    note = added["memories"][0]["id"]
+    assert "The release file is anvil." in ren("memory", "search", "anvil")
+    ren("memory", "correct", note, "The release file is hammer.")
+    assert "The release file is anvil." in ren("memory", "inspect", note)
+    assert "The release file is hammer." in ren("memory", "search", "hammer")
+    ren("memory", "forget", note, "--yes")
+    ren("shutdown")
+    assert "The release file is" not in ren("memory", "search", "anvil hammer", "--history")
+
+
+def temporal_evidence():
+    added = json.loads(ren(
+        "memory", "add",
+        "graph: portal=Portal | primary_store | cobalt=Cobalt | 100 | 400", "--json",
+    ))
+    note = added["memories"][0]["id"]
+    original, = indexed("Portal", "--valid-at", "200")
+    ren("memory", "correct", note, "graph: portal=Portal | primary_store | amber=Amber | 100 | 400")
+    current, = indexed("Portal", "--valid-at", "200")
+    historical, = indexed("Portal", "--valid-at", "200", "--recorded-through", str(original["recorded_sequence"]))
+    assert current["object_label"] == "Amber" and historical["object_label"] == "Cobalt"
+    assert not indexed("Portal", "--valid-at", "400")
+    view = ren("memory", "connections", "Portal", "--valid-at", "200", "--recorded-through", str(original["recorded_sequence"]))
+    assert "When it was true" in view and "What Ren knew" in view and "Cobalt" in view
+    (work / "store.txt").write_text("Portal uses Amber.\n")
+    observed = json.loads(ren(
+        "memory", "add", "graph: portal=Portal | uses | amber=Amber\ngraph-evidence: file store.txt", "--json",
+    ))["memories"][0]["id"]
+    detail = json.loads(ren("memory", "inspect", observed, "--json"))["memory"]
+    when = next(item["observed_at"] for item in detail["evidence"] if "sha256" in item["source"])
+    evidence = next(claim["evidence"] for claim in indexed("Portal", "--valid-at", str(when)) if claim["memory"] == observed)
+    assert "store.txt" in evidence["locator"] and len(evidence["sha256"]) == 64, evidence
+
+
+def sharing_and_revocation():
+    for agent in ("main", "sora", "mori"):
+        ren("memory", "add", "--agent", agent, f"graph: team=Team | uses | {agent}-code={agent} private")
+        ren("permissions", agent, "shared_memory", "allow")
+        ren("permissions", agent, "delegate", "allow")
+    shared = json.loads(ren(
+        "memory", "add", "--shared", "graph: team=Team | connects_to | public=Public", "--json",
+    ))["memories"][0]["id"]
+    for agent in ("main", "sora", "mori"):
+        claims = indexed("Team", "--agent", agent)
+        assert {claim["object_label"] for claim in claims} == {"Public", f"{agent} private"}, claims
+    for sender, receiver, direction in (("sora", "main", "north"), ("main", "sora", "south")):
+        task = f"team-sharing-{direction} inspect Team"
+        report = ren("ask", f"@{receiver}", task, "--from", sender)
+        assert f"sharing report {direction}" in report, report
+        child = next(item for item in runs() if item["agent"] == receiver and task in item["input"])
+        context = ren("inspect", child["id"], "--context")
+        assert "Public" in context and " private" not in context, context
+    known = max(claim["recorded_sequence"] for claim in indexed("Team", "--agent", "sora"))
+    ren("permissions", "sora", "shared_memory", "deny")
+    claims = indexed("Team", "--agent", "sora", "--recorded-through", str(known))
+    assert {claim["object_label"] for claim in claims} == {"sora private"}, claims
+    ren("memory", "forget", shared, "--yes")
+    assert not indexed("Public", "--agent", "mori", "--recorded-through", str(known))
+
+
+def graph_lag_and_recovery():
+    tag = "take-your-time block projection"
+    ren("run", "main", tag, "--detach")
+    finished(tag, "running")
+    ren("memory", "add", "Pending uses Quartz.\ngraph: pending=Pending | uses | quartz=Quartz")
+    partial = graph("Pending")
+    assert partial["lagging"] and not partial["claims"], partial
+    assert "Quartz" in ren("memory", "search", "Quartz")
+    ren("memory", "rebuild-connections")
+    path = base / "data" / "ren.db"
+    with sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True) as database:
+        assert database.execute("SELECT seq FROM knowledge_rebuild").fetchone() == (0,)
+    daemon = re.search(r"\bpid (\d+),", ren("doctor"))
+    assert daemon, "isolated daemon PID unavailable"
+    os.kill(int(daemon.group(1)), signal.SIGKILL)
+    finished(tag)
+    first, = indexed("Pending")
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        with sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True) as database:
+            if not database.execute("SELECT seq FROM knowledge_rebuild").fetchone():
+                assert database.execute("SELECT count(*) FROM knowledge_edges WHERE subject = 'pending'").fetchone() == (1,)
+                break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("rebuild did not recover")
+    assert indexed("Pending") == [first]
+
+
 def main():
-    (work / "src").mkdir(parents=True)
-    (work / "Cargo.toml").write_text("[package]\n")
-    (work / "src/main.rs").write_text("fn main() {}\n")
-    (base / "script.json").write_text(json.dumps(script))
-    ren("settings", "--script", str(base / "script.json"), "--no-verify")
-    ren("new", "sora", "Research.")
-    ren("new", "mori", "Review.")
-    failed = 0
     try:
+        (work / "src").mkdir(parents=True)
+        (work / "Cargo.toml").write_text("[package]\n")
+        (work / "src/main.rs").write_text("fn main() {}\n")
+        (base / "script.json").write_text(json.dumps(script))
+        ren("settings", "--script", str(base / "script.json"), "--no-verify")
+        ren("new", "sora", "Research.")
+        ren("new", "mori", "Review.")
         start()
-        for journey in [switching, mentions, delegation, permissions, concurrency, command_line]:
+        for journey in [
+            switching, mentions, delegation, permissions, concurrency, command_line, connections,
+            memory_lifecycle, temporal_evidence, sharing_and_revocation, graph_lag_and_recovery,
+        ]:
             try:
                 journey()
-                print(f"ok    {journey.__name__}", flush=True)
-            except Exception as error:
-                failed += 1
-                print(f"FAIL  {journey.__name__}: {error}", flush=True)
-                break
+            except Exception:
+                print(f"failed    {journey.__name__}\n{screen()}", file=sys.stderr)
+                raise
+            print(f"ok    {journey.__name__}", flush=True)
     finally:
-        tmux("kill-server")
-        subprocess.run([ren_bin, "shutdown"], cwd=work, env=env, capture_output=True)
-        shutil.rmtree(base, ignore_errors=True)
-    sys.exit(1 if failed else 0)
+        try:
+            tmux("kill-server", missing_ok=True)
+        finally:
+            try:
+                if (base / "data" / "rend.sock").exists():
+                    ren("shutdown")
+            finally:
+                temporary.cleanup()
 
 
 main()

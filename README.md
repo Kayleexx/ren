@@ -13,6 +13,7 @@ What works today:
 - Detached tasks, cancellation, per-agent tool permissions that take effect immediately, and an inbox of what happened while you were away.
 - A `main` agent in every workspace, plus your own agents (a name and a purpose).
 - Memory that lasts across conversations: facts, methods and a record of past tasks, each with its source and history, which you can search, correct and forget.
+- Scoped connections between remembered facts. Explore their evidence, when they applied, and what Ren had recorded at an earlier point.
 - A terminal workspace with Work, Memory, Team and Runs views (`tab` moves between them). `ctrl+k` finds actions, agents, conversations, tasks, notes and files.
 - Attaching a file to a question with `@path` or `@path#10-40`, shown before you send it.
 - Handing a task to another agent yourself, with its report shown in the conversation you asked from.
@@ -21,7 +22,7 @@ What works today:
 - Read-only tools: list, read and search files inside the workspace, arithmetic and SHA-256. Agents cannot write files, run commands or browse the web.
 - Local inference with Ollama or LM Studio (no API key), or a hosted provider: Anthropic, OpenAI, Google Gemini, DeepSeek, OpenRouter, Groq, Mistral or your own OpenAI-compatible endpoint. Only the wire formats are tested, against a local stand-in; no hosted provider has been exercised with a real key yet.
 
-Not implemented yet: a knowledge graph, writing files or running commands, and the HTTP API.
+Writing files, running commands and the HTTP API are still planned.
 
 ## Quick start
 
@@ -132,6 +133,35 @@ With a local model, Ren also learns from finished conversations when nothing els
 
 Forgetting erases the note, its index entry and what was derived from it, and the tasks that carried it are never sent to a model again. Your task history and any backups still hold what was said.
 
+### Connections
+
+Use **Connections** in Memory to follow relationships, see competing claims and open their source notes. Press `/` to find an entity by display name, `t` to choose when it was true or what Ren knew, the arrow keys to select, Enter to follow, Esc to go back, or `g` for the source note. Plain memory search stays available while connections update or when a query reaches its work limit.
+
+When learning is enabled, clear statements such as “Gateway uses SQLite” can appear under **Proposed** in Memory with the original quote. Accept a proposal to add the connection to that agent’s private memory. Ren reuses the conversation’s learning call for supported wording and can recognize simple statements without inference. Each learning pass can propose up to two connections. Ren keeps ambiguous names separate, and ordinary notes remain searchable even when Ren could not extract a relationship.
+
+```sh
+ren memory add 'graph: gateway=Gateway | verifies_with | identity=Identity'
+ren memory connections Gateway
+ren memory connections Gateway --valid-at 1797206400000 --recorded-through 24
+ren memory rebuild-connections
+```
+
+Keys such as `gateway` identify entities within one scope. The text after `=` is a display name and searchable alias. Give unrelated entities different keys, even when they have the same name. The supported relationships are `uses`, `depends_on`, `verifies_with`, `part_of`, `replaces`, `connects_to`, and `primary_store`. The last is single-valued within a scope at a given time. Competing values remain visible with their sources.
+
+Append `| from_ms | until_ms` to a relationship if you know its valid interval, in Unix milliseconds. The end is exclusive. Use `*` for an open end. Omit the dates when the validity is unknown. The recorded sequence is Ren's ordering of note revisions. Pass it to a historical query to ask what Ren had recorded by then. Corrections keep earlier versions and forget removes their derived connections.
+
+Paste a multiline fact or pass it as one shell argument to record a point observation. A file snapshot captures its SHA-256 under the workspace read rules. Git evidence requires a full local commit ID in a repository at the workspace root and a regular tracked file. Ren stores the commit, blob and byte hash. Both kinds of snapshot are historical evidence and require an explicit valid time to retrieve. Agent queries about live workspace state can read the file through the existing permission-checked tools.
+
+```sh
+ren memory add $'graph: service=Service | primary_store | sqlite=SQLite\ngraph-evidence: file storage.toml'
+```
+
+### Before upgrading
+
+Keep a pre-upgrade SQLite snapshot and the previous binary pair if you need to return to the earlier release. Use SQLite's Online Backup API or `VACUUM INTO` to a new file in a private directory, then run `PRAGMA integrity_check` against the copy. Keep any local config and UI preferences you want to recover. SQLite WAL files can contain changes missing from a raw copy of the live database file.
+
+To recover, put a copy of the validated pre-upgrade database in a **separate** private data directory and launch the previous `ren` and `rend` pair with `--data-dir` pointing to that directory. Keep the upgraded directory as a separate copy. Restoring a pre-upgrade snapshot recovers state at the time of the backup and leaves later changes in the upgraded copy.
+
 If something a task was given changes before its answer is accepted (a note it could read, a file it read, or what a helper relied on), Ren re-runs the searches and file reads the task made and compares what they return. It keeps the model turns, tool results and finished helpers that are still valid and redoes the rest from the earliest turn that used something stale, at most three times. A rule or decision added meanwhile is simply appended. A note the agent saved during a discarded step is set aside for you to accept or reject. Work after a step that may already have had an outside effect is never repeated. `ren inspect <task>` lists what was kept, refreshed or discarded, with token counts. This checks that the answer used current information, not that it is correct.
 
 ## Resources
@@ -159,8 +189,10 @@ cargo test --release -p cli --test agents performance -- --ignored --nocapture
 cargo build --release --workspace && scripts/e2e.py                  # real terminal, needs tmux
 scripts/bench.py target/release                                      # what the workspace costs while open
 REN_REAL_MODEL=qwen3.5:4b cargo test --release -p cli --test agents real_model -- --ignored --nocapture
+cargo test --release -p runtime graph_scale_and_contention -- --ignored --nocapture
+cargo test --release -p runtime graph_annotation_extraction_cost -- --ignored --nocapture
 ```
 
-The last one needs Ollama with that model installed; it downloads nothing.
+The real-model checks need Ollama with that model installed and download nothing.
 
 No license has been chosen yet, so all rights are reserved.
