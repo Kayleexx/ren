@@ -36,6 +36,8 @@ pub(crate) enum MemoryCommand {
         valid_at: Option<i64>,
         #[arg(long, help = "Limit to claims recorded by this sequence")]
         recorded_through: Option<i64>,
+        #[arg(long, help = "Continue with claims older than this entry")]
+        before: Option<i64>,
     },
     #[command(about = "Rebuild the local connection index in the background")]
     RebuildConnections,
@@ -202,12 +204,14 @@ pub(crate) async fn run(
             agent,
             valid_at,
             recorded_through,
+            before,
         }) => {
             let agent = AgentName::try_from(agent).map_err(usage)?;
             let query = ConnectionQuery {
                 alias: Some(entity.clone()),
                 valid_at: valid_at.map(Timestamp),
                 recorded_through,
+                before,
                 ..ConnectionQuery::default()
             };
             let request = Request::Connections {
@@ -277,7 +281,10 @@ pub(crate) async fn run(
                             "graph query limit reached · narrow the query or use ren memory search"
                         );
                     } else {
-                        println!("showing a bounded neighborhood");
+                        match view.next {
+                            Some(next) => println!("older links exist · add --before {next}"),
+                            None => println!("showing a bounded neighborhood"),
+                        }
                     }
                 }
             }

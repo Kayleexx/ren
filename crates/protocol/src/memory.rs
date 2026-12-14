@@ -188,6 +188,8 @@ pub struct ConnectionQuery {
     pub private: Option<bool>,
     pub valid_at: Option<Timestamp>,
     pub recorded_through: Option<i64>,
+    #[serde(default)]
+    pub before: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -220,4 +222,6 @@ pub struct ConnectionsView {
     pub claims: Vec<ConnectionClaim>,
     pub lagging: bool,
     pub limited: bool,
+    #[serde(default)]
+    pub next: Option<i64>,
 }

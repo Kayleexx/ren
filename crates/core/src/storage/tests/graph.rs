@@ -327,3 +327,75 @@ fn aliases_and_graph_paths_cannot_bridge_private_and_shared_scopes() -> Outcome 
     );
     Ok(())
 }
+
+#[test]
+fn a_question_with_no_filter_lists_recent_claims_the_reader_may_see() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    another(&mut db, workspace, "sora", 90)?;
+    db.remember(
+        workspace,
+        &private("graph: rend | primary_store | sqlite=SQLite", "main")?,
+        request(1),
+    )?;
+    db.remember(
+        workspace,
+        &private("graph: vault=Vault | part_of | secret=Restricted", "sora")?,
+        request(2),
+    )?;
+    assert!(db.project_connections()?);
+    let everything = protocol::ConnectionQuery::default();
+    let main = db.connections(workspace, &name("main")?, &everything)?;
+    assert_eq!(main.claims.len(), 1);
+    assert_eq!(main.claims[0].object_label, "SQLite");
+    let sora = db.connections(workspace, &name("sora")?, &everything)?;
+    assert_eq!(sora.claims.len(), 1);
+    assert_eq!(sora.claims[0].object_label, "Restricted");
+    for n in 3..90 {
+        db.remember(
+            workspace,
+            &private(&format!("graph: node{n} | part_of | ren=Ren"), "main")?,
+            request(n),
+        )?;
+    }
+    assert!(db.project_connections()?);
+    let then = protocol::ConnectionQuery {
+        recorded_through: Some(main.claims[0].recorded_sequence),
+        ..everything
+    };
+    let earlier = db.connections(workspace, &name("main")?, &then)?;
+    assert_eq!(earlier.claims.len(), 1);
+    assert_eq!(earlier.claims[0].object_label, "SQLite");
+    Ok(())
+}
+
+#[test]
+fn every_older_claim_is_reachable_page_by_page_without_splitting_a_note() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    let mut expected = std::collections::BTreeSet::new();
+    for number in 0..90 {
+        let line = format!("graph: service-{number} | uses | sqlite");
+        let note = db.remember(workspace, &private(&line, "main")?, request(number + 1))?;
+        expected.insert(note.id.to_string());
+    }
+    while db.project_connections()? {}
+    let agent = AgentName::try_from("main".to_owned())?;
+    let mut query = protocol::ConnectionQuery::default();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut pages = 0;
+    loop {
+        let view = db.connections(workspace, &agent, &query)?;
+        assert!(view.claims.len() <= 16);
+        assert_eq!(view.next.is_some(), view.limited);
+        for claim in &view.claims {
+            assert!(seen.insert(claim.memory.to_string()));
+        }
+        pages += 1;
+        match view.next {
+            Some(next) => query.before = Some(next),
+            None => break,
+        }
+    }
+    assert!(pages > 5);
+    assert_eq!(seen, expected);
+    Ok(())
+}

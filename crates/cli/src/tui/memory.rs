@@ -434,6 +434,7 @@ impl MemoryPage {
                     alias: (!text.is_empty()).then_some(text),
                     entity: None,
                     private: None,
+                    before: None,
                     ..self.graph_query
                 };
                 return self.follow(query, true);
@@ -455,6 +456,7 @@ impl MemoryPage {
                     let query = ConnectionQuery {
                         valid_at: valid.map(Timestamp),
                         recorded_through,
+                        before: None,
                         ..self.graph_query.clone()
                     };
                     return self.follow(query, true);

@@ -102,6 +102,14 @@ async fn graph_scale_and_contention() -> TestResult {
         }
         println!("{entity} query p50/p95/p99={:?}", percentiles(&mut samples));
     }
+    let mut samples = Vec::new();
+    for _ in 0..50 {
+        let start = Instant::now();
+        let found = db.connections(workspace, &main, &ConnectionQuery::default())?;
+        samples.push(start.elapsed());
+        assert!(!found.claims.is_empty() && found.limited);
+    }
+    println!("overview query p50/p95/p99={:?}", percentiles(&mut samples));
     for n in 0..READERS {
         let reader = format!("reader{n}");
         another(&mut db, workspace, &reader, 40_000 + n as u128)

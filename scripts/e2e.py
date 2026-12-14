@@ -305,7 +305,9 @@ def connections():
     assert [claim["object"] for claim in found["claims"]] == ["identity"], found
     assert "no matching connections" in ren("memory", "connections", "Gateway", "--agent", "sora")
     start("@main")
-    keys("Tab", "Right", "Right", "s")
+    keys("Tab", "Right", "Right")
+    shows("Gateway → verifies with → Identity")
+    keys("s")
     tmux("send-keys", "-t", "e", "-l", "Gateway")
     enter()
     shows("Gateway → verifies with → Identity")

@@ -16,6 +16,7 @@ use rusqlite::{OptionalExtension, params};
 use std::collections::BTreeSet;
 
 const MAX_LINKS: usize = 16;
+const OVERVIEW_WINDOW: usize = 64;
 
 #[derive(Clone, Copy)]
 pub(super) struct Filter<'a> {
@@ -35,6 +36,7 @@ impl Database {
                 name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control)
             })
             || query.recorded_through.is_some_and(|seq| seq < 0)
+            || query.before.is_some_and(|seq| seq < 0)
         {
             return Err(invalid("invalid connection query"));
         }
@@ -50,16 +52,12 @@ impl Database {
                 .ok_or_else(|| invalid("unknown graph reader"))?;
             let scopes = scopes(tx, &workspace, &agent)?;
             Ok(bounded(tx, || {
-                neighborhood(
-                    tx,
-                    &scopes,
-                    query,
-                    false,
-                    Filter {
-                        now: tx.now(),
-                        topic: None,
-                    },
-                )
+                let filter = Filter {
+                    now: tx.now(),
+                    topic: None,
+                };
+                let (result, floor) = gather(tx, &scopes, query, false, filter)?;
+                Ok(finish(page(result, floor)))
             })?
             .unwrap_or_else(|| ConnectionsView {
                 limited: true,
@@ -88,7 +86,18 @@ pub(super) fn neighborhood(
     authoritative: bool,
     filter: Filter<'_>,
 ) -> Result<ConnectionsView, StorageError> {
+    Ok(finish(gather(tx, scopes, query, authoritative, filter)?.0))
+}
+
+fn gather(
+    tx: &Tx<'_>,
+    scopes: &[String],
+    query: &ConnectionQuery,
+    authoritative: bool,
+    filter: Filter<'_>,
+) -> Result<(ConnectionsView, Option<i64>), StorageError> {
     let mut result = ConnectionsView::default();
+    let mut floor = None;
     for scope in scopes {
         if query
             .private
@@ -137,9 +146,52 @@ pub(super) fn neighborhood(
                 &mut result,
                 filter,
             )?;
+        } else {
+            let current = format!(
+                "FROM {source} e
+                CROSS JOIN memory_revisions r ON r.seq = e.seq
+                CROSS JOIN memories m ON m.id = r.memory_id
+                WHERE +e.scope = ?1 AND e.seq < coalesce(?2, 9223372036854775807)
+                  AND CASE WHEN ?3 IS NULL THEN m.status = 'current' AND m.revision = r.revision
+                      ELSE e.seq <= ?3 END"
+            );
+            let older: Option<i64> = tx
+                .query_row(
+                    &format!(
+                        "SELECT DISTINCT e.seq {current}
+                         ORDER BY e.seq DESC LIMIT 1 OFFSET {OVERVIEW_WINDOW}"
+                    ),
+                    params![scope, query.before, query.recorded_through],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            floor = floor.max(older);
+            let candidates = format!(
+                "SELECT e.seq, e.position FROM {source} e WHERE +e.scope = ?1 AND e.seq > {}
+                 ORDER BY e.seq DESC",
+                older.unwrap_or(-1)
+            );
+            collect(tx, scope, query, "", &candidates, &mut result, filter)?;
         }
     }
-    Ok(finish(result))
+    Ok((result, floor))
+}
+
+fn page(mut result: ConnectionsView, floor: Option<i64>) -> ConnectionsView {
+    result
+        .claims
+        .sort_by_key(|claim| std::cmp::Reverse(claim.recorded_sequence));
+    let cut = result
+        .claims
+        .get(MAX_LINKS)
+        .map(|claim| claim.recorded_sequence)
+        .max(floor);
+    if let Some(cut) = cut {
+        result.claims.retain(|claim| claim.recorded_sequence > cut);
+        result.next = Some(cut + 1);
+        result.limited = true;
+    }
+    result
 }
 
 fn lagging(tx: &Tx<'_>, scope: &str) -> Result<bool, StorageError> {
@@ -239,6 +291,7 @@ fn collect(
              OR (a.valid_from <= coalesce(?5, ?6) AND (a.valid_until IS NULL OR coalesce(?5, ?6) < a.valid_until)))
            AND (?5 IS NOT NULL OR evidence.seq IS NULL)
            AND (?7 IS NULL OR instr(' ' || m.topics || ' ', ' ' || ?7 || ' ') > 0)
+           AND c.seq < coalesce(?8, 9223372036854775807)
          ORDER BY c.seq DESC, c.position LIMIT ?3"
     );
     let mut statement = tx.prepare_cached(&sql)?;
@@ -250,6 +303,7 @@ fn collect(
         query.valid_at.map(|at| at.0),
         filter.now.0,
         filter.topic,
+        query.before,
     ])?;
     while let Some(row) = rows.next()? {
         let locator: Option<String> = row.get(12)?;

@@ -6,9 +6,13 @@ impl MemoryPage {
     pub(in crate::tui) fn graph_focused(&self) -> bool {
         self.mode == Mode::Connections
             && (self.open.is_some()
+                || self.graph_query.before.is_some()
                 || self.graph_query.entity.is_some()
                 || self.graph_query.alias.is_some()
-                || self.typing.is_some())
+                || self.typing.is_some()
+                || self
+                    .connections()
+                    .is_some_and(|view| !view.claims.is_empty()))
     }
 
     pub(in crate::tui) fn graph_time_label(&self) -> String {
@@ -29,8 +33,7 @@ impl MemoryPage {
         }
         let mut query = self.graph_query.clone();
         if query.entity.is_none() && query.alias.is_none() {
-            query.memory = self.open.or(self.peek());
-            query.memory?;
+            query.memory = self.open;
         }
         Some((self.graph_reader.clone()?, query))
     }
@@ -59,6 +62,13 @@ impl MemoryPage {
         match code {
             KeyCode::Char('s' | '/') => self.typing = Some((Purpose::Entity, String::new())),
             KeyCode::Char('t') => self.typing = Some((Purpose::Time, String::new())),
+            KeyCode::Char('o') => {
+                let query = ConnectionQuery {
+                    before: Some(self.connections()?.next?),
+                    ..self.graph_query.clone()
+                };
+                return Some(self.follow(query, true));
+            }
             KeyCode::Char('b') | KeyCode::Esc if !self.graph_back.is_empty() => {
                 let (query, index, scroll) = self.graph_back.pop()?;
                 let ask = self.follow(query, false);
@@ -79,11 +89,7 @@ impl MemoryPage {
                 self.graph_index = self.graph_index.saturating_sub(1);
                 self.scroll = self.graph_index.saturating_sub(2) as u16;
             }
-            KeyCode::Enter
-                if self.open.is_some()
-                    || self.graph_query.alias.is_some()
-                    || self.graph_query.entity.is_some() =>
-            {
+            KeyCode::Enter => {
                 let claim = self.connections()?.claims.get(self.graph_index)?;
                 let reverse = self.graph_query.entity.as_ref() == Some(&claim.object)
                     || self.graph_query.alias.as_ref().is_some_and(|alias| {
@@ -100,6 +106,7 @@ impl MemoryPage {
                     entity: Some(entity.clone()),
                     alias: None,
                     private: Some(claim.private),
+                    before: None,
                     ..self.graph_query
                 };
                 return Some(self.follow(query, true));

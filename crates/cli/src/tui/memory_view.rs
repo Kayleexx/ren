@@ -486,7 +486,11 @@ fn detail(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
                 let status = if graph.claims.is_empty() {
                     "Graph query limit reached. Narrow the search or use Memory notes."
                 } else {
-                    "Showing a bounded neighborhood"
+                    if graph.next.is_some() {
+                        "Older links exist · o shows them"
+                    } else {
+                        "Showing a bounded neighborhood"
+                    }
                 };
                 lines.push(Line::styled(status, theme.muted));
             }

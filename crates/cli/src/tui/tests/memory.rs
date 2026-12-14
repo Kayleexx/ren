@@ -111,3 +111,19 @@ fn memory_keeps_three_views_and_says_when_counts_are_capped() -> TestResult {
     assert!(full.contains("all 100+"), "{full}");
     Ok(())
 }
+
+#[test]
+fn connections_open_on_everything_known_whatever_note_is_selected() -> TestResult {
+    let mut app = app()?;
+    app.show(View::Memory);
+    remembered(&mut app, MemoryStatus::Current)?;
+    screen(&app, 120, 30)?;
+    press(&mut app, KeyCode::Right);
+    let asked = press(&mut app, KeyCode::Right);
+    assert!(
+        asked.iter().any(|e| matches!(e, Effect::Memory(ask)
+            if matches!(&ask.graph, Some((_, query)) if *query == protocol::ConnectionQuery::default()))),
+        "{asked:?}"
+    );
+    Ok(())
+}
