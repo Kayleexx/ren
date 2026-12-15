@@ -713,5 +713,37 @@ fn editing_an_agent_changes_later_tasks_only_and_refuses_a_stale_save()
         |row| row.get(0),
     )?;
     assert!(pinned.contains("review storage") && !pinned.contains("review networking"));
+    let after = started(&mut db, workspace, "sora", "second", 3)?;
+    let pinned: String = db.connection.query_row(
+        "SELECT config_json FROM runs WHERE id = ?1",
+        [after.run.to_string()],
+        |row| row.get(0),
+    )?;
+    assert!(pinned.contains("review networking") && !pinned.contains("review storage"));
+    Ok(())
+}
+
+#[test]
+fn every_creature_can_be_chosen_and_an_unchosen_one_is_valid_and_kept()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    let purpose = Purpose::try_from("keep notes".to_owned())?;
+    for creature in 0..protocol::Avatar::CREATURES {
+        let name = AgentName::try_from(format!("chosen{creature}"))?;
+        let chosen = protocol::Avatar {
+            creature,
+            colour: creature % protocol::Avatar::COLOURS,
+            face: creature % protocol::Avatar::FACES,
+        };
+        let id = u128::from(creature) + 10;
+        db.create_agent_as(workspace, &name, &purpose, Some(chosen), request(id))?;
+        assert_eq!(db.agent(workspace, &name)?.avatar, chosen);
+    }
+    for n in 0..24 {
+        let name = AgentName::try_from(format!("random{n}"))?;
+        let made = db.create_agent_as(workspace, &name, &purpose, None, request(100 + n))?;
+        assert!(made.avatar.valid(), "{:?}", made.avatar);
+        assert_eq!(db.agent(workspace, &name)?.avatar, made.avatar);
+    }
     Ok(())
 }

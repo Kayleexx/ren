@@ -443,6 +443,179 @@ def graph_lag_and_recovery():
     assert indexed("Pending") == [first]
 
 
+SPECIES = (
+    "cat bunny bear frog owl ghost fox axolotl panda corgi raccoon bat duck penguin hamster capybara dragon"
+).split()
+
+
+def agent(name):
+    listed = json.loads(ren("team", "list", "--json"))["agents"]
+    return next(found for found in listed if found["name"] == name)
+
+
+def identity(found):
+    return {key: found[key] for key in ("id", "name", "purpose", "version", "avatar")}
+
+
+def context_of(text):
+    return ren("inspect", finished(text)["id"], "--context")
+
+
+def restart():
+    detach()
+    ren("shutdown")
+
+
+def edit(name, typed, turns):
+    send("/team")
+    shows("YOUR TEAM")
+    names = [found["name"] for found in json.loads(ren("team", "list", "--json"))["agents"]]
+    for _ in names:
+        keys("Up")
+    for _ in range(names.index(name)):
+        keys("Down")
+    shows(f"@{name}  ")
+    keys("e")
+    shows("edit agent")
+    tmux("send-keys", "-t", "e", "-l", typed)
+    if turns:
+        keys("Tab")
+        for _ in range(turns):
+            keys("Right")
+    enter()
+    shows(f"saved @{name}")
+    keys("Escape")
+
+
+def creatures_and_editing():
+    start("@main")
+    send("/new kite Watches the build.")
+    shows("new agent")
+    keys("Tab")
+    for species in SPECIES:
+        keys("Right")
+        shows(f"‹ {species} ›")
+    keys("Right")
+    shows("‹ surprise me ›")
+    keys("Left")
+    enter()
+    talking_to("kite")
+    created = agent("kite")
+    assert created["avatar"]["creature"] == SPECIES.index("dragon"), created
+    ren("new", "wren", "Takes notes.")
+    random = agent("wren")["avatar"]
+    assert random["creature"] < 17 and random["colour"] < 6 and random["face"] < 3, random
+    send("alpha-question for kite")
+    shows("answer-alpha")
+    restart()
+    after = agent("kite")
+    assert identity(after) == identity(created), (created, after)
+    assert agent("wren")["avatar"] == random
+    start("@kite")
+    shows("answer-alpha")
+    ren("run", "kite", "take-your-time before the change", "--detach")
+    finished("take-your-time before the change", "running")
+    edit("kite", " Reports failures.", 1)
+    changed = agent("kite")
+    assert (changed["id"], changed["version"]) == (created["id"], 2), changed
+    assert changed["avatar"]["creature"] == 0, changed
+    assert changed["purpose"] == "Watches the build. Reports failures.", changed
+    finished("take-your-time before the change")
+    assert "Reports failures." not in context_of("take-your-time before the change")
+    ren("run", "kite", "gamma-question after the change")
+    assert "Reports failures." in context_of("gamma-question after the change")
+    switch("kite")
+    shows("answer-alpha")
+    restart()
+    assert identity(agent("kite")) == identity(changed)
+    start("@main")
+
+
+def greeting_name():
+    send("/settings")
+    shows("your name")
+    for _ in range(10):
+        keys("Down")
+    enter()
+    tmux("send-keys", "-t", "e", "-l", "Robin")
+    enter()
+    keys("Escape")
+    detach()
+    ren("shutdown")
+    tmux("new-session", "-d", "-s", "e", "-x", "130", "-y", "40", "-c", str(work), shlex.join([str(ren_bin)]))
+    shows("welcome back, Robin")
+    detach()
+    start("@main")
+
+
+def names(entity, *arguments):
+    said = ren("memory", "connections", entity, *arguments)
+    return {line.removeprefix("did you mean ").removesuffix("?") for line in said.splitlines() if line.startswith("did you mean")}
+
+
+def paging_names_and_periods():
+    detach()
+    ren("memory", "add", "graph: depot=Depot | primary_store | oldstore=Oldstore")
+    for n in range(40):
+        ren("memory", "add", f"graph: depot=Depot | uses | part{n}=Part {n}")
+    ren("memory", "add", "graph: depot=Depot | primary_store | newstore=Newstore")
+    deadline = time.monotonic() + 15
+    while graph("depot")["lagging"]:
+        assert time.monotonic() < deadline, "index did not settle"
+        time.sleep(0.05)
+    view = graph("depot")
+    newest = view["claims"][0]
+    assert newest["object"] == "newstore" and newest["conflicting"], newest
+    seen = [claim["object"] for claim in view["claims"]]
+    while view.get("next"):
+        view = graph("depot", "--before", str(view["next"]))
+        seen += [claim["object"] for claim in view["claims"]]
+    assert len(seen) == len(set(seen)) == 42, seen
+    assert view["claims"][-1]["object"] == "oldstore" and view["claims"][-1]["conflicting"], view
+
+    ren("memory", "add", "graph: cellar=Cellar | primary_store | first=First | 1000 | 2000")
+    later = json.loads(ren("memory", "add", "graph: cellar=Cellar | primary_store | second=Second | 2000", "--json"))
+    assert [claim["object"] for claim in indexed("cellar")] == ["second"]
+    periods = indexed("cellar", "--all-periods")
+    assert [(claim["object"], claim["conflicting"]) for claim in periods] == [("second", False), ("first", False)], periods
+
+    assert "Cellar" in names("cel")
+    assert not names("cel", "--agent", "sora")
+    ren("memory", "forget", later["memories"][0]["id"], "--yes")
+    assert "Second" not in names("sec")
+
+    ren("memory", "add", "A plain note with no links.")
+    start("@main")
+    keys("Tab", "Right", "Right")
+    shows("Depot → uses → Part 39")
+    keys("s")
+    tmux("send-keys", "-t", "e", "-l", "part 1")
+    shows("Part 1 · private")
+    shows("more names match")
+    enter()
+    shows("Depot → uses → Part 1")
+    keys("Escape")
+    shows("Depot → uses → Part 39")
+    keys("o")
+    wait(lambda s: "Depot → uses → Part 39" not in s and "Depot → uses → Part 9" in s, "older links")
+    detach()
+    start("@main")
+
+
+def learning_queue():
+    ren("memory", "learning", "on")
+    ren("run", "main", "take-your-time while others finish", "--detach")
+    finished("take-your-time while others finish", "running")
+    ren("run", "sora", "Remember that the delta-task release is on Fridays.")
+    view = json.loads(ren("memory", "learning", "--json"))["learning"]
+    assert "sora" in view["agents"], view
+    keys("Tab")
+    wait(lambda s: re.search(r"waiting: @main @sora *│", s), "every waiting agent named")
+    ren("memory", "learning", "off")
+    finished("take-your-time while others finish")
+    tmux("kill-session", "-t", "e")
+
+
 def graph_dependent_repair():
     ren("permissions", "sora", "shared_memory", "allow")
     repair_script = [
@@ -530,7 +703,8 @@ def main():
         start()
         for journey in [
             switching, mentions, delegation, permissions, concurrency, command_line, connections,
-            memory_lifecycle, temporal_evidence, sharing_and_revocation, graph_lag_and_recovery,
+            memory_lifecycle, temporal_evidence, sharing_and_revocation, creatures_and_editing,
+            greeting_name, paging_names_and_periods, learning_queue, graph_lag_and_recovery,
             graph_dependent_repair,
         ]:
             try:
