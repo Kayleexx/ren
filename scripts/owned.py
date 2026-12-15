@@ -52,7 +52,9 @@ class Owned:
             time.sleep(0.02)
         if stamp(pid) == recorded[0] and not self.reaped(pid):
             self.send(pid, group, signal.SIGKILL)
-        self.reaped(pid)
+            end = time.monotonic() + grace
+            while time.monotonic() < end and stamp(pid) == recorded[0] and not self.reaped(pid):
+                time.sleep(0.02)
         self.records.pop(pid, None)
         return True
 
