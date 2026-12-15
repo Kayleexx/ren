@@ -173,7 +173,7 @@ fn setting_up_later_opens_the_workspace_and_asks_for_a_model_when_needed() -> Te
     press(&mut app, KeyCode::Enter);
     let home = screen(&app, 120, 40)?;
     assert!(
-        home.contains("have a look around.") && home.contains("no model yet"),
+        home.contains("meet main.") && home.contains("no model yet"),
         "{home}"
     );
     app.update(Msg::Click(crate::tui::app::Click::View(View::Team)));

@@ -25,14 +25,14 @@ fn greeting(app: &App, theme: &Theme) -> (String, String) {
     let working = app.runs.iter().filter(|r| unfinished(r.status)).count();
     let (title, subtitle) = if app.exploring {
         (
-            "have a look around.",
-            "No model yet. /model sets one up.".to_owned(),
+            "welcome to ren. meet main.",
+            "Main is here. It needs a model: /model.".to_owned(),
         )
     } else if app.runs.is_empty() {
         let ready = if app.agents.len() > 1 {
             "Your agents are ready."
         } else {
-            "Your first agent is ready."
+            "Main is ready. Another agent is optional: /new."
         };
         ("what are we working on?", ready.to_owned())
     } else if working == 0 {

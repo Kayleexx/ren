@@ -14,7 +14,7 @@ What works today:
 - A `main` agent in every workspace, plus your own agents (a name and a purpose).
 - Memory that lasts across conversations: facts, methods and a record of past tasks, each with its source and history, which you can search, correct and forget.
 - Scoped connections between remembered facts. Explore their evidence, when they applied, and what Ren had recorded at an earlier point.
-- A terminal workspace with Work, Memory, Team and Runs views (`tab` moves between them). `ctrl+k` finds actions, agents, conversations, tasks, notes and files.
+- A terminal workspace with Home, Memory and Activity (`tab` moves between them; Team is one key away with `t` on Home). Home shows your agents and a journal of what really happened, each entry with its own action. `ctrl+k` finds actions, agents, conversations, tasks, notes and files.
 - Attaching a file to a question with `@path` or `@path#10-40`, shown before you send it.
 - Handing a task to another agent yourself, with its report shown in the conversation you asked from.
 - Conversations you can search, resume, rename and archive.
@@ -74,7 +74,7 @@ ren "which database does the design use?"
 - **Attach:** type `@` and pick a file (agents are listed first; write `@./name` for a file named like an agent). Add `#10-40` for lines. Up to five files and 32 KiB; they are sent with that message only.
 - **Actions:** `/` in an empty message lists them as you type.
 - **Find:** `ctrl+k`, then type. `tab` narrows to one kind of result. `/sessions` lists conversations (`ctrl+e` rename, `ctrl+x` archive).
-- **Runs:** every task, running ones first. A task shows its answer, the helpers it asked, and after a change which steps were kept, run again or thrown away. `ctrl+l` jumps there from a conversation; `/` searches.
+- **Activity:** every task, running ones first. A task shows its answer, the helpers it asked, and after a change which steps were kept, run again or thrown away. `ctrl+l` jumps there from a conversation; `/` searches.
 - **Context:** `c` on a task, or `/context`, shows exactly what the model was given, split into instructions, conversation, memory and results.
 - **Sidebar:** off by default. On a wide terminal `ctrl+t` shows your agents and their creatures, with helpers nested under them, how full the context is, and the CPU and memory of Ren and its daemon (`/usage` hides the last part).
 - **Steps:** `ctrl+o` moves through the tool steps in a conversation; `enter` opens one to see its inputs.
@@ -103,7 +103,7 @@ Setup lists installed models and, when Ollama is running, optional downloads tha
 
 The workspace respects `NO_COLOR` and falls back to ASCII outside UTF-8 locales. `/quiet`, or `REN_REDUCED_MOTION=1`, keeps the mascot and avatars still.
 
-Answers are shown as rendered Markdown: `ctrl+r` shows them as written, `ctrl+y` copies an answer or a single code block. Each agent has its own little creature, and Team shows what the selected one may do and has done. Click Ren, or press `ctrl+g`, to say hi; while a conversation is on screen the mouse is left to your terminal so you can select text.
+Answers are shown as rendered Markdown: `ctrl+r` shows them as written, `ctrl+y` copies an answer or a single code block. Each agent has its own little creature, and Team shows what the selected one may do and has done. Click Ren, or press `ctrl+g`, to say hi. The mouse is optional: a click acts when you release it on the same spot, every click has a key, and holding shift while dragging selects text in your terminal. `f2` (or the footer label) turns mouse capture off and on.
 
 Data lives in `~/.local/share/ren` (override with `--data-dir` or `REN_DATA_DIR`). An optional `~/.config/ren/config.toml` can hold a `[model]` section, applied with `ren settings --from-config`:
 
