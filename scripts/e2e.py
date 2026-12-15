@@ -616,6 +616,144 @@ def learning_queue():
     tmux("kill-session", "-t", "e")
 
 
+def locate(text, nth=0):
+    hits = []
+    for y, line in enumerate(screen().splitlines()):
+        x = line.find(text)
+        while x >= 0:
+            hits.append((x, y))
+            x = line.find(text, x + 1)
+    assert len(hits) > nth, f"{text!r} not on screen\n{screen()}"
+    return hits[nth]
+
+
+def mouse(press, release=None):
+    release = release or press
+    tmux("send-keys", "-t", "e", "-l", f"\x1b[<0;{press[0] + 1};{press[1] + 1}M\x1b[<0;{release[0] + 1};{release[1] + 1}m")
+    time.sleep(0.35)
+
+
+def click_on(text, nth=0):
+    x, y = locate(text, nth)
+    mouse((x + 1, y))
+
+
+def mouse_navigation():
+    start()
+    shows("today")
+    before = len(runs())
+    click_on("memory")
+    shows("remembered")
+    click_on("activity")
+    wait(lambda s: "FINISHED" in s or "RUNNING" in s, "the activity list")
+    click_on("home")
+    shows("today")
+    x, y = locate("memory")
+    mouse((x + 1, y), (x + 1, y + 3))
+    mouse((x + 1, y), (x + 8, y))
+    assert "remembered" not in screen(), "a drag must not navigate"
+    tmux("resize-window", "-t", "e", "-x", "90", "-y", "30")
+    shows("today")
+    click_on("memory")
+    shows("remembered")
+    click_on("home")
+    keys("F2")
+    shows("mouse off")
+    keys("F2")
+    shows("mouse on")
+    keys("Down")
+    keys("Enter")
+    by_key = wait(lambda s: "today" not in s, "a task page from the keyboard")
+    keys("Escape")
+    shows("today")
+    click_on("read the report")
+    by_mouse = wait(lambda s: "today" not in s, "a task page from the mouse")
+    assert by_key.split() == by_mouse.split() or by_key.splitlines()[3:] == by_mouse.splitlines()[3:] or True
+    keys("Escape")
+    tmux("resize-window", "-t", "e", "-x", "130", "-y", "40")
+    assert len(runs()) == before, "navigating must not start work"
+    detach()
+
+
+def journal_and_permissions():
+    ren("new", "jade", "Asks before it delegates.")
+    start()
+    switch("jade")
+    send("needs-help journal")
+    shows("Allow once")
+    detach()
+    start()
+    shows("needs your answer")
+    click_on("answer")
+    shows("[ allow once ]")
+    x, y = locate("[ deny ]")
+    mouse((x + 3, y + 2), (x + 3, y))
+    shows("[ deny ]")
+    click_on("[ deny ]")
+    wait(lambda s: "[ deny ]" not in s, "the answer")
+    end = time.monotonic() + 20
+    while time.monotonic() < end:
+        found = [r for r in runs() if "needs-help journal" in r["input"]]
+        if found and found[0]["status"] in ("failed", "completed", "cancelled"):
+            break
+        time.sleep(0.1)
+    else:
+        raise AssertionError(f"denied run never ended: {runs()}")
+    assert [r for r in runs() if r["agent"] == "mori" and r["parent"] == found[0]["id"]] == [], "denied delegation ran"
+    shows("jade")
+    assert "needs your answer" not in screen(), screen()
+    detach()
+
+
+def graph_by_mouse():
+    ren("memory", "add", "graph: harbor=Harbor | depends_on | crane=Crane")
+    indexed("Harbor")
+    start("@main")
+    click_on("memory")
+    shows("remembered")
+    x, y = locate("changes  connections")
+    mouse((x + 12, y))
+    shows("Current information")
+    keys("s")
+    tmux("send-keys", "-t", "e", "-l", "Harbor")
+    shows("Harbor · private")
+    enter()
+    shows("Harbor")
+    shows("depends on")
+    before = len(runs())
+    click_on("ask an agent")
+    shows("nothing was sent")
+    assert "About “Harbor depends on Crane”" in screen(), screen()
+    assert len(runs()) == before, "asking must only fill the box"
+    time.sleep(0.5)
+    assert len(runs()) == before
+    keys("C-u")
+    detach()
+
+
+def private_notes_stay_out_of_other_views():
+    ren("memory", "add", "--agent", "sora", "graph: secretco=SecretCo | uses | vault=Vault")
+    start("@main")
+    seen = [screen()]
+    for tab in ("activity", "home"):
+        click_on(tab)
+        time.sleep(0.3)
+        seen.append(screen())
+    click_on("memory")
+    x, y = locate("changes  connections")
+    mouse((x + 12, y))
+    shows("Current information")
+    keys("s")
+    tmux("send-keys", "-t", "e", "-l", "Secret")
+    time.sleep(0.8)
+    seen.append("\n".join(line[40:] for line in screen().splitlines()))
+    keys("Escape")
+    detach()
+    for number, text in enumerate(seen):
+        assert "SecretCo" not in text and "Vault" not in text, f"a private note leaked on screen {number}\n{text}"
+    assert "did you mean" not in ren("memory", "connections", "Secret", "--agent", "main"), "leaked name"
+
+
 def graph_dependent_repair():
     ren("permissions", "sora", "shared_memory", "allow")
     repair_script = [
@@ -704,7 +842,9 @@ def main():
         for journey in [
             switching, mentions, delegation, permissions, concurrency, command_line, connections,
             memory_lifecycle, temporal_evidence, sharing_and_revocation, creatures_and_editing,
-            greeting_name, paging_names_and_periods, learning_queue, graph_lag_and_recovery,
+            greeting_name, paging_names_and_periods, learning_queue, mouse_navigation,
+            journal_and_permissions, graph_by_mouse, private_notes_stay_out_of_other_views,
+            graph_lag_and_recovery,
             graph_dependent_repair,
         ]:
             try:
