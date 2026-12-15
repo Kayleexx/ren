@@ -230,9 +230,7 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
         .iter()
         .find(|a| super::attention::under(app, a.run, run.id))
     {
-        lines.extend(super::inline::permission(
-            app, theme, approval, width, false,
-        ));
+        lines.extend(super::inline::permission(app, theme, approval, width, false).0);
         lines.push(Line::default());
     }
     let tools: Vec<&RunStep> = report

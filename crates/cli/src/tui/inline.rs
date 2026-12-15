@@ -1,7 +1,8 @@
 use super::{
-    app::{App, Effect},
+    app::{App, Click, Effect},
     attention::{readable, under},
     permissions::explained,
+    tasks,
     theme::{Theme, wrap},
 };
 use protocol::{ApprovalKind, ApprovalView, Decision, OperationId, ReportView, Request, RunId};
@@ -10,6 +11,8 @@ use ratatui::{
     style::{Modifier, Style},
     text::{Line, Span},
 };
+
+pub(super) type Hit = (usize, u16, u16, Click);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Asked {
@@ -49,6 +52,7 @@ impl App {
                 format!("Ask {owner} to sum it up"),
                 format!("Talk to {}", report.helper),
                 "Inspect".to_owned(),
+                "Follow in activity".to_owned(),
             ],
         ))
     }
@@ -92,6 +96,22 @@ impl App {
         Some(Vec::new())
     }
 
+    pub(super) fn inline_click(&mut self, asked: Asked, at: usize) -> Vec<Effect> {
+        if !self.composer.is_empty() || self.composer.helper.is_some() {
+            return Vec::new();
+        }
+        match self.offer() {
+            Some((current, names)) if current == asked && at < names.len() => {
+                self.focus = None;
+                match asked {
+                    Asked::Approval(operation) => self.decide(operation, at),
+                    Asked::Report(_) => self.follow_report(at),
+                }
+            }
+            _ => Vec::new(),
+        }
+    }
+
     fn decide(&mut self, operation: OperationId, at: usize) -> Vec<Effect> {
         let Some(approval) = self
             .attention
@@ -128,10 +148,19 @@ impl App {
                 self.composer.set(format!(
                     "Summarize the report from @{helper} above and say what follows from it."
                 ));
-                self.submit()
+                self.notice = Some("nothing was sent · press enter to send it".to_owned());
+                Vec::new()
             }
             2 => self.select(helper),
-            _ => self.open(run, false),
+            3 => self.open(run, false),
+            _ => {
+                self.show(super::app::View::Runs);
+                self.run_index = tasks::matching(&self.runs, "")
+                    .iter()
+                    .position(|r| r.id == run)
+                    .unwrap_or(0);
+                self.open(run, false)
+            }
         }
     }
 }
@@ -141,8 +170,10 @@ fn buttons(
     names: &[String],
     chosen: Option<usize>,
     width: usize,
-) -> Vec<Line<'static>> {
+    click: impl Fn(usize) -> Click,
+) -> (Vec<Line<'static>>, Vec<Hit>) {
     let mut lines = Vec::new();
+    let mut hits = Vec::new();
     let mut spans: Vec<Span<'static>> = Vec::new();
     let mut used = 0;
     for (n, name) in names.iter().enumerate() {
@@ -159,11 +190,17 @@ fn buttons(
             lines.push(Line::from(std::mem::take(&mut spans)));
             used = 0;
         }
+        hits.push((
+            lines.len(),
+            u16::try_from(used).unwrap_or(u16::MAX),
+            u16::try_from(size - 1).unwrap_or(u16::MAX),
+            click(n),
+        ));
         used += size;
         spans.extend([Span::styled(label, style), Span::raw(" ")]);
     }
     lines.push(Line::from(spans));
-    lines
+    (lines, hits)
 }
 
 fn barred(theme: &Theme, style: Style, lines: Vec<Line<'static>>) -> Vec<Line<'static>> {
@@ -184,7 +221,7 @@ pub(super) fn permission(
     approval: &ApprovalView,
     width: usize,
     here: bool,
-) -> Vec<Line<'static>> {
+) -> (Vec<Line<'static>>, Vec<Hit>) {
     let inner = width.saturating_sub(4).clamp(1, 86);
     let wrapped = |text: &str, style: Style| {
         wrap(text, inner)
@@ -214,7 +251,7 @@ pub(super) fn permission(
             ApprovalKind::Outcome => "y it happened, n it did not",
         };
         lines.extend(wrapped(&format!("ctrl+a to answer: {keys}"), theme.accent));
-        return barred(theme, theme.attention, lines);
+        return (barred(theme, theme.attention, lines), Vec::new());
     }
     let asked = Asked::Approval(approval.operation);
     let chosen = app.focused(asked);
@@ -223,7 +260,15 @@ pub(super) fn permission(
         ApprovalKind::Outcome => &["It happened", "It did not"],
     };
     let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
-    lines.extend(buttons(theme, &names, chosen, inner));
+    let first = lines.len();
+    let (rows, hits) = buttons(theme, &names, chosen, inner, |n| {
+        Click::Decide(approval.operation, n)
+    });
+    lines.extend(rows);
+    let hits = hits
+        .into_iter()
+        .map(|(line, x, width, click)| (first + line, x + 4, width, click))
+        .collect();
     let always = if approval.tool == "delegate" {
         format!("@{agent} may ask any agent without asking again. Undo in permissions.")
     } else {
@@ -242,20 +287,30 @@ pub(super) fn permission(
         (_, None) => "send or clear your message to answer here, or press ctrl+a".to_owned(),
     };
     lines.extend(wrapped(&about, theme.muted));
-    barred(theme, theme.attention, lines)
+    (barred(theme, theme.attention, lines), hits)
 }
 
-pub(super) fn report_actions(app: &App, theme: &Theme, width: usize) -> Vec<Line<'static>> {
+pub(super) fn report_actions(
+    app: &App,
+    theme: &Theme,
+    width: usize,
+) -> (Vec<Line<'static>>, Vec<Hit>) {
     match app.offer() {
-        Some((asked @ Asked::Report(_), names)) => {
+        Some((asked @ Asked::Report(run), names)) => {
             let inner = width.saturating_sub(2).max(1);
-            let mut lines = buttons(theme, &names, app.focused(asked), inner);
+            let (mut lines, hits) = buttons(theme, &names, app.focused(asked), inner, |n| {
+                Click::Follow(run, n)
+            });
             for line in &mut lines {
                 line.spans.insert(0, Span::raw("  "));
             }
-            lines
+            let hits = hits
+                .into_iter()
+                .map(|(line, x, width, click)| (line, x + 2, width, click))
+                .collect();
+            (lines, hits)
         }
-        _ => Vec::new(),
+        _ => (Vec::new(), Vec::new()),
     }
 }
 

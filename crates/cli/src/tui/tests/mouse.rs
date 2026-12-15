@@ -147,3 +147,98 @@ fn a_menu_blocks_clicks_on_what_it_covers_and_a_resize_rebuilds_targets() -> Tes
     assert!(click_on(&theme, &Click::View(View::Memory)).is_some());
     Ok(())
 }
+
+fn with_report(app: &mut App) -> Result<(RunId, RunId), Box<dyn std::error::Error>> {
+    let parent = RunId::new(Uuid::from_u128(1));
+    let helper_run = RunId::new(Uuid::from_u128(2));
+    app.conversation = vec![said(
+        parent,
+        Some(protocol::ReportView {
+            helper: AgentName::try_from("sora".to_owned())?,
+            run: helper_run,
+            outdated: false,
+        }),
+    )];
+    app.view = View::Work;
+    app.home = false;
+    Ok((parent, helper_run))
+}
+
+#[test]
+fn report_buttons_click_like_their_keys_and_never_send() -> TestResult {
+    let mut app = populated()?;
+    let (parent, _) = with_report(&mut app)?;
+    let theme = draw_targets(&app)?;
+    let talk = click_on(&theme, &Click::Follow(parent, 2)).ok_or("no talk button")?;
+    let Some(Msg::Click(click)) = tap(&theme, talk) else {
+        return Err("button did not click".into());
+    };
+    app.update(Msg::Click(click));
+    assert_eq!(app.selected.as_str(), "sora");
+
+    let mut app = populated()?;
+    let (parent, _) = with_report(&mut app)?;
+    let theme = draw_targets(&app)?;
+    let sum = click_on(&theme, &Click::Follow(parent, 1)).ok_or("no sum-up button")?;
+    let Some(Msg::Click(click)) = tap(&theme, sum) else {
+        return Err("button did not click".into());
+    };
+    let effects = app.update(Msg::Click(click));
+    assert!(submitted(&effects).is_none(), "{effects:?}");
+    assert!(app.composer.to_string().contains("@sora"));
+    Ok(())
+}
+
+#[test]
+fn following_a_report_into_activity_keeps_the_draft_and_comes_back() -> TestResult {
+    let mut app = populated()?;
+    let (parent, helper_run) = with_report(&mut app)?;
+    let effects = app.click(Click::Follow(parent, 4));
+    assert_eq!(app.view, View::Runs);
+    assert!(matches!(effects.as_slice(), [Effect::Open(run)] if *run == helper_run));
+    press(&mut app, KeyCode::Esc);
+    app.click(Click::View(View::Work));
+    assert_eq!(app.view, View::Work);
+    assert_eq!(app.conversation.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_stale_or_blocked_report_click_does_nothing() -> TestResult {
+    let mut app = populated()?;
+    let (parent, _) = with_report(&mut app)?;
+    let other = RunId::new(Uuid::from_u128(99));
+    assert!(app.click(Click::Follow(other, 2)).is_empty());
+    assert_eq!(app.selected.as_str(), "main");
+    type_text(&mut app, "half a thought");
+    assert!(app.click(Click::Follow(parent, 2)).is_empty());
+    assert_eq!(app.selected.as_str(), "main");
+    assert_eq!(app.composer.to_string(), "half a thought");
+    Ok(())
+}
+
+#[test]
+fn an_inline_permission_button_answers_only_the_request_it_was_drawn_for() -> TestResult {
+    let mut app = populated()?;
+    app.conversation = vec![said(RunId::new(Uuid::from_u128(1)), None)];
+    app.view = View::Work;
+    app.home = false;
+    asked(&mut app)?;
+    let theme = draw_targets(&app)?;
+    let operation = protocol::OperationId::new(Uuid::from_u128(9));
+    let deny = click_on(&theme, &Click::Decide(operation, 2)).ok_or("no deny button")?;
+    let Some(Msg::Click(click)) = tap(&theme, deny) else {
+        return Err("button did not click".into());
+    };
+    let other = Click::Decide(protocol::OperationId::new(Uuid::from_u128(10)), 0);
+    assert!(app.click(other).is_empty(), "a different request");
+    let effects = app.update(Msg::Click(click));
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::Send(Request::Decide {
+            decision: protocol::Decision::Deny,
+            ..
+        })]
+    ));
+    Ok(())
+}

@@ -53,6 +53,7 @@ pub(super) struct Prefs {
     pub rail: bool,
     pub usage: bool,
     pub name: String,
+    pub explore: bool,
 }
 
 impl Default for Prefs {
@@ -66,6 +67,7 @@ impl Default for Prefs {
             rail: false,
             usage: true,
             name: String::new(),
+            explore: false,
         }
     }
 }

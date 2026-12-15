@@ -948,10 +948,14 @@ fn conversation(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect, wid
             .pending_here()
             .filter(|a| attention::under(app, a.run, message.run))
         {
-            lines.extend(inline::permission(app, theme, approval, width, true));
+            let (rows, hits) = inline::permission(app, theme, approval, width, true);
+            transcript.mark(lines.len(), hits);
+            lines.extend(rows);
         }
         if next.is_none() {
-            lines.extend(inline::report_actions(app, theme, width));
+            let (rows, hits) = inline::report_actions(app, theme, width);
+            transcript.mark(lines.len(), hits);
+            lines.extend(rows);
         }
         if let Some(inspected) = app
             .inspected
@@ -964,7 +968,7 @@ fn conversation(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect, wid
     }
     app.steps.groups.set(walk.ordinal);
     transcript.focus = walk.focus_line;
-    transcript.draw(app, frame, area);
+    transcript.draw(app, theme, frame, area);
 }
 
 fn user_block(theme: &Theme, text: &str, width: usize) -> Vec<Line<'static>> {
@@ -1005,9 +1009,18 @@ struct Transcript {
     starts: Vec<(RunId, usize, usize)>,
     height: usize,
     focus: Option<(usize, usize)>,
+    hits: Vec<inline::Hit>,
 }
 
 impl Transcript {
+    fn mark(&mut self, pending: usize, hits: Vec<inline::Hit>) {
+        let base = self.height + pending;
+        self.hits.extend(
+            hits.into_iter()
+                .map(|(line, x, width, click)| (base + line, x, width, click)),
+        );
+    }
+
     fn begin(&mut self, run: RunId) {
         let nth = self.starts.iter().filter(|s| s.0 == run).count();
         self.starts.push((run, nth, self.height));
@@ -1078,9 +1091,16 @@ impl Transcript {
         top
     }
 
-    fn draw(&self, app: &App, frame: &mut Frame<'_>, area: Rect) {
+    fn draw(&self, app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
         let rows = usize::from(area.height);
         let top = self.top(app, rows, area.width);
+        for (line, x, width, click) in &self.hits {
+            let (line, x, width) = (*line, *x, *width);
+            if line >= top && line < top + rows {
+                let at = Rect::new(area.x + x, area.y + (line - top) as u16, width, 1);
+                theme.target(at.intersection(area), click.clone());
+            }
+        }
         let mut visible: Vec<Line<'static>> = Vec::with_capacity(rows);
         let mut start = 0;
         for chunk in &self.chunks {

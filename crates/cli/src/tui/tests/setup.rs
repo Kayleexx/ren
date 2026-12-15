@@ -105,8 +105,12 @@ fn downloads_ask_first_can_be_cancelled_and_never_offer_what_cannot_run() -> Tes
     for _ in 0..3 {
         press(&mut app, KeyCode::Down);
     }
-    assert!(press(&mut app, KeyCode::Enter).is_empty());
+    assert!(matches!(
+        press(&mut app, KeyCode::Enter).as_slice(),
+        [Effect::SavePrefs]
+    ));
     assert!(!app.quit && app.exploring && app.overlay.is_none());
+    assert!(app.prefs.explore, "the choice to look around is remembered");
     Ok(())
 }
 

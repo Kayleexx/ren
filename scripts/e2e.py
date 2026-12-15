@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import json, os, re, shlex, signal, socket, sqlite3, subprocess, sys, tempfile, time
+import json, os, shutil, re, shlex, signal, socket, sqlite3, subprocess, sys, tempfile, time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -764,6 +764,78 @@ def private_notes_stay_out_of_other_views():
     assert "did you mean" not in ren("memory", "connections", "Secret", "--agent", "main"), "leaked name"
 
 
+class Fresh:
+    def __enter__(self):
+        self.saved = dict(env), work, tmux_socket
+        self.base = base / "fresh"
+        shutil.rmtree(self.base, ignore_errors=True)
+        (self.base / "work").mkdir(parents=True)
+        env.update(HOME=str(self.base), REN_DATA_DIR=str(self.base / "data"), XDG_CONFIG_HOME=str(self.base / "config"))
+        globals()["work"] = self.base / "work"
+        return self
+
+    def __exit__(self, *failure):
+        try:
+            tmux("kill-session", "-t", "e", missing_ok=True)
+            if (self.base / "data" / "rend.sock").exists():
+                pid = daemon_pid()
+                if pid:
+                    owned.adopt(pid, str(self.base / "data"))
+                ren("shutdown")
+        finally:
+            owned.stop_all()
+            env.clear()
+            env.update(self.saved[0])
+            globals()["work"] = self.saved[1]
+
+
+def first_launch():
+    tmux("kill-session", "-t", "e", missing_ok=True)
+    tmux("new-session", "-d", "-s", "e", "-x", "130", "-y", "40", "-c", str(work), str(ren_bin))
+    return shows("where should your agents think?")
+
+
+def onboarding():
+    with Fresh():
+        first = first_launch()
+        for choice in ("Use a local model", "Connect a provider", "Explore first"):
+            assert choice in first, first
+        assert "ren team list" not in first
+        keys("Down", "Down")
+        enter()
+        shows("no model yet")
+        assert composer(screen())[0], "Main must be ready to talk without a model"
+        refused = subprocess.run([ren_bin, "team", "list", "--json"], cwd=work, env=env, capture_output=True, text=True, timeout=30)
+        assert refused.returncode == 2 and "not_set_up" in refused.stdout, (refused.returncode, refused.stdout)
+        detach()
+        tmux("new-session", "-d", "-s", "e", "-x", "130", "-y", "40", "-c", str(work), str(ren_bin))
+        wait(lambda s: composer(s)[0], "the workspace again")
+        assert "where should your agents think?" not in screen(), "onboarding repeated"
+        send("hello before any model")
+        wait(lambda t: "Use a local model" in t, "setup asking for a model")
+        refused = subprocess.run([ren_bin, "work", "--json"], cwd=work, env=env, capture_output=True, text=True, timeout=30)
+        assert refused.returncode == 2, "sending without a model must not create a workspace or a task"
+        keys("Escape")
+        keys("C-u")
+        detach()
+
+
+def unreachable_model_and_recovery():
+    with Fresh():
+        failed = subprocess.run(
+            [ren_bin, "settings", "--endpoint", "http://127.0.0.1:9/v1", "--model", "nothing"],
+            cwd=work, env=env, capture_output=True, text=True, timeout=60,
+        )
+        assert failed.returncode == 2, (failed.returncode, failed.stderr, failed.stdout)
+        message = (failed.stderr + failed.stdout).lower()
+        assert "127.0.0.1:9" in message or "connect" in message or "reach" in message, message
+        assert "api key" not in message and "secret" not in message
+        again = subprocess.run([ren_bin, "run", "main", "hello"], cwd=work, env=env, capture_output=True, text=True, timeout=60)
+        assert again.returncode == 2 and "set up" in (again.stderr + again.stdout).lower(), (again.returncode, again.stderr, again.stdout)
+        ren("settings", "--script", str(base / "script.json"), "--no-verify")
+        assert "plain mock reply" in ren("run", "main", "hello")
+
+
 def graph_dependent_repair():
     ren("permissions", "sora", "shared_memory", "allow")
     repair_script = [
@@ -840,6 +912,7 @@ def graph_dependent_repair():
 
 
 def main():
+    only = set(os.environ.get("E2E_ONLY", "").split())
     try:
         (work / "src").mkdir(parents=True)
         (work / "Cargo.toml").write_text("[package]\n")
@@ -852,11 +925,13 @@ def main():
         for journey in [
             switching, mentions, delegation, permissions, concurrency, command_line, connections,
             memory_lifecycle, temporal_evidence, sharing_and_revocation, creatures_and_editing,
-            greeting_name, paging_names_and_periods, learning_queue, mouse_navigation,
+            greeting_name, paging_names_and_periods, learning_queue, onboarding, unreachable_model_and_recovery, mouse_navigation,
             journal_and_permissions, graph_by_mouse, private_notes_stay_out_of_other_views,
             graph_lag_and_recovery,
             graph_dependent_repair,
         ]:
+            if only and journey.__name__ not in only:
+                continue
             try:
                 journey()
             except Exception:

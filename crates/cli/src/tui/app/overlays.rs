@@ -40,6 +40,10 @@ impl App {
                     self.quit = self.setup_only;
                     self.exploring = self.workspace.is_none();
                     self.overlay = None;
+                    if self.exploring && !self.prefs.explore {
+                        self.prefs.explore = true;
+                        return vec![Effect::SavePrefs];
+                    }
                     return vec![];
                 }
                 effects

@@ -23,6 +23,8 @@ pub(in crate::tui) enum Click {
     Entry(usize),
     Run(RunId),
     Answer(OperationId),
+    Decide(OperationId, usize),
+    Follow(RunId, usize),
 }
 
 #[derive(Debug)]

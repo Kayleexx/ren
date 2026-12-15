@@ -215,18 +215,24 @@ fn a_report_offers_to_talk_to_the_helper_or_have_it_summed_up() -> TestResult {
         }),
     )];
     let shown = screen(&app, 110, 30)?;
-    for expected in ["reported back", "outdated", "Talk to sora", "Inspect"] {
+    for expected in [
+        "reported back",
+        "outdated",
+        "Talk to sora",
+        "Inspect",
+        "Follow in activity",
+    ] {
         assert!(shown.contains(expected), "{expected}\n{shown}");
     }
     assert!(press(&mut app, KeyCode::Enter).is_empty());
     press(&mut app, KeyCode::Right);
     press(&mut app, KeyCode::Right);
-    assert!(matches!(
-        press(&mut app, KeyCode::Enter).as_slice(),
-        [Effect::Submit {
-            request: Request::Submit { agent, .. },
-            ..
-        }] if agent.is_main()
-    ));
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
+    assert!(app.composer.to_string().contains("@sora"));
+    assert!(
+        app.notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("nothing was sent"))
+    );
     Ok(())
 }

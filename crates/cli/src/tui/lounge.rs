@@ -233,7 +233,7 @@ pub(super) fn draw(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) 
         Paragraph::new(Line::styled(heading, theme.muted)),
         Rect::new(x, y, width, 1),
     );
-    let team = format!("team {} t", theme.glyphs.sep);
+    let team = format!("manage agents {} t", theme.glyphs.sep);
     let team_width = team.chars().count() as u16;
     if width > team_width + 12 {
         let spot = Rect::new(x + width - team_width, y, team_width, 1);

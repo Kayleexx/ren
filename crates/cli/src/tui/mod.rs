@@ -171,7 +171,13 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
             app.restore(prefs::Place::load(&data, workspace.id));
             app.opened(workspace);
         }
-        Err(ClientError::Refused(body)) if body.kind == ErrorKind::NotSetUp => app.onboard(),
+        Err(ClientError::Refused(body)) if body.kind == ErrorKind::NotSetUp => {
+            if app.prefs.explore {
+                app.exploring = true;
+            } else {
+                app.onboard();
+            }
+        }
         Err(error) => return Err(error),
     }
     let mut screen = Screen::enter()?;

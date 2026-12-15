@@ -1,5 +1,6 @@
 use super::{
     app::{App, Click, Effect, Overlay, View, elapsed},
+    inline::Asked,
     permissions::explained,
     tasks,
     theme::{Theme, fit},
@@ -286,6 +287,8 @@ impl App {
                 }
             }
             Click::Run(run) => self.open(run, false),
+            Click::Decide(operation, at) => self.inline_click(Asked::Approval(operation), at),
+            Click::Follow(run, at) => self.inline_click(Asked::Report(run), at),
             Click::Answer(operation) => {
                 self.overlay = Some(Overlay::Question(operation));
                 Vec::new()
