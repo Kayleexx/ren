@@ -60,27 +60,30 @@ def prepare(base, env):
 def run(reduced):
     with tempfile.TemporaryDirectory() as base:
         env = dict(os.environ, REN_DATA_DIR=f"{base}/data", TERM="xterm-256color", COLORTERM="truecolor")
-        prepare(base, env)
-        if reduced:
-            env["REN_REDUCED_MOTION"] = "1"
-        pid, fd = pty.fork()
-        if pid == 0:
-            os.chdir(f"{base}/work")
-            os.execve(bin_dir / "ren", ["ren"], env)
-        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 44, 150, 0, 0))
         try:
-            label = "reduced motion, " if reduced else ""
-            drain(fd, 2)
-            os.write(fd, b"which database does it use?\r")
-            drain(fd, 4)
-            measure(label + "idle", pid, fd, seconds)
-            os.write(fd, b"write the guide\r")
-            drain(fd, 1)
-            measure(label + "helpers working", pid, fd, min(seconds, 10))
+            prepare(base, env)
+            if reduced:
+                env["REN_REDUCED_MOTION"] = "1"
+            pid, fd = pty.fork()
+            if pid == 0:
+                os.chdir(f"{base}/work")
+                os.execve(bin_dir / "ren", ["ren"], env)
+            fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 44, 150, 0, 0))
+            try:
+                label = "reduced motion, " if reduced else ""
+                drain(fd, 2)
+                os.write(fd, b"which database does it use?\r")
+                drain(fd, 4)
+                measure(label + "idle", pid, fd, seconds)
+                os.write(fd, b"write the guide\r")
+                drain(fd, 1)
+                measure(label + "helpers working", pid, fd, min(seconds, 10))
+            finally:
+                os.kill(pid, 9)
+                os.waitpid(pid, 0)
         finally:
-            os.kill(pid, 9)
-            os.waitpid(pid, 0)
             subprocess.run([bin_dir / "ren", "shutdown"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
 
 
 print(bin_dir)

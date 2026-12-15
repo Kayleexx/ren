@@ -2,6 +2,9 @@
 import json, os, re, shlex, signal, socket, sqlite3, subprocess, sys, tempfile, time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from owned import Owned
+
 root = Path(__file__).resolve().parent.parent
 bin_dir = Path(sys.argv[1] if len(sys.argv) > 1 else root / "target/release").resolve()
 ren_bin = bin_dir / "ren"
@@ -9,6 +12,7 @@ temporary = tempfile.TemporaryDirectory(prefix="ren-e2e-")
 base = Path(temporary.name)
 work = base / "work"
 tmux_socket = base.name
+owned = Owned()
 env = {
     "PATH": os.environ["PATH"],
     "HOME": str(base),
@@ -56,6 +60,11 @@ script = [
     say("answer-alpha", "alpha-question"),
     say("plain mock reply", ""),
 ]
+
+
+def daemon_pid():
+    found = re.search(r"\bpid (\d+),", ren("doctor"))
+    return int(found.group(1)) if found else None
 
 
 def ren(*arguments):
@@ -415,9 +424,10 @@ def graph_lag_and_recovery():
     path = base / "data" / "ren.db"
     with sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True) as database:
         assert database.execute("SELECT seq FROM knowledge_rebuild").fetchone() == (0,)
-    daemon = re.search(r"\bpid (\d+),", ren("doctor"))
+    daemon = daemon_pid()
     assert daemon, "isolated daemon PID unavailable"
-    os.kill(int(daemon.group(1)), signal.SIGKILL)
+    assert owned.adopt(daemon, str(base / "data")), "the daemon is not this run's"
+    owned.stop(daemon, number=signal.SIGKILL)
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
         with socket.socket(socket.AF_UNIX) as probe:
@@ -855,12 +865,17 @@ def main():
             print(f"ok    {journey.__name__}", flush=True)
     finally:
         try:
+            assert tmux_socket.startswith("ren-e2e-")
             tmux("kill-server", missing_ok=True)
         finally:
             try:
                 if (base / "data" / "rend.sock").exists():
+                    pid = daemon_pid()
+                    if pid:
+                        owned.adopt(pid, str(base / "data"))
                     ren("shutdown")
             finally:
+                owned.stop_all()
                 temporary.cleanup()
 
 

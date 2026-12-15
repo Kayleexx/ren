@@ -168,6 +168,23 @@ fn sigterm_shuts_down_cleanly() -> TestResult {
 }
 
 #[test]
+fn removing_the_data_directory_stops_the_daemon() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let data = temp.path().join("data");
+    let mut daemon = start(&data)?;
+    fs::remove_dir_all(&data)?;
+    let (done, exited) = mpsc::channel();
+    let waiter = thread::spawn(move || {
+        let status = daemon.0.wait();
+        let _ = done.send(());
+        status
+    });
+    exited.recv_timeout(DEADLINE)?;
+    assert!(waiter.join().map_err(|_| "waiter panicked")??.success());
+    Ok(())
+}
+
+#[test]
 fn bad_requests_get_a_typed_error_and_the_daemon_survives() -> TestResult {
     let temp = tempfile::tempdir()?;
     let data = temp.path().join("data");

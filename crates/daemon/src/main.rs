@@ -154,7 +154,13 @@ fn run(args: Args) -> Result<(), DaemonError> {
                 source,
             })?;
         let runtime = Runtime::start(store.clone(), data_dir).await?;
-        server::serve(&socket, status, runtime).await?;
+        server::serve(
+            &socket,
+            lock.directory().path().join("rend.lock"),
+            status,
+            runtime,
+        )
+        .await?;
         record(EventKind::DaemonStopped).await?;
         Ok(())
     })

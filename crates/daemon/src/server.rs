@@ -6,14 +6,17 @@ use protocol::{
     Request, RequestId, Response, ResponseEnvelope, decode_request, encode,
 };
 use runtime::{agent::Runtime, paths::DataDirLock};
+use rustix::fs::inotify;
 use std::{
-    fs, io,
+    fs,
+    io::{self, Read},
     os::unix::{
         fs::{FileTypeExt, PermissionsExt},
         net::UnixListener as StdListener,
     },
     path::PathBuf,
     sync::Arc,
+    thread,
     time::Duration,
 };
 use tokio::{
@@ -79,9 +82,34 @@ impl Drop for Socket {
     }
 }
 
-/// Serves requests until SIGINT or SIGTERM, then stops execution and drains connections.
+fn watch_lock(lock: PathBuf, stop: Arc<Notify>) -> io::Result<()> {
+    let fd = inotify::init(inotify::CreateFlags::CLOEXEC)?;
+    let events = inotify::WatchFlags::DELETE
+        | inotify::WatchFlags::DELETE_SELF
+        | inotify::WatchFlags::MOVED_FROM
+        | inotify::WatchFlags::MOVE_SELF;
+    inotify::add_watch(&fd, lock.parent().unwrap_or(&lock), events)?;
+    let mut events = fs::File::from(fd);
+    thread::Builder::new()
+        .name("lock-watch".into())
+        .spawn(move || {
+            let mut buffer = [0_u8; 1024];
+            loop {
+                match events.read(&mut buffer) {
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                    Err(_) | Ok(0) => return,
+                    Ok(_) if !lock.exists() => return stop.notify_one(),
+                    Ok(_) => {}
+                }
+            }
+        })?;
+    Ok(())
+}
+
+/// Serves requests until SIGINT, SIGTERM or removal of the data directory lock, then stops execution and drains connections.
 pub(crate) async fn serve(
     socket: &Socket,
+    lock: PathBuf,
     status: DaemonStatus,
     runtime: Runtime,
 ) -> Result<(), DaemonError> {
@@ -90,15 +118,16 @@ pub(crate) async fn serve(
         .try_clone()
         .and_then(UnixListener::from_std)
         .map_err(io_error("listen on the socket"))?;
-    let watch = |kind| signal(kind).map_err(io_error("watch for signals"));
-    let mut interrupt = watch(SignalKind::interrupt())?;
-    let mut terminate = watch(SignalKind::terminate())?;
+    let signals = |kind| signal(kind).map_err(io_error("watch for signals"));
+    let mut interrupt = signals(SignalKind::interrupt())?;
+    let mut terminate = signals(SignalKind::terminate())?;
     // A closing terminal must not stop work, so SIGHUP is received and ignored.
-    let _hangup = watch(SignalKind::hangup())?;
+    let _hangup = signals(SignalKind::hangup())?;
     let status = Arc::new(status);
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let mut connections = JoinSet::new();
     let stop = Arc::new(Notify::new());
+    watch_lock(lock, Arc::clone(&stop)).map_err(io_error("watch the data directory"))?;
     tracing::info!(pid = status.pid, "ready");
 
     loop {

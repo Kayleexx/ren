@@ -22,3 +22,5 @@
 *.sock
 rend.lock
 *.log
+
+__pycache__/
