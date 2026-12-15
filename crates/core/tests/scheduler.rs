@@ -723,14 +723,18 @@ async fn a_model_cannot_make_a_rule() -> TestResult {
 async fn an_answer_built_on_a_file_that_changed_is_redone() -> TestResult {
     let script = json!([
         { "role": "user", "reply": calls("read_file", json!({ "path": "note.txt" })) },
-        { "role": "tool", "contains": "heliotrope", "delay_ms": 600, "reply": reply("heliotrope") },
+        { "role": "tool", "contains": "heliotrope", "delay_ms": 2000, "reply": reply("heliotrope") },
         { "role": "tool", "contains": "violet", "reply": reply("violet") }
     ]);
     let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
     let client = fixture.start().await?;
     let run = client.submit("main", "what colour").await?;
-    client.until(run, |r| r.steps.len() == 1).await?;
-    sleep(Duration::from_millis(200)).await;
+    client
+        .until(run, |r| {
+            r.steps.iter().any(|s| s.label.starts_with("read_file"))
+        })
+        .await?;
+    sleep(Duration::from_millis(50)).await;
     std::fs::write(fixture.temp.path().join("work/note.txt"), "violet")?;
     let report = client.finished(run).await?;
     assert_eq!(report.run.result.as_deref(), Some("violet"));
