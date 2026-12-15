@@ -560,7 +560,7 @@ fn memory_cost() -> Outcome {
         Ok(())
     };
     let mut made = 0;
-    for size in [100, 1_000, 10_000] {
+    for size in [100, 1_000, 10_000, 100_000] {
         while made < size {
             let text = format!(
                 "note {made}: the {} service uses the {} layer for project {}",

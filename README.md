@@ -35,7 +35,7 @@ cd ~/some/project
 ren                      # pick a model, then talk to @main
 ```
 
-Setup offers three ways in: use a local model, connect a provider, or explore first without either. Ren never installs servers, and downloads a model only when you confirm it. With a hosted model, your prompts, conversation history and any file the agent reads are sent to that provider.
+Setup offers three ways in: use a local model, connect a provider, or explore first without either. Exploring is remembered, so the next launch opens the workspace straight away; `/model` sets a model up whenever you want one. Ren never installs servers, and downloads a model only when you confirm it. With a hosted model, your prompts, conversation history and any file the agent reads are sent to that provider.
 
 ```sh
 ren "which database does this project use?"
@@ -97,7 +97,7 @@ ren permissions main read_file deny       # allow, ask or deny, per agent and to
 
 Without a terminal, a task that needs an answer exits with status 3 and says how to answer; nothing is approved by itself. In the workspace, `ctrl+a` answers.
 
-`ren shutdown` (or `/shutdown` in the workspace) stops the daemon. Unfinished tasks resume when it next starts. After an upgrade the next command replaces an idle daemon from the older build and migrates its data; if it still has unfinished tasks, Ren says so and `ren shutdown` replaces it when you are ready. `ren doctor` shows both builds. There is no downgrade.
+`ren shutdown` (or `/shutdown` in the workspace) stops the daemon. Unfinished tasks resume when it next starts. After an upgrade the next command replaces an idle daemon from the older build and migrates its data; if it still has unfinished tasks, Ren says so and `ren shutdown` replaces it when you are ready. `ren doctor` shows both builds. There is no downgrade. The daemon also stops by itself if its data directory is deleted.
 
 Setup lists installed models and, when Ollama is running, optional downloads that fit your machine. Nothing is downloaded without confirmation, and Ren never installs software. `/settings` changes the theme, mascot, animations, keys, mouse and the optional name Ren greets you by; `/model` changes the model.
 
