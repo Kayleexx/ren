@@ -50,7 +50,7 @@ fn answered(database: &mut Database, execution: &Execution, text: &str) -> Outco
 }
 
 /// What a model call made now would be given.
-fn recalled(database: &mut Database, execution: &Execution) -> Outcome<String> {
+pub(super) fn recalled(database: &mut Database, execution: &Execution) -> Outcome<String> {
     let begun = database.begin_invocation(execution, usize::MAX, |snapshot| {
         let texts: Vec<&str> = snapshot
             .recall

@@ -14,12 +14,12 @@ const BRANCHES: [(&str, &str, &str); 3] = [
     ("nami", "document networking", "networking uses plain tcp"),
 ];
 
-struct Workload {
-    ws: WorkspaceId,
-    parent: RunId,
-    facts: Vec<MemoryId>,
-    resumed: Execution,
-    synthesis: InvocationId,
+pub(super) struct Workload {
+    pub(super) ws: WorkspaceId,
+    pub(super) parent: RunId,
+    pub(super) facts: Vec<MemoryId>,
+    pub(super) resumed: Execution,
+    pub(super) synthesis: InvocationId,
 }
 
 fn delegations() -> Vec<ToolCall> {
@@ -45,7 +45,7 @@ fn answered_branches(db: &mut Database, parent: RunId) -> Outcome<()> {
     Ok(())
 }
 
-fn workload(db: &mut Database, ws: WorkspaceId) -> Outcome<Workload> {
+pub(super) fn workload(db: &mut Database, ws: WorkspaceId) -> Outcome<Workload> {
     workload_with(db, ws, false)
 }
 

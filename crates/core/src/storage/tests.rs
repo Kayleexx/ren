@@ -1,7 +1,9 @@
 mod context;
+mod faults;
 mod graph;
 mod graph_bench;
 mod memory;
+mod recall_bench;
 mod repair;
 mod reports;
 mod sessions;
