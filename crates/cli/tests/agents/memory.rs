@@ -410,3 +410,50 @@ fn memory_survives_a_killed_daemon_and_is_managed_from_the_command_line() -> Tes
     );
     Ok(())
 }
+
+#[test]
+fn repeated_kills_during_projection_lose_no_connection_and_duplicate_none() -> TestResult {
+    let ren = Ren::new()?;
+    use_mock(&ren)?;
+    let total = 60;
+    let mut ids = Vec::new();
+    for number in 0..total {
+        let line = format!("graph: hub=Hub | uses | leaf{number}=Leaf{number:02}");
+        let saved = ren.json(&["memory", "add", &line, "--json"])?;
+        ids.push(
+            saved["memories"][0]["id"]
+                .as_str()
+                .ok_or("note id")?
+                .to_owned(),
+        );
+        if number % 20 == 10 {
+            ren.kill_daemon()?;
+        }
+    }
+    for pause in [0, 15, 60] {
+        thread::sleep(Duration::from_millis(pause));
+        ren.kill_daemon()?;
+    }
+    let cutoff = Instant::now() + DEADLINE;
+    for (number, id) in ids.iter().enumerate() {
+        let leaf = format!("Leaf{number:02}");
+        let claim = loop {
+            let view = ren.json(&["memory", "connections", &leaf, "--json"])?;
+            let claims = view["connections"]["claims"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            if !claims.is_empty() {
+                break claims;
+            }
+            assert!(Instant::now() < cutoff, "{leaf} never became a connection");
+            thread::sleep(Duration::from_millis(40));
+        };
+        assert_eq!(claim.len(), 1, "{leaf} was published more than once");
+        assert_eq!(claim[0]["memory"].as_str(), Some(id.as_str()));
+    }
+    ren.kill_daemon()?;
+    let lock = DataDir::resolve(Some(ren.data()), |_| None)?.lock()?;
+    Database::open(&lock)?;
+    Ok(())
+}
