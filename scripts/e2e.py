@@ -103,6 +103,14 @@ def shows(text):
     return wait(lambda s: text in s, repr(text))
 
 
+def home_text(s):
+    return any(line.strip().startswith(("today", "while you were away")) and "update" not in line for line in s.splitlines())
+
+
+def on_home():
+    return wait(home_text, "the journal")
+
+
 def composer(s):
     lines = s.splitlines()
     for n, line in enumerate(lines):
@@ -148,6 +156,7 @@ def send(text):
 
 def start(*arguments, size=("130", "40")):
     command = shlex.join([str(ren_bin), *arguments])
+    tmux("kill-session", "-t", "e", missing_ok=True)
     tmux("new-session", "-d", "-s", "e", "-x", size[0], "-y", size[1], "-c", str(work), command)
     wait(lambda s: composer(s)[0], "the workspace")
 
@@ -650,20 +659,20 @@ def click_on(text, nth=0):
 
 def mouse_navigation():
     start()
-    shows("today")
+    on_home()
     before = len(runs())
     click_on("memory")
     shows("remembered")
     click_on("activity")
     wait(lambda s: "FINISHED" in s or "RUNNING" in s, "the activity list")
     click_on("home")
-    shows("today")
+    on_home()
     x, y = locate("memory")
     mouse((x + 1, y), (x + 1, y + 3))
     mouse((x + 1, y), (x + 8, y))
     assert "remembered" not in screen(), "a drag must not navigate"
     tmux("resize-window", "-t", "e", "-x", "90", "-y", "30")
-    shows("today")
+    on_home()
     click_on("memory")
     shows("remembered")
     click_on("home")
@@ -673,11 +682,11 @@ def mouse_navigation():
     shows("mouse on")
     keys("Down")
     keys("Enter")
-    by_key = wait(lambda s: "today" not in s, "a task page from the keyboard")
+    by_key = wait(lambda s: not home_text(s), "a task page from the keyboard")
     keys("Escape")
-    shows("today")
+    on_home()
     click_on("read the report")
-    by_mouse = wait(lambda s: "today" not in s, "a task page from the mouse")
+    by_mouse = wait(lambda s: not home_text(s), "a task page from the mouse")
     assert by_key.split() == by_mouse.split() or by_key.splitlines()[3:] == by_mouse.splitlines()[3:] or True
     keys("Escape")
     tmux("resize-window", "-t", "e", "-x", "130", "-y", "40")
@@ -836,6 +845,66 @@ def unreachable_model_and_recovery():
         assert "plain mock reply" in ren("run", "main", "hello")
 
 
+def invocations():
+    with sqlite3.connect(f"{(base / 'data' / 'ren.db').as_uri()}?mode=ro", uri=True) as database:
+        return database.execute("SELECT COUNT(*) FROM model_invocations").fetchone()[0], database.execute("SELECT COUNT(*) FROM runs").fetchone()[0]
+
+
+def zero_inference():
+    ren("memory", "add", "--agent", "main", "graph: zeta=Zeta | uses | eta=Eta")
+    indexed("Zeta")
+    ren("run", "main", "prime the counter")
+    before = invocations()
+    assert before[0] > 0
+    start()
+    keys("C-g")
+    for _ in range(3):
+        keys("Tab")
+    on_home()
+    keys("Down", "Enter")
+    wait(lambda t: not home_text(t), "a task page")
+    keys("Escape")
+    keys("t")
+    shows("YOUR TEAM")
+    keys("Escape")
+    click_on("home")
+    click_on("memory")
+    shows("remembered")
+    keys("Down", "Down")
+    x, y = locate("changes  connections")
+    mouse((x + 12, y))
+    shows("Current information")
+    keys("s")
+    tmux("send-keys", "-t", "e", "-l", "Zeta")
+    shows("Zeta · private")
+    enter()
+    shows("uses")
+    keys("q")
+    wait(lambda t: "About “Zeta uses Eta”" in composer(t)[1], "the question in the composer")
+    keys("C-u")
+    click_on("memory")
+    shows("remembered")
+    click_on("activity")
+    keys("Down", "Enter")
+    keys("c")
+    keys("Escape", "Escape")
+    keys("F2")
+    keys("F2")
+    tmux("resize-window", "-t", "e", "-x", "90", "-y", "30")
+    time.sleep(0.5)
+    tmux("resize-window", "-t", "e", "-x", "130", "-y", "40")
+    time.sleep(1)
+    assert invocations() == before, (before, invocations())
+    click_on("home")
+    send("zero-check")
+    end = time.monotonic() + 15
+    while time.monotonic() < end and invocations()[1] == before[1]:
+        time.sleep(0.1)
+    finished("zero-check")
+    assert invocations() == (before[0] + 1, before[1] + 1), (before, invocations())
+    detach()
+
+
 def graph_dependent_repair():
     ren("permissions", "sora", "shared_memory", "allow")
     repair_script = [
@@ -925,7 +994,7 @@ def main():
         for journey in [
             switching, mentions, delegation, permissions, concurrency, command_line, connections,
             memory_lifecycle, temporal_evidence, sharing_and_revocation, creatures_and_editing,
-            greeting_name, paging_names_and_periods, learning_queue, onboarding, unreachable_model_and_recovery, mouse_navigation,
+            greeting_name, paging_names_and_periods, learning_queue, zero_inference, onboarding, unreachable_model_and_recovery, mouse_navigation,
             journal_and_permissions, graph_by_mouse, private_notes_stay_out_of_other_views,
             graph_lag_and_recovery,
             graph_dependent_repair,
