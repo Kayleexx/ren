@@ -187,7 +187,7 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
     let mut hangup = signal(SignalKind::hangup())?;
     let mut effects = app.initial_effects();
     let mut clickable = false;
-    let mut pressed: Option<(u16, u16)> = None;
+    let mut pressed: Option<Press> = None;
     let mut redraw = true;
     let mut drawn = Instant::now();
     loop {
@@ -280,6 +280,10 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
                         None => continue,
                     }
                 }
+                Some(Ok(Event::Resize(..))) => {
+                    pressed = None;
+                    continue;
+                }
                 Some(Ok(_)) => continue,
                 // The terminal is gone; work continues in the daemon.
                 Some(Err(_)) | None => return Ok(()),
@@ -302,19 +306,21 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
     }
 }
 
-fn clicked(
-    event: MouseEvent,
-    pressed: &mut Option<(u16, u16)>,
-    theme: &theme::Theme,
-) -> Option<Msg> {
+type Press = ((u16, u16), Option<app::Click>);
+
+fn clicked(event: MouseEvent, pressed: &mut Option<Press>, theme: &theme::Theme) -> Option<Msg> {
     let arrow = |code| Msg::Key(KeyEvent::new(code, KeyModifiers::NONE));
     let at = (event.column, event.row);
     match event.kind {
         MouseEventKind::Down(MouseButton::Left) => {
-            *pressed = Some(at);
+            *pressed = Some((at, theme.click_at(at.0, at.1)));
             None
         }
-        MouseEventKind::Up(MouseButton::Left) if pressed.take() == Some(at) => {
+        MouseEventKind::Up(MouseButton::Left)
+            if pressed.take().is_some_and(|(from, target)| {
+                from == at && target == theme.click_at(at.0, at.1)
+            }) =>
+        {
             let seat = theme.seat.get();
             match theme.click_at(at.0, at.1) {
                 Some(click) => Some(Msg::Click(click)),

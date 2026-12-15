@@ -68,6 +68,23 @@ fn a_click_acts_only_on_release_over_the_same_cell() -> TestResult {
 }
 
 #[test]
+fn a_target_that_changed_between_press_and_release_is_not_clicked() -> TestResult {
+    let app = populated()?;
+    let theme = draw_targets(&app)?;
+    let tab = click_on(&theme, &Click::View(View::Memory)).ok_or("no memory tab")?;
+    let mut pressed = None;
+    let down = mouse(MouseEventKind::Down(MouseButton::Left), tab.0, tab.1);
+    assert!(clicked(down, &mut pressed, &theme).is_none());
+    theme.targets.borrow_mut().push((
+        ratatui::layout::Rect::new(tab.0, tab.1, 1, 1),
+        Click::View(View::Runs),
+    ));
+    let up = mouse(MouseEventKind::Up(MouseButton::Left), tab.0, tab.1);
+    assert!(clicked(up, &mut pressed, &theme).is_none());
+    Ok(())
+}
+
+#[test]
 fn clicking_tabs_and_journal_entries_does_what_the_keys_do() -> TestResult {
     let mut app = populated()?;
     app.home = true;
