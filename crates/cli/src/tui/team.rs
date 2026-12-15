@@ -1,5 +1,5 @@
 use super::{
-    app::{App, elapsed, unfinished},
+    app::{App, Click, elapsed, unfinished},
     attention, avatar, kit,
     memory::ago,
     permissions,
@@ -135,6 +135,7 @@ fn draw_cards(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) -> u1
     for (slot, index) in shown.clone().enumerate() {
         let x = area.x + slot as u16 * (CARD + GAP);
         let rect = Rect::new(x, area.y, CARD, CARD_ROWS).intersection(area);
+        theme.target(rect, Click::Row(index));
         let chosen = index == app.team_index;
         let fill = if chosen { theme.selected } else { Style::new() };
         frame.render_widget(Block::new().style(fill), rect);
@@ -218,6 +219,10 @@ fn draw_list(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) -> u16
         .min(usize::from(area.height));
     let mut lines = Vec::new();
     for index in window(app.team_index, total, room.saturating_sub(1).max(1)) {
+        theme.target(
+            Rect::new(area.x, area.y + lines.len() as u16, width as u16, 1).intersection(area),
+            Click::Row(index),
+        );
         let chosen = index == app.team_index;
         let Some(agent) = app.agents.get(index) else {
             let style = if chosen { theme.accent } else { theme.muted };

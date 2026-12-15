@@ -1,7 +1,8 @@
 use super::{
-    app::{App, elapsed},
+    app::{App, Click, elapsed},
     kit,
     memory::{KINDS, MODES, MemoryPage, Mode, Purpose, ago, scope, who},
+    memory_map,
     theme::{Figure, Theme, ends, fit, window, wrap},
 };
 use protocol::{
@@ -9,6 +10,7 @@ use protocol::{
 };
 use ratatui::{
     Frame,
+    crossterm::event::KeyCode,
     layout::Rect,
     style::Style,
     text::{Line, Span},
@@ -251,6 +253,7 @@ fn list(theme: &Theme, page: &MemoryPage, frame: &mut Frame<'_>, area: Rect) {
         modes.push(Span::styled(name, style));
         modes.push(Span::raw("  "));
     }
+    let mode_row = foot.len();
     foot.push(Line::from(modes));
     if let Some(view) = page.loaded.as_ref().map(|l| &l.learning) {
         let on = if view.enabled { "on" } else { "off" };
@@ -286,12 +289,35 @@ fn list(theme: &Theme, page: &MemoryPage, frame: &mut Frame<'_>, area: Rect) {
     let height = usize::from(area.height);
     let room = height.saturating_sub(head.len() + foot.len() + 1);
     let rows = rows(theme, page, width, (room / 3).max(1));
+    let first_row = head.len();
+    let count = if page.mode == Mode::Changes {
+        page.loaded.as_ref().map_or(0, |l| l.changes.len())
+    } else {
+        page.notes().len()
+    };
+    let shown = window(page.index, count, (room / 3).max(1));
+    for (offset, at) in shown.enumerate() {
+        let y = area.y + (first_row + offset * 3) as u16;
+        if y + 1 < area.bottom() {
+            theme.target(Rect::new(area.x, y, area.width, 2), Click::Row(at));
+        }
+    }
     let mut lines = head;
     lines.extend(rows);
     let spare = height.saturating_sub(lines.len() + foot.len());
     lines.extend(std::iter::repeat_n(Line::default(), spare));
     lines.truncate(height.saturating_sub(foot.len()));
+    let foot_len = foot.len();
     lines.extend(foot);
+    let mode_y = area.y + (height.saturating_sub(foot_len) + mode_row) as u16;
+    let mut at = area.x + 2;
+    for (n, (_, name)) in MODES.iter().enumerate() {
+        let name = if n == 2 && width < 34 { "links" } else { name };
+        if mode_y < area.bottom() {
+            theme.target(Rect::new(at, mode_y, name.len() as u16, 1), Click::Mode(n));
+        }
+        at += name.len() as u16 + 2;
+    }
     frame.render_widget(Paragraph::new(lines), area);
 }
 
@@ -409,6 +435,7 @@ fn detail(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
     let page = &app.memory;
     let width = usize::from(area.width);
     let mut lines = Vec::new();
+    let mut marks: Vec<(usize, u16, u16, Click)> = Vec::new();
     if let Some((purpose, text)) = &page.typing
         && *purpose != Purpose::Search
     {
@@ -465,7 +492,25 @@ fn detail(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
         }
         if let Some(graph) = page.connections() {
             let arrow = if theme.unicode { "→" } else { "->" };
+            if area.width >= 64
+                && area.height >= 18
+                && let Some(map) = memory_map::build(
+                    theme,
+                    &page.graph_query,
+                    &graph.claims,
+                    page.graph_index,
+                    width,
+                )
+            {
+                let first = lines.len();
+                for (row, x, w, click) in map.spots {
+                    marks.push((first + row, x, w, click));
+                }
+                lines.extend(map.lines);
+                lines.push(Line::default());
+            }
             for (index, claim) in graph.claims.iter().enumerate() {
+                marks.push((lines.len(), 0, area.width, Click::Row(index)));
                 let selection = if index == page.graph_index { ">" } else { " " };
                 let text = format!(
                     "{selection} {} {arrow} {} {arrow} {}{}",
@@ -503,6 +548,27 @@ fn detail(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
                     if let Some(evidence) = &claim.evidence {
                         lines.push(Line::styled(format!("  {}", evidence.locator), theme.muted));
                     }
+                    let chips = [
+                        ("follow ↵", KeyCode::Enter),
+                        ("source g", KeyCode::Char('g')),
+                        ("ask an agent q", KeyCode::Char('q')),
+                        ("back b", KeyCode::Char('b')),
+                    ];
+                    let mut spans = vec![Span::raw("  ")];
+                    let mut at = 2u16;
+                    for (label, code) in chips {
+                        let label = if theme.unicode {
+                            label.to_owned()
+                        } else {
+                            label.replace('↵', "enter")
+                        };
+                        let w = label.chars().count() as u16;
+                        marks.push((lines.len(), at, w, Click::Key(code)));
+                        spans.push(Span::styled(label, theme.accent));
+                        spans.push(Span::raw("   "));
+                        at += w + 3;
+                    }
+                    lines.push(Line::from(spans));
                 }
             }
             if graph.lagging {
@@ -551,6 +617,21 @@ fn detail(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
     };
     let shown: Vec<Line<'static>> = lines.into_iter().skip(scroll).collect();
     frame.render_widget(Paragraph::new(shown), area);
+    for (line, x, w, click) in marks {
+        let Some(row) = line
+            .checked_sub(scroll)
+            .filter(|row| *row < usize::from(area.height))
+        else {
+            continue;
+        };
+        let spot = Rect::new(
+            area.x + x,
+            area.y + row as u16,
+            w.min(area.width.saturating_sub(x)),
+            1,
+        );
+        theme.target(spot, click);
+    }
 }
 
 struct Sheet<'a> {

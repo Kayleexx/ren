@@ -1,5 +1,5 @@
 use super::{
-    app::{App, Overlay, elapsed, unfinished},
+    app::{App, Click, Overlay, elapsed, unfinished},
     kit,
     memory::ago,
     tasks,
@@ -92,6 +92,7 @@ fn list(
         ]),
     };
     let mut lines = Vec::new();
+    let mut spots = Vec::new();
     let mut at = 0;
     let mut group = None;
     for (position, run) in found.iter().enumerate() {
@@ -111,6 +112,13 @@ fn list(
         if selected {
             at = lines.len();
         }
+        spots.push((
+            lines.len(),
+            match chosen {
+                Chosen::At(_) => Click::Row(position),
+                Chosen::Run(_) => Click::Run(run.id),
+            },
+        ));
         lines.push(row(app, theme, run, selected, width));
     }
     if found.is_empty() {
@@ -126,6 +134,14 @@ fn list(
     let mut shown = vec![search, Line::default()];
     shown.extend(lines.into_iter().skip(skip).take(room));
     frame.render_widget(Paragraph::new(shown), area);
+    for (line, click) in spots {
+        if let Some(offset) = line.checked_sub(skip).filter(|offset| *offset < room) {
+            theme.target(
+                Rect::new(area.x, area.y + 2 + offset as u16, area.width, 1),
+                click,
+            );
+        }
+    }
 }
 
 fn row(app: &App, theme: &Theme, run: &RunView, chosen: bool, width: usize) -> Line<'static> {

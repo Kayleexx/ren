@@ -12,9 +12,14 @@ pub(in crate::tui) enum View {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::tui) enum Click {
     Key(KeyCode),
+    Ctrl(char),
+    Act(&'static str),
+    Picker,
     View(View),
     Tile(usize),
     Open(usize),
+    Row(usize),
+    Mode(usize),
     Entry(usize),
     Run(RunId),
     Answer(OperationId),

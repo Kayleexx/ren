@@ -1,5 +1,5 @@
 use super::{
-    app::{Anchor, App, Overlay, SLIDE, View, elapsed},
+    app::{Anchor, App, Click, Overlay, SLIDE, View, elapsed},
     attention,
     avatar::Mood,
     execution, inline,
@@ -21,6 +21,7 @@ use protocol::{
 };
 use ratatui::{
     Frame,
+    crossterm::event::KeyCode,
     layout::{Constraint, Layout, Rect},
     style::Style,
     text::{Line, Span},
@@ -95,7 +96,22 @@ fn draw_workspace(app: &App, theme: &Theme, frame: &mut Frame<'_>) {
         overlay::menu(app, open, theme, frame, body);
     }
     frame.render_widget(Paragraph::new(joined(theme, rule, &joints, "┴")), rule);
-    frame.render_widget(Paragraph::new(footer_line(app, theme, width)), footer);
+    let (line, start, keys) = footer_line(app, theme, width);
+    let text = line.to_string();
+    frame.render_widget(Paragraph::new(line), footer);
+    footer_targets(app, theme, footer, start, &keys);
+    if let Some(byte) = text.find("mouse ") {
+        let x = footer.x + text[..byte].chars().count() as u16;
+        let words = text[byte..]
+            .split(" f2")
+            .next()
+            .map_or(0, |w| w.chars().count())
+            + 3;
+        theme.target(
+            Rect::new(x, footer.y, words as u16, 1),
+            Click::Key(KeyCode::F(2)),
+        );
+    }
 }
 
 fn pad_top(area: Rect) -> Rect {
@@ -276,7 +292,7 @@ fn provider(model: &ModelSettings) -> String {
 }
 
 /// What is true now on the left, the keys that matter here on the right.
-fn footer_line(app: &App, theme: &Theme, width: u16) -> Line<'static> {
+fn footer_line(app: &App, theme: &Theme, width: u16) -> (Line<'static>, u16, String) {
     let g = theme.glyphs;
     let sep = g.sep;
     let count = app.agents.len();
@@ -309,7 +325,7 @@ fn footer_line(app: &App, theme: &Theme, width: u16) -> Line<'static> {
             format!("esc back {sep} ctrl+k actions {sep} ctrl+d detach")
         }
         View::Work if app.lounging() => format!(
-            "left/right choose {sep} enter open {sep} / actions {sep} ctrl+k everything {sep} ? help"
+            "left/right choose {sep} down journal {sep} enter open {sep} / actions {sep} ? help"
         ),
         View::Work if app.steps.focus.is_some() => {
             format!("up/down move {sep} enter open {sep} a all {sep} esc leave")
@@ -329,17 +345,70 @@ fn footer_line(app: &App, theme: &Theme, width: u16) -> Line<'static> {
             "up/down task {sep} enter open {sep} c context {sep} s stop {sep} / search {sep} ? help"
         ),
     };
-    let used = left.chars().count() + keys.chars().count();
-    let left = if used < usize::from(width) {
+    let mouse = format!(
+        "mouse {} {sep} f2",
+        if app.prefs.mouse { "on" } else { "off" }
+    );
+    let roomy = |text: &String| text.chars().count() + keys.chars().count() < usize::from(width);
+    let with_mouse = if left.is_empty() {
+        mouse
+    } else {
+        format!("{left} {sep} {mouse}")
+    };
+    let left = if roomy(&with_mouse) {
+        with_mouse
+    } else if roomy(&left) {
         left
     } else {
         String::new()
     };
-    let keys = highlighted(theme, &fit(&keys, usize::from(width), g.ellipsis));
+    let keys = fit(&keys, usize::from(width), g.ellipsis);
+    let spans = highlighted(theme, &keys);
     if left.is_empty() {
-        return Line::from(keys);
+        return (Line::from(spans), 0, keys);
     }
-    ends(vec![Span::styled(left, theme.muted)], keys, width)
+    let start = usize::from(width).saturating_sub(keys.chars().count()) as u16;
+    (
+        ends(vec![Span::styled(left, theme.muted)], spans, width),
+        start,
+        keys,
+    )
+}
+
+fn hint_click(app: &App, key: &str) -> Option<Click> {
+    if let Some(c) = key.strip_prefix("ctrl+") {
+        let c = c.chars().next().filter(|_| c.chars().count() == 1)?;
+        return (!matches!(c, 'd' | 'c')).then_some(Click::Ctrl(c));
+    }
+    match key {
+        "enter" => Some(Click::Key(KeyCode::Enter)),
+        "esc" => Some(Click::Key(KeyCode::Esc)),
+        _ if key.chars().count() == 1 => {
+            let typing = app.view == View::Work && !app.lounging();
+            let c = key.chars().next()?;
+            (!typing).then_some(Click::Key(KeyCode::Char(c)))
+        }
+        _ => None,
+    }
+}
+
+fn footer_targets(app: &App, theme: &Theme, area: Rect, start: u16, keys: &str) {
+    if matches!(app.overlay, Some(Overlay::Question(_) | Overlay::Setup(_))) {
+        return;
+    }
+    let sep = format!(" {} ", theme.glyphs.sep);
+    let mut at = area.x + start;
+    for (n, hint) in keys.split(&sep).enumerate() {
+        if n > 0 {
+            at += sep.chars().count() as u16;
+        }
+        let width = hint.chars().count() as u16;
+        let key = hint.split(' ').next().unwrap_or("");
+        if let Some(click) = hint_click(app, key) {
+            theme.target(Rect::new(at, area.y, width, 1), click);
+        }
+        at += width;
+    }
 }
 
 fn highlighted(theme: &Theme, keys: &str) -> Vec<Span<'static>> {
@@ -525,7 +594,10 @@ fn draw_composer(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect, in
     if boxed {
         let sep = g.sep;
         let keys = if app.composer.is_empty() {
-            format!("@ agents, files {sep} / actions")
+            format!(
+                "to @{} ▾ {sep} + file {sep} ask someone ▾ {sep} actions",
+                app.selected
+            )
         } else {
             format!("alt+enter new line {sep} ctrl+e editor {sep} ctrl+p previous")
         };
@@ -554,6 +626,14 @@ fn draw_composer(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect, in
         );
         let below = Rect::new(area.x, area.bottom() - 1, area.width, 1);
         frame.render_widget(Paragraph::new(row), below);
+        if app.composer.is_empty() {
+            composer_targets(theme, below, &keys, sep, &app.selected);
+        } else {
+            theme.target(
+                Rect::new(below.right().saturating_sub(9), below.y, 8, 1),
+                Click::Key(KeyCode::Enter),
+            );
+        }
     }
     if app.overlay.is_none() {
         let (row, column) = input.cursor;
@@ -1060,5 +1140,23 @@ pub(super) fn model_name(model: &ModelSettings) -> String {
             format!("{} at {}", name.as_str(), provider(model))
         }
         ModelSettings::Mock { .. } => model.describe(),
+    }
+}
+
+fn composer_targets(theme: &Theme, row: Rect, keys: &str, sep: &str, agent: &AgentName) {
+    let names = [
+        (format!("to @{agent} ▾"), Click::Picker),
+        ("+ file".to_owned(), Click::Key(KeyCode::Char('@'))),
+        ("ask someone ▾".to_owned(), Click::Act("ask")),
+        ("actions".to_owned(), Click::Key(KeyCode::Char('/'))),
+    ];
+    let gap = format!(" {sep} ").chars().count() as u16;
+    let mut at = row.x + 1;
+    for (label, click) in names {
+        let width = label.chars().count() as u16;
+        if keys.contains(&label) {
+            theme.target(Rect::new(at, row.y, width, 1).intersection(row), click);
+        }
+        at += width + gap;
     }
 }

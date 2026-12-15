@@ -19,6 +19,7 @@ mod layout;
 mod lounge;
 mod markdown;
 mod memory;
+mod memory_map;
 mod memory_view;
 mod motion;
 mod overlay;

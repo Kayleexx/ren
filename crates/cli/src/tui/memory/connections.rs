@@ -125,6 +125,16 @@ impl MemoryPage {
                 };
                 return Some(self.follow(query, true));
             }
+            KeyCode::Char('q') => {
+                let claim = self.connections()?.claims.get(self.graph_index)?;
+                let text = format!(
+                    "About “{} {} {}”: ",
+                    claim.subject_label,
+                    claim.predicate.replace('_', " "),
+                    claim.object_label
+                );
+                return Some(Key::Compose(text));
+            }
             KeyCode::Char('g') => {
                 let id = self.connections()?.claims.get(self.graph_index)?.memory;
                 self.graph_source_return = Some((self.open, self.scroll));

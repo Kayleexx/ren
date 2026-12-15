@@ -1,6 +1,7 @@
 use super::{
     app::{App, Click, Effect, Overlay, View, elapsed},
     permissions::explained,
+    tasks,
     theme::{Theme, fit},
 };
 use protocol::{ActivityKind, RunId, state::RunState};
@@ -77,7 +78,8 @@ pub(super) fn entries(app: &App) -> Vec<Entry> {
         });
     }
     for run in &app.runs {
-        if told.contains(&run.id) {
+        let asking = app.attention.approvals().iter().any(|a| a.run == run.id);
+        if told.contains(&run.id) || asking {
             continue;
         }
         let parent = run
@@ -234,6 +236,12 @@ impl App {
     pub(super) fn click(&mut self, click: Click) -> Vec<Effect> {
         match click {
             Click::Key(code) => self.key(KeyEvent::new(code, KeyModifiers::NONE)),
+            Click::Act(name) => self.act(name, ""),
+            Click::Picker => {
+                self.picker("");
+                Vec::new()
+            }
+            Click::Ctrl(c) => self.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)),
             Click::View(view) => {
                 self.overlay = None;
                 self.show(view);
@@ -258,6 +266,25 @@ impl App {
                 }
                 None => Vec::new(),
             },
+            Click::Row(at) => {
+                match self.view {
+                    View::Memory => self.memory.pick(at),
+                    View::Runs => {
+                        let last = tasks::matching(&self.runs, "").len().saturating_sub(1);
+                        self.run_index = at.min(last);
+                    }
+                    View::Team => self.team_index = at.min(self.agents.len()),
+                    View::Work => {}
+                }
+                Vec::new()
+            }
+            Click::Mode(at) => {
+                let mode = super::memory::MODES[at.min(super::memory::MODES.len() - 1)].0;
+                match self.memory.go(mode) {
+                    super::memory::Key::Ask(ask) => vec![Effect::Memory(ask)],
+                    _ => Vec::new(),
+                }
+            }
             Click::Run(run) => self.open(run, false),
             Click::Answer(operation) => {
                 self.overlay = Some(Overlay::Question(operation));

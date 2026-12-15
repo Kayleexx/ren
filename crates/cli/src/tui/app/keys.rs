@@ -175,6 +175,17 @@ impl App {
                 self.notice = None;
                 self.view = View::Work;
             }
+            KeyCode::F(2) => {
+                self.prefs.mouse = !self.prefs.mouse;
+                self.notice = Some(
+                    if self.prefs.mouse {
+                        "mouse on: clicks work, hold shift to select text"
+                    } else {
+                        "mouse off: drag selects text, f2 turns it on"
+                    }
+                    .to_owned(),
+                );
+            }
             KeyCode::PageUp => self.reading.scroll(8),
             KeyCode::PageDown => self.reading.scroll(-8),
             code => {
@@ -203,6 +214,17 @@ impl App {
             memory::Key::Done => Some(vec![]),
             memory::Key::Open(run) => Some(self.open(run, false)),
             memory::Key::Names(agent, text) => Some(vec![Effect::Names(agent, text)]),
+            memory::Key::Compose(text) => {
+                self.composer.set(text);
+                self.view = View::Work;
+                self.home = false;
+                self.entry = None;
+                self.notice = Some(format!(
+                    "nothing was sent {} edit it and press enter to ask @{}",
+                    "·", self.selected
+                ));
+                Some(vec![])
+            }
             memory::Key::Ask(ask) => {
                 self.notice = None;
                 Some(vec![Effect::Memory(ask)])
@@ -258,7 +280,7 @@ impl App {
         vec![]
     }
 
-    pub(super) fn picker(&mut self, filter: &str) {
+    pub(in crate::tui) fn picker(&mut self, filter: &str) {
         self.overlay = Some(Overlay::AgentPicker {
             filter: filter.to_owned(),
             index: 0,

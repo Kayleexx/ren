@@ -79,7 +79,7 @@ pub(super) struct MemoryPage {
     pub wide: Cell<bool>,
     peeked: Option<MemoryId>,
     pub graph_reader: Option<AgentName>,
-    graph_query: ConnectionQuery,
+    pub graph_query: ConnectionQuery,
     graph_back: Vec<(ConnectionQuery, usize, u16)>,
     pub graph_index: usize,
     pub graph_error: Option<&'static str>,
@@ -100,6 +100,7 @@ pub(super) enum Key {
     Ask(Box<Ask>),
     Open(RunId),
     Names(AgentName, String),
+    Compose(String),
 }
 
 impl MemoryPage {
@@ -228,6 +229,24 @@ impl MemoryPage {
         }
         self.loaded = Some(loaded);
         self.index = self.index.min(self.rows().saturating_sub(1));
+    }
+
+    pub(super) fn pick(&mut self, at: usize) {
+        if self.mode == Mode::Connections && self.graph_focused() {
+            let last = self
+                .connections()
+                .map_or(0, |g| g.claims.len().saturating_sub(1));
+            self.graph_index = at.min(last);
+            self.scroll = self.graph_index.saturating_sub(2) as u16;
+        } else {
+            self.index = at.min(self.rows().saturating_sub(1));
+        }
+    }
+
+    pub(super) fn go(&mut self, mode: Mode) -> Key {
+        self.mode = mode;
+        self.index = 0;
+        Key::Ask(self.ask(None))
     }
 
     fn rows(&self) -> usize {

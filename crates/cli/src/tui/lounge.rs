@@ -233,5 +233,12 @@ pub(super) fn draw(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) 
         Paragraph::new(Line::styled(heading, theme.muted)),
         Rect::new(x, y, width, 1),
     );
+    let team = format!("team {} t", theme.glyphs.sep);
+    let team_width = team.chars().count() as u16;
+    if width > team_width + 12 {
+        let spot = Rect::new(x + width - team_width, y, team_width, 1);
+        frame.render_widget(Paragraph::new(Line::styled(team, theme.muted)), spot);
+        theme.target(spot, Click::View(View::Team));
+    }
     journal::draw(app, theme, frame, Rect::new(x, y + 1, width, room - 1));
 }
