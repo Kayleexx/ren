@@ -254,16 +254,19 @@ fn list(theme: &Theme, page: &MemoryPage, frame: &mut Frame<'_>, area: Rect) {
     foot.push(Line::from(modes));
     if let Some(view) = page.loaded.as_ref().map(|l| &l.learning) {
         let on = if view.enabled { "on" } else { "off" };
+        let text = format!("  learning {on} {} l switches", g.sep);
+        foot.push(Line::styled(fit(&text, width, g.ellipsis), theme.muted));
         let waiting = match view.pending {
-            0 => String::new(),
+            0 => None,
             _ if !view.agents.is_empty() => {
                 let names: Vec<_> = view.agents.iter().map(|a| format!("@{a}")).collect();
-                format!(" {} waiting to learn from {}", g.sep, names.join(" "))
+                Some(format!("  waiting: {}", names.join(" ")))
             }
-            n => format!(" {} {n} waiting", g.sep),
+            n => Some(format!("  waiting: {n}")),
         };
-        let text = format!("  learning {on}{waiting} {} l switches", g.sep);
-        foot.push(Line::styled(fit(&text, width, g.ellipsis), theme.muted));
+        if let Some(text) = waiting {
+            foot.push(Line::styled(fit(&text, width, g.ellipsis), theme.muted));
+        }
         if view.connection_proposals > 0 {
             let text = format!(
                 "  Suggested connections to review · {}",

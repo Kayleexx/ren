@@ -13,6 +13,13 @@ fn memory_changes_name_the_revision_on_screen_and_forgetting_needs_enter() -> Te
         list.contains("learning on") && !list.contains('\u{1b}'),
         "{list}"
     );
+    if let Some(loaded) = &mut app.memory.loaded {
+        loaded.learning.agents = vec![AgentName::main(), AgentName::try_from("sora".to_owned())?];
+    }
+    for width in [80, 100, 160] {
+        let drawn = screen(&app, width, 30)?;
+        assert!(drawn.contains("waiting: @main @sora"), "{width}: {drawn}");
+    }
 
     press(&mut app, KeyCode::Enter);
     assert!(screen(&app, 100, 30)?.contains("you wrote this"));
