@@ -71,10 +71,6 @@ impl App {
         }
     }
 
-    pub(in crate::tui) fn reading_text(&self) -> bool {
-        self.view == View::Work && self.overlay.is_none() && !self.conversation.is_empty()
-    }
-
     pub(in crate::tui) fn mood(&self, agent: &AgentView) -> Mood {
         if self
             .attention

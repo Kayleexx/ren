@@ -69,7 +69,7 @@ impl App {
         Some(vec![])
     }
 
-    pub(super) fn key(&mut self, key: KeyEvent) -> Vec<Effect> {
+    pub(in crate::tui) fn key(&mut self, key: KeyEvent) -> Vec<Effect> {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let key = self.translated(key);
         // Moving on means a task asked for earlier must not pop up.
@@ -142,6 +142,7 @@ impl App {
             && let Some(effects) = self
                 .suggest_key(key)
                 .or_else(|| self.lounge_key(key))
+                .or_else(|| self.journal_key(key))
                 .or_else(|| self.inline_key(key))
         {
             return effects;
@@ -166,7 +167,7 @@ impl App {
                 self.question(None);
             }
             KeyCode::Tab => self.cycle(1),
-            KeyCode::BackTab => self.cycle(3),
+            KeyCode::BackTab => self.cycle(2),
             KeyCode::Esc if self.view == View::Work && self.composer.helper.is_some() => {
                 self.composer.helper = None;
             }
@@ -238,7 +239,7 @@ impl App {
     }
 
     pub(super) fn cycle(&mut self, steps: usize) {
-        let views = [View::Work, View::Memory, View::Team, View::Runs];
+        let views = [View::Work, View::Memory, View::Runs];
         let current = views.iter().position(|v| *v == self.view).unwrap_or(0);
         self.show(views[(current + steps) % views.len()]);
         self.notice = None;

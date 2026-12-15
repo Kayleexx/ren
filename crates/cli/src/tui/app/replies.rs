@@ -7,6 +7,7 @@ impl App {
                 self.pet.touch();
                 self.key(key)
             }
+            Msg::Click(click) => self.click(click),
             Msg::Greet => {
                 self.pet.touch();
                 self.pet.greet();

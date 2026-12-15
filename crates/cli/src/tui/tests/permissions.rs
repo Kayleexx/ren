@@ -53,6 +53,7 @@ fn questions_news_and_delegated_work_come_from_records_and_need_a_deliberate_ans
             tools: Vec::new(),
         }]),
         activity: Some(protocol::ActivityView {
+            proposals: 0,
             cursor: protocol::EventCursor(5),
             approvals: vec![protocol::ApprovalView {
                 operation,
@@ -189,6 +190,7 @@ fn enter_alone_never_answers_a_permission_question() -> TestResult {
     let run = RunId::new(Uuid::from_u128(1));
     app.conversation = vec![said(run, None)];
     app.attention.apply(Some(protocol::ActivityView {
+        proposals: 0,
         cursor: protocol::EventCursor::START,
         items: Vec::new(),
         approvals: vec![protocol::ApprovalView {
@@ -256,6 +258,7 @@ fn an_answer_only_ever_applies_to_the_request_on_screen() -> TestResult {
     asked(&mut app)?;
     control(&mut app, 'a');
     let replaced = protocol::ActivityView {
+        proposals: 0,
         cursor: protocol::EventCursor(6),
         approvals: vec![protocol::ApprovalView {
             operation: protocol::OperationId::new(Uuid::from_u128(10)),

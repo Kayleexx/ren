@@ -57,7 +57,7 @@ use actions::CANCELLING;
 pub(super) use actions::{ACTIONS, shortcut};
 use types::Pending;
 pub(super) use types::{
-    Anchor, Effect, Field, Live, Msg, NewAgent, Overlay, Reading, Snapshot, View,
+    Anchor, Click, Effect, Field, Live, Msg, NewAgent, Overlay, Reading, Snapshot, View,
 };
 
 #[derive(Debug)]
@@ -77,6 +77,7 @@ pub(super) struct App {
     pub focus: Option<(Asked, usize)>,
     pub home: bool,
     pub tile: Option<usize>,
+    pub entry: Option<usize>,
     drafts: HashMap<String, Composer>,
     pub preview: (String, Vec<AttachmentView>),
     pub inspected: Option<Box<Inspected>>,
@@ -184,6 +185,7 @@ impl App {
             focus: None,
             home: false,
             tile: None,
+            entry: None,
             drafts: HashMap::new(),
             preview: (String::new(), Vec::new()),
             inspected: None,

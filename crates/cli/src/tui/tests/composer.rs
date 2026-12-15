@@ -149,8 +149,7 @@ fn new_agent_form_validates_and_slash_new_prefills_it() -> TestResult {
     assert!(matches!(effects.as_slice(), [Effect::Create { .. }]));
 
     press(&mut app, KeyCode::Esc);
-    press(&mut app, KeyCode::Tab);
-    press(&mut app, KeyCode::Tab);
+    app.update(Msg::Click(crate::tui::app::Click::View(View::Team)));
     assert_eq!(app.view, View::Team);
     press(&mut app, KeyCode::Char('+'));
     press(&mut app, KeyCode::Enter);

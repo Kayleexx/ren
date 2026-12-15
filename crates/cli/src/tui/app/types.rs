@@ -9,6 +9,17 @@ pub(in crate::tui) enum View {
     Runs,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::tui) enum Click {
+    Key(KeyCode),
+    View(View),
+    Tile(usize),
+    Open(usize),
+    Entry(usize),
+    Run(RunId),
+    Answer(OperationId),
+}
+
 #[derive(Debug)]
 pub(in crate::tui) enum Overlay {
     AgentPicker {
@@ -229,6 +240,7 @@ pub(in crate::tui) enum Msg {
     Key(KeyEvent),
     Paste(String),
     Greet,
+    Click(Click),
     Tick,
     Usage(Result<usage::Sampled, ClientError>),
     Changed(Result<EventCursor, ClientError>),

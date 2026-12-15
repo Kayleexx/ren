@@ -176,8 +176,7 @@ fn setting_up_later_opens_the_workspace_and_asks_for_a_model_when_needed() -> Te
         home.contains("have a look around.") && home.contains("no model yet"),
         "{home}"
     );
-    press(&mut app, KeyCode::Tab);
-    press(&mut app, KeyCode::Tab);
+    app.update(Msg::Click(crate::tui::app::Click::View(View::Team)));
     assert!(screen(&app, 80, 24)?.contains("main is created when you choose a model"));
     let asked = press(&mut app, KeyCode::Char('+'));
     assert!(matches!(asked.as_slice(), [Effect::Discover { .. }]));
@@ -186,9 +185,7 @@ fn setting_up_later_opens_the_workspace_and_asks_for_a_model_when_needed() -> Te
     press(&mut app, KeyCode::Esc);
     assert!(!app.quit && app.overlay.is_none());
 
-    press(&mut app, KeyCode::Tab);
-    press(&mut app, KeyCode::Tab);
-    assert_eq!(app.view, View::Work);
+    app.show(View::Work);
     type_text(&mut app, "hello");
     press(&mut app, KeyCode::Enter);
     assert!(screen(&app, 80, 24)?.contains("Your draft is kept"));

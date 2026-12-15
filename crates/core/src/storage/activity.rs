@@ -35,6 +35,7 @@ impl Database {
                     EventKind::RunCompleted { run } => (run, ActivityKind::Completed),
                     EventKind::RunFailed { run } => (run, ActivityKind::Failed),
                     EventKind::RunRecovered { run } => (run, ActivityKind::Recovered),
+                    EventKind::RunRepaired { run } => (run, ActivityKind::Repaired),
                     EventKind::RunWaiting { run } => (run, ActivityKind::Waiting),
                     _ => continue,
                 };
@@ -54,10 +55,17 @@ impl Database {
                 !matches!(item.kind, ActivityKind::Waiting | ActivityKind::Failed)
             });
         }
+        let proposals = self.connection.query_row(
+            "SELECT count(*) FROM learned_connections p JOIN memories m ON m.id = p.memory_id
+             WHERE m.workspace_id = ?1 AND m.status = 'proposed'",
+            [workspace.to_string()],
+            |row| row.get(0),
+        )?;
         Ok(ActivityView {
             cursor,
             approvals,
             items,
+            proposals,
         })
     }
 

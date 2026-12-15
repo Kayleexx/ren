@@ -13,6 +13,7 @@ mod highlight;
 mod inline;
 mod inspector;
 mod intent;
+mod journal;
 mod kit;
 mod layout;
 mod lounge;
@@ -58,7 +59,7 @@ use protocol::{
     AgentName, Endpoint, EnvVarName, ErrorBody, ErrorKind, EventCursor, HostedProvider, ModelList,
     Permission, PermissionView, Request, RunId, SessionChange, SessionId, SessionView, WorkspaceId,
 };
-use ratatui::{DefaultTerminal, layout::Rect};
+use ratatui::DefaultTerminal;
 use runtime::{credential, secret::Secret};
 use std::{
     io::{self, Write},
@@ -179,6 +180,7 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
     let mut hangup = signal(SignalKind::hangup())?;
     let mut effects = app.initial_effects();
     let mut clickable = false;
+    let mut pressed: Option<(u16, u16)> = None;
     let mut redraw = true;
     let mut drawn = Instant::now();
     loop {
@@ -249,7 +251,7 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
         }
         redraw = true;
         // Capturing the mouse takes over text selection, so never while text worth copying shows.
-        let wanted = app.prefs.mouse && theme.seat.get().is_some() && !app.reading_text();
+        let wanted = app.prefs.mouse && !theme.targets.borrow().is_empty();
         if wanted != clickable {
             mouse(wanted)?;
             clickable = wanted;
@@ -265,10 +267,12 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
             event = keys.next() => match event {
                 Some(Ok(Event::Key(key))) if key.kind != KeyEventKind::Release => Msg::Key(key),
                 Some(Ok(Event::Paste(text))) => Msg::Paste(text),
-                Some(Ok(Event::Mouse(event))) => match clicked(event, theme.seat.get()) {
-                    Some(message) => message,
-                    None => continue,
-                },
+                Some(Ok(Event::Mouse(event))) => {
+                    match clicked(event, &mut pressed, &theme) {
+                        Some(message) => message,
+                        None => continue,
+                    }
+                }
                 Some(Ok(_)) => continue,
                 // The terminal is gone; work continues in the daemon.
                 Some(Err(_)) | None => return Ok(()),
@@ -291,12 +295,27 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
     }
 }
 
-fn clicked(event: MouseEvent, seat: Option<Rect>) -> Option<Msg> {
+fn clicked(
+    event: MouseEvent,
+    pressed: &mut Option<(u16, u16)>,
+    theme: &theme::Theme,
+) -> Option<Msg> {
     let arrow = |code| Msg::Key(KeyEvent::new(code, KeyModifiers::NONE));
+    let at = (event.column, event.row);
     match event.kind {
-        MouseEventKind::Down(MouseButton::Left) => seat
-            .is_some_and(|seat| seat.contains((event.column, event.row).into()))
-            .then_some(Msg::Greet),
+        MouseEventKind::Down(MouseButton::Left) => {
+            *pressed = Some(at);
+            None
+        }
+        MouseEventKind::Up(MouseButton::Left) if pressed.take() == Some(at) => {
+            let seat = theme.seat.get();
+            match theme.click_at(at.0, at.1) {
+                Some(click) => Some(Msg::Click(click)),
+                None => seat
+                    .is_some_and(|seat| seat.contains(at.into()))
+                    .then_some(Msg::Greet),
+            }
+        }
         MouseEventKind::ScrollUp => Some(arrow(KeyCode::Up)),
         MouseEventKind::ScrollDown => Some(arrow(KeyCode::Down)),
         _ => None,

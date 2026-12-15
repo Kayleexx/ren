@@ -32,8 +32,7 @@ fn team_acts_on_the_chosen_agent() -> TestResult {
 #[test]
 fn the_team_profile_shows_model_access_and_only_its_own_actions() -> TestResult {
     let mut app = app()?;
-    press(&mut app, KeyCode::BackTab);
-    let effects = press(&mut app, KeyCode::BackTab);
+    let effects = app.update(Msg::Click(crate::tui::app::Click::View(View::Team)));
     assert!(effects.iter().any(
         |e| matches!(e, Effect::Permissions { agent, change: None } if agent.as_str() == "main")
     ));

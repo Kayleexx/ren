@@ -63,7 +63,11 @@ fn draw_workspace(app: &App, theme: &Theme, frame: &mut Frame<'_>) {
     ])
     .areas(inner);
 
-    let shown = if in_runs { View::Runs } else { app.view };
+    let shown = match (in_runs, app.view) {
+        (true, _) => View::Runs,
+        (_, View::Team) => View::Work,
+        (_, view) => view,
+    };
     let joints = match page {
         _ if in_runs => runs::draw(app, theme, frame, body),
         Some(open) => {
@@ -87,6 +91,7 @@ fn draw_workspace(app: &App, theme: &Theme, frame: &mut Frame<'_>) {
         frame.render_widget(Paragraph::new(notice), status);
     }
     if let Some(open) = app.overlay.as_ref().filter(|o| overlay::is_menu(o)) {
+        theme.cover(body);
         overlay::menu(app, open, theme, frame, body);
     }
     frame.render_widget(Paragraph::new(joined(theme, rule, &joints, "┴")), rule);
@@ -110,11 +115,10 @@ fn joined(theme: &Theme, area: Rect, joints: &[u16], joint: &'static str) -> Lin
     Line::from(spans.collect::<Vec<_>>())
 }
 
-const TABS: [(View, &str); 4] = [
-    (View::Work, "work"),
+const TABS: [(View, &str); 3] = [
+    (View::Work, "home"),
     (View::Memory, "memory"),
-    (View::Team, "team"),
-    (View::Runs, "runs"),
+    (View::Runs, "activity"),
 ];
 const BRAND: usize = 7;
 
@@ -126,6 +130,7 @@ fn draw_header(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect, show
     let g = theme.glyphs;
     let brand = if area.width >= 40 { "ren.   " } else { "" };
     let mut left = vec![Span::styled(brand, theme.accent)];
+    let mut at = area.x + brand.len() as u16;
     for (view, name) in TABS {
         let style = if view == shown {
             theme.accent
@@ -134,6 +139,11 @@ fn draw_header(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect, show
         };
         left.push(Span::styled(name, style));
         left.push(Span::raw(" ".repeat(tab_gap(area.width))));
+        theme.target(
+            Rect::new(at, area.y, name.len() as u16, 1),
+            super::app::Click::View(view),
+        );
+        at += (name.len() + tab_gap(area.width)) as u16;
     }
     let (dot, label, style) = match &app.workspace {
         _ if app.offline => (g.offline, "offline", theme.error),

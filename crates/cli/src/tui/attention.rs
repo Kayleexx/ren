@@ -48,6 +48,10 @@ impl Attention {
         self.approvals().iter().find(|a| a.operation == operation)
     }
 
+    pub(super) fn proposals(&self) -> u32 {
+        self.activity.as_ref().map_or(0, |a| a.proposals)
+    }
+
     pub(super) fn items(&self) -> &[protocol::ActivityItem] {
         self.activity.as_ref().map_or(&[], |a| &a.items)
     }
@@ -104,6 +108,28 @@ pub(super) fn answer(approval: &ApprovalView, code: KeyCode) -> Option<Decision>
         (ApprovalKind::Outcome, KeyCode::Char('n')) => Some(Decision::DidNotHappen),
         _ => None,
     }
+}
+
+pub(super) fn buttons(
+    theme: &Theme,
+    kind: ApprovalKind,
+) -> (Line<'static>, Vec<(u16, u16, KeyCode)>) {
+    let labels: &[(&str, char)] = match kind {
+        ApprovalKind::Permission => &[("allow once", 'o'), ("always allow", 'a'), ("deny", 'd')],
+        ApprovalKind::Outcome => &[("it happened", 'y'), ("it did not", 'n')],
+    };
+    let mut spans = Vec::new();
+    let mut spots = Vec::new();
+    let mut at = 0u16;
+    for (label, key) in labels {
+        let text = format!("[ {label} ]");
+        let width = text.chars().count() as u16;
+        spots.push((at, width, KeyCode::Char(*key)));
+        spans.push(Span::styled(text, theme.attention));
+        spans.push(Span::raw("  "));
+        at += width + 2;
+    }
+    (Line::from(spans), spots)
 }
 
 pub(super) fn question(
@@ -194,6 +220,7 @@ fn described(kind: ActivityKind) -> &'static str {
         ActivityKind::Completed => "finished",
         ActivityKind::Failed => "failed",
         ActivityKind::Recovered => "recovered after an interruption",
+        ActivityKind::Repaired => "redid part of it after something changed",
         ActivityKind::Waiting => "needs you",
     }
 }
@@ -222,7 +249,7 @@ pub(super) fn away(
         let style = match item.kind {
             ActivityKind::Completed => theme.accent,
             ActivityKind::Failed | ActivityKind::Waiting => theme.attention,
-            ActivityKind::Recovered => theme.muted,
+            ActivityKind::Recovered | ActivityKind::Repaired => theme.muted,
         };
         let text = format!(
             "{mark}@{} {} {} {}",

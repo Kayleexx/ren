@@ -142,6 +142,7 @@ pub(super) struct Theme {
     /// Set when a draw includes the mascot, so only a visible cat keeps a timer.
     pub drew: Cell<bool>,
     pub seat: Cell<Option<Rect>>,
+    pub targets: RefCell<Vec<(Rect, super::app::Click)>>,
     pub due: Cell<Option<u64>>,
     mono: bool,
     exact: bool,
@@ -183,6 +184,7 @@ impl Theme {
                 home,
                 drew: Cell::new(false),
                 seat: Cell::new(None),
+                targets: RefCell::default(),
                 due: Cell::new(None),
                 mono: true,
                 exact: false,
@@ -259,6 +261,7 @@ impl Theme {
             home,
             drew: Cell::new(false),
             seat: Cell::new(None),
+            targets: RefCell::default(),
             due: Cell::new(None),
             mono: false,
             exact,
@@ -278,7 +281,30 @@ impl Theme {
         self.seat.set(Some(target.intersection(within)));
     }
 
+    pub(super) fn target(&self, area: Rect, click: super::app::Click) {
+        if area.width > 0 && area.height > 0 {
+            self.targets.borrow_mut().push((area, click));
+        }
+    }
+
+    pub(super) fn cover(&self, area: Rect) {
+        self.targets
+            .borrow_mut()
+            .retain(|(rect, _)| !rect.intersects(area));
+    }
+
+    pub(super) fn click_at(&self, column: u16, row: u16) -> Option<super::app::Click> {
+        let at = (column, row).into();
+        let targets = self.targets.borrow();
+        targets
+            .iter()
+            .rev()
+            .find(|(rect, _)| rect.contains(at))
+            .map(|(_, click)| click.clone())
+    }
+
     pub(super) fn next_frame(&self) {
+        self.targets.borrow_mut().clear();
         self.drew.set(false);
         self.seat.set(None);
         self.due.set(None);

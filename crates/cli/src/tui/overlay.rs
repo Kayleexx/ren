@@ -184,6 +184,7 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
         }
         None => area,
     };
+    let mut spots: Vec<(u16, u16, ratatui::crossterm::event::KeyCode)> = Vec::new();
     let rows = Rows {
         theme,
         width: usize::from(content.width),
@@ -373,10 +374,16 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
             lines.push(rows.muted("enter stop    esc back"));
             ("shutdown", lines)
         }
-        Overlay::Question(operation) => (
-            "a question",
-            attention::question(app, theme, rows.width, *operation),
-        ),
+        Overlay::Question(operation) => {
+            let mut lines = attention::question(app, theme, rows.width, *operation);
+            if let Some(approval) = app.attention.approval(*operation) {
+                let (row, found) = attention::buttons(theme, approval.kind);
+                lines.push(Line::default());
+                lines.push(row);
+                spots = found;
+            }
+            ("a question", lines)
+        }
         Overlay::Inbox { index } => {
             let mut lines = attention::away(app, theme, rows.width, room, Some(*index));
             if lines.is_empty() {
@@ -395,6 +402,7 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
 
     let mut page = vec![Line::styled(title.to_owned(), theme.muted)];
     page.extend(lines);
+    let button_row = page.len() as u16 - 1;
     // Beside an introduction the controls are centered with it; alone they start at the top.
     let top = if columns.is_some() {
         content.height.saturating_sub(page.len() as u16) / 2
@@ -408,4 +416,10 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
         content.height - top,
     );
     frame.render_widget(Paragraph::new(page), placed);
+    if button_row < placed.height {
+        for (offset, width, code) in spots {
+            let spot = Rect::new(placed.x + offset, placed.y + button_row, width, 1);
+            theme.target(spot.intersection(placed), super::app::Click::Key(code));
+        }
+    }
 }

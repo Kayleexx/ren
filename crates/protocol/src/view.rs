@@ -223,6 +223,7 @@ words!(ActivityKind {
     Completed => "completed",
     Failed => "failed",
     Recovered => "recovered",
+    Repaired => "repaired",
     Waiting => "waiting"
 });
 
@@ -255,6 +256,8 @@ pub struct ActivityView {
     pub cursor: EventCursor,
     pub approvals: Vec<ApprovalView>,
     pub items: Vec<ActivityItem>,
+    #[serde(default)]
+    pub proposals: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

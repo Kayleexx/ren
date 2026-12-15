@@ -310,26 +310,22 @@ fn every_screen_fits_every_size_with_awkward_text() -> TestResult {
 }
 
 #[test]
-fn four_tabs_cycle_and_keep_drafts_and_selections() -> TestResult {
+fn three_tabs_cycle_and_keep_drafts_and_selections() -> TestResult {
     let mut app = populated()?;
     type_text(&mut app, "half a thought");
-    for expected in [View::Memory, View::Team, View::Runs, View::Work] {
+    for expected in [View::Memory, View::Runs, View::Work] {
         press(&mut app, KeyCode::Tab);
         assert_eq!(app.view, expected);
     }
     press(&mut app, KeyCode::BackTab);
     assert_eq!(app.view, View::Runs);
     press(&mut app, KeyCode::Down);
-    press(&mut app, KeyCode::BackTab);
-    assert_eq!(app.view, View::Team);
-    press(&mut app, KeyCode::Right);
     for (width, height) in [(40, 12), (250, 66)] {
         screen(&app, width, height)?;
     }
     press(&mut app, KeyCode::Tab);
-    assert_eq!(app.run_index, 1);
     press(&mut app, KeyCode::BackTab);
-    assert_eq!(app.team_index, 1);
+    assert_eq!(app.run_index, 1);
     app.show(View::Work);
     assert_eq!(app.composer, "half a thought");
     Ok(())

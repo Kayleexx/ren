@@ -1,7 +1,7 @@
 use super::{
-    app::{App, Effect},
-    attention, kit,
-    theme::{Figure, Theme, ends, fit, window},
+    app::{App, Click, Effect, View},
+    journal,
+    theme::{Figure, Theme, fit, window},
     view,
 };
 use protocol::{AgentView, state::RunState};
@@ -9,7 +9,7 @@ use ratatui::{
     Frame,
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
     layout::{Alignment, Rect},
-    text::{Line, Span},
+    text::Line,
     widgets::Paragraph,
 };
 
@@ -45,8 +45,12 @@ impl App {
         let at = self.chosen_tile();
         match key.code {
             KeyCode::Left => self.tile = Some(at.saturating_sub(1)),
+            KeyCode::Char('t') => {
+                self.show(View::Team);
+                return Some(Vec::new());
+            }
             KeyCode::Right => self.tile = Some((at + 1).min(self.agents.len().saturating_sub(1))),
-            KeyCode::Enter => {
+            KeyCode::Enter if self.entry.is_none() => {
                 let agent = self.agents.get(at)?.name.clone();
                 let working = self.current_run(&agent).map(|r| r.id);
                 let asking = self.attention.approvals().iter().any(|a| a.agent == agent);
@@ -161,7 +165,8 @@ pub(super) fn draw(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) 
         };
         let wide = TILE.min(width);
         let tile = Rect::new(left, y, wide, tall.min(bottom.saturating_sub(y)));
-        let picked = n == chosen;
+        let picked = n == chosen && app.entry.is_none();
+        theme.target(tile, Click::Tile(n));
         if picked {
             frame.buffer_mut().set_style(tile, theme.selected);
         }
@@ -200,6 +205,7 @@ pub(super) fn draw(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) 
             (label.to_owned(), theme.muted)
         };
         centered(frame, line(at + 3), Line::styled(label, style));
+        theme.target(line(at + 3), Click::Open(n));
         left += wide;
     }
     y += tall + 1;
@@ -214,32 +220,18 @@ pub(super) fn draw(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) 
         y += 1;
     }
 
-    let room = usize::from(bottom.saturating_sub(y));
-    if room < 2 {
+    let room = bottom.saturating_sub(y);
+    if room < 3 {
         return;
     }
-    let limit = (room - 1).min(5);
-    let mut lines = attention::away(app, theme, usize::from(width), limit, None);
-    if lines.is_empty() {
-        lines.push(kit::section(theme, "RECENT"));
-        let runs = app.runs.iter().filter(|r| r.parent.is_none());
-        lines.extend(runs.take(limit).map(|run| {
-            let (mark, style) = match run.status {
-                RunState::Completed => (theme.glyphs.done, theme.accent),
-                RunState::Failed | RunState::Cancelled => ("!", theme.attention),
-                _ => (theme.glyphs.online, theme.accent),
-            };
-            let who = format!("@{}", run.agent);
-            let space = usize::from(width).saturating_sub(who.len() + 4);
-            ends(
-                vec![
-                    Span::styled(format!("{mark} "), style),
-                    Span::raw(fit(&run.input, space, ellipsis)),
-                ],
-                vec![Span::styled(who, theme.muted)],
-                width,
-            )
-        }));
-    }
-    frame.render_widget(Paragraph::new(lines), Rect::new(x, y, width, bottom - y));
+    let heading = if app.attention.items().is_empty() {
+        "today"
+    } else {
+        "while you were away"
+    };
+    frame.render_widget(
+        Paragraph::new(Line::styled(heading, theme.muted)),
+        Rect::new(x, y, width, 1),
+    );
+    journal::draw(app, theme, frame, Rect::new(x, y + 1, width, room - 1));
 }

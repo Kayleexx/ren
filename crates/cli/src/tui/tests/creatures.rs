@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn ren_is_greeted_by_key_or_click_and_the_mouse_is_left_alone_over_text() -> TestResult {
+fn ren_is_greeted_by_key_or_click() -> TestResult {
     let mut app = app()?;
     for removed in ["pat", "feed", "boop", "dance", "sleep"] {
         assert!(app.actions(removed).iter().all(|a| a.0 != removed));
@@ -10,10 +10,9 @@ fn ren_is_greeted_by_key_or_click_and_the_mouse_is_left_alone_over_text() -> Tes
     let mut terminal = Terminal::new(TestBackend::new(120, 40))?;
     terminal.draw(|frame| draw(&app, &theme, frame))?;
     let seat = theme.seat.get().ok_or("no mascot to click")?;
-    assert!(seat.width > 0 && seat.height > 0 && !app.reading_text());
+    assert!(seat.width > 0 && seat.height > 0);
 
     answered(&mut app, &["text worth selecting"]);
-    assert!(app.reading_text());
     app.pet.now += std::time::Duration::from_secs(10);
     assert!(control(&mut app, 'g').is_empty(), "greeting is cosmetic");
     Ok(())
