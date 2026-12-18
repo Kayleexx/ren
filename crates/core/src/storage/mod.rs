@@ -32,7 +32,9 @@ mod workspaces;
 pub use attach::Attached;
 pub use claim::{LEASE, Next};
 pub use delegate::{MAX_CHILDREN, MAX_DEPTH};
-pub use execution::{Committed, Entry, Execution, RunConfig, ToolRecord, Usage};
+pub use execution::{
+    Committed, EXCESS_CALLS, Entry, Execution, Gate, RunConfig, ToolRecord, ToolRequest, Usage,
+};
 pub use freshness::{MAX_REDOS, Observed, Owner, Repair};
 pub use learn::{Candidate, Known, LearnJob, Published};
 pub use migrate::{Migration, SCHEMA_VERSION};

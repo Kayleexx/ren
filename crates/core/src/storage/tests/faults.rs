@@ -234,3 +234,102 @@ fn a_rebuild_step_that_cannot_commit_keeps_its_cursor_and_finishes_without_dupli
     );
     Ok(())
 }
+
+fn reading(n: usize) -> ToolRequest {
+    let arguments = serde_json::json!({ "path": format!("f{n}") });
+    ToolRequest {
+        call: ToolCall {
+            id: format!("r{n}"),
+            name: "read_file".to_owned(),
+            arguments,
+            origin: None,
+            extra: None,
+        },
+        tool: Some("read_file"),
+        effect: Effect::ReadOnly,
+        refusal: None,
+    }
+}
+
+fn batch(db: &mut Database, run: RunId) -> Outcome<(Execution, InvocationId)> {
+    let execution = db.claim(run)?.ok_or("not claimed")?;
+    let invocation = call_model(db, &execution)?.0;
+    let calls = (0..3).map(|n| reading(n).call).collect();
+    let response = ModelResponse {
+        content: String::new(),
+        tool_calls: calls,
+        finish_reason: FinishReason::ToolCalls,
+        usage: crate::model::Usage::default(),
+        model: None,
+    };
+    db.record_tool_turn(&execution, invocation, &response)?;
+    Ok((execution, invocation))
+}
+
+fn results(db: &Database, execution: &Execution) -> Outcome<Vec<String>> {
+    Ok(db
+        .transcript(execution, usize::MAX)?
+        .into_iter()
+        .filter_map(|entry| entry.message.tool_call_id)
+        .collect())
+}
+
+#[test]
+fn a_batch_is_recorded_whole_and_each_result_survives_on_its_own() -> Outcome {
+    let (_temp, lock, mut db, workspace) = configured()?;
+    let (run, _) = db.submit(workspace, &AgentName::main(), &task("read")?, request(1))?;
+    let (execution, invocation) = batch(&mut db, run)?;
+    let requests = || (0..3).map(reading).collect::<Vec<_>>();
+
+    let before = fingerprint(&db)?;
+    fail_on(&db, "INSERT", "tool_operations", "new.call_id = 'r2'")?;
+    assert!(db.admit(&execution, invocation, requests(), 4).is_err());
+    assert_eq!(fingerprint(&db)?, before, "part of a batch was recorded");
+    heal(&db)?;
+
+    let gates = db.admit(&execution, invocation, requests(), 4)?;
+    let [Gate::Run(first), Gate::Run(second), Gate::Run(third)] = gates[..] else {
+        return Err(format!("{gates:?}").into());
+    };
+    db.finish_tool(&execution, third, "r2", true, "three")?;
+    db.finish_tool(&execution, first, "r0", true, "one")?;
+    drop(db);
+
+    let (mut db, _) = Database::open(&lock)?;
+    db.recover()?;
+    let resumed = db.claim(run)?.ok_or("not claimed")?;
+    assert_eq!(results(&db, &resumed)?, ["r0", "r2"]);
+    let again = db.admit(&resumed, invocation, vec![reading(1)], 4)?;
+    assert_eq!(
+        again,
+        [Gate::Run(second)],
+        "the unfinished call kept its identity"
+    );
+    assert!(
+        db.finish_tool(&execution, second, "r1", true, "late")
+            .is_err(),
+        "the old owner committed a result"
+    );
+    db.finish_tool(&resumed, second, "r1", true, "two")?;
+    assert_eq!(results(&db, &resumed)?, ["r0", "r1", "r2"]);
+    Ok(())
+}
+
+#[test]
+fn a_result_arriving_after_cancellation_is_refused() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    let (run, _) = db.submit(workspace, &AgentName::main(), &task("read")?, request(1))?;
+    let (execution, invocation) = batch(&mut db, run)?;
+    let gates = db.admit(&execution, invocation, vec![reading(0)], 4)?;
+    let [Gate::Run(operation)] = gates[..] else {
+        return Err(format!("{gates:?}").into());
+    };
+    db.cancel(run)?;
+    let before = fingerprint(&db)?;
+    assert!(
+        db.finish_tool(&execution, operation, "r0", true, "late")
+            .is_err()
+    );
+    assert_eq!(fingerprint(&db)?, before);
+    Ok(())
+}

@@ -462,3 +462,51 @@ fn learning_from_notes_that_changed_meanwhile_publishes_nothing() -> Outcome {
         && n.kind == MemoryKind::Fact));
     Ok(())
 }
+
+#[test]
+fn a_decision_arriving_mid_batch_is_sent_after_every_result_in_call_order() -> Outcome {
+    let (_temp, _lock, mut db, ws) = configured()?;
+    let (_, execution) = start(&mut db, ws, "read", 1)?;
+    let (invocation, _) = call_model(&mut db, &execution)?;
+    let calls: Vec<ToolCall> = (0..3)
+        .map(|n| ToolCall {
+            id: format!("r{n}"),
+            name: "read_file".to_owned(),
+            arguments: serde_json::json!({ "path": format!("f{n}") }),
+            origin: None,
+            extra: None,
+        })
+        .collect();
+    let mut operations = Vec::new();
+    db.record_tool_turn(&execution, invocation, &answer("", calls.clone()))?;
+    for call in &calls {
+        let record = db.begin_tool(&execution, invocation, call, Effect::ReadOnly)?;
+        operations.push(record.id);
+    }
+    for n in [2, 1, 0] {
+        db.finish_tool(&execution, operations[n], &calls[n].id, true, "text")?;
+    }
+    note(&mut db, ws, "We answer in French", Urgency::Decision, 2)?;
+    let mut sent = Vec::new();
+    db.begin_invocation(&execution, usize::MAX, |snapshot| {
+        let shape = crate::context::Shape {
+            tight: 0,
+            appends: true,
+        };
+        let config = &execution.config;
+        let (request, record, blocks) =
+            crate::context::build(config, execution.run, snapshot, Vec::new(), shape)?;
+        sent = request
+            .messages
+            .iter()
+            .map(|m| m.tool_call_id.clone().unwrap_or(format!("{:?}", m.role)))
+            .collect();
+        let record = serde_json::to_string(&record).map_err(|e| e.to_string())?;
+        Ok(((), record, blocks))
+    })?;
+    assert_eq!(
+        sent,
+        ["System", "User", "Assistant", "r0", "r1", "r2", "User"]
+    );
+    Ok(())
+}

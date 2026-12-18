@@ -7,6 +7,7 @@ use crate::{
     agent::{Inner, key_for, load_mock, lock},
     harness::{Harness, RunError},
     model::{AnthropicModel, OpenAiModel, Provider},
+    resource::Admission,
     secret::Secret,
     storage::{Database, Execution, LEASE, Next, StorageError},
     tool::Sandbox,
@@ -145,7 +146,7 @@ impl Inner {
             let reason = Some(reason.to_owned());
             self.hub.publish(run, Update::Waiting { reason });
         };
-        let _admission = tokio::select! {
+        let admission = tokio::select! {
             biased;
             // Shutdown, or the queued run was cancelled while waiting.
             () = cancel.cancelled() => {
@@ -157,10 +158,14 @@ impl Inner {
         if waited {
             self.hub.publish(run, Update::Waiting { reason: None });
         }
-        self.execute(run).await
+        self.execute(run, &admission).await
     }
 
-    async fn execute(self: &Arc<Self>, run: RunId) -> Result<(), StorageError> {
+    async fn execute(
+        self: &Arc<Self>,
+        run: RunId,
+        admission: &Admission<'_>,
+    ) -> Result<(), StorageError> {
         let cancel = self.hub.token(run);
         if let Some(execution) = self.store.call(move |db| db.claim(run)).await? {
             let failure = tokio::select! {
@@ -172,7 +177,7 @@ impl Inner {
                 }
                 // The claim was lost, so nothing more from this execution may be written.
                 () = self.keep_alive(&execution) => None,
-                result = time::timeout(RUN_DEADLINE, self.drive(&execution)) => match result {
+                result = time::timeout(RUN_DEADLINE, self.drive(&execution, admission)) => match result {
                     Ok(Ok(())) | Ok(Err(RunError::Storage(StorageError::Superseded))) => None,
                     Ok(Err(error)) => Some(error.to_string()),
                     Err(_) => Some("stopped: the task exceeded its time limit".to_owned()),
@@ -300,7 +305,11 @@ impl Inner {
         })
     }
 
-    async fn drive(&self, execution: &Execution) -> Result<(), RunError> {
+    async fn drive(
+        &self,
+        execution: &Execution,
+        admission: &Admission<'_>,
+    ) -> Result<(), RunError> {
         let connected = self
             .provider(&execution.config.model)
             .await
@@ -315,6 +324,7 @@ impl Inner {
             use_tools: connected.use_tools,
             governor: Arc::clone(&self.governor),
             local_model: connected.local,
+            admission,
         };
         harness.drive(execution).await
     }

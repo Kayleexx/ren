@@ -431,6 +431,7 @@ pub async fn verify(
             tools: Vec::new(),
             max_output_tokens: 16,
             terse_json: false,
+            answer_directly: false,
         };
         // Any complete response proves generation works; reasoning models may stop at the limit.
         let response = model.generate(&request, &|_| {}).await?;

@@ -50,8 +50,10 @@ impl OpenAiModel {
         if host == Some("api.deepseek.com") {
             body["thinking"] = json!({ "type": "disabled" });
         }
-        if self.server == ServerKind::Ollama && request.terse_json {
+        if self.server == ServerKind::Ollama && (request.terse_json || request.answer_directly) {
             body["reasoning_effort"] = json!("none");
+        }
+        if self.server == ServerKind::Ollama && request.terse_json {
             body["response_format"] = json!({ "type": "json_object" });
         }
         if !request.tools.is_empty() {
@@ -346,7 +348,7 @@ mod tests {
 
     #[test]
     fn only_ollama_is_asked_for_a_terse_json_reply() -> Result<(), Box<dyn std::error::Error>> {
-        let body = |server| -> Result<Value, Box<dyn std::error::Error>> {
+        let body = |server, terse_json| -> Result<Value, Box<dyn std::error::Error>> {
             let model = OpenAiModel {
                 client: Client::new(),
                 endpoint: Endpoint::try_from("http://127.0.0.1:1/v1".to_owned())?,
@@ -360,14 +362,18 @@ mod tests {
                 messages: Vec::new(),
                 tools: Vec::new(),
                 max_output_tokens: 1,
-                terse_json: true,
+                terse_json,
+                answer_directly: !terse_json,
             }))
         };
-        let ollama = body(ServerKind::Ollama)?;
+        let ollama = body(ServerKind::Ollama, true)?;
         assert_eq!(ollama["reasoning_effort"], "none");
         assert_eq!(ollama["response_format"]["type"], "json_object");
         // Nothing unverified is sent to other servers.
-        let other = body(ServerKind::LmStudio)?;
+        let retried = body(ServerKind::Ollama, false)?;
+        assert_eq!(retried["reasoning_effort"], "none");
+        assert!(retried["response_format"].is_null());
+        let other = body(ServerKind::LmStudio, true)?;
         assert!(other["reasoning_effort"].is_null() && other["response_format"].is_null());
         Ok(())
     }

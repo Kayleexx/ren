@@ -6,29 +6,27 @@ use crate::{
     live::Hub,
     model::{
         FinishReason, ModelError, ModelProvider, ModelRequest, ModelResponse, Provider, ToolCall,
-        ToolSpec,
+        ToolSpec, Usage,
     },
-    resource::{Governor, Pressure},
+    resource::{Admission, Governor, Pressure},
     secret::{Secret, redact},
     storage::{
-        Attached, Authorization, Begin, Committed, Entry, Execution, Observed, Owner, StorageError,
-        Store,
+        Attached, Begin, Committed, EXCESS_CALLS, Entry, Execution, Gate, Observed, Owner,
+        StorageError, Store, ToolRequest,
     },
     tool::{self, Effect, Sandbox, Tool},
 };
-use protocol::{
-    AgentName, InvocationId, MemoryKind, OperationId, Role, RunId, ToolStatus, Update,
-    state::OperationState,
-};
+use protocol::{AgentName, InvocationId, MemoryKind, OperationId, Role, RunId, ToolStatus, Update};
 use std::{collections::HashSet, sync::Arc, time::Duration};
-use tokio::{sync::Semaphore, time};
+use tokio::{sync::Semaphore, task::JoinSet};
 
 const MAX_STEPS: u32 = 20;
 const MAX_RUN_TOKENS: u64 = 400_000;
 const MAX_RETRIES: u32 = 3;
 const MAX_TOOL_FAILURES: u32 = 6;
 const MAX_REPEATS: u32 = 4;
-const MAX_CALLS_PER_TURN: usize = 8;
+const MAX_CALLS_PER_TURN: usize = 16;
+const MAX_CALLS_ACCEPTED: usize = 64;
 const MAX_ANSWER_BYTES: usize = 256 * 1024;
 const MAX_TOOL_OUTPUT: usize = 32 * 1024;
 const TOOL_TIMEOUT: Duration = Duration::from_secs(15);
@@ -44,7 +42,8 @@ pub(crate) enum RunError {
     Storage(#[from] StorageError),
 }
 
-pub(crate) struct Harness {
+pub(crate) struct Harness<'a> {
+    pub admission: &'a Admission<'a>,
     pub store: Store,
     pub hub: Arc<Hub>,
     pub provider: Provider,
@@ -57,20 +56,15 @@ pub(crate) struct Harness {
     pub local_model: bool,
 }
 
-impl Harness {
+impl Harness<'_> {
     pub(crate) async fn drive(&self, execution: &Execution) -> Result<(), RunError> {
         loop {
             let limit = context::history_bytes(&execution.config);
             let history = self
                 .read(execution, move |db, e| db.transcript(e, limit))
                 .await?;
-            let pending = pending_calls(&history, execution.run);
-            if let Some((invocation, calls)) = pending {
-                for call in calls {
-                    if !self.tool(execution, invocation, call).await? {
-                        break;
-                    }
-                }
+            if let Some(batch) = pending_calls(&history, execution.run) {
+                self.batch(execution, batch).await?;
                 // Calls left unanswered wait for another agent or for the user.
                 if self.read(execution, |db, e| db.suspend(e)).await? {
                     return Ok(());
@@ -158,6 +152,7 @@ impl Harness {
     ) -> Result<Generated, RunError> {
         self.attach(execution).await?;
         let mut retries = 0;
+        let mut directly = false;
         let mut tight = u32::from(self.local_model && self.governor.pressure() > Pressure::Normal);
         loop {
             let tools = tools.clone();
@@ -192,27 +187,31 @@ impl Harness {
                         })
                     })
                     .await?;
-                let (begun, request) = match begun {
+                let (begun, mut request) = match begun {
                     Begin::Ready(begun, request) => (begun, request),
                     Begin::Repaired => return Ok(Generated::Repaired),
                     Begin::Ended => return Ok(Generated::Ended),
                 };
                 invocation = begun;
+                request.answer_directly = directly;
                 let draft = |text: &str| {
                     let text = text.to_owned();
                     self.hub.publish(execution.run, Update::Draft { text });
                 };
-                self.provider
-                    .generate(&request, &draft)
-                    .await
-                    .and_then(|response| validate(response, &request))
+                match self.provider.generate(&request, &draft).await {
+                    Ok(response) => validate(response, &request),
+                    Err(error) => Err((error, None)),
+                }
             };
-            let error = match result {
+            let (error, usage) = match result {
                 Ok(response) => return Ok(Generated::Response(invocation, response)),
-                Err(error) => error,
+                Err(rejected) => rejected,
             };
-            self.read(execution, move |db, e| db.fail_invocation(e, invocation))
-                .await?;
+            directly |= usage.is_some() && matches!(error, ModelError::Transient { .. });
+            self.read(execution, move |db, e| {
+                db.fail_invocation(e, invocation, usage)
+            })
+            .await?;
             let reason = self.clean(&error.to_string());
             self.hub.publish(
                 execution.run,
@@ -223,7 +222,7 @@ impl Harness {
             match error {
                 ModelError::Transient { retry_after, .. } if retries < MAX_RETRIES => {
                     retries += 1;
-                    time::sleep(backoff(retries, retry_after)).await;
+                    self.admission.rest(backoff(retries, retry_after)).await;
                 }
                 ModelError::Transient { .. } => {
                     return failed(format!("{reason} (gave up after {MAX_RETRIES} retries)"));
@@ -234,93 +233,132 @@ impl Harness {
         }
     }
 
-    async fn tool(
+    async fn batch(&self, execution: &Execution, batch: Batch) -> Result<(), RunError> {
+        let limit = output_limit(execution, batch.size);
+        let mut calls = batch.calls.into_iter().peekable();
+        while let Some(first) = calls.next() {
+            let mut segment = vec![first];
+            if independent(&segment[0]) {
+                while let Some(next) = calls.next_if(independent) {
+                    segment.push(next);
+                }
+            }
+            if !self
+                .segment(execution, batch.invocation, segment, limit)
+                .await?
+            {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    async fn segment(
         &self,
         execution: &Execution,
         invocation: InvocationId,
-        call: ToolCall,
+        segment: Vec<Pending>,
+        limit: usize,
     ) -> Result<bool, RunError> {
-        let known = Tool::named(&call.name);
-        // An unregistered name is never run, so replaying it can do nothing.
-        let effect = known.map_or(Effect::Pure, Tool::effect);
-        let recorded = call.clone();
-        let record = self
+        let requests = segment
+            .iter()
+            .map(|pending| {
+                let known = Tool::named(&pending.call.name);
+                ToolRequest {
+                    call: pending.call.clone(),
+                    tool: known.map(Tool::name),
+                    // An unregistered name is never run, so replaying it can do nothing.
+                    effect: known.map_or(Effect::Pure, Tool::effect),
+                    refusal: pending.excess.then(excess),
+                }
+            })
+            .collect();
+        let gates = self
             .read(execution, move |db, e| {
-                db.begin_tool(e, invocation, &recorded, effect)
+                db.admit(e, invocation, requests, MAX_REPEATS)
             })
             .await?;
-        if record.status != OperationState::Intent {
-            return Err(StorageError::Superseded.into());
-        }
-        let repeated = call.clone();
-        let repeats = self
-            .read(execution, move |db, e| db.repeats(e, &repeated))
-            .await?;
-        if repeats > MAX_REPEATS {
-            return failed(format!("the model kept repeating `{}`", call.summary()));
-        }
-        let summary = call.summary();
-        if let Some(tool) = known {
-            let operation = record.id;
-            let authorization = self
-                .read(execution, move |db, e| {
-                    db.authorize(e, operation, tool.name())
-                })
-                .await?;
-            match authorization {
-                Authorization::Allowed => {}
-                Authorization::Asked => return Ok(true),
-                Authorization::Outdated(reason) => {
+        let mut ready = Vec::new();
+        for (pending, gate) in segment.into_iter().zip(gates) {
+            match gate {
+                Gate::Run(operation) => ready.push((operation, pending.call)),
+                Gate::Refused => {
+                    self.publish_tool(execution.run, &pending.call.summary(), ToolStatus::Failed);
+                }
+                Gate::Asked => {}
+                Gate::Outdated(reason) => {
                     self.outdated(execution.run, reason);
                     return Ok(false);
                 }
-                Authorization::Revoked => return Err(StorageError::Superseded.into()),
-                Authorization::Denied => {
-                    let refusal = format!("this agent is not allowed to use {}", tool.name());
-                    self.refuse(execution, record.id, &call, Err(refusal))
-                        .await?;
-                    return Ok(true);
+                Gate::Revoked => return Err(StorageError::Superseded.into()),
+                Gate::Repeated => {
+                    let summary = pending.call.summary();
+                    return failed(format!("the model kept repeating `{summary}`"));
                 }
             }
         }
-        self.publish_tool(execution.run, &summary, ToolStatus::Started);
-        match known {
-            Some(Tool::Delegate) => {
-                self.delegate(execution, record.id, &call).await?;
-                return Ok(true);
+        match ready.first().map(|(_, call)| Tool::named(&call.name)) {
+            Some(Some(Tool::Delegate)) => {
+                for (operation, call) in ready {
+                    self.publish_tool(execution.run, &call.summary(), ToolStatus::Started);
+                    self.delegate(execution, operation, &call).await?;
+                }
             }
-            Some(tool @ (Tool::RecallMemory | Tool::Remember)) => {
-                self.memory(execution, record.id, tool, &call).await?;
-                return Ok(true);
+            Some(Some(tool @ (Tool::RecallMemory | Tool::Remember))) => {
+                for (operation, call) in ready {
+                    self.publish_tool(execution.run, &call.summary(), ToolStatus::Started);
+                    self.memory(execution, operation, tool, &call).await?;
+                }
             }
-            _ => {}
+            _ => self.execute(execution, ready, limit).await?,
         }
-
-        // Replaying an unfinished intent is safe: every tool run here is pure or read-only,
-        // and `execute` never runs anything it does not register.
-        let limit = output_limit(execution);
-        let sandbox = self.sandbox.clone();
-        let call_id = call.id.clone();
-        let _permit = self.governor.tool().await;
-        let work = tokio::task::spawn_blocking(move || tool::execute(&sandbox, &call, limit));
-        let outcome = match time::timeout(TOOL_TIMEOUT, work).await {
-            Ok(Ok(outcome)) => outcome,
-            Ok(Err(error)) => Err(format!("tool crashed: {error}")),
-            Err(_) => Err("tool timed out".to_owned()),
-        };
-        let succeeded = outcome.is_ok();
-        let output = self.clean(&outcome.unwrap_or_else(|error| format!("error: {error}")));
-        self.read(execution, move |db, e| {
-            db.finish_tool(e, record.id, &call_id, succeeded, &output)
-        })
-        .await?;
-        let status = if succeeded {
-            ToolStatus::Succeeded
-        } else {
-            ToolStatus::Failed
-        };
-        self.publish_tool(execution.run, &summary, status);
         Ok(true)
+    }
+
+    async fn execute(
+        &self,
+        execution: &Execution,
+        calls: Vec<(OperationId, ToolCall)>,
+        limit: usize,
+    ) -> Result<(), RunError> {
+        let mut waiting = calls.into_iter();
+        let mut running = JoinSet::new();
+        loop {
+            while running.len() < self.governor.tool_width() {
+                let Some((operation, call)) = waiting.next() else {
+                    break;
+                };
+                self.publish_tool(execution.run, &call.summary(), ToolStatus::Started);
+                let governor = Arc::clone(&self.governor);
+                let sandbox = self.sandbox.clone();
+                running.spawn(async move {
+                    let ran = call.clone();
+                    let outcome = governor
+                        .run_tool(TOOL_TIMEOUT, move || tool::execute(&sandbox, &ran, limit))
+                        .await
+                        .and_then(|outcome| outcome);
+                    (operation, call, outcome)
+                });
+            }
+            let Some(done) = running.join_next().await else {
+                return Ok(());
+            };
+            let (operation, call, outcome) =
+                done.map_err(|error| RunError::Failed(format!("tool crashed: {error}")))?;
+            let succeeded = outcome.is_ok();
+            let output = self.clean(&outcome.unwrap_or_else(|error| format!("error: {error}")));
+            let call_id = call.id.clone();
+            self.read(execution, move |db, e| {
+                db.finish_tool(e, operation, &call_id, succeeded, &output)
+            })
+            .await?;
+            let status = if succeeded {
+                ToolStatus::Succeeded
+            } else {
+                ToolStatus::Failed
+            };
+            self.publish_tool(execution.run, &call.summary(), status);
+        }
     }
 
     async fn attach(&self, execution: &Execution) -> Result<(), RunError> {
@@ -330,11 +368,12 @@ impl Harness {
         if references.is_empty() {
             return Ok(());
         }
-        let limit = output_limit(execution);
+        let limit = output_limit(execution, 1);
         let sandbox = self.sandbox.clone();
         let keys: Vec<String> = self.key.iter().map(|k| k.expose().to_owned()).collect();
-        let _permit = self.governor.tool().await;
+        let permit = self.governor.tool().await;
         let files = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
             references
                 .into_iter()
                 .filter(|r| r.from.is_some() || sandbox.measure(r).is_ok())
@@ -375,20 +414,27 @@ impl Harness {
         if seen.is_empty() {
             return Ok(Vec::new());
         }
-        let limit = output_limit(execution);
+        let limit = output_limit(execution, 1);
+        let (context, output) = execution.config.model.token_limits();
         let sandbox = self.sandbox.clone();
         let keys: Vec<String> = self.key.iter().map(|k| k.expose().to_owned()).collect();
-        let _permit = self.governor.tool().await;
-        let work = tokio::task::spawn_blocking(move || {
-            seen.into_iter()
-                .filter(|observed| changed(&sandbox, &keys, observed, limit))
-                .map(|observed| observed.owner)
-                .collect::<Vec<_>>()
-        });
-        match time::timeout(TOOL_TIMEOUT, work).await {
-            Ok(Ok(stale)) => Ok(stale),
-            _ => Ok(vec![Owner::Request]),
-        }
+        let stale = self
+            .governor
+            .run_tool(TOOL_TIMEOUT, move || {
+                seen.into_iter()
+                    .filter(|observed| {
+                        let limit = if observed.calls > 1 {
+                            batch_limit(context.saturating_sub(output), observed.calls as usize)
+                        } else {
+                            limit
+                        };
+                        changed(&sandbox, &keys, observed, limit)
+                    })
+                    .map(|observed| observed.owner)
+                    .collect::<Vec<_>>()
+            })
+            .await;
+        Ok(stale.unwrap_or_else(|_| vec![Owner::Request]))
     }
 
     /// Queues the other agent's task. The call is answered when that run ends.
@@ -525,15 +571,41 @@ fn failed<T>(reason: String) -> Result<T, RunError> {
     Err(RunError::Failed(reason))
 }
 
-/// Room for a few tool results within the input budget.
-fn output_limit(execution: &Execution) -> usize {
+fn output_limit(execution: &Execution, calls: usize) -> usize {
     let (context, output) = execution.config.model.token_limits();
-    let input_bytes = context.saturating_sub(output) as usize * 3;
-    (input_bytes / 3).clamp(1024, MAX_TOOL_OUTPUT)
+    batch_limit(context.saturating_sub(output), calls)
 }
 
-/// Tool calls of the latest assistant turn that have no recorded result yet.
-fn pending_calls(history: &[Entry], run: RunId) -> Option<(InvocationId, Vec<ToolCall>)> {
+fn batch_limit(input_tokens: u32, calls: usize) -> usize {
+    let input_bytes = input_tokens as usize * 3;
+    let shares = (2 * calls.min(MAX_CALLS_PER_TURN)).max(3);
+    (input_bytes / shares).clamp(512, MAX_TOOL_OUTPUT)
+}
+
+struct Pending {
+    call: ToolCall,
+    excess: bool,
+}
+
+struct Batch {
+    invocation: InvocationId,
+    size: usize,
+    calls: Vec<Pending>,
+}
+
+fn independent(pending: &Pending) -> bool {
+    pending.excess
+        || !matches!(
+            Tool::named(&pending.call.name),
+            Some(Tool::Delegate | Tool::RecallMemory | Tool::Remember)
+        )
+}
+
+fn excess() -> String {
+    format!("{EXCESS_CALLS}: only {MAX_CALLS_PER_TURN} run per turn, ask again for this one")
+}
+
+fn pending_calls(history: &[Entry], run: RunId) -> Option<Batch> {
     let current: Vec<&Entry> = history.iter().filter(|e| e.run == run).collect();
     let turn = current
         .iter()
@@ -542,47 +614,64 @@ fn pending_calls(history: &[Entry], run: RunId) -> Option<(InvocationId, Vec<Too
         .iter()
         .filter_map(|e| e.message.tool_call_id.as_deref())
         .collect();
-    let calls: Vec<ToolCall> = current[turn]
-        .message
-        .tool_calls
+    let asked = &current[turn].message.tool_calls;
+    let calls: Vec<Pending> = asked
         .iter()
-        .filter(|call| !answered.contains(call.id.as_str()))
-        .cloned()
+        .enumerate()
+        .filter(|(_, call)| !answered.contains(call.id.as_str()))
+        .map(|(position, call)| Pending {
+            call: call.clone(),
+            excess: position >= MAX_CALLS_PER_TURN,
+        })
         .collect();
     let invocation = current[turn].invocation?;
-    (!calls.is_empty()).then_some((invocation, calls))
+    (!calls.is_empty()).then_some(Batch {
+        invocation,
+        size: asked.len(),
+        calls,
+    })
 }
 
 /// Rejects responses that must not be accepted or executed.
-fn validate(response: ModelResponse, request: &ModelRequest) -> Result<ModelResponse, ModelError> {
+fn validate(
+    response: ModelResponse,
+    request: &ModelRequest,
+) -> Result<ModelResponse, (ModelError, Option<Usage>)> {
+    match problem(&response, request) {
+        None => Ok(response),
+        Some(error) => Err((error, Some(response.usage))),
+    }
+}
+
+fn problem(response: &ModelResponse, request: &ModelRequest) -> Option<ModelError> {
     if response.finish_reason == FinishReason::Length {
-        return Err(ModelError::Terminal(format!(
+        return Some(ModelError::Terminal(format!(
             "the model hit its output limit of {} tokens before finishing; \
              raise max_output_tokens or the server's context length",
             request.max_output_tokens
         )));
     }
     if response.content.len() > MAX_ANSWER_BYTES {
-        return Err(ModelError::Terminal("the answer is too large".to_owned()));
+        return Some(ModelError::Terminal("the answer is too large".to_owned()));
     }
     if response.tool_calls.is_empty() {
         if response.content.trim().is_empty() {
-            return Err(ModelError::transient(
+            return Some(ModelError::transient(
                 "the model returned an empty response",
             ));
         }
-        return Ok(response);
+        return None;
     }
     if request.tools.is_empty() {
-        return Err(ModelError::Terminal(
+        return Some(ModelError::Terminal(
             "the model requested tools although none were offered".to_owned(),
         ));
     }
     let ids: HashSet<&str> = response.tool_calls.iter().map(|c| c.id.as_str()).collect();
-    if ids.len() != response.tool_calls.len() || ids.len() > MAX_CALLS_PER_TURN {
-        return Err(ModelError::transient("the model sent malformed tool calls"));
+    if ids.len() != response.tool_calls.len() || ids.len() > MAX_CALLS_ACCEPTED {
+        return Some(ModelError::transient("the model sent malformed tool calls"));
     }
-    Ok(response)
+    None
 }
 
 fn backoff(retry: u32, retry_after: Option<Duration>) -> Duration {
@@ -594,4 +683,20 @@ fn backoff(retry: u32, retry_after: Option<Duration>) -> Duration {
     retry_after
         .unwrap_or(base + Duration::from_millis(jitter))
         .min(MAX_BACKOFF)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_large_batch_shares_half_the_input_budget() {
+        let input = 16_000;
+        let bytes = input as usize * 3;
+        assert_eq!(batch_limit(input, 1), batch_limit(input, 2).max(bytes / 3));
+        for calls in [4, 10, 16] {
+            assert!(batch_limit(input, calls) * calls <= bytes / 2, "{calls}");
+        }
+        assert_eq!(batch_limit(input, 64), batch_limit(input, 16));
+    }
 }

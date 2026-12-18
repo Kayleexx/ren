@@ -107,6 +107,56 @@ pub(super) fn enforce_in(tx: &Tx<'_>, run: RunId) -> Result<bool, StorageError> 
     Ok(false)
 }
 
+pub(super) fn authorize_in(
+    tx: &Tx<'_>,
+    execution: &Execution,
+    operation: OperationId,
+    tool: &str,
+) -> Result<Authorization, StorageError> {
+    // Before any tool: whatever the run relied on earlier must still hold.
+    if enforce_in(tx, execution.run)? {
+        return Ok(Authorization::Revoked);
+    }
+    let acts = Tool::named(tool)
+        .is_some_and(|tool| matches!(tool.effect(), Effect::Internal | Effect::External));
+    if acts {
+        let redo = match freshness::assess(tx, execution.run)? {
+            Verdict::Fresh => None,
+            Verdict::Added(_) => Some(Redo {
+                reason: "a new rule or decision arrived",
+                boundary: Boundary::Start,
+                changed: Vec::new(),
+            }),
+            Verdict::Redo(redo) => Some(redo),
+        };
+        if let Some(redo) = redo {
+            freshness::rewind(tx, execution.run, &redo, None)?;
+            return Ok(Authorization::Outdated(redo.reason));
+        }
+    }
+    let agent = agent_of(tx, execution.run)?;
+    let permission = permission_of(tx, &agent, tool)?;
+    if permission == Permission::Deny {
+        return Ok(Authorization::Denied);
+    }
+    if permission == Permission::Ask {
+        tx.execute(
+            "INSERT OR IGNORE INTO approvals VALUES (?1, ?2, 'permission', 'pending', ?3)",
+            params![operation.to_string(), execution.run.to_string(), tx.now().0],
+        )?;
+        let status: String = tx.query_row(
+            "SELECT status FROM approvals WHERE operation_id = ?1",
+            [operation.to_string()],
+            |row| row.get(0),
+        )?;
+        if status != "allowed" {
+            return Ok(Authorization::Asked);
+        }
+    }
+    notice::depend(tx, execution.run, &grant_key(&agent, tool))?;
+    Ok(Authorization::Allowed)
+}
+
 impl Database {
     pub fn enforce(&mut self, run: RunId) -> Result<bool, StorageError> {
         self.write(|tx| enforce_in(tx, run))
@@ -122,48 +172,7 @@ impl Database {
     ) -> Result<Authorization, StorageError> {
         self.write(|tx| {
             owned(tx, execution)?;
-            // Before any tool: whatever the run relied on earlier must still hold.
-            if enforce_in(tx, execution.run)? {
-                return Ok(Authorization::Revoked);
-            }
-            let acts = Tool::named(tool)
-                .is_some_and(|tool| matches!(tool.effect(), Effect::Internal | Effect::External));
-            if acts {
-                let redo = match freshness::assess(tx, execution.run)? {
-                    Verdict::Fresh => None,
-                    Verdict::Added(_) => Some(Redo {
-                        reason: "a new rule or decision arrived",
-                        boundary: Boundary::Start,
-                        changed: Vec::new(),
-                    }),
-                    Verdict::Redo(redo) => Some(redo),
-                };
-                if let Some(redo) = redo {
-                    freshness::rewind(tx, execution.run, &redo, None)?;
-                    return Ok(Authorization::Outdated(redo.reason));
-                }
-            }
-            let agent = agent_of(tx, execution.run)?;
-            let permission = permission_of(tx, &agent, tool)?;
-            if permission == Permission::Deny {
-                return Ok(Authorization::Denied);
-            }
-            if permission == Permission::Ask {
-                tx.execute(
-                    "INSERT OR IGNORE INTO approvals VALUES (?1, ?2, 'permission', 'pending', ?3)",
-                    params![operation.to_string(), execution.run.to_string(), tx.now().0],
-                )?;
-                let status: String = tx.query_row(
-                    "SELECT status FROM approvals WHERE operation_id = ?1",
-                    [operation.to_string()],
-                    |row| row.get(0),
-                )?;
-                if status != "allowed" {
-                    return Ok(Authorization::Asked);
-                }
-            }
-            notice::depend(tx, execution.run, &grant_key(&agent, tool))?;
-            Ok(Authorization::Allowed)
+            authorize_in(tx, execution, operation, tool)
         })
     }
 

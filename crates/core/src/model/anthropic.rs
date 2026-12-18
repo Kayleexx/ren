@@ -364,6 +364,7 @@ mod tests {
             }],
             max_output_tokens: 100,
             terse_json: false,
+            answer_directly: false,
         };
         let body = model.body(&request, true);
         assert_eq!(body["system"], "rules");

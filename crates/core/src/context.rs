@@ -413,14 +413,19 @@ pub(crate) fn build(
         used: blocks.iter().map(|b| b.tokens).sum(),
     };
     let mut messages = vec![system];
-    for entry in history.into_iter().skip(skipped) {
-        let seq = entry.seq;
-        let ours = entry.run == current;
+    let mut entries = history.into_iter().skip(skipped).peekable();
+    let mut due = Vec::new();
+    while let Some(entry) = entries.next() {
+        if entry.run == current {
+            let here = appended.iter().filter(|(after, _)| *after == entry.seq);
+            due.extend(here.map(|(_, text)| Message::new(Role::User, text.clone())));
+        }
         messages.push(entry.message);
-        if ours {
-            for (_, text) in appended.iter().filter(|(after, _)| *after == seq) {
-                messages.push(Message::new(Role::User, text.clone()));
-            }
+        if entries
+            .peek()
+            .is_none_or(|next| next.message.role != Role::Tool)
+        {
+            messages.append(&mut due);
         }
     }
     let request = ModelRequest {
@@ -428,6 +433,7 @@ pub(crate) fn build(
         tools,
         max_output_tokens,
         terse_json: false,
+        answer_directly: false,
     };
     Ok((request, record, blocks))
 }

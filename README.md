@@ -169,6 +169,8 @@ If something a task was given changes before its answer is accepted (a note it c
 
 Ren adapts to the machine by itself: it runs fewer things at once when memory is tight and says when a task is waiting for memory. `ren doctor` shows what it sees. It never changes your model server or switches models.
 
+When a model asks for several things at once, reading, listing, searching and calculating run side by side, a few at a time. Saving or recalling a note and asking another agent keep their place in the order. Each result is saved as it arrives, so a restart repeats only what had not finished. One reply may run 16 tool calls; further ones are answered with an error so the model can ask again. A task waiting out a provider's rate limit lets other tasks start. If a local Ollama model uses its turn and says nothing, the retry asks it to answer without extended thinking.
+
 ## Limits
 
 - Hidden files, symlinks and key or credential files are never read.
@@ -189,7 +191,10 @@ cargo test --workspace --locked
 cargo test --release -p cli --test agents performance -- --ignored --nocapture
 cargo build --release --workspace && scripts/e2e.py                  # real terminal, needs tmux
 scripts/bench.py target/release                                      # what the workspace costs while open
+scripts/toolbench.py target/release                                  # tool batches, many agents, recovery
+scripts/toolcalls.py target/release                                  # how well a local model calls tools
 REN_REAL_MODEL=qwen3.5:4b cargo test --release -p cli --test agents real_model -- --ignored --nocapture
+cargo test --release -p runtime tool_commits_under_mixed_load -- --ignored --nocapture
 cargo test --release -p runtime graph_scale_and_contention -- --ignored --nocapture
 cargo test --release -p runtime graph_annotation_extraction_cost -- --ignored --nocapture
 ```

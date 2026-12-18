@@ -103,6 +103,7 @@ mod tests {
             tools: Vec::new(),
             max_output_tokens: 100,
             terse_json: false,
+            answer_directly: false,
         }
     }
 

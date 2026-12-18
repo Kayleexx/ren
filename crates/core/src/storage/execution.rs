@@ -6,7 +6,7 @@ use super::{
     finish::finish,
     freshness::{self, Boundary, Redo, Verdict},
     learn, parse_id,
-    policy::enforce_in,
+    policy::{Authorization, authorize_in, enforce_in},
     recall::experience,
     repair::TOKENS,
 };
@@ -69,6 +69,26 @@ pub struct ToolRecord {
     pub status: OperationState,
 }
 
+pub const EXCESS_CALLS: &str = "too many tool calls";
+
+#[derive(Clone, Debug)]
+pub struct ToolRequest {
+    pub call: ToolCall,
+    pub tool: Option<&'static str>,
+    pub effect: Effect,
+    pub refusal: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gate {
+    Run(OperationId),
+    Refused,
+    Asked,
+    Outdated(&'static str),
+    Revoked,
+    Repeated,
+}
+
 /// Consumption so far, for budget checks.
 #[derive(Clone, Copy, Debug)]
 pub struct Usage {
@@ -89,18 +109,22 @@ impl Database {
     pub fn usage(&self, execution: &Execution) -> Result<Usage, StorageError> {
         let (steps, tokens): (u32, i64) = self.connection.query_row(
             &format!(
-                "SELECT count(*), coalesce(sum(coalesce(nullif({TOKENS}, 0),
-                     length(i.response_json) / 4 + (SELECT coalesce(sum(b.tokens), 0)
-                         FROM context_blocks b WHERE b.invocation_id = i.id))), 0)
+                "SELECT coalesce(sum(i.status = 'completed'), 0),
+                     coalesce(sum(CASE i.status WHEN 'completed' THEN
+                         coalesce(nullif({TOKENS}, 0), length(i.response_json) / 4
+                             + (SELECT coalesce(sum(b.tokens), 0)
+                                FROM context_blocks b WHERE b.invocation_id = i.id))
+                         ELSE {TOKENS} END), 0)
                  FROM model_invocations i JOIN attempts a ON a.id = i.attempt_id
-                 WHERE a.task_id = ?1 AND i.status = 'completed'"
+                 WHERE a.task_id = ?1 AND i.status IN ('completed', 'failed')"
             ),
             [execution.task.to_string()],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
         let tool_failures = self.connection.query_row(
-            "SELECT count(*) FROM tool_operations WHERE task_id = ?1 AND status = 'failed'",
-            [execution.task.to_string()],
+            "SELECT count(*) FROM tool_operations WHERE task_id = ?1 AND status = 'failed'
+             AND instr(coalesce(outcome_json, ''), ?2) != 2",
+            params![execution.task.to_string(), format!("error: {EXCESS_CALLS}")],
             |row| row.get(0),
         )?;
         Ok(Usage {
@@ -110,33 +134,24 @@ impl Database {
         })
     }
 
-    /// How many times this exact call has been recorded in the run.
-    pub fn repeats(&self, execution: &Execution, call: &ToolCall) -> Result<u32, StorageError> {
-        Ok(self.connection.query_row(
-            "SELECT count(*) FROM tool_operations o
-             WHERE o.task_id = ?1 AND o.tool = ?2 AND o.arguments_json = ?3
-             AND o.superseded = 0 AND NOT EXISTS (SELECT 1 FROM session_messages m
-                 WHERE m.invocation_id = o.invocation_id AND m.superseded = 1)",
-            params![
-                execution.task.to_string(),
-                call.name,
-                call.arguments.to_string()
-            ],
-            |row| row.get(0),
-        )?)
-    }
-
     pub fn fail_invocation(
         &mut self,
         execution: &Execution,
         invocation: InvocationId,
+        usage: Option<crate::model::Usage>,
     ) -> Result<(), StorageError> {
+        let spent = usage
+            .map(|usage| serde_json::to_string(&usage))
+            .transpose()?;
         self.write(|tx| {
             owned(tx, execution)?;
             let failed = InvocationState::Intent.transition(InvocationState::Failed)?;
             tx.execute(
-                "UPDATE model_invocations SET status = ?2 WHERE id = ?1 AND status = 'intent'",
-                params![invocation.to_string(), failed.as_str()],
+                "UPDATE model_invocations SET status = ?2, request_json =
+                     CASE WHEN ?3 IS NULL THEN request_json
+                     ELSE json_set(request_json, '$.rejected', json(?3)) END
+                 WHERE id = ?1 AND status = 'intent'",
+                params![invocation.to_string(), failed.as_str(), spent],
             )?;
             Ok(())
         })
@@ -205,48 +220,52 @@ impl Database {
     ) -> Result<ToolRecord, StorageError> {
         self.write(|tx| {
             owned(tx, execution)?;
-            let existing: Option<(String, String)> = tx
-                .query_row(
-                    "SELECT id, status FROM tool_operations
-                     WHERE invocation_id = ?1 AND call_id = ?2 AND superseded = 0",
-                    params![invocation.to_string(), call.id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .optional()?;
-            if let Some((id, status)) = existing {
-                return Ok(ToolRecord {
-                    id: parse_id(id)?,
-                    status: OperationState::parse(&status).ok_or(StorageError::Value(status))?,
-                });
+            record_intent(tx, execution, invocation, call, effect)
+        })
+    }
+
+    pub fn admit(
+        &mut self,
+        execution: &Execution,
+        invocation: InvocationId,
+        requests: Vec<ToolRequest>,
+        max_repeats: u32,
+    ) -> Result<Vec<Gate>, StorageError> {
+        self.write(|tx| {
+            owned(tx, execution)?;
+            let mut gates = Vec::with_capacity(requests.len());
+            for request in requests {
+                let record =
+                    record_intent(tx, execution, invocation, &request.call, request.effect)?;
+                if record.status != OperationState::Intent {
+                    return Err(StorageError::Superseded);
+                }
+                let gate = if let Some(refusal) = request.refusal {
+                    refuse(tx, execution, record.id, &request.call.id, &refusal)?;
+                    Gate::Refused
+                } else if repeats(tx, execution, &request.call)? > max_repeats {
+                    Gate::Repeated
+                } else if let Some(tool) = request.tool {
+                    match authorize_in(tx, execution, record.id, tool)? {
+                        Authorization::Allowed => Gate::Run(record.id),
+                        Authorization::Asked => Gate::Asked,
+                        Authorization::Outdated(reason) => Gate::Outdated(reason),
+                        Authorization::Revoked => Gate::Revoked,
+                        Authorization::Denied => {
+                            let refusal = format!("this agent is not allowed to use {tool}");
+                            refuse(tx, execution, record.id, &request.call.id, &refusal)?;
+                            Gate::Refused
+                        }
+                    }
+                } else {
+                    Gate::Run(record.id)
+                };
+                gates.push(gate);
+                if matches!(gate, Gate::Outdated(_) | Gate::Revoked | Gate::Repeated) {
+                    break;
+                }
             }
-            let id = OperationId::new(tx.new_id());
-            tx.execute(
-                "INSERT INTO tool_operations
-                 (id, task_id, tool, arguments_json, status, created_at, invocation_id, call_id,
-                  effect)
-                 VALUES (?1, ?2, ?3, ?4, 'intent', ?5, ?6, ?7, ?8)",
-                params![
-                    id.to_string(),
-                    execution.task.to_string(),
-                    call.name,
-                    call.arguments.to_string(),
-                    tx.now().0,
-                    invocation.to_string(),
-                    call.id,
-                    effect.as_str()
-                ],
-            )?;
-            tx.execute(
-                "INSERT INTO approvals SELECT ?1, run_id, kind, status, created_at FROM approvals
-                 WHERE kind = 'permission' AND status = 'allowed' AND operation_id = (
-                     SELECT id FROM tool_operations WHERE invocation_id = ?2 AND call_id = ?3
-                         AND superseded = 1 ORDER BY rowid DESC LIMIT 1)",
-                params![id.to_string(), invocation.to_string(), call.id],
-            )?;
-            Ok(ToolRecord {
-                id,
-                status: OperationState::Intent,
-            })
+            Ok(gates)
         })
     }
 
@@ -261,29 +280,7 @@ impl Database {
     ) -> Result<(), StorageError> {
         self.write(|tx| {
             owned(tx, execution)?;
-            let next = if succeeded {
-                OperationState::Succeeded
-            } else {
-                OperationState::Failed
-            };
-            let next = OperationState::Intent.transition(next)?;
-            let changed = tx.execute(
-                "UPDATE tool_operations SET status = ?2, outcome_json = ?3
-                 WHERE id = ?1 AND status = 'intent'",
-                params![
-                    operation.to_string(),
-                    next.as_str(),
-                    serde_json::to_string(output)?
-                ],
-            )?;
-            if changed != 1 {
-                return Err(StorageError::Superseded);
-            }
-            let message = Message {
-                tool_call_id: Some(call_id.to_owned()),
-                ..Message::new(Role::Tool, output)
-            };
-            append(tx, execution.session, execution.run, &message, None)
+            settle_tool(tx, execution, operation, call_id, succeeded, output)
         })
     }
 
@@ -294,6 +291,117 @@ impl Database {
             finish(tx, execution.run, RunState::Failed, None, Some(reason))
         })
     }
+}
+
+fn record_intent(
+    tx: &Tx<'_>,
+    execution: &Execution,
+    invocation: InvocationId,
+    call: &ToolCall,
+    effect: Effect,
+) -> Result<ToolRecord, StorageError> {
+    let existing: Option<(String, String)> = tx
+        .query_row(
+            "SELECT id, status FROM tool_operations
+             WHERE invocation_id = ?1 AND call_id = ?2 AND superseded = 0",
+            params![invocation.to_string(), call.id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    if let Some((id, status)) = existing {
+        return Ok(ToolRecord {
+            id: parse_id(id)?,
+            status: OperationState::parse(&status).ok_or(StorageError::Value(status))?,
+        });
+    }
+    let id = OperationId::new(tx.new_id());
+    tx.execute(
+        "INSERT INTO tool_operations
+         (id, task_id, tool, arguments_json, status, created_at, invocation_id, call_id,
+          effect)
+         VALUES (?1, ?2, ?3, ?4, 'intent', ?5, ?6, ?7, ?8)",
+        params![
+            id.to_string(),
+            execution.task.to_string(),
+            call.name,
+            call.arguments.to_string(),
+            tx.now().0,
+            invocation.to_string(),
+            call.id,
+            effect.as_str()
+        ],
+    )?;
+    tx.execute(
+        "INSERT INTO approvals SELECT ?1, run_id, kind, status, created_at FROM approvals
+         WHERE kind = 'permission' AND status = 'allowed' AND operation_id = (
+             SELECT id FROM tool_operations WHERE invocation_id = ?2 AND call_id = ?3
+                 AND superseded = 1 ORDER BY rowid DESC LIMIT 1)",
+        params![id.to_string(), invocation.to_string(), call.id],
+    )?;
+    Ok(ToolRecord {
+        id,
+        status: OperationState::Intent,
+    })
+}
+
+/// How many times this exact call has been recorded in the run.
+fn repeats(tx: &Tx<'_>, execution: &Execution, call: &ToolCall) -> Result<u32, StorageError> {
+    Ok(tx.query_row(
+        "SELECT count(*) FROM tool_operations o
+         WHERE o.task_id = ?1 AND o.tool = ?2 AND o.arguments_json = ?3
+         AND o.superseded = 0 AND NOT EXISTS (SELECT 1 FROM session_messages m
+             WHERE m.invocation_id = o.invocation_id AND m.superseded = 1)",
+        params![
+            execution.task.to_string(),
+            call.name,
+            call.arguments.to_string()
+        ],
+        |row| row.get(0),
+    )?)
+}
+
+fn settle_tool(
+    tx: &Tx<'_>,
+    execution: &Execution,
+    operation: OperationId,
+    call_id: &str,
+    succeeded: bool,
+    output: &str,
+) -> Result<(), StorageError> {
+    let next = if succeeded {
+        OperationState::Succeeded
+    } else {
+        OperationState::Failed
+    };
+    let next = OperationState::Intent.transition(next)?;
+    let changed = tx.execute(
+        "UPDATE tool_operations SET status = ?2, outcome_json = ?3
+         WHERE id = ?1 AND status = 'intent'",
+        params![
+            operation.to_string(),
+            next.as_str(),
+            serde_json::to_string(output)?
+        ],
+    )?;
+    if changed != 1 {
+        return Err(StorageError::Superseded);
+    }
+    let message = Message {
+        tool_call_id: Some(call_id.to_owned()),
+        ..Message::new(Role::Tool, output)
+    };
+    append(tx, execution.session, execution.run, &message, None)
+}
+
+fn refuse(
+    tx: &Tx<'_>,
+    execution: &Execution,
+    operation: OperationId,
+    call_id: &str,
+    reason: &str,
+) -> Result<(), StorageError> {
+    let output = format!("error: {reason}");
+    settle_tool(tx, execution, operation, call_id, false, &output)
 }
 
 /// Refuses a write unless the run is running under this very claim and its lease is current.
@@ -561,5 +669,24 @@ pub(super) fn transcript(
         });
     }
     entries.reverse();
+    in_call_order(&mut entries);
     Ok(entries)
+}
+
+fn in_call_order(entries: &mut [Entry]) {
+    let mut rest = entries;
+    while let Some((turn, after)) = rest.split_first_mut() {
+        let results = after
+            .iter()
+            .take_while(|e| e.message.role == Role::Tool && e.run == turn.run)
+            .count();
+        let (results, after) = after.split_at_mut(results);
+        let asked = &turn.message.tool_calls;
+        results.sort_by_key(|result| {
+            asked
+                .iter()
+                .position(|call| Some(&call.id) == result.message.tool_call_id.as_ref())
+        });
+        rest = after;
+    }
 }

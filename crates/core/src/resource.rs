@@ -7,12 +7,15 @@
 use std::{
     fs,
     path::Path,
-    sync::{Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
-    sync::{Notify, Semaphore, SemaphorePermit},
-    time::{Instant, sleep},
+    sync::{Notify, OwnedSemaphorePermit, Semaphore, SemaphorePermit},
+    time::{Instant, sleep, timeout},
 };
 
 const MIB: u64 = 1024 * 1024;
@@ -176,9 +179,10 @@ pub(crate) struct Governor {
     freed: Notify,
     /// A fair queue: whoever has waited longest is admitted next.
     turn: tokio::sync::Mutex<()>,
-    tools: Semaphore,
+    tools: Arc<Semaphore>,
+    width: usize,
     /// Taken in addition while under pressure, serializing that kind of work.
-    tight_tools: Semaphore,
+    tight_tools: Arc<Semaphore>,
     tight_inference: Semaphore,
 }
 
@@ -190,24 +194,44 @@ impl std::fmt::Debug for Governor {
 
 /// An admitted run; dropping it frees the place.
 #[derive(Debug)]
-pub(crate) struct Admission<'a>(&'a Governor);
+pub(crate) struct Admission<'a> {
+    governor: &'a Governor,
+    held: AtomicBool,
+}
+
+impl Admission<'_> {
+    fn release(&self) {
+        if self.held.swap(false, Ordering::SeqCst) {
+            self.governor.with_state(|state| state.active -= 1);
+            self.governor.freed.notify_waiters();
+        }
+    }
+
+    pub(crate) async fn rest(&self, pause: Duration) {
+        self.release();
+        sleep(pause).await;
+        let again = self.governor.admit(|_| {}).await;
+        again.held.store(false, Ordering::SeqCst);
+        self.held.store(true, Ordering::SeqCst);
+    }
+}
 
 impl Drop for Admission<'_> {
     fn drop(&mut self) {
-        self.0.with_state(|state| state.active -= 1);
-        self.0.freed.notify_waiters();
+        self.release();
     }
 }
 
 #[derive(Debug)]
-pub(crate) struct ToolPermit<'a> {
-    _slot: Option<SemaphorePermit<'a>>,
-    _tight: Option<SemaphorePermit<'a>>,
+pub(crate) struct ToolPermit {
+    _slot: Option<OwnedSemaphorePermit>,
+    _tight: Option<OwnedSemaphorePermit>,
 }
 
 impl Governor {
     pub(crate) fn new(probe: impl Fn() -> Sample + Send + Sync + 'static) -> Self {
         let cpus = probe().cpus;
+        let width = (cpus / 2).clamp(1, MAX_TOOLS);
         Self {
             probe: Box::new(probe),
             state: Mutex::new(State {
@@ -218,8 +242,9 @@ impl Governor {
             }),
             freed: Notify::new(),
             turn: tokio::sync::Mutex::new(()),
-            tools: Semaphore::new((cpus / 2).clamp(1, MAX_TOOLS)),
-            tight_tools: Semaphore::new(1),
+            tools: Arc::new(Semaphore::new(width)),
+            width,
+            tight_tools: Arc::new(Semaphore::new(1)),
             tight_inference: Semaphore::new(1),
         }
     }
@@ -305,7 +330,10 @@ impl Governor {
             // Registered before checking, so a release in between is not lost.
             freed.as_mut().enable();
             let Err(reason) = self.try_admit() else {
-                return Admission(self);
+                return Admission {
+                    governor: self,
+                    held: AtomicBool::new(true),
+                };
             };
             if told != Some(reason) {
                 told = Some(reason);
@@ -319,15 +347,36 @@ impl Governor {
         }
     }
 
-    pub(crate) async fn tool(&self) -> ToolPermit<'_> {
+    pub(crate) async fn tool(&self) -> ToolPermit {
         let tight = match self.pressure() {
             Pressure::Normal => None,
             // Acquiring fails only on a closed semaphore, which never happens here.
-            _ => self.tight_tools.acquire().await.ok(),
+            _ => Arc::clone(&self.tight_tools).acquire_owned().await.ok(),
         };
         ToolPermit {
-            _slot: self.tools.acquire().await.ok(),
+            _slot: Arc::clone(&self.tools).acquire_owned().await.ok(),
             _tight: tight,
+        }
+    }
+
+    pub(crate) fn tool_width(&self) -> usize {
+        self.width
+    }
+
+    pub(crate) async fn run_tool<T: Send + 'static>(
+        &self,
+        limit: Duration,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, String> {
+        let permit = self.tool().await;
+        let work = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            work()
+        });
+        match timeout(limit, work).await {
+            Ok(Ok(done)) => Ok(done),
+            Ok(Err(error)) => Err(format!("tool crashed: {error}")),
+            Err(_) => Err("tool timed out".to_owned()),
         }
     }
 
@@ -420,6 +469,35 @@ mod tests {
         assert_eq!(governor.pressure(), Pressure::Critical);
         advance(COOLDOWN).await;
         assert_eq!(governor.pressure(), Pressure::Normal);
+    }
+
+    #[tokio::test]
+    async fn a_timed_out_tool_keeps_its_permit_until_it_ends() {
+        let governor = governor(2, 32 * GIB).0;
+        let (finish, blocked) = std::sync::mpsc::channel::<()>();
+        let outcome = governor
+            .run_tool(Duration::from_millis(10), move || blocked.recv().ok())
+            .await;
+        assert_eq!(outcome, Err("tool timed out".to_owned()));
+        assert_eq!(governor.tools.available_permits(), 0);
+        drop(finish);
+        drop(governor.tool().await);
+        assert_eq!(governor.tools.available_permits(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_resting_run_frees_its_place_and_takes_it_back() {
+        let governor = governor(1, 32 * GIB).0;
+        let first = governor.admit(|_| {}).await;
+        let other = async {
+            let _second = governor.admit(|_| {}).await;
+            governor.with_state(|state| state.active)
+        };
+        let (active, ()) = tokio::join!(other, first.rest(Duration::from_secs(5)));
+        assert_eq!(active, 1);
+        assert_eq!(governor.with_state(|state| state.active), 1);
+        drop(first);
+        assert_eq!(governor.with_state(|state| state.active), 0);
     }
 
     #[test]

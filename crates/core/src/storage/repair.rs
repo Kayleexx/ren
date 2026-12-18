@@ -7,8 +7,10 @@ use rusqlite::{OptionalExtension, params};
 
 const MAX_STEPS: usize = 40;
 const LABEL: usize = 80;
-pub(super) const TOKENS: &str = "coalesce(json_extract(i.response_json, '$.usage.input_tokens'), 0)
-    + coalesce(json_extract(i.response_json, '$.usage.output_tokens'), 0)";
+pub(super) const TOKENS: &str = "coalesce(json_extract(i.response_json, '$.usage.input_tokens'),
+        json_extract(i.request_json, '$.rejected.input_tokens'), 0)
+    + coalesce(json_extract(i.response_json, '$.usage.output_tokens'),
+        json_extract(i.request_json, '$.rejected.output_tokens'), 0)";
 
 pub(super) struct Plan {
     steps: Vec<(&'static str, String, StepAction)>,
@@ -298,7 +300,7 @@ impl Database {
                      FROM everything e JOIN tasks t ON t.run_id = e.id
                      JOIN attempts a ON a.task_id = t.id
                      JOIN model_invocations i ON i.attempt_id = a.id
-                     WHERE i.status = 'completed'"
+                     WHERE i.status IN ('completed', 'failed', 'interrupted')"
                 ),
                 [run.to_string()],
                 |row| {

@@ -51,6 +51,7 @@ pub struct ModelRequest {
     pub max_output_tokens: u32,
     /// One JSON object without extended thinking, where the server is known to accept that.
     pub terse_json: bool,
+    pub answer_directly: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

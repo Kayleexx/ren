@@ -126,6 +126,7 @@ fn request(job: &LearnJob) -> ModelRequest {
         tools: Vec::new(),
         max_output_tokens: job.model.token_limits().1.min(MAX_LEARNING_OUTPUT),
         terse_json: true,
+        answer_directly: false,
     }
 }
 

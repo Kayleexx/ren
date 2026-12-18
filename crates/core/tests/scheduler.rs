@@ -896,3 +896,131 @@ async fn a_changed_file_redoes_one_branch_and_the_baselines_redo_them_all() -> T
     assert!(selective.spent.tokens < scoped.spent.tokens);
     Ok(())
 }
+
+fn many(entries: Vec<(&str, serde_json::Value)>) -> serde_json::Value {
+    let calls: Vec<_> = entries
+        .into_iter()
+        .enumerate()
+        .map(
+            |(n, (name, arguments))| json!({ "id": format!("c{n}"), "name": name, "arguments": arguments }),
+        )
+        .collect();
+    json!({ "response": { "finish_reason": "tool_calls", "tool_calls": calls } })
+}
+
+#[tokio::test]
+async fn calls_past_the_turn_limit_are_answered_without_wasting_a_model_call() -> TestResult {
+    let reads = (0..18)
+        .map(|n| ("read_file", json!({ "path": "note.txt", "offset": n + 1 })))
+        .collect();
+    let script = json!([
+        { "role": "user", "contains": "many", "reply": many(reads) },
+        { "role": "tool", "contains": "too many tool calls", "reply": reply("done") }
+    ]);
+    let fixture = Fixture::new(Machine::with(8, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client.submit("main", "read many").await?;
+    let report = client.finished(run).await?;
+    assert_eq!(report.run.result.as_deref(), Some("done"), "{report:?}");
+    let with = |status: &str| report.steps.iter().filter(|s| s.status == status).count();
+    assert_eq!((with("succeeded"), with("failed")), (16, 2), "{report:?}");
+    assert_eq!(
+        (report.spent.model_calls, report.spent.wasted_calls),
+        (2, 0)
+    );
+    client.all_rest().await
+}
+
+#[tokio::test]
+async fn a_large_batch_of_large_results_is_not_mistaken_for_stale() -> TestResult {
+    let reads = (0..6)
+        .map(|n| ("read_file", json!({ "path": format!("big{n}.txt") })))
+        .collect();
+    let script = json!([
+        { "role": "user", "contains": "big", "reply": many(reads) },
+        { "role": "tool", "reply": reply("read them all") }
+    ]);
+    let fixture = Fixture::new(Machine::with(8, 8 * GIB), script)?;
+    for n in 0..6 {
+        let path = fixture.temp.path().join(format!("work/big{n}.txt"));
+        std::fs::write(path, "a line of evidence\n".repeat(3000))?;
+    }
+    let client = fixture.start().await?;
+    let run = client.submit("main", "big files").await?;
+    let report = client.finished(run).await?;
+    assert_eq!(
+        report.run.result.as_deref(),
+        Some("read them all"),
+        "{report:?}"
+    );
+    assert!(report.repairs.is_empty(), "{:?}", report.repairs);
+    assert_eq!(report.spent.model_calls, 2);
+    client.all_rest().await
+}
+
+#[tokio::test]
+async fn memory_writes_keep_their_place_between_reads() -> TestResult {
+    let read = json!({ "path": "note.txt" });
+    let batch = many(vec![
+        ("read_file", read.clone()),
+        ("remember", json!({ "content": "the note names a flower" })),
+        ("recall_memory", json!({ "query": "flower" })),
+        ("read_file", read),
+    ]);
+    let script = json!([
+        { "role": "user", "contains": "mix", "reply": batch },
+        { "role": "tool", "contains": "heliotrope", "reply": reply("done") }
+    ]);
+    let fixture = Fixture::new(Machine::with(8, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client.submit("main", "mix them").await?;
+    let report = client.finished(run).await?;
+    assert_eq!(report.run.result.as_deref(), Some("done"), "{report:?}");
+    let order: Vec<_> = report
+        .steps
+        .iter()
+        .filter_map(|step| step.label.split_whitespace().next())
+        .filter(|name| *name != "model")
+        .collect();
+    assert_eq!(
+        order,
+        ["read_file", "remember", "recall_memory", "read_file"]
+    );
+    client.all_rest().await
+}
+
+#[tokio::test]
+async fn a_rejected_reply_is_counted_as_spent_and_wasted() -> TestResult {
+    let script = json!([
+        { "times": 1, "reply": reply_with("", 500) },
+        { "reply": reply_with("answered", 100) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client.submit("main", "a question").await?;
+    let spent = client.finished(run).await?.spent;
+    assert_eq!((spent.model_calls, spent.tokens), (2, 660));
+    assert_eq!((spent.wasted_calls, spent.wasted_tokens), (1, 550));
+    client.all_rest().await
+}
+
+#[tokio::test]
+async fn a_run_waiting_out_a_rate_limit_does_not_hold_up_another() -> TestResult {
+    let script = json!([
+        { "role": "user", "contains": "limited", "reply": { "transient_error": "slow down" } },
+        { "reply": reply("ok") }
+    ]);
+    let fixture = Fixture::new(Machine::with(1, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    client.agent("sora").await?;
+    let limited = client.submit("main", "limited").await?;
+    client.until(limited, |r| r.spent.model_calls > 0).await?;
+    let other = client.submit("sora", "a question").await?;
+    client.finished(other).await?;
+    let report = client.inspect(limited).await?;
+    assert_ne!(report.run.status, RunState::Failed, "{report:?}");
+    let report = client.finished(limited).await?;
+    assert_eq!(report.run.status, RunState::Failed);
+    assert_eq!(report.spent.model_calls, 4);
+    client.all_rest().await
+}
