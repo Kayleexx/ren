@@ -20,7 +20,6 @@ fn encoded(word: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"+/=_-".contains(&byte))
 }
 
-/// Leans high for dense text, because some servers drop messages that do not fit without saying so.
 fn estimate(text: &str) -> usize {
     let thirds: usize = text
         .split_ascii_whitespace()
