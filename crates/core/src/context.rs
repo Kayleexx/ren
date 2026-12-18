@@ -1,13 +1,14 @@
 use crate::{
     model::{Message, ModelRequest, Role, ToolSpec},
     storage::{Block, Entry, Recall, RunConfig, Snapshot},
-    tool::Tool,
+    tool::{TRUNCATED, Tool},
 };
 use protocol::RunId;
 use serde::Serialize;
 
 const MAX_NOTE_TOKENS: usize = 2000;
 const CLIP_ASKED: usize = 120;
+const MIN_RESULT_BYTES: usize = 512;
 const CLIP_ANSWERED: usize = 200;
 
 /// A deliberately high estimate; no server tokenizer is assumed.
@@ -228,6 +229,33 @@ fn portable(history: Vec<Entry>, current: RunId, identity: &str) -> Vec<Entry> {
     kept
 }
 
+fn fit(history: &mut [Entry], current: RunId, room: usize) {
+    let own = history.iter().filter(|e| e.run == current);
+    let total: usize = own.map(|e| tokens(&e.message)).sum();
+    if total <= room {
+        return;
+    }
+    let mut results: Vec<&mut Message> = history
+        .iter_mut()
+        .filter(|e| e.run == current && e.message.role == Role::Tool)
+        .map(|e| &mut e.message)
+        .collect();
+    let used: usize = results.iter().map(|m| tokens(m)).sum();
+    let mut left = room.saturating_sub(total - used) * 3;
+    results.sort_by_key(|m| m.content.len());
+    let count = results.len();
+    for (index, result) in results.into_iter().enumerate() {
+        let share = (left / (count - index)).max(MIN_RESULT_BYTES);
+        if result.content.len() > share {
+            result
+                .content
+                .truncate(result.content.floor_char_boundary(share));
+            result.content.push_str(TRUNCATED);
+        }
+        left = left.saturating_sub(result.content.len());
+    }
+}
+
 pub(crate) fn build(
     config: &RunConfig,
     current: RunId,
@@ -260,17 +288,23 @@ pub(crate) fn build(
             request.message.content.push_str(&file.content);
         }
     }
-    let own: usize = history
-        .iter()
-        .filter(|e| e.run == current)
-        .map(|e| tokens(&e.message))
-        .sum();
     let changed: usize = snapshot
         .changes
         .iter()
         .map(|(_, n)| estimate(&n.text) + 8)
         .sum();
-    let mandatory = tokens(&system) + schemas + own + changed;
+    let fixed = tokens(&system) + schemas + changed;
+    fit(
+        &mut history,
+        current,
+        (budget - budget / 8).saturating_sub(fixed),
+    );
+    let own: usize = history
+        .iter()
+        .filter(|e| e.run == current)
+        .map(|e| tokens(&e.message))
+        .sum();
+    let mandatory = fixed + own;
     if mandatory > budget {
         return Err(format!(
             "this task needs about {mandatory} tokens of context but only {budget} are available; \
@@ -620,5 +654,28 @@ mod tests {
             .map(|e| e.seq)
             .collect();
         assert_eq!(runs, [2, 2, 5, 5]);
+    }
+
+    #[test]
+    fn results_are_cut_only_when_they_do_not_fit_and_largest_first() {
+        let run = RunId::new(Uuid::from_u128(1));
+        let result = |len: usize| {
+            let mut entry = entry(1, &"x".repeat(len));
+            entry.message.role = Role::Tool;
+            entry
+        };
+        let original = [result(100), result(6_000), result(9_000)];
+        let mut history = original.to_vec();
+        fit(&mut history, run, 6_000);
+        assert_eq!(history[2].message.content.len(), 9_000);
+        fit(&mut history, run, 2_000);
+        let sizes: Vec<usize> = history.iter().map(|e| e.message.content.len()).collect();
+        assert_eq!(sizes[0], 100);
+        assert!(history[1].message.content.ends_with(TRUNCATED));
+        assert!(
+            sizes[1].abs_diff(sizes[2]) <= TRUNCATED.len() + 1,
+            "{sizes:?}"
+        );
+        assert!(history.iter().map(|e| tokens(&e.message)).sum::<usize>() <= 2_000 + 40);
     }
 }

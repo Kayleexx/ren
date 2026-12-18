@@ -14,6 +14,8 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::fmt::Write;
 
+pub(crate) const TRUNCATED: &str = "\n[truncated; read a smaller range]";
+
 /// What running a tool can do, declared here and never by a model. It decides what may be
 /// replayed after a crash.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -285,7 +287,7 @@ pub fn execute(sandbox: &Sandbox, call: &ToolCall, limit: usize) -> Result<Strin
     };
     if output.len() > limit {
         output.truncate(output.floor_char_boundary(limit));
-        output.push_str("\n[truncated; read a smaller range]");
+        output.push_str(TRUNCATED);
     }
     Ok(output)
 }

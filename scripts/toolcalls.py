@@ -149,7 +149,13 @@ def main():
             usage = json.loads(response).get("usage") or {}
             reported[0] += usage.get("input_tokens") or 0
             reported[1] += usage.get("output_tokens") or 0
+        estimated, matched = database.execute(
+            "SELECT coalesce(sum(b.tokens), 0), coalesce(sum(json_extract(i.response_json, '$.usage.input_tokens')), 0) "
+            "FROM model_invocations i JOIN (SELECT invocation_id, sum(tokens) AS tokens FROM context_blocks "
+            "GROUP BY invocation_id) b ON b.invocation_id = i.id WHERE i.status = 'completed'"
+        ).fetchone()
         database.close()
+        print(f"input tokens of completed requests: estimated {estimated}, reported {matched}")
         print(
             f"passed {sum(row['ok'] for row in rows)}/{len(rows)}; model requests {outcomes}; "
             f"reported tokens in {reported[0]} out {reported[1]}"

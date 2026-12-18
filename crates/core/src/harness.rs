@@ -236,7 +236,7 @@ impl Harness<'_> {
     }
 
     async fn batch(&self, execution: &Execution, batch: Batch) -> Result<(), RunError> {
-        let limit = output_limit(execution, batch.size);
+        let limit = output_limit(execution);
         let mut calls = batch.calls.into_iter().peekable();
         while let Some(first) = calls.next() {
             let mut segment = vec![first];
@@ -370,7 +370,7 @@ impl Harness<'_> {
         if references.is_empty() {
             return Ok(());
         }
-        let limit = output_limit(execution, 1);
+        let limit = output_limit(execution);
         let sandbox = self.sandbox.clone();
         let keys: Vec<String> = self.key.iter().map(|k| k.expose().to_owned()).collect();
         let permit = self.governor.tool().await;
@@ -416,22 +416,14 @@ impl Harness<'_> {
         if seen.is_empty() {
             return Ok(Vec::new());
         }
-        let limit = output_limit(execution, 1);
-        let (context, output) = execution.config.model.token_limits();
+        let limit = output_limit(execution);
         let sandbox = self.sandbox.clone();
         let keys: Vec<String> = self.key.iter().map(|k| k.expose().to_owned()).collect();
         let stale = self
             .governor
             .run_tool(TOOL_TIMEOUT, move || {
                 seen.into_iter()
-                    .filter(|observed| {
-                        let limit = if observed.calls > 1 {
-                            batch_limit(context.saturating_sub(output), observed.calls as usize)
-                        } else {
-                            limit
-                        };
-                        changed(&sandbox, &keys, observed, limit)
-                    })
+                    .filter(|observed| changed(&sandbox, &keys, observed, limit))
                     .map(|observed| observed.owner)
                     .collect::<Vec<_>>()
             })
@@ -573,15 +565,10 @@ fn failed<T>(reason: String) -> Result<T, RunError> {
     Err(RunError::Failed(reason))
 }
 
-fn output_limit(execution: &Execution, calls: usize) -> usize {
+fn output_limit(execution: &Execution) -> usize {
     let (context, output) = execution.config.model.token_limits();
-    batch_limit(context.saturating_sub(output), calls)
-}
-
-fn batch_limit(input_tokens: u32, calls: usize) -> usize {
-    let input_bytes = input_tokens as usize * 3;
-    let shares = (2 * calls.min(MAX_CALLS_PER_TURN)).max(3);
-    (input_bytes / shares).clamp(512, MAX_TOOL_OUTPUT)
+    let input_bytes = context.saturating_sub(output) as usize * 3;
+    (input_bytes / 3).clamp(1024, MAX_TOOL_OUTPUT)
 }
 
 struct Pending {
@@ -591,7 +578,6 @@ struct Pending {
 
 struct Batch {
     invocation: InvocationId,
-    size: usize,
     calls: Vec<Pending>,
 }
 
@@ -627,11 +613,7 @@ fn pending_calls(history: &[Entry], run: RunId) -> Option<Batch> {
         })
         .collect();
     let invocation = current[turn].invocation?;
-    (!calls.is_empty()).then_some(Batch {
-        invocation,
-        size: asked.len(),
-        calls,
-    })
+    (!calls.is_empty()).then_some(Batch { invocation, calls })
 }
 
 /// Rejects responses that must not be accepted or executed.
@@ -689,20 +671,4 @@ fn backoff(retry: u32, retry_after: Option<Duration>) -> Duration {
     retry_after
         .unwrap_or(base + Duration::from_millis(jitter))
         .min(MAX_BACKOFF)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_large_batch_shares_half_the_input_budget() {
-        let input = 16_000;
-        let bytes = input as usize * 3;
-        assert_eq!(batch_limit(input, 1), batch_limit(input, 2).max(bytes / 3));
-        for calls in [4, 10, 16] {
-            assert!(batch_limit(input, calls) * calls <= bytes / 2, "{calls}");
-        }
-        assert_eq!(batch_limit(input, 64), batch_limit(input, 16));
-    }
 }

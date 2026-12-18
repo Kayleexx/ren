@@ -75,7 +75,6 @@ pub struct Observed {
     pub arguments: String,
     pub before: String,
     pub owner: Owner,
-    pub calls: u32,
 }
 
 pub(super) struct Change {
@@ -804,8 +803,7 @@ fn collect(
     found: &mut Vec<Observed>,
 ) -> Result<(), StorageError> {
     let mut statement = tx.prepare_cached(
-        "SELECT o.id, o.tool, o.arguments_json, o.outcome_json,
-             coalesce(json_array_length(m.tool_calls_json), 1) FROM tool_operations o
+        "SELECT o.id, o.tool, o.arguments_json, o.outcome_json FROM tool_operations o
          JOIN tasks t ON t.id = o.task_id
          JOIN session_messages m ON m.invocation_id = o.invocation_id AND m.superseded = 0
          WHERE t.run_id = ?1 AND o.superseded = 0 AND o.status = 'succeeded'
@@ -818,11 +816,10 @@ fn collect(
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
-                row.get::<_, u32>(4)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    for (id, tool, arguments, outcome, calls) in rows {
+    for (id, tool, arguments, outcome) in rows {
         let operation: OperationId = parse_id(id.clone())?;
         let owner = Owner::Operation(under.copied().unwrap_or(operation));
         if FILE_TOOLS.contains(&tool.as_str()) {
@@ -831,7 +828,6 @@ fn collect(
                 arguments,
                 before: serde_json::from_str(&outcome)?,
                 owner,
-                calls,
             });
         } else if tool == Tool::Delegate.name() {
             let child: Option<String> = tx
@@ -856,7 +852,6 @@ fn collect(
             tool: Tool::ReadFile.name().to_owned(),
             arguments: file.arguments().to_string(),
             before: file.content,
-            calls: 1,
             owner: under.copied().map_or(Owner::Request, Owner::Operation),
         });
     }
