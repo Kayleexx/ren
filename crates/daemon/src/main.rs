@@ -8,6 +8,7 @@ use runtime::{
     agent::{Runtime, StartError},
     config::{Config, ConfigError},
     paths::{self, DataDir, PathError},
+    resource::{self, Sample},
     storage::{Database, Migration, SCHEMA_VERSION, StorageError, Store},
 };
 use std::{
@@ -19,6 +20,20 @@ use std::{
     process::ExitCode,
     sync::Mutex,
 };
+
+fn probe() -> fn() -> Sample {
+    if cfg!(debug_assertions) && env::var_os("REN_STEADY_RESOURCES").is_some() {
+        || Sample {
+            memory_total: Some(16 << 30),
+            memory_available: Some(16 << 30),
+            stall_some: None,
+            stall_full: None,
+            ..resource::sample()
+        }
+    } else {
+        resource::sample
+    }
+}
 
 #[derive(Debug, Parser)]
 #[command(name = "rend", version = protocol::VERSION, about = "The Ren daemon")]
@@ -153,7 +168,7 @@ fn run(args: Args) -> Result<(), DaemonError> {
                 action: "resolve the data directory",
                 source,
             })?;
-        let runtime = Runtime::start(store.clone(), data_dir).await?;
+        let runtime = Runtime::start_sampled(store.clone(), data_dir, probe()).await?;
         server::serve(
             &socket,
             lock.directory().path().join("rend.lock"),

@@ -72,6 +72,7 @@ impl Ren {
             .env_clear()
             .env("HOME", self.temp.path())
             .env("REN_DATA_DIR", self.data())
+            .env("REN_STEADY_RESOURCES", "1")
             .current_dir(self.work())
             .stdin(Stdio::null())
             .args(arguments);
