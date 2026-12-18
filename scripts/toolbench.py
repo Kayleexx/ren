@@ -93,6 +93,7 @@ def main():
     parser.add_argument("bindir", type=pathlib.Path)
     parser.add_argument("--calls", type=int, nargs="+", default=[1, 8, 16])
     parser.add_argument("--operations", type=int, nargs="+", default=[1600, 9600])
+    parser.add_argument("--history", type=int, default=5, help="rounds of 200 runs on one growing database")
     options = parser.parse_args()
     bindir = options.bindir.resolve()
     owned = Owned()
@@ -128,6 +129,17 @@ def main():
                 f"{done} operations, {agents} agents: {elapsed:.2f} s, rss {daemon.status('VmHWM')} KiB peak, "
                 f"threads {daemon.status('Threads')}, database {size // 1024} KiB"
             )
+            daemon.stop()
+        if options.history:
+            daemon = Daemon(owned, bindir, base / "history", 8)
+            for number in range(100):
+                daemon.ren("new", f"a{number}", "Reads files.")
+            for round_ in range(options.history):
+                start = time.monotonic()
+                for number in range(200):
+                    daemon.ren("run", f"a{number % 100}", "go", "--detach")
+                daemon.wait(200 * (round_ + 1))
+                print(f"200 runs after {200 * round_} earlier ones: {time.monotonic() - start:.2f} s")
             daemon.stop()
         daemon = Daemon(owned, bindir, base / "recovery", 8, delay=1500)
         for number in range(20):

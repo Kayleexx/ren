@@ -44,9 +44,9 @@ fn helper_cost(tx: &Tx<'_>, child: &str) -> Result<(u32, u64), StorageError> {
             "WITH RECURSIVE tree (id) AS (
                  SELECT ?1 UNION ALL SELECT r.id FROM runs r JOIN tree t ON r.parent_run = t.id)
              SELECT count(*), coalesce(sum({TOKENS}), 0)
-             FROM tree JOIN tasks t ON t.run_id = tree.id
-             JOIN attempts a ON a.task_id = t.id
-             JOIN model_invocations i ON i.attempt_id = a.id
+             FROM tree CROSS JOIN tasks t ON t.run_id = tree.id
+             CROSS JOIN attempts a ON a.task_id = t.id
+             CROSS JOIN model_invocations i ON i.attempt_id = a.id
              WHERE i.status = 'completed' AND EXISTS (
                  SELECT 1 FROM session_messages m WHERE m.invocation_id = i.id AND m.superseded = 0)"
         ),
@@ -297,9 +297,9 @@ impl Database {
                              WHERE m.invocation_id = i.id AND m.superseded = 0)
                              THEN {TOKENS} ELSE 0 END), 0),
                          coalesce(sum({TOKENS} = 0), 0)
-                     FROM everything e JOIN tasks t ON t.run_id = e.id
-                     JOIN attempts a ON a.task_id = t.id
-                     JOIN model_invocations i ON i.attempt_id = a.id
+                     FROM everything e CROSS JOIN tasks t ON t.run_id = e.id
+                     CROSS JOIN attempts a ON a.task_id = t.id
+                     CROSS JOIN model_invocations i ON i.attempt_id = a.id
                      WHERE i.status IN ('completed', 'failed', 'interrupted')"
                 ),
                 [run.to_string()],
