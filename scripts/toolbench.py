@@ -157,7 +157,8 @@ def main():
         daemon.wait(20)
         elapsed = time.monotonic() - start
         total = daemon.rows("SELECT count(*) FROM tool_operations")[0][0]
-        print(f"killed with {before} of 160 results recorded; all 20 runs done {elapsed:.2f} s after restart; {total} operations recorded")
+        requests = dict(daemon.rows("SELECT status, count(*) FROM model_invocations GROUP BY status"))
+        print(f"killed with {before} of 160 results recorded; all 20 runs done {elapsed:.2f} s after restart; {total} operations recorded; model requests {requests}")
         daemon.stop()
         owned.stop_all()
 

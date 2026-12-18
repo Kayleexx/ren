@@ -159,7 +159,7 @@ ren memory add $'graph: service=Service | primary_store | sqlite=SQLite\ngraph-e
 
 ### Before upgrading
 
-Keep a pre-upgrade SQLite snapshot and the previous binary pair if you need to return to the earlier release. Use SQLite's Online Backup API or `VACUUM INTO` to a new file in a private directory, then run `PRAGMA integrity_check` against the copy. Keep any local config and UI preferences you want to recover. SQLite WAL files can contain changes missing from a raw copy of the live database file.
+This release upgrades the database, and older releases refuse to open it afterwards. Keep a pre-upgrade SQLite snapshot and the previous binary pair if you need to return to the earlier release. Use SQLite's Online Backup API or `VACUUM INTO` to a new file in a private directory, then run `PRAGMA integrity_check` against the copy. Keep any local config and UI preferences you want to recover. SQLite WAL files can contain changes missing from a raw copy of the live database file.
 
 To recover, put a copy of the validated pre-upgrade database in a **separate** private data directory and launch the previous `ren` and `rend` pair with `--data-dir` pointing to that directory. Keep the upgraded directory as a separate copy. Restoring a pre-upgrade snapshot recovers state at the time of the backup and leaves later changes in the upgraded copy.
 
@@ -169,7 +169,7 @@ If something a task was given changes before its answer is accepted (a note it c
 
 Ren adapts to the machine by itself: it runs fewer things at once when memory is tight and says when a task is waiting for memory. `ren doctor` shows what it sees. It never changes your model server or switches models.
 
-When a model asks for several things at once, reading, listing, searching and calculating run side by side, a few at a time. Saving or recalling a note and asking another agent keep their place in the order. Each result is saved as it arrives, so a restart repeats only what had not finished. One reply may run 16 tool calls; further ones are answered with an error so the model can ask again. A task waiting out a provider's rate limit lets other tasks start. If a local Ollama model uses its turn and says nothing, the retry asks it to answer without extended thinking.
+When a model asks for several things at once, reading, listing, searching and calculating run side by side, a few at a time. Saving or recalling a note and asking another agent keep their place in the order. Each result is saved as it arrives, so a restart repeats only what had not finished. One reply may run 16 tool calls; further ones are answered with an error so the model can ask again. If the results do not all fit the model's context, the largest are cut short and marked. A task waiting out a provider's rate limit lets other tasks start. Under memory pressure, learning from conversations and updating Connections pause and resume by themselves, which can take a minute or two after memory frees up. If a local Ollama model uses its turn and says nothing, the retry asks it to answer without extended thinking.
 
 ## Limits
 
@@ -178,6 +178,7 @@ When a model asks for several things at once, reading, listing, searching and ca
 - The current conversation of an agent is shared by all terminals. Conversations can be archived, not deleted.
 - Search matches words as typed; it looks at the latest results only and does not build an index of your files.
 - Answers are only as good as the model; Ren does not check facts.
+- A memory search for a word that very many notes contain slows as they grow (about 0.2 s at 100,000 matching notes), and other saves wait for it.
 - Memory search matches words, not meaning. Changes to files a note came from are not detected.
 - A rule is an instruction to the model, which can ignore it. Use permissions for anything that must not happen.
 - Process crashes are covered; power loss is untested.
