@@ -7,8 +7,9 @@
 use std::{
     fs,
     path::Path,
+    pin::pin,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, PoisonError, Weak,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -181,6 +182,7 @@ pub(crate) struct Governor {
     turn: tokio::sync::Mutex<()>,
     tools: Arc<Semaphore>,
     width: usize,
+    busy: Mutex<Vec<Weak<Instant>>>,
     /// Taken in addition while under pressure, serializing that kind of work.
     tight_tools: Arc<Semaphore>,
     tight_inference: Semaphore,
@@ -222,6 +224,13 @@ impl Drop for Admission<'_> {
     }
 }
 
+const STUCK: &str = "every tool slot is held by an unresponsive operation";
+
+struct Held {
+    _deadline: Arc<Instant>,
+    _permit: ToolPermit,
+}
+
 #[derive(Debug)]
 pub(crate) struct ToolPermit {
     _slot: Option<OwnedSemaphorePermit>,
@@ -244,6 +253,7 @@ impl Governor {
             turn: tokio::sync::Mutex::new(()),
             tools: Arc::new(Semaphore::new(width)),
             width,
+            busy: Mutex::default(),
             tight_tools: Arc::new(Semaphore::new(1)),
             tight_inference: Semaphore::new(1),
         }
@@ -368,9 +378,31 @@ impl Governor {
         limit: Duration,
         work: impl FnOnce() -> T + Send + 'static,
     ) -> Result<T, String> {
-        let permit = self.tool().await;
+        let mut waiting = pin!(self.tool());
+        let permit = loop {
+            if let Ok(permit) = timeout(limit, &mut waiting).await {
+                break permit;
+            }
+            let usable = match self.pressure() {
+                Pressure::Normal => self.width,
+                _ => 1,
+            };
+            if self.overdue() >= usable {
+                return Err(STUCK.to_owned());
+            }
+        };
+        let deadline = Arc::new(Instant::now() + limit);
+        {
+            let mut busy = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
+            busy.retain(|running| running.strong_count() > 0);
+            busy.push(Arc::downgrade(&deadline));
+        }
+        let held = Held {
+            _deadline: deadline,
+            _permit: permit,
+        };
         let work = tokio::task::spawn_blocking(move || {
-            let _permit = permit;
+            let _held = held;
             work()
         });
         match timeout(limit, work).await {
@@ -378,6 +410,17 @@ impl Governor {
             Ok(Err(error)) => Err(format!("tool crashed: {error}")),
             Err(_) => Err("tool timed out".to_owned()),
         }
+    }
+
+    fn overdue(&self) -> usize {
+        let now = Instant::now();
+        self.busy
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter_map(Weak::upgrade)
+            .filter(|deadline| now >= **deadline)
+            .count()
     }
 
     /// Serializes inference on this machine while it is under pressure.
@@ -483,6 +526,48 @@ mod tests {
         drop(finish);
         drop(governor.tool().await);
         assert_eq!(governor.tools.available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn stuck_tools_fail_later_calls_instead_of_queueing_them() {
+        let governor = governor(2, 32 * GIB).0;
+        let limit = Duration::from_millis(10);
+        let (finish, blocked) = std::sync::mpsc::channel::<()>();
+        let hung = governor.run_tool(limit, move || blocked.recv().ok()).await;
+        assert_eq!(hung, Err("tool timed out".to_owned()));
+        assert_eq!(governor.run_tool(limit, || ()).await, Err(STUCK.to_owned()));
+        assert_eq!(governor.tools.available_permits(), 0);
+        drop(finish);
+        drop(governor.tool().await);
+        assert_eq!(governor.run_tool(limit, || ()).await, Ok(()));
+        assert_eq!(governor.overdue(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_hang_abandoned_by_a_cancelled_run_still_counts_as_stuck() {
+        let governor = governor(2, 32 * GIB).0;
+        let limit = Duration::from_millis(10);
+        let (finish, blocked) = std::sync::mpsc::channel::<()>();
+        let cancelled = timeout(
+            Duration::from_millis(1),
+            governor.run_tool(limit, move || blocked.recv().ok()),
+        )
+        .await;
+        assert!(cancelled.is_err());
+        assert_eq!(governor.run_tool(limit, || ()).await, Err(STUCK.to_owned()));
+        drop(finish);
+    }
+
+    #[tokio::test]
+    async fn a_busy_slot_that_is_not_stuck_is_waited_for() {
+        let governor = governor(2, 32 * GIB).0;
+        let held = governor.tool().await;
+        let release = async {
+            sleep(Duration::from_millis(30)).await;
+            drop(held);
+        };
+        let (done, ()) = tokio::join!(governor.run_tool(Duration::from_millis(10), || ()), release);
+        assert_eq!(done, Ok(()));
     }
 
     #[tokio::test(start_paused = true)]

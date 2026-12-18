@@ -1,13 +1,15 @@
 use crate::{
     clock::{Clock, SystemClock},
+    resource::Governor,
     tool::Sandbox,
 };
 use protocol::Timestamp;
 use sha2::{Digest, Sha256};
-use std::{fmt::Write, path::Path, process::Stdio};
+use std::{fmt::Write, path::Path, process::Stdio, time::Duration};
 use tokio::{io::AsyncReadExt, process::Command};
 
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
+pub(crate) const LIMIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
 pub(crate) enum Target {
@@ -54,18 +56,25 @@ fn object_id(text: &str) -> bool {
 }
 
 impl Target {
-    pub(crate) async fn observe(self, sandbox: Sandbox) -> Result<Observation, String> {
+    pub(crate) async fn observe(
+        self,
+        sandbox: Sandbox,
+        governor: &Governor,
+    ) -> Result<Observation, String> {
         let (locator, bytes) = match self {
-            Self::File(path) => tokio::task::spawn_blocking(move || {
-                let (_, relative) = sandbox.evidence_path(&path)?;
-                Ok::<_, String>((
-                    format!("file {}", relative.display()),
-                    sandbox.evidence_bytes(&relative)?,
-                ))
-            })
-            .await
-            .map_err(|error| error.to_string())??,
+            Self::File(path) => {
+                governor
+                    .run_tool(LIMIT, move || {
+                        let (_, relative) = sandbox.evidence_path(&path)?;
+                        Ok::<_, String>((
+                            format!("file {}", relative.display()),
+                            sandbox.evidence_bytes(&relative)?,
+                        ))
+                    })
+                    .await??
+            }
             Self::Git { commit, path } => {
+                let _slot = governor.tool().await;
                 let (root, relative) = sandbox.evidence_path(&path)?;
                 let repository = root.join(".git");
                 let metadata =

@@ -552,8 +552,8 @@ impl Runtime {
             return Ok(None);
         };
         let sandbox = self.sandbox(workspace).await?;
-        let _slot = self.inner.governor.tool().await;
-        tokio::time::timeout(std::time::Duration::from_secs(5), target.observe(sandbox))
+        let observing = target.observe(sandbox, &self.inner.governor);
+        tokio::time::timeout(crate::tool::evidence::LIMIT, observing)
             .await
             .map_err(|_| refuse(ErrorKind::InvalidInput, "graph evidence read timed out"))?
             .map(Some)

@@ -19,6 +19,7 @@ use std::{
     path::PathBuf,
     process::ExitCode,
     sync::Mutex,
+    time::Duration,
 };
 
 fn probe() -> fn() -> Sample {
@@ -155,7 +156,7 @@ fn run(args: Args) -> Result<(), DaemonError> {
             source,
         })?;
 
-    async_runtime.block_on(async {
+    let served = async_runtime.block_on(async {
         let store = Store::spawn(database).map_err(|source| DaemonError::Io {
             action: "start the storage thread",
             source,
@@ -178,5 +179,7 @@ fn run(args: Args) -> Result<(), DaemonError> {
         .await?;
         record(EventKind::DaemonStopped).await?;
         Ok(())
-    })
+    });
+    async_runtime.shutdown_timeout(Duration::from_secs(5));
+    served
 }
