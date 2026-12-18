@@ -36,6 +36,13 @@ CASES = [
         ["Falcon", "144"],
     ),
     ("remember", "Remember that our deploy day is Thursday.", ["remember"], []),
+    (
+        "eight long files",
+        "Read g0.txt to g7.txt, calling read_file for all eight in one reply. "
+        "The last line of each file holds a code. List the eight codes.",
+        ["read_file"],
+        [f"Q{index}{index}7" for index in range(8)],
+    ),
 ]
 
 
@@ -44,6 +51,7 @@ def main():
     parser.add_argument("bindir", type=pathlib.Path)
     parser.add_argument("--model", default="qwen3.5:4b")
     parser.add_argument("--trials", type=int, default=3)
+    parser.add_argument("--case", action="append")
     options = parser.parse_args()
     bindir = options.bindir.resolve()
     owned = Owned()
@@ -55,6 +63,9 @@ def main():
         (work / "release.txt").write_text("The release codename is AMBER.\n")
         for index, word in enumerate(FILES):
             (work / f"f{index}.txt").write_text(f"{word}\n")
+        for index in range(8):
+            filler = "".join(f"entry {line}: nothing to report here\n" for line in range(220))
+            (work / f"g{index}.txt").write_text(f"{filler}code: Q{index}{index}7\n")
         environment = {
             "PATH": "/usr/bin:/bin",
             "HOME": str(base),
@@ -86,6 +97,8 @@ def main():
         ren("memory", "learning", "off")
         rows = []
         for number, (name, prompt, tools, expected) in enumerate(CASES):
+            if options.case and name not in options.case:
+                continue
             for trial in range(options.trials):
                 agent = f"t{number}x{trial}"
                 ren("new", agent, "Answers questions about the files.")
@@ -118,6 +131,8 @@ def main():
                         "seconds": round(time.monotonic() - started, 1),
                         "calls": len(labels),
                         "failed_calls": [step["label"][:90] for step in report["steps"] if step["status"] == "failed"],
+                        "reads": sum(label.startswith("read_file") for label in labels),
+                        "distinct_reads": len({label for label in labels if label.startswith("read_file")}),
                         "model_calls": spent["model_calls"],
                         "wasted_calls": spent["wasted_calls"],
                         "tokens": spent["tokens"],
