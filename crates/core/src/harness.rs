@@ -199,7 +199,10 @@ impl Harness<'_> {
                     self.hub.publish(execution.run, Update::Draft { text });
                 };
                 match self.provider.generate(&request, &draft).await {
-                    Ok(response) => validate(response, &request),
+                    Ok(response) => {
+                        directly |= said_nothing(&response);
+                        validate(response, &request)
+                    }
                     Err(error) => Err((error, None)),
                 }
             };
@@ -207,7 +210,6 @@ impl Harness<'_> {
                 Ok(response) => return Ok(Generated::Response(invocation, response)),
                 Err(rejected) => rejected,
             };
-            directly |= usage.is_some() && matches!(error, ModelError::Transient { .. });
             self.read(execution, move |db, e| {
                 db.fail_invocation(e, invocation, usage)
             })
@@ -643,6 +645,10 @@ fn validate(
     }
 }
 
+fn said_nothing(response: &ModelResponse) -> bool {
+    response.tool_calls.is_empty() && response.content.trim().is_empty()
+}
+
 fn problem(response: &ModelResponse, request: &ModelRequest) -> Option<ModelError> {
     if response.finish_reason == FinishReason::Length {
         return Some(ModelError::Terminal(format!(
@@ -654,12 +660,12 @@ fn problem(response: &ModelResponse, request: &ModelRequest) -> Option<ModelErro
     if response.content.len() > MAX_ANSWER_BYTES {
         return Some(ModelError::Terminal("the answer is too large".to_owned()));
     }
+    if said_nothing(response) {
+        return Some(ModelError::transient(
+            "the model returned an empty response",
+        ));
+    }
     if response.tool_calls.is_empty() {
-        if response.content.trim().is_empty() {
-            return Some(ModelError::transient(
-                "the model returned an empty response",
-            ));
-        }
         return None;
     }
     if request.tools.is_empty() {
