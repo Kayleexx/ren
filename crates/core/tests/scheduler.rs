@@ -642,12 +642,15 @@ async fn learning_steps_aside_for_a_task_and_waits_out_memory_pressure() -> Test
     assert_eq!(client.learning(None).await?.pending, 1);
     assert!(client.memories().await?.iter().all(|m| m.content != FACT));
 
-    client.runtime.shutdown().await;
-    drop(client);
     fixture.machine.available.store(8 * GIB, Ordering::SeqCst);
-    let client = fixture.start().await?;
-    client.note(FACT).await?;
-    assert_eq!(client.learning(None).await?.pending, 0);
+    timeout(Duration::from_secs(120), async {
+        while client.learning(None).await?.pending > 0 {
+            sleep(Duration::from_millis(500)).await;
+        }
+        TestResult::Ok(())
+    })
+    .await??;
+    assert!(client.memories().await?.iter().any(|m| m.content == FACT));
     Ok(())
 }
 
