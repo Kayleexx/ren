@@ -11,6 +11,7 @@ from owned import Owned
 
 FILES = ["alpha", "bravo", "cedar", "delta", "ember", "flint", "grove", "harbor", "iris", "juniper"]
 
+CODES = ["OSPREY", "QUARTZ", "MAGNET", "JUNIPER", "COBALT", "WALNUT", "PEBBLE", "SAFFRON"]
 CASES = [
     ("one read", "Read team.txt and tell me the team name.", ["read_file"], ["Falcon"]),
     (
@@ -43,6 +44,14 @@ CASES = [
         ["read_file"],
         [f"Q{index}{index}7" for index in range(8)],
     ),
+    (
+        "eight number files",
+        "Read n0.txt to n7.txt in full, calling read_file for all eight in one reply "
+        "without offset or limit. The first line of each file holds a code word. "
+        "List the eight code words.",
+        ["read_file"],
+        CODES,
+    ),
 ]
 
 
@@ -66,6 +75,8 @@ def main():
         for index in range(8):
             filler = "".join(f"entry {line}: nothing to report here\n" for line in range(220))
             (work / f"g{index}.txt").write_text(f"{filler}code: Q{index}{index}7\n")
+            numbers = "".join(f"{line},{line * 7919 % 100000},{line * 104729 % 100000}\n" for line in range(700))
+            (work / f"n{index}.txt").write_text(f"code: {CODES[index]}\n{numbers}")
         environment = {
             "PATH": "/usr/bin:/bin",
             "HOME": str(base),

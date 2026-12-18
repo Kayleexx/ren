@@ -11,18 +11,44 @@ const CLIP_ASKED: usize = 120;
 const MIN_RESULT_BYTES: usize = 512;
 const CLIP_ANSWERED: usize = 200;
 
-/// A deliberately high estimate; no server tokenizer is assumed.
+fn encoded(word: &str) -> bool {
+    let digits = word.bytes().filter(u8::is_ascii_digit).count();
+    word.len() >= 32
+        && digits * 16 >= word.len()
+        && word
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"+/=_-".contains(&byte))
+}
+
+/// Leans high for dense text, because some servers drop messages that do not fit without saying so.
 fn estimate(text: &str) -> usize {
-    text.len() / 3 + 1
+    let thirds: usize = text
+        .split_ascii_whitespace()
+        .map(|word| {
+            if encoded(word) {
+                return word.len() * 3;
+            }
+            word.bytes()
+                .map(|byte| match byte {
+                    b'0'..=b'9' => 3,
+                    byte if byte.is_ascii_punctuation() => 2,
+                    _ => 1,
+                })
+                .sum()
+        })
+        .sum();
+    let lines = text.bytes().filter(|byte| *byte == b'\n').count();
+    let spaces = text.bytes().filter(u8::is_ascii_whitespace).count();
+    (thirds + spaces + lines) / 3 + 1
 }
 
 fn tokens(message: &Message) -> usize {
     let calls: usize = message
         .tool_calls
         .iter()
-        .map(|call| call.name.len() + call.arguments.to_string().len())
+        .map(|call| estimate(&call.name) + estimate(&call.arguments.to_string()))
         .sum();
-    (message.content.len() + calls) / 3 + 4
+    estimate(&message.content) + calls + 4
 }
 
 fn instructions(config: &RunConfig, tools: &[ToolSpec]) -> String {
@@ -70,7 +96,7 @@ fn notes(recall: &Recall, room: usize, blocks: &mut Vec<Block>) -> String {
     );
     let empty = text.len();
     for note in &recall.notes {
-        if (text.len() + note.text.len()) / 3 + 8 > room {
+        if estimate(&text) + estimate(&note.text) + 8 > room {
             break;
         }
         text.push_str("\n- ");
@@ -241,18 +267,25 @@ fn fit(history: &mut [Entry], current: RunId, room: usize) {
         .map(|e| &mut e.message)
         .collect();
     let used: usize = results.iter().map(|m| tokens(m)).sum();
-    let mut left = room.saturating_sub(total - used) * 3;
-    results.sort_by_key(|m| m.content.len());
+    let mut left = room.saturating_sub(total - used);
+    results.sort_by_cached_key(|m| estimate(&m.content));
     let count = results.len();
     for (index, result) in results.into_iter().enumerate() {
-        let share = (left / (count - index)).max(MIN_RESULT_BYTES);
-        if result.content.len() > share {
-            result
-                .content
-                .truncate(result.content.floor_char_boundary(share));
+        let share = (left / (count - index)).max(MIN_RESULT_BYTES / 3);
+        if estimate(&result.content) > share {
+            shorten(&mut result.content, share);
             result.content.push_str(TRUNCATED);
         }
-        left = left.saturating_sub(result.content.len());
+        left = left.saturating_sub(tokens(result));
+    }
+}
+
+fn shorten(text: &mut String, share: usize) {
+    let mut cost = estimate(text);
+    while cost > share {
+        let bytes = text.len() * share / cost;
+        text.truncate(text.floor_char_boundary(bytes));
+        cost = estimate(text);
     }
 }
 
@@ -657,6 +690,14 @@ mod tests {
     }
 
     #[test]
+    fn dense_text_is_not_mistaken_for_prose() {
+        assert!(estimate(&"1234567890 ".repeat(100)) >= 1_000);
+        assert!(estimate(&"12.5,900,7\n".repeat(100)) >= 950);
+        assert!(estimate(&"9f86d081884c7d659a2feaa0c55ad015".repeat(10)) >= 320);
+        assert!(estimate(&"the quick brown fox ".repeat(100)) <= 700);
+    }
+
+    #[test]
     fn results_are_cut_only_when_they_do_not_fit_and_largest_first() {
         let run = RunId::new(Uuid::from_u128(1));
         let result = |len: usize| {
@@ -673,7 +714,7 @@ mod tests {
         assert_eq!(sizes[0], 100);
         assert!(history[1].message.content.ends_with(TRUNCATED));
         assert!(
-            sizes[1].abs_diff(sizes[2]) <= TRUNCATED.len() + 1,
+            sizes[1].abs_diff(sizes[2]) <= 3 * TRUNCATED.len(),
             "{sizes:?}"
         );
         assert!(history.iter().map(|e| tokens(&e.message)).sum::<usize>() <= 2_000 + 40);
