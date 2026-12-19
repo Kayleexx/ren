@@ -12,6 +12,7 @@ struct Rule {
     role: Option<Role>,
     /// Only matches when the last message contains this text.
     contains: Option<String>,
+    seen: Option<String>,
     /// Stops matching after this many uses.
     times: Option<u32>,
     /// Takes this long to answer, so concurrency and interruption can be driven.
@@ -62,6 +63,11 @@ impl ModelProvider for MockModel {
                         .contains
                         .as_ref()
                         .is_none_or(|text| message.content.contains(text))
+            }) && rule.seen.as_ref().is_none_or(|text| {
+                request
+                    .messages
+                    .iter()
+                    .any(|message| message.content.contains(text))
             }) && rule
                 .times
                 .is_none_or(|times| rule.used.load(Ordering::SeqCst) < times)

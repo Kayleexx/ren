@@ -1,7 +1,8 @@
 use super::{
     Database, Execution, StorageError, Tx,
+    continuation::{self, Unfinished},
     execution::owned,
-    notice,
+    freshness, notice, parse_id,
     policy::{grant_key, permission_of},
 };
 use crate::tool::{Reference, Tool, references};
@@ -11,17 +12,53 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Attached {
-    pub reference: Reference,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<Reference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<Step>,
     pub content: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Step {
+    pub tool: String,
+    pub arguments: String,
+}
+
+#[derive(Debug, Default)]
+pub struct Unread {
+    pub references: Vec<Reference>,
+    pub unfinished: Option<Unfinished>,
 }
 
 impl Attached {
     pub fn label(&self) -> String {
-        self.reference.label()
+        match (&self.reference, &self.step) {
+            (Some(reference), _) => reference.label(),
+            (None, Some(step)) => format!("{} {}", step.tool, step.arguments),
+            (None, None) => "the unfinished task".to_owned(),
+        }
     }
 
-    pub(super) fn arguments(&self) -> serde_json::Value {
-        self.reference.arguments()
+    pub(super) fn observed(&self) -> Option<(String, String)> {
+        match (&self.reference, &self.step) {
+            (Some(reference), _) => Some((
+                Tool::ReadFile.name().to_owned(),
+                reference.arguments().to_string(),
+            )),
+            (None, Some(step)) if freshness::FILE_TOOLS.contains(&step.tool.as_str()) => {
+                Some((step.tool.clone(), step.arguments.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn report(&self) -> Option<RunId> {
+        let step = self.step.as_ref()?;
+        if step.tool != Tool::Delegate.name() {
+            return None;
+        }
+        parse_id(step.arguments.clone()).ok()
     }
 }
 
@@ -38,10 +75,7 @@ pub(super) fn attached(connection: &Connection, run: RunId) -> Result<Vec<Attach
 }
 
 impl Database {
-    pub fn unread_attachments(
-        &mut self,
-        execution: &Execution,
-    ) -> Result<Vec<Reference>, StorageError> {
+    pub fn unread_attachments(&mut self, execution: &Execution) -> Result<Unread, StorageError> {
         let run = execution.run.to_string();
         self.write(|tx| {
             owned(tx, execution)?;
@@ -52,15 +86,17 @@ impl Database {
                 [&run],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
-            let found = if unread {
-                references(&input)
-            } else {
-                Vec::new()
-            };
-            if found.is_empty() || !may_read(tx, execution)? {
-                return Ok(Vec::new());
+            if !unread {
+                return Ok(Unread::default());
             }
-            Ok(found)
+            let mut found = references(&input);
+            if !found.is_empty() && !may_read(tx, execution)? {
+                found.clear();
+            }
+            Ok(Unread {
+                references: found,
+                unfinished: continuation::unfinished(tx, execution, &input)?,
+            })
         })
     }
 

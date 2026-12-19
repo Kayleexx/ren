@@ -320,7 +320,8 @@ impl Sandbox {
             return Err("query must not be empty".to_owned());
         }
         let mut matches = Vec::new();
-        let complete = self.walk(self.locate(path)?.0, |child| {
+        let (found, _) = self.locate(path)?;
+        let mut visit = |child: &Path| {
             self.lines(child, |number, line| {
                 if line.contains(query) && matches.len() < MAX_MATCHES {
                     let line: String = line.trim().chars().take(200).collect();
@@ -329,7 +330,14 @@ impl Sandbox {
                 matches.len() < MAX_MATCHES
             });
             matches.len() < MAX_MATCHES
-        })?;
+        };
+        let file = self.open(&found)?;
+        let complete = if file.metadata().is_ok_and(|m| m.is_file()) {
+            Self::text(file)?;
+            visit(&found)
+        } else {
+            self.walk(found.clone(), visit)?
+        };
         if matches.is_empty() {
             matches.push("no matches".to_owned());
         }
@@ -510,6 +518,10 @@ mod tests {
         }
         assert_eq!(sandbox.list(".")?, "sub/");
         assert_eq!(sandbox.search("needle", ".")?, "sub/a.txt:2: two needle");
+        assert_eq!(
+            sandbox.search("needle", "sub/a.txt")?,
+            "sub/a.txt:2: two needle"
+        );
         Ok(())
     }
 

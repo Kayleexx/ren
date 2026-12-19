@@ -14,8 +14,6 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::fmt::Write;
 
-pub(crate) const TRUNCATED: &str = "\n[truncated; read a smaller range]";
-
 /// What running a tool can do, declared here and never by a model. It decides what may be
 /// replayed after a crash.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -285,9 +283,36 @@ pub fn execute(sandbox: &Sandbox, call: &ToolCall, limit: usize) -> Result<Strin
                 })
         }
     };
-    if output.len() > limit {
-        output.truncate(output.floor_char_boundary(limit));
-        output.push_str(TRUNCATED);
-    }
+    omit_middle(&mut output, limit);
     Ok(output)
+}
+
+const MARKER_ROOM: usize = 200;
+
+pub(crate) fn omit_middle(text: &mut String, limit: usize) {
+    if text.len() <= limit {
+        return;
+    }
+    let total = text.len();
+    let side = limit.saturating_sub(MARKER_ROOM) / 2;
+    let mut head = text.floor_char_boundary(side);
+    if let Some(end) = text[..head].rfind('\n').filter(|end| *end >= head / 2) {
+        head = end + 1;
+    }
+    let mut tail = text.ceil_char_boundary(total - side);
+    if let Some(start) = text[tail..].find('\n').filter(|start| *start < side / 2) {
+        tail += start + 1;
+    }
+    let first = text[..head].matches('\n').count() + 1;
+    let last = first
+        + text[head..tail]
+            .trim_end_matches('\n')
+            .matches('\n')
+            .count();
+    let marker = format!(
+        "\n[truncated: {} of {total} bytes left out here, lines {first}-{last} of this result; \
+         read_file with offset and limit shows any part]\n",
+        tail - head
+    );
+    text.replace_range(head..tail, &marker);
 }

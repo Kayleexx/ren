@@ -9,8 +9,9 @@ use super::{
     execution::owned,
     finish::answer_call,
     freshness::{Reads, log_position},
+    history,
     memory::{Note, checked, duplicate, evidence, private_scope, save, shared_scope},
-    notice,
+    notice, parse_id,
     policy::{grant_key, permission_of},
 };
 use crate::tool::Tool;
@@ -85,6 +86,37 @@ struct Reader {
 struct Found {
     recalled: Recalled,
     shared: bool,
+    by_user: bool,
+}
+
+fn vouched(tx: &Tx<'_>, reader: &Reader, found: Vec<Found>) -> Result<Vec<Found>, StorageError> {
+    let refusing = history::any_denied(tx)?;
+    let mut kept = Vec::with_capacity(found.len());
+    'notes: for mut entry in found {
+        if !entry.by_user {
+            let mut statement = tx.prepare_cached(
+                "SELECT DISTINCT run_id FROM evidence WHERE memory_id = ?1 AND run_id IS NOT NULL",
+            )?;
+            let sources = statement
+                .query_map([&entry.recalled.id], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            for source in sources {
+                let source: RunId = parse_id(source)?;
+                if refusing && history::barred(tx, &reader.agent, source)? {
+                    continue 'notes;
+                }
+                if entry.recalled.experience && history::outdated(tx, source)? {
+                    entry.recalled.text =
+                        entry
+                            .recalled
+                            .text
+                            .replacen("[earlier]", "[earlier, outdated]", 1);
+                }
+            }
+        }
+        kept.push(entry);
+    }
+    Ok(kept)
 }
 
 fn reader(tx: &Tx<'_>, run: RunId) -> Result<Reader, StorageError> {
@@ -175,10 +207,13 @@ fn query(
                     experience,
                 },
                 shared: row.get(6)?,
+                by_user: author == "user",
             })
         },
     )?;
-    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    let found = rows.collect::<Result<Vec<_>, _>>()?;
+    drop(statement);
+    vouched(tx, reader, found)
 }
 
 fn search(

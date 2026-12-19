@@ -6,12 +6,14 @@ mod agents;
 mod attach;
 mod browse;
 mod claim;
+mod continuation;
 mod delegate;
 mod events;
 mod execution;
 mod finish;
 mod freshness;
 pub(crate) mod graph;
+mod history;
 mod learn;
 pub(crate) mod learned_relations;
 mod lens;
@@ -29,7 +31,7 @@ mod store;
 mod tests;
 mod workspaces;
 
-pub use attach::Attached;
+pub use attach::{Attached, Step, Unread};
 pub use claim::{LEASE, Next};
 pub use delegate::{MAX_CHILDREN, MAX_DEPTH};
 pub use execution::{

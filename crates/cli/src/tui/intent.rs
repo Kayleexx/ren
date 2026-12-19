@@ -18,7 +18,10 @@ pub(super) fn read<'a>(
     agents: &[AgentView],
 ) -> Intent<'a> {
     if command && let Some(line) = text.strip_prefix('/') {
-        return action(line, agents);
+        return match split(line).0 {
+            "continue" => Intent::Send(text),
+            _ => action(line, agents),
+        };
     }
     let trimmed = text.trim();
     if trimmed.is_empty() {
@@ -133,6 +136,7 @@ mod tests {
             ("/ask sora a\nb", Intent::Delegate(sora.clone(), "a\nb")),
             ("/ask @sora", Intent::Action("ask @sora")),
             ("/ask", Intent::Action("ask")),
+            ("/continue", Intent::Send("/continue")),
             ("/ask @nobody x", Intent::UnknownAgent("nobody")),
             ("/new kai notes", Intent::Action("new kai notes")),
         ] {

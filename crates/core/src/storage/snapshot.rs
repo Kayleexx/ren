@@ -3,10 +3,11 @@ use super::{
     attach::attached,
     execution::{owned, transcript},
     freshness::{self, Boundary, Redo, Seen, Verdict},
-    graph,
+    graph, history,
     policy::enforce_in,
     recall::{held, recall},
 };
+use crate::model::Role;
 use protocol::{ErrorKind, InvocationId, RunId};
 use rusqlite::{OptionalExtension, params};
 
@@ -178,14 +179,14 @@ fn gather(
         }
     }
     let connections = graph::read(tx, run, &recall)?;
-    let mut history = transcript(tx, execution, history_bytes)?;
+    let mut transcript = transcript(tx, execution, history_bytes)?;
     let mut earlier = earlier(tx, execution)?;
     if graph::has_used_claims(tx)? {
         let mut seen = std::collections::HashSet::new();
         let sources = earlier
             .iter()
             .map(|entry| entry.run)
-            .chain(history.iter().rev().map(|entry| entry.run))
+            .chain(transcript.iter().rev().map(|entry| entry.run))
             .filter(|source| *source != run && seen.insert(*source));
         let mut skipped = std::collections::HashSet::new();
         for source in sources {
@@ -193,11 +194,43 @@ fn gather(
                 skipped.insert(source);
             }
         }
-        history.retain(|entry| !skipped.contains(&entry.run));
+        transcript.retain(|entry| !skipped.contains(&entry.run));
         earlier.retain(|entry| !skipped.contains(&entry.run));
     }
+    let older: std::collections::HashSet<RunId> = transcript
+        .iter()
+        .map(|entry| entry.run)
+        .chain(earlier.iter().map(|entry| entry.run))
+        .filter(|source| *source != run)
+        .collect();
+    let refusing = history::any_denied(tx)?;
+    let mut barred = std::collections::HashSet::new();
+    let mut outdated = std::collections::HashSet::new();
+    let agent: String = tx.query_row(
+        "SELECT agent_id FROM sessions WHERE id = ?1",
+        [execution.session.to_string()],
+        |row| row.get(0),
+    )?;
+    for source in older {
+        if refusing && history::barred(tx, &agent, source)? {
+            barred.insert(source);
+        } else if history::outdated(tx, source)? {
+            outdated.insert(source);
+        }
+    }
+    transcript.retain_mut(|entry| {
+        if barred.contains(&entry.run) {
+            return false;
+        }
+        if !outdated.contains(&entry.run) {
+            return true;
+        }
+        entry.message.tool_calls.clear();
+        entry.message.role != Role::Tool && !entry.message.content.is_empty()
+    });
+    earlier.retain(|entry| !barred.contains(&entry.run));
     Ok(Some(Gathered::Ready(Snapshot {
-        history,
+        history: transcript,
         recall,
         changes,
         earlier,

@@ -58,6 +58,7 @@ pub(crate) struct Harness<'a> {
 
 impl Harness<'_> {
     pub(crate) async fn drive(&self, execution: &Execution) -> Result<(), RunError> {
+        self.recheck_earlier(execution).await?;
         loop {
             let limit = context::history_bytes(&execution.config);
             let history = self
@@ -78,7 +79,7 @@ impl Harness<'_> {
             if usage.tokens >= MAX_RUN_TOKENS {
                 return failed("stopped: the task used its token budget".to_owned());
             }
-            if usage.tool_failures >= MAX_TOOL_FAILURES {
+            if usage.tool_failures >= MAX_TOOL_FAILURES && usage.failing_turns > 1 {
                 return failed("stopped after repeated invalid or failing tool calls".to_owned());
             }
             // Read every turn, so a changed permission applies from the next call.
@@ -364,10 +365,10 @@ impl Harness<'_> {
     }
 
     async fn attach(&self, execution: &Execution) -> Result<(), RunError> {
-        let references = self
+        let unread = self
             .read(execution, |db, e| db.unread_attachments(e))
             .await?;
-        if references.is_empty() {
+        if unread.references.is_empty() && unread.unfinished.is_none() {
             return Ok(());
         }
         let limit = output_limit(execution);
@@ -376,25 +377,58 @@ impl Harness<'_> {
         let permit = self.governor.tool().await;
         let files = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            references
+            let run = |name: &str, arguments| {
+                let call = ToolCall {
+                    id: String::new(),
+                    name: name.to_owned(),
+                    arguments,
+                    origin: None,
+                    extra: None,
+                };
+                let content = tool::execute(&sandbox, &call, limit)
+                    .unwrap_or_else(|error| format!("error: {error}"));
+                redact(&content, keys.iter().map(String::as_str))
+            };
+            let mut files: Vec<Attached> = unread
+                .references
                 .into_iter()
                 .filter(|r| r.from.is_some() || sandbox.measure(r).is_ok())
-                .map(|reference| {
-                    let call = ToolCall {
-                        id: String::new(),
-                        name: Tool::ReadFile.name().to_owned(),
-                        arguments: reference.arguments(),
-                        origin: None,
-                        extra: None,
-                    };
-                    let content = tool::execute(&sandbox, &call, limit)
-                        .unwrap_or_else(|error| format!("error: {error}"));
-                    Attached {
-                        content: redact(&content, keys.iter().map(String::as_str)),
-                        reference,
-                    }
+                .map(|reference| Attached {
+                    content: run(Tool::ReadFile.name(), reference.arguments()),
+                    reference: Some(reference),
+                    step: None,
                 })
-                .collect::<Vec<_>>()
+                .collect();
+            let Some(unfinished) = unread.unfinished else {
+                return files;
+            };
+            files.push(Attached {
+                reference: None,
+                step: None,
+                content: unfinished.header,
+            });
+            for step in unfinished.steps {
+                let arguments = serde_json::from_str(&step.arguments).unwrap_or_default();
+                files.push(Attached {
+                    content: run(&step.tool, arguments),
+                    reference: None,
+                    step: Some(step),
+                });
+            }
+            for report in unfinished.reports {
+                let holds = report
+                    .observed
+                    .iter()
+                    .all(|observed| !changed(&sandbox, &keys, observed, limit));
+                if holds {
+                    files.push(Attached {
+                        reference: None,
+                        step: Some(report.step),
+                        content: report.content,
+                    });
+                }
+            }
+            files
         })
         .await
         .map_err(|error| RunError::Failed(error.to_string()))?;
@@ -406,6 +440,38 @@ impl Harness<'_> {
     fn outdated(&self, run: RunId, reason: &str) {
         let reason = format!("{reason}; refreshing what it affects");
         self.hub.publish(run, Update::DraftDiscarded { reason });
+    }
+
+    async fn recheck_earlier(&self, execution: &Execution) -> Result<(), RunError> {
+        let earlier = self
+            .read(execution, |db, e| db.earlier_observations(e))
+            .await?;
+        if earlier.is_empty() {
+            return Ok(());
+        }
+        let limit = output_limit(execution);
+        let sandbox = self.sandbox.clone();
+        let keys: Vec<String> = self.key.iter().map(|k| k.expose().to_owned()).collect();
+        let checked: Vec<RunId> = earlier.iter().map(|(run, _)| *run).collect();
+        let stale = self
+            .governor
+            .run_tool(TOOL_TIMEOUT, move || {
+                earlier
+                    .into_iter()
+                    .filter(|(_, seen)| {
+                        seen.iter()
+                            .any(|observed| changed(&sandbox, &keys, observed, limit))
+                    })
+                    .map(|(run, _)| run)
+                    .collect::<Vec<_>>()
+            })
+            .await
+            .unwrap_or(checked);
+        if !stale.is_empty() {
+            self.read(execution, move |db, e| db.mark_outdated(e, &stale))
+                .await?;
+        }
+        Ok(())
     }
 
     async fn stale_observations(&self, execution: &Execution) -> Result<Vec<Owner>, RunError> {

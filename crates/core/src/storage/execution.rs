@@ -95,6 +95,7 @@ pub struct Usage {
     pub steps: u32,
     pub tokens: u64,
     pub tool_failures: u32,
+    pub failing_turns: u32,
 }
 
 impl Database {
@@ -127,10 +128,17 @@ impl Database {
             params![execution.task.to_string(), format!("error: {EXCESS_CALLS}")],
             |row| row.get(0),
         )?;
+        let failing_turns = self.connection.query_row(
+            "SELECT count(DISTINCT invocation_id) FROM tool_operations
+             WHERE task_id = ?1 AND status = 'failed'",
+            [execution.task.to_string()],
+            |row| row.get(0),
+        )?;
         Ok(Usage {
             steps,
             tokens: tokens.unsigned_abs(),
             tool_failures,
+            failing_turns,
         })
     }
 
@@ -629,7 +637,7 @@ pub(super) fn transcript(
 ) -> Result<Vec<Entry>, StorageError> {
     let mut statement = connection.prepare(
         "SELECT m.run_id, m.role, CASE WHEN r.outdated AND m.role = 'assistant' THEN
-                    '[outdated: information behind this report has changed]' || char(10)
+                    '[outdated: information behind this answer has changed]' || char(10)
                     ELSE '' END || m.content,
                 m.tool_calls_json, m.tool_call_id, m.invocation_id, m.seq
          FROM session_messages m JOIN runs r ON r.id = m.run_id

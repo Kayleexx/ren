@@ -89,7 +89,7 @@ pub(super) enum Directive {
 }
 
 const MAX_CHANGED: usize = 5;
-const FILE_TOOLS: [&str; 3] = ["list_files", "read_file", "search_files"];
+pub(super) const FILE_TOOLS: [&str; 3] = ["list_files", "read_file", "search_files"];
 
 pub(super) fn log_position(tx: &Tx<'_>) -> Result<i64, StorageError> {
     Ok(tx.query_row(
@@ -409,7 +409,7 @@ fn stale_operations(tx: &Tx<'_>, run: RunId) -> Result<Option<StaleTurn>, Storag
     Ok(earliest.map(|_| (found, reason, changed)))
 }
 
-fn completed_holds(tx: &Tx<'_>, run: RunId) -> Result<bool, StorageError> {
+pub(super) fn completed_holds(tx: &Tx<'_>, run: RunId) -> Result<bool, StorageError> {
     if !super::graph::holds(tx, run)? {
         return Ok(false);
     }
@@ -796,6 +796,12 @@ impl Database {
     }
 }
 
+pub(super) fn observed(tx: &Tx<'_>, run: RunId) -> Result<Vec<Observed>, StorageError> {
+    let mut found = Vec::new();
+    collect(tx, run, None, &mut found)?;
+    Ok(found)
+}
+
 fn collect(
     tx: &Tx<'_>,
     run: RunId,
@@ -848,12 +854,17 @@ fn collect(
         }
     }
     for file in super::attach::attached(tx, run)? {
-        found.push(Observed {
-            tool: Tool::ReadFile.name().to_owned(),
-            arguments: file.arguments().to_string(),
-            before: file.content,
-            owner: under.copied().map_or(Owner::Request, Owner::Operation),
-        });
+        if let Some(child) = file.report() {
+            collect(tx, child, under, found)?;
+        }
+        if let Some((tool, arguments)) = file.observed() {
+            found.push(Observed {
+                tool,
+                arguments,
+                before: file.content,
+                owner: under.copied().map_or(Owner::Request, Owner::Operation),
+            });
+        }
     }
     Ok(())
 }
