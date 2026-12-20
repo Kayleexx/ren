@@ -300,6 +300,15 @@ def answered(lab, run, expected):
     cache, reported, output, calls = cached(lab, run)
     objective = report.get("objective") or {}
     extra = {"tree_calls": calls, "reported_input": reported, "cached_input": cache, "output": output}
+    try:
+        history, largest = lab.rows(f"""SELECT
+            (SELECT coalesce(sum(tokens), 0) FROM session_messages WHERE run_id = '{run}'),
+            (SELECT coalesce(max(total), 0) FROM (SELECT sum(b.tokens) AS total FROM context_blocks b
+                JOIN model_invocations i ON i.id = b.invocation_id JOIN attempts a ON a.id = i.attempt_id
+                JOIN tasks t ON t.id = a.task_id WHERE t.run_id = '{run}' GROUP BY b.invocation_id))""")[0]
+        extra |= {"history_tokens": history, "largest_request": largest}
+    except sqlite3.OperationalError:
+        pass
     if objective:
         extra |= {"objective_tokens": objective["spent"]["tokens"], "stop": objective.get("stop"),
                   "requirements": [(r["state"], r.get("support")) for r in objective["requirements"]],
