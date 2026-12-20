@@ -118,7 +118,7 @@ fn revision(tx: &Tx<'_>, root: RunId) -> Result<u32, StorageError> {
 }
 
 pub(super) fn status(tx: &Tx<'_>, root: RunId) -> Result<Option<String>, StorageError> {
-    let Some(view) = view(tx, root)? else {
+    let Some(view) = view(tx, root, false)? else {
         return Ok(None);
     };
     let mut text = format!("Objective (revision {}): {}\n", view.revision, view.goal);
@@ -179,7 +179,7 @@ pub(super) fn status(tx: &Tx<'_>, root: RunId) -> Result<Option<String>, Storage
     Ok(Some(text))
 }
 
-fn view(tx: &Tx<'_>, root: RunId) -> Result<Option<ObjectiveView>, StorageError> {
+fn view(tx: &Tx<'_>, root: RunId, detailed: bool) -> Result<Option<ObjectiveView>, StorageError> {
     let row: Option<Row> = tx
         .query_row(
             "SELECT goal, revision, tokens, calls, active_ms, deadline_at, helpers, stop, confirmed,
@@ -217,8 +217,11 @@ fn view(tx: &Tx<'_>, root: RunId) -> Result<Option<ObjectiveView>, StorageError>
         return Ok(None);
     };
     let spent = budget::spent(tx, budget::Scope::Objective(root))?;
-    let (cached, unreported): (i64, i64) = tx.query_row(
-        "WITH RECURSIVE tree (id) AS (SELECT ?1
+    let (cached, unreported): (i64, i64) = if !detailed {
+        (0, 0)
+    } else {
+        tx.query_row(
+            "WITH RECURSIVE tree (id) AS (SELECT ?1
              UNION ALL SELECT r.id FROM runs r JOIN tree t ON r.parent_run = t.id)
          SELECT coalesce(sum(json_extract(i.response_json, '$.usage.cached_input_tokens')), 0),
              coalesce(sum(i.status = 'completed' AND (
@@ -226,9 +229,10 @@ fn view(tx: &Tx<'_>, root: RunId) -> Result<Option<ObjectiveView>, StorageError>
                  OR coalesce(json_extract(i.response_json, '$.usage.input_tokens'), 0) = 0)), 0)
          FROM tree JOIN tasks t ON t.run_id = tree.id JOIN attempts a ON a.task_id = t.id
          JOIN model_invocations i ON i.attempt_id = a.id",
-        [root.to_string()],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
+            [root.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?
+    };
     let mut statement = tx.prepare_cached(
         "WITH RECURSIVE tree (id) AS (SELECT ?1
              UNION ALL SELECT r.id FROM runs r JOIN tree t ON r.parent_run = t.id)
@@ -319,7 +323,7 @@ impl Database {
     pub fn objective(&mut self, run: RunId) -> Result<Option<ObjectiveView>, StorageError> {
         self.write(|tx| {
             let root = budget::root_of(tx, run)?;
-            view(tx, root)
+            view(tx, root, true)
         })
     }
 
@@ -388,7 +392,7 @@ impl Database {
                 }
             }
             tx.event(EventKind::RunWaiting { run: root })?;
-            view(tx, root)?.ok_or(StorageError::Superseded)
+            view(tx, root, true)?.ok_or(StorageError::Superseded)
         })
     }
 }

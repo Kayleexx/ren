@@ -40,7 +40,14 @@ pub(super) fn evict(history: &mut Vec<Entry>, current: RunId, room: usize, keep:
     let own: Vec<usize> = (0..history.len())
         .filter(|&i| history[i].run == current)
         .collect();
-    let mut size: Vec<usize> = own.iter().map(|&i| tokens(&history[i].message)).collect();
+    let mut size: Vec<usize> = own
+        .iter()
+        .enumerate()
+        .map(|(p, &i)| match history[i].tokens {
+            Some(stored) if p > 0 => stored,
+            _ => tokens(&history[i].message),
+        })
+        .collect();
     let mut evicted = vec![false; own.len()];
     let mut dropped = vec![false; own.len()];
     let mut total = 0;
@@ -174,6 +181,7 @@ mod tests {
             seq: run as i64,
             message: Message::new(Role::User, text),
             invocation: None,
+            tokens: None,
         }
     }
 
@@ -233,6 +241,7 @@ mod tests {
                     seq: history.len() as i64,
                     message,
                     invocation,
+                    tokens: None,
                 });
             }
         }

@@ -2,6 +2,7 @@ ALTER TABLE model_invocations ADD COLUMN reserved INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE attempts ADD COLUMN ended_at INTEGER;
 ALTER TABLE runs ADD COLUMN delivered INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE runs ADD COLUMN continues TEXT REFERENCES runs (id);
+ALTER TABLE session_messages ADD COLUMN tokens INTEGER;
 
 CREATE TABLE objectives (
     run_id      TEXT PRIMARY KEY REFERENCES runs (id),
@@ -43,3 +44,5 @@ CREATE INDEX tool_operations_dependent ON tool_operations (task_id)
     WHERE tool IN ('recall_memory', 'delegate') AND superseded = 0 AND status = 'succeeded';
 CREATE INDEX tool_operations_repeats ON tool_operations
     (task_id, tool, substr(arguments_json, 1, 160)) WHERE superseded = 0;
+CREATE INDEX tool_operations_failed ON tool_operations (task_id, invocation_id)
+    WHERE status = 'failed';

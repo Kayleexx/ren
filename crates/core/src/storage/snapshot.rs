@@ -53,22 +53,30 @@ pub struct Block {
     pub after_seq: Option<i64>,
 }
 
-fn carried(tx: &Tx<'_>, run: RunId) -> Result<Vec<(String, String, Option<i64>)>, StorageError> {
+fn carried(
+    tx: &Tx<'_>,
+    execution: &Execution,
+) -> Result<Vec<(String, String, Option<i64>)>, StorageError> {
     let mut statement = tx.prepare_cached(
         "SELECT b.kind, b.source, b.after_seq FROM context_blocks b
          WHERE b.invocation_id = (
-             SELECT i.id FROM model_invocations i JOIN attempts a ON a.id = i.attempt_id
-             JOIN tasks t ON t.id = a.task_id
-             WHERE t.run_id = ?1 AND EXISTS (SELECT 1 FROM session_messages m
-                 WHERE m.invocation_id = i.id AND m.superseded = 0)
-             ORDER BY i.rowid DESC LIMIT 1)
+             SELECT m.invocation_id FROM session_messages m
+             WHERE m.session_id = ?3 AND +m.run_id = ?1 AND m.superseded = 0
+               AND m.invocation_id IS NOT NULL
+             ORDER BY m.seq DESC LIMIT 1)
            AND b.kind IN ('note', 'change') AND b.why != ?2
          ORDER BY b.position",
     )?;
+    let run = execution.run;
     let blocks = statement
-        .query_map([run.to_string(), graph::GRAPH_SOURCE.to_owned()], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-        })?
+        .query_map(
+            [
+                run.to_string(),
+                graph::GRAPH_SOURCE.to_owned(),
+                execution.session.to_string(),
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?
         .collect::<Result<_, _>>()?;
     Ok(blocks)
 }
@@ -142,7 +150,7 @@ fn gather(
         }
     }
     let mut before = if continuing {
-        carried(tx, run)?
+        carried(tx, execution)?
     } else {
         Vec::new()
     };

@@ -60,11 +60,8 @@ impl Harness<'_> {
     pub(crate) async fn drive(&self, execution: &Execution) -> Result<(), RunError> {
         self.recheck_earlier(execution).await?;
         loop {
-            let limit = context::history_bytes(&execution.config);
-            let history = self
-                .read(execution, move |db, e| db.transcript(e, limit))
-                .await?;
-            if let Some(batch) = pending_calls(&history, execution.run) {
+            let latest = self.read(execution, |db, e| db.latest_turn(e)).await?;
+            if let Some(batch) = pending_calls(&latest, execution.run) {
                 self.batch(execution, batch).await?;
                 // Calls left unanswered wait for another agent or for the user.
                 if self.read(execution, |db, e| db.suspend(e)).await? {

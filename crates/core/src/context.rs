@@ -11,6 +11,7 @@ mod fit;
 use fit::{evict, fit, shorten};
 
 const MAX_NOTE_TOKENS: usize = 2000;
+const RECORDED_STEPS: usize = 24;
 const CLIP_ASKED: usize = 120;
 const CLIP_ANSWERED: usize = 200;
 const DATED: &str = "Earlier answers in this conversation were true when given and may be out \
@@ -44,6 +45,10 @@ fn estimate(text: &str) -> usize {
     let lines = text.bytes().filter(|byte| *byte == b'\n').count();
     let spaces = text.bytes().filter(u8::is_ascii_whitespace).count();
     (thirds + spaces + lines) / 3 + 1
+}
+
+pub(crate) fn message_tokens(message: &Message) -> usize {
+    tokens(message)
 }
 
 fn tokens(message: &Message) -> usize {
@@ -415,7 +420,22 @@ pub(crate) fn build(
     blocks.append(&mut summarized);
     blocks.append(&mut noted);
     let mut requested = false;
-    for entry in history[skipped..].iter().filter(|e| e.run == current) {
+    let own: Vec<&Entry> = history[skipped..]
+        .iter()
+        .filter(|e| e.run == current)
+        .collect();
+    let grouped = own.len().saturating_sub(RECORDED_STEPS + 1);
+    if let (Some(first), Some(last)) = (own.get(1), own.get(grouped))
+        && grouped > 0
+    {
+        let size = own[1..=grouped].iter().map(|e| tokens(&e.message)).sum();
+        let range = format!("{}-{}", first.seq, last.seq);
+        blocks.push(block("turn", &range, 0, size, "earlier steps of this task"));
+    }
+    for (index, entry) in own.iter().enumerate() {
+        if (1..=grouped).contains(&index) {
+            continue;
+        }
         let (kind, why) = if requested {
             ("turn", "a step of this task")
         } else {
@@ -536,6 +556,7 @@ mod tests {
             seq: run as i64,
             message: Message::new(Role::User, text),
             invocation: None,
+            tokens: None,
         }
     }
 

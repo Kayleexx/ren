@@ -62,6 +62,7 @@ pub struct Entry {
     pub seq: i64,
     pub message: Message,
     pub invocation: Option<InvocationId>,
+    pub tokens: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -99,6 +100,23 @@ pub struct Usage {
 }
 
 impl Database {
+    pub fn latest_turn(&self, execution: &Execution) -> Result<Vec<Entry>, StorageError> {
+        let mut entries = entries(
+            &self.connection,
+            "SELECT m.run_id, m.role, m.content, m.tool_calls_json, m.tool_call_id,
+                 m.invocation_id, m.seq, m.tokens
+             FROM session_messages m
+             WHERE m.session_id = ?1 AND m.run_id = ?2 AND m.superseded = 0
+               AND m.seq >= coalesce((SELECT max(l.seq) FROM session_messages l
+                   WHERE l.session_id = ?1 AND l.run_id = ?2 AND l.superseded = 0
+                     AND l.role = 'assistant'), 0)
+             ORDER BY m.seq",
+            execution,
+        )?;
+        in_call_order(&mut entries);
+        Ok(entries)
+    }
+
     pub fn transcript(
         &self,
         execution: &Execution,
@@ -110,11 +128,10 @@ impl Database {
     pub fn usage(&self, execution: &Execution) -> Result<Usage, StorageError> {
         let mut statement = self.connection.prepare_cached(
             "WITH turns AS (
-                 SELECT i.id FROM model_invocations i JOIN attempts a ON a.id = i.attempt_id
-                 WHERE a.task_id = ?1 AND i.status = 'completed' AND EXISTS (
-                     SELECT 1 FROM session_messages m
-                     WHERE m.invocation_id = i.id AND m.superseded = 0)
-                 ORDER BY i.created_at DESC, i.rowid DESC LIMIT ?2)
+                 SELECT m.invocation_id AS id FROM session_messages m
+                 WHERE m.session_id = ?3 AND +m.run_id = ?4 AND m.role = 'assistant'
+                   AND m.superseded = 0 AND m.invocation_id IS NOT NULL
+                 ORDER BY m.seq DESC LIMIT ?2)
              SELECT
                  (SELECT count(*) FROM tool_operations o
                   WHERE o.invocation_id = t.id AND o.status = 'succeeded' AND o.superseded = 0
@@ -133,7 +150,12 @@ impl Database {
         )?;
         let turns = statement
             .query_map(
-                params![execution.task.to_string(), progress::LOOKBACK],
+                params![
+                    execution.task.to_string(),
+                    progress::LOOKBACK,
+                    execution.session.to_string(),
+                    execution.run.to_string()
+                ],
                 |row| {
                     Ok(progress::Turn {
                         new_results: row.get(0)?,
@@ -614,9 +636,9 @@ pub(super) fn append(
     tx.execute(
         "INSERT INTO session_messages
          (session_id, seq, run_id, role, content, created_at,
-          tool_calls_json, tool_call_id, invocation_id)
+          tool_calls_json, tool_call_id, invocation_id, tokens)
          VALUES (?1, (SELECT coalesce(max(seq), 0) + 1 FROM session_messages
-                      WHERE session_id = ?1), ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                      WHERE session_id = ?1), ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             session.to_string(),
             run.to_string(),
@@ -625,7 +647,8 @@ pub(super) fn append(
             tx.now().0,
             calls,
             message.tool_call_id,
-            invocation.map(|id| id.to_string())
+            invocation.map(|id| id.to_string()),
+            crate::context::message_tokens(message) as i64
         ],
     )?;
     Ok(())
@@ -681,7 +704,7 @@ pub(super) fn transcript(
         "SELECT m.run_id, m.role, CASE WHEN r.outdated AND m.role = 'assistant' THEN
                     '[outdated: information behind this answer has changed]' || char(10)
                     ELSE '' END || m.content,
-                m.tool_calls_json, m.tool_call_id, m.invocation_id, m.seq
+                m.tool_calls_json, m.tool_call_id, m.invocation_id, m.seq, m.tokens
          FROM session_messages m JOIN runs r ON r.id = m.run_id
          WHERE m.session_id = ?1 AND m.superseded = 0
            AND (r.status = 'completed' AND r.withheld = 0 OR r.id = ?2)
@@ -716,10 +739,57 @@ pub(super) fn transcript(
                 tool_call_id: row.get(4)?,
             },
             invocation: invocation.map(parse_id).transpose()?,
+            tokens: row
+                .get::<_, Option<i64>>(7)?
+                .filter(|_| run == execution.run)
+                .map(|t| t.unsigned_abs() as usize),
         });
     }
     entries.reverse();
     in_call_order(&mut entries);
+    Ok(entries)
+}
+
+fn entries(
+    connection: &rusqlite::Connection,
+    sql: &str,
+    execution: &Execution,
+) -> Result<Vec<Entry>, StorageError> {
+    let mut statement = connection.prepare_cached(sql)?;
+    let rows = statement.query_map(
+        params![execution.session.to_string(), execution.run.to_string()],
+        |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, i64>(6)?,
+                row.get::<_, Option<i64>>(7)?,
+            ))
+        },
+    )?;
+    let mut entries = Vec::new();
+    for row in rows {
+        let (run, role, content, calls, tool_call_id, invocation, seq, tokens) = row?;
+        entries.push(Entry {
+            run: parse_id(run)?,
+            seq,
+            message: Message {
+                role: Role::parse(&role).ok_or(StorageError::Value(role))?,
+                content,
+                tool_calls: calls
+                    .map(|json| serde_json::from_str(&json))
+                    .transpose()?
+                    .unwrap_or_default(),
+                tool_call_id,
+            },
+            invocation: invocation.map(parse_id).transpose()?,
+            tokens: tokens.map(|t| t.unsigned_abs() as usize),
+        });
+    }
     Ok(entries)
 }
 

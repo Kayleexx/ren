@@ -83,6 +83,10 @@ impl Database {
                     (format!("{revision} earlier task(s), from: {first}"), state)
                 }
                 "summary" => self.turn_of(&source)?,
+                "turn" if source.contains('-') => (
+                    format!("steps {} of this task", source.replace('-', " to ")),
+                    BlockState::Current,
+                ),
                 "request" | "turn" => self.message(&id, &source)?,
                 "instructions" => (
                     excerpt(record["instructions"].as_str().unwrap_or_default()),
