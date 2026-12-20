@@ -429,3 +429,42 @@ async fn a_requested_review_by_another_agent_comes_before_the_answer_and_is_only
     assert_eq!(objective.requirements[0].support, Some(Support::Current));
     Ok(())
 }
+
+#[tokio::test]
+async fn a_helper_can_ask_its_own_helper_without_blocking_and_reports_once_it_has_the_answer()
+-> TestResult {
+    let script = json!([
+        { "contains": "[done, evidence d1", "reply": reply("cobalt, via sora and mori") },
+        { "contains": "Helpers still working", "reply": reply("waiting") },
+        { "contains": "r1 [pending]", "seen": "Report from @sora",
+          "reply": call("p2", "progress", json!({ "id": "r1", "state": "done", "evidence": ["d1"] })) },
+        { "contains": "r1 [pending]",
+          "reply": call("d1", "delegate", json!({ "agent": "sora", "task": "find the metal; ask mori" })) },
+        { "contains": "No requirements recorded",
+          "reply": call("p1", "progress", json!({ "id": "r1", "text": "find the metal", "state": "pending" })) },
+        { "role": "user", "contains": "Report from @mori", "reply": reply("mori says cobalt") },
+        { "role": "tool", "contains": "assigned to @mori", "reply": reply("asked mori, waiting") },
+        { "role": "user", "contains": "find the metal; ask mori",
+          "reply": call("m1", "delegate", json!({ "agent": "mori", "task": "name a metal" })) },
+        { "role": "user", "contains": "name a metal", "delay_ms": 200, "reply": reply("cobalt") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    client.agent("sora").await?;
+    client.agent("mori").await?;
+    client.allow_delegation("main").await?;
+    client.allow_delegation("sora").await?;
+    let run = client
+        .start("main", "find the metal", Some(budget(50)))
+        .await?;
+    let report = client.finished(run).await?;
+    assert_eq!(
+        report.run.result.as_deref(),
+        Some("cobalt, via sora and mori"),
+        "{report:?}"
+    );
+    let objective = report.objective.ok_or("no objective")?;
+    assert_eq!(objective.helpers.len(), 2, "{:?}", objective.helpers);
+    assert!(objective.helpers.iter().all(|h| h.done));
+    Ok(())
+}

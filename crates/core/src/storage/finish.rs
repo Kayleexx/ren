@@ -148,16 +148,19 @@ fn report_to_parent(
         )
         .optional()?;
     let Some((parent, session, operation, call, agent, asked, request)) = waiting_call else {
-        let coordinator: Option<String> = tx
+        let parent: Option<String> = tx
             .query_row(
-                "SELECT c.parent_run FROM runs c JOIN objectives o ON o.run_id = c.parent_run
-                 WHERE c.id = ?1",
+                "SELECT parent_run FROM runs WHERE id = ?1",
                 [run.to_string()],
                 |row| row.get(0),
             )
-            .optional()?;
-        if let Some(parent) = coordinator {
-            super::objective::wake(tx, parse_id(parent)?)?;
+            .optional()?
+            .flatten();
+        if let Some(parent) = parent {
+            let parent = parse_id(parent)?;
+            if super::objective::asynchronous(tx, parent)? {
+                super::objective::wake(tx, parent)?;
+            }
         }
         return Ok(());
     };

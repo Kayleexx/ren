@@ -103,6 +103,13 @@ pub(super) fn continuable(
     parse_id(session)
 }
 
+pub(super) fn asynchronous(tx: &Tx<'_>, run: RunId) -> Result<bool, StorageError> {
+    Ok(matches!(
+        budget::scope(tx, run)?,
+        budget::Scope::Objective(_)
+    ))
+}
+
 pub(super) fn coordinator(tx: &Tx<'_>, run: RunId) -> Result<bool, StorageError> {
     Ok(tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM objectives WHERE run_id = ?1)",

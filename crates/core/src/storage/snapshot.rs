@@ -296,7 +296,7 @@ impl Database {
             let session = execution.session.to_string();
             freshness::age_reports(tx, &session)?;
             let coordinating = objective::coordinator(tx, execution.run)?;
-            if coordinating {
+            if objective::asynchronous(tx, execution.run)? {
                 objective::deliver(tx, execution)?;
             }
             let mut snapshot = match gather(tx, execution, history_bytes)? {

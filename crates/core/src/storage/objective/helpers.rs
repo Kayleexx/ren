@@ -7,8 +7,10 @@ pub(in crate::storage) fn active_helpers(
     root: RunId,
 ) -> Result<(u32, u32), StorageError> {
     Ok(tx.query_row(
-        "SELECT (SELECT count(*) FROM runs WHERE parent_run = ?1
-                 AND status IN ('queued', 'running', 'waiting')),
+        "WITH RECURSIVE tree (id) AS (SELECT ?1
+             UNION ALL SELECT r.id FROM runs r JOIN tree t ON r.parent_run = t.id)
+         SELECT (SELECT count(*) FROM tree JOIN runs r ON r.id = tree.id
+                 WHERE r.id != ?1 AND r.status IN ('queued', 'running', 'waiting')),
                 helpers FROM objectives WHERE run_id = ?1",
         [root.to_string()],
         |row| Ok((row.get(0)?, row.get(1)?)),

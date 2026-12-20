@@ -262,9 +262,10 @@ fn create_child(
         [parent.run.to_string()],
         |row| row.get(0),
     )?;
-    let coordinating = super::objective::coordinator(tx, parent.run)?;
+    let coordinating = super::objective::asynchronous(tx, parent.run)?;
     if coordinating {
-        let (active, allowed) = super::objective::active_helpers(tx, parent.run)?;
+        let root = super::budget::root_of(tx, parent.run)?;
+        let (active, allowed) = super::objective::active_helpers(tx, root)?;
         if active >= allowed {
             return Ok(Err(format!(
                 "{active} helpers are already working, the most this objective allows at once; \
