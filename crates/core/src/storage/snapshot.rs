@@ -21,7 +21,6 @@ pub enum Begin<T> {
     Ready(InvocationId, T),
     Ended,
     Repaired,
-    /// A limit was reached; the run fails with this reason.
     Stopped(&'static str),
 }
 
@@ -33,7 +32,6 @@ pub struct Snapshot {
     pub earlier: Vec<Earlier>,
     pub files: Vec<Attached>,
     pub connections: Vec<Recalled>,
-    /// Calls cited as evidence by the objective, never evicted from its context.
     pub cited: Vec<String>,
 }
 

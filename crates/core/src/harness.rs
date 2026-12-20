@@ -21,7 +21,6 @@ use std::{collections::HashSet, sync::Arc, time::Duration};
 use tokio::{sync::Semaphore, task::JoinSet};
 
 const MAX_RETRIES: u32 = 3;
-/// Twice the identical-call limit: turns that only repeat what is already known.
 const STALL_TURNS: u32 = 8;
 const MAX_TOOL_FAILURES: u32 = 6;
 const MAX_REPEATS: u32 = 4;

@@ -278,9 +278,6 @@ fn stub(call: &crate::model::ToolCall) -> String {
     )
 }
 
-/// Replays the task turn by turn and, whenever its results outgrow `room`, replaces the
-/// cheapest to fetch again with a stub until they fill half of it. Replaying the same history
-/// always evicts the same results, so the request keeps its prefix between batches.
 fn evict(history: &mut [Entry], current: RunId, room: usize, keep: &[String]) {
     let calls: std::collections::HashMap<String, crate::model::ToolCall> = history
         .iter()

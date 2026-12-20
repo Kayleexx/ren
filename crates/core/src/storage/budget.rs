@@ -68,7 +68,6 @@ impl Limit {
     }
 }
 
-/// What a run's spending counts against: its objective's whole tree, or only itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Scope {
     Objective(RunId),
@@ -83,7 +82,6 @@ impl Scope {
     }
 }
 
-/// Why the objective this run belongs to is stopped, if it is.
 pub(super) fn stopped(tx: &Tx<'_>, run: RunId) -> Result<Option<String>, StorageError> {
     let root = root_of(tx, run)?;
     Ok(tx
@@ -96,7 +94,6 @@ pub(super) fn stopped(tx: &Tx<'_>, run: RunId) -> Result<Option<String>, Storage
         .flatten())
 }
 
-/// Stops an objective; its runs stop at their next boundary.
 pub(super) fn stop(tx: &Tx<'_>, root: RunId, why: &str) -> Result<(), StorageError> {
     tx.execute(
         "UPDATE objectives SET stop = ?2 WHERE run_id = ?1 AND stop IS NULL",
@@ -206,7 +203,6 @@ pub(super) fn spent(tx: &Tx<'_>, scope: Scope) -> Result<Spent, StorageError> {
     })
 }
 
-/// Time with at least one worker running, and the sum over workers, from sorted intervals.
 fn elapsed(intervals: &[(i64, i64)]) -> (i64, i64) {
     let mut active = 0;
     let mut worker = 0;
@@ -229,7 +225,6 @@ fn elapsed(intervals: &[(i64, i64)]) -> (i64, i64) {
     (active, worker)
 }
 
-/// Whether starting a call that may cost `reserve` tokens would go past any limit.
 pub(super) fn check(tx: &Tx<'_>, run: RunId, reserve: u64) -> Result<Option<Limit>, StorageError> {
     let scope = scope(tx, run)?;
     let limits = limits(tx, scope)?;
@@ -247,7 +242,6 @@ pub(super) fn check(tx: &Tx<'_>, run: RunId, reserve: u64) -> Result<Option<Limi
     })
 }
 
-/// How much active time is left before the time limit or deadline, in milliseconds.
 pub(super) fn time_left(tx: &Tx<'_>, run: RunId) -> Result<i64, StorageError> {
     let scope = scope(tx, run)?;
     let limits = limits(tx, scope)?;
@@ -260,13 +254,11 @@ pub(super) fn time_left(tx: &Tx<'_>, run: RunId) -> Result<i64, StorageError> {
 }
 
 impl super::Database {
-    /// Active time left to this run's budget; spent time is counted across restarts.
     pub fn time_left(&mut self, run: RunId) -> Result<std::time::Duration, StorageError> {
         let left = self.write(|tx| time_left(tx, run))?;
         Ok(std::time::Duration::from_millis(left.unsigned_abs()))
     }
 
-    /// Ends an execution whose time ran out.
     pub fn out_of_time(&mut self, execution: &super::Execution) -> Result<(), StorageError> {
         let deadline = self.write(|tx| {
             Ok(limits(tx, scope(tx, execution.run)?)?
@@ -283,7 +275,6 @@ impl super::Database {
         )
     }
 
-    /// Ends an execution at a limit: an objective pauses for the user, a task fails.
     pub fn exhaust(
         &mut self,
         execution: &super::Execution,

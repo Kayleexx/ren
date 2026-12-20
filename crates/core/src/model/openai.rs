@@ -28,8 +28,6 @@ impl OpenAiModel {
         self.endpoint.url().host_str() != Some("api.mistral.ai")
     }
 
-    // Google does not document whether its compatible endpoint counts thoughts in
-    // completion_tokens, so they are added: overcounting is the safe side of a budget.
     fn separate_reasoning(&self) -> bool {
         self.endpoint.url().host_str() == Some("generativelanguage.googleapis.com")
     }

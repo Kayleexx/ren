@@ -93,7 +93,6 @@ pub enum Gate {
 pub struct Usage {
     pub tool_failures: u32,
     pub failing_turns: u32,
-    /// Latest model turns in a row that brought no result unlike any before it.
     pub unproductive: u32,
 }
 
