@@ -508,8 +508,9 @@ impl Harness<'_> {
     }
 
     async fn recheck_earlier(&self, execution: &Execution) -> Result<(), RunError> {
+        let bytes = context::history_bytes(&execution.config);
         let earlier = self
-            .read(execution, |db, e| db.earlier_observations(e))
+            .read(execution, move |db, e| db.earlier_observations(e, bytes))
             .await?;
         if earlier.is_empty() {
             return Ok(());
@@ -521,11 +522,21 @@ impl Harness<'_> {
         let stale = self
             .governor
             .run_tool(TOOL_TIMEOUT, move || {
+                let mut known: std::collections::HashMap<(String, String, String), bool> =
+                    std::collections::HashMap::new();
                 earlier
                     .into_iter()
                     .filter(|(_, seen)| {
-                        seen.iter()
-                            .any(|observed| changed(&sandbox, &keys, observed, limit))
+                        seen.iter().any(|observed| {
+                            let key = (
+                                observed.tool.clone(),
+                                observed.arguments.clone(),
+                                observed.before.clone(),
+                            );
+                            *known
+                                .entry(key)
+                                .or_insert_with(|| changed(&sandbox, &keys, observed, limit))
+                        })
                     })
                     .map(|(run, _)| run)
                     .collect::<Vec<_>>()

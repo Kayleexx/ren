@@ -14,7 +14,7 @@ use protocol::{ErrorKind, InvocationId, RunId, state::WaitReason};
 use rusqlite::{OptionalExtension, params};
 
 const MAX_CHANGES: usize = 8;
-const MAX_EARLIER: usize = 20;
+pub(super) const MAX_EARLIER: usize = 20;
 
 #[derive(Debug)]
 pub enum Begin<T> {

@@ -14,8 +14,7 @@ const DATA_TOOLS: [Tool; 6] = [
     Tool::Delegate,
     Tool::SharedMemory,
 ];
-const RECHECKED_RUNS: usize = 8;
-const RECHECKED_STEPS: usize = 32;
+const EARLIER_SUMMARIES: usize = super::snapshot::MAX_EARLIER;
 
 pub(super) fn any_denied(tx: &Tx<'_>) -> Result<bool, StorageError> {
     Ok(tx
@@ -99,6 +98,7 @@ impl Database {
     pub fn earlier_observations(
         &mut self,
         execution: &Execution,
+        history_bytes: usize,
     ) -> Result<Vec<(RunId, Vec<Observed>)>, StorageError> {
         self.write(|tx| {
             owned(tx, execution)?;
@@ -115,21 +115,37 @@ impl Database {
                 .query_map([&agent, &execution.session.to_string()], |row| row.get(0))?
                 .collect::<Result<Vec<String>, _>>()?;
             let mut runs = Vec::new();
-            for session in sessions {
+            for (index, session) in sessions.iter().enumerate() {
                 let mut statement = tx.prepare_cached(
-                    "SELECT id FROM runs WHERE session_id = ?1 AND status = 'completed'
-                       AND outdated = 0 AND withheld = 0 ORDER BY rowid DESC LIMIT ?2",
+                    "SELECT r.id, (SELECT coalesce(sum(length(m.content)), 0)
+                         FROM session_messages m WHERE m.run_id = r.id AND m.superseded = 0)
+                     FROM runs r WHERE r.session_id = ?1 AND r.status = 'completed'
+                       AND r.outdated = 0 AND r.withheld = 0 ORDER BY r.rowid DESC LIMIT ?2",
                 )?;
                 let found = statement
-                    .query_map(
-                        params![session, (RECHECKED_RUNS - runs.len()) as i64],
-                        |row| row.get(0),
-                    )?
-                    .collect::<Result<Vec<String>, _>>()?;
-                runs.extend(found);
+                    .query_map(params![session, EARLIER_SUMMARIES as i64 * 50], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                if index == 0 && session == &execution.session.to_string() {
+                    let mut bytes = 0;
+                    for (run, size) in found {
+                        if bytes > history_bytes {
+                            break;
+                        }
+                        bytes += size.unsigned_abs() as usize;
+                        runs.push(run);
+                    }
+                } else {
+                    runs.extend(
+                        found
+                            .into_iter()
+                            .take(EARLIER_SUMMARIES)
+                            .map(|(run, _)| run),
+                    );
+                }
             }
             let mut found = Vec::new();
-            let mut steps = 0;
             for run in runs {
                 let run: RunId = parse_id(run)?;
                 if barred(tx, &agent, run)? {
@@ -140,10 +156,6 @@ impl Database {
                     continue;
                 }
                 let observed = freshness::observed(tx, run)?;
-                steps += observed.len();
-                if steps > RECHECKED_STEPS {
-                    break;
-                }
                 if !observed.is_empty() {
                     found.push((run, observed));
                 }

@@ -1357,3 +1357,26 @@ async fn an_objective_out_of_budget_waits_for_the_user_and_continues_when_raised
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn an_answer_still_in_context_is_rechecked_however_many_came_after_it() -> TestResult {
+    let script = json!([
+        { "role": "user", "seen": "[outdated", "reply": reply("flagged") },
+        { "role": "user", "contains": "read the note", "times": 1,
+          "reply": calls("read_file", json!({ "path": "note.txt" })) },
+        { "role": "tool", "reply": reply("the note says heliotrope") },
+        { "role": "user", "reply": reply("noted") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    answer(&client, "main", "read the note").await?;
+    for k in 0..12 {
+        assert_eq!(
+            answer(&client, "main", &format!("chat {k}")).await?,
+            "noted"
+        );
+    }
+    std::fs::write(fixture.temp.path().join("work/note.txt"), "violet")?;
+    assert_eq!(answer(&client, "main", "anything new?").await?, "flagged");
+    Ok(())
+}
