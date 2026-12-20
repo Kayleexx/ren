@@ -7,6 +7,8 @@ use crate::{
 use protocol::RunId;
 
 const MIN_RESULT_BYTES: usize = 512;
+const KEPT_LINES: usize = 3;
+const KEPT_LINE_CHARS: usize = 160;
 
 fn reconstructible(name: &str) -> bool {
     matches!(
@@ -22,11 +24,56 @@ fn reconstructible(name: &str) -> bool {
     )
 }
 
-fn stub(call: &crate::model::ToolCall) -> String {
+fn words(text: &str) -> std::collections::BTreeSet<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|word| word.chars().count() >= 4)
+        .map(str::to_lowercase)
+        .collect()
+}
+
+fn stub(
+    call: &crate::model::ToolCall,
+    result: &str,
+    asked: &std::collections::BTreeSet<String>,
+) -> String {
+    let lines: Vec<(&str, std::collections::BTreeSet<String>)> =
+        result.lines().map(|line| (line, words(line))).collect();
+    let mut seen: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for (_, found) in &lines {
+        for word in found.intersection(asked) {
+            *seen.entry(word).or_default() += 1;
+        }
+    }
+    let mut scored: Vec<(usize, usize, &str)> = lines
+        .iter()
+        .enumerate()
+        .map(|(index, (line, found))| {
+            let score = found
+                .intersection(asked)
+                .map(|word| 1000 / seen.get(word.as_str()).copied().unwrap_or(1).max(1))
+                .sum();
+            (score, index, *line)
+        })
+        .filter(|(score, ..)| *score > 0)
+        .collect();
+    scored.sort_by_key(|&(score, index, _)| (std::cmp::Reverse(score), index));
+    scored.truncate(KEPT_LINES);
+    scored.sort_by_key(|&(_, index, _)| index);
+    let kept: Vec<String> = scored
+        .iter()
+        .map(|(_, _, line)| line.chars().take(KEPT_LINE_CHARS).collect())
+        .collect();
+    let summary = call.summary();
+    if kept.is_empty() {
+        return format!(
+            "[result omitted to save room: `{summary}`. Call it again if you need it; it is \
+             checked again when you do.]"
+        );
+    }
     format!(
-        "[result omitted to save room: `{}`. Call it again if you need it; it is checked \
-         again when you do.]",
-        call.summary()
+        "[result shortened to save room: `{summary}`. The lines that match the request:\n{}\n\
+         Call it again for the rest; it is checked again when you do.]",
+        kept.join("\n")
     )
 }
 
@@ -40,6 +87,10 @@ pub(super) fn evict(history: &mut Vec<Entry>, current: RunId, room: usize, keep:
     let own: Vec<usize> = (0..history.len())
         .filter(|&i| history[i].run == current)
         .collect();
+    let asked = own
+        .first()
+        .map(|&i| words(&history[i].message.content))
+        .unwrap_or_default();
     let mut size: Vec<usize> = own
         .iter()
         .enumerate()
@@ -75,7 +126,7 @@ pub(super) fn evict(history: &mut Vec<Entry>, current: RunId, room: usize, keep:
             let Some(call) = message.tool_call_id.as_ref().and_then(|id| calls.get(id)) else {
                 continue;
             };
-            message.content = stub(call);
+            message.content = stub(call, &message.content, &asked);
             let shrunk = tokens(message);
             total = total + shrunk - size[p];
             size[p] = shrunk;
@@ -281,5 +332,25 @@ mod tests {
             .iter()
             .find(|e| e.message.content.starts_with("[result omitted"));
         assert!(stub.is_some_and(|e| e.message.content.contains("read_file")));
+    }
+
+    #[test]
+    fn an_evicted_result_keeps_the_lines_the_request_asks_about() {
+        let call = ToolCall {
+            id: "c1".to_owned(),
+            name: "read_file".to_owned(),
+            arguments: serde_json::json!({ "path": "req3.txt" }),
+            origin: None,
+            extra: None,
+        };
+        let filler: String = (0..90)
+            .map(|n| format!("background line {n}: nothing required here\n"))
+            .collect();
+        let result = format!("requirement 3\n{filler}value: JUNIPER\n");
+        let asked = words("Each file ends with a line 'value: WORD'. List every WORD.");
+        let shortened = stub(&call, &result, &asked);
+        assert!(shortened.contains("value: JUNIPER"), "{shortened}");
+        assert!(shortened.len() < 700, "{shortened}");
+        assert!(stub(&call, "nothing relevant", &asked).starts_with("[result omitted"));
     }
 }
