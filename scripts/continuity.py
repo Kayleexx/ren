@@ -402,6 +402,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("bindir", type=pathlib.Path)
     parser.add_argument("--model")
+    parser.add_argument("--endpoint")
     parser.add_argument("--trials", type=int, default=1)
     parser.add_argument("--case", action="append")
     options = parser.parse_args()
@@ -411,6 +412,8 @@ def main():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     if options.model:
         cases, settings = REAL + SIZES, ["--model", options.model]
+        if options.endpoint:
+            settings += ["--endpoint", options.endpoint]
     else:
         cases = SCENARIOS
         settings = ["--model", "scripted", "--endpoint", f"http://127.0.0.1:{server.server_port}/v1", "--context-tokens", "8192", "--max-output-tokens", "1024", "--no-verify", "--no-stream"]
