@@ -367,3 +367,78 @@ fn stillness_and_low_memory_stop_sampling_and_an_unchanged_reading_is_not_redraw
     assert!(settled, "a flat reading changes nothing on screen");
     Ok(())
 }
+
+#[test]
+fn the_budget_card_and_an_objective_page_fit_every_size_and_say_what_they_mean() -> TestResult {
+    let mut app = populated()?;
+    let plain = Theme::detect(app.prefs.theme, true, |_| None);
+    let fancy = unicode(&app);
+    let goal = "audit every module ✨ and list exports 名前 ".repeat(6);
+    app.overlay = Some(Overlay::Goal {
+        goal: goal.clone(),
+        preset: 1,
+        review: true,
+    });
+    for theme in [&plain, &fancy] {
+        for (width, height) in [(1, 1), (20, 6), (40, 12), (76, 24), (160, 44)] {
+            let shown = drawn(&app, theme, width, height)?;
+            assert!(!shown.contains('\u{1b}'), "{width}x{height}\n{shown}");
+        }
+    }
+    let shown = drawn(&app, &plain, 120, 40)?;
+    assert!(shown.contains("another agent checks the result"), "{shown}");
+    assert!(shown.contains("enter start"), "{shown}");
+
+    let run = app.runs[2].clone();
+    let mut opened = report(run.clone());
+    opened.objective = Some(protocol::ObjectiveView {
+        run: run.id,
+        goal,
+        revision: 2,
+        budget: protocol::Preset::Standard.budget(&protocol::ModelSettings::Mock {
+            script: "/s".into(),
+        }),
+        spent: protocol::Spent {
+            tokens: 120_000,
+            cached_tokens: 80_000,
+            uncertain_tokens: 4_096,
+            calls: 14,
+            active_secs: 600,
+            ..protocol::Spent::default()
+        },
+        stop: Some(protocol::ObjectiveStop::Stalled),
+        stop_detail: Some("stopped: the last 6 model turns found nothing new".to_owned()),
+        requirements: vec![protocol::RequirementView {
+            id: "r1".to_owned(),
+            text: "every module listed".to_owned(),
+            state: protocol::RequirementState::Done,
+            support: Some(protocol::Support::Evidenced),
+            evidence: vec!["c4".to_owned()],
+            note: None,
+            revision: 1,
+            check: None,
+        }],
+        helpers: Vec::new(),
+        confirmed: false,
+        price: protocol::Price::Unknown,
+        review: Some("supported by c4".to_owned()),
+    });
+    app.overlay = Some(Overlay::Task(crate::tui::tasks::TaskPage::new(opened)));
+    for theme in [&plain, &fancy] {
+        for (width, height) in [(1, 1), (20, 6), (40, 12), (76, 24), (160, 44)] {
+            let shown = drawn(&app, theme, width, height)?;
+            assert!(!shown.contains('\u{1b}'), "{width}x{height}\n{shown}");
+        }
+    }
+    let shown = drawn(&app, &plain, 120, 60)?;
+    for expected in [
+        "found nothing new",
+        "earlier goal",
+        "advice, not proof",
+        "cost unknown",
+        "reused from cache",
+    ] {
+        assert!(shown.contains(expected), "{expected}\n{shown}");
+    }
+    Ok(())
+}
