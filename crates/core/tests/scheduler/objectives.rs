@@ -497,3 +497,27 @@ async fn a_requirement_may_cite_a_quote_from_a_result_instead_of_its_call_id() -
     assert_eq!(requirement.support, Some(Support::Current));
     Ok(())
 }
+
+#[tokio::test]
+async fn an_objective_repeating_one_call_stops_recoverably_with_the_reason() -> TestResult {
+    let script = json!([
+        { "contains": "No requirements recorded",
+          "reply": call("p1", "progress", json!({ "id": "r1", "text": "find the word", "state": "pending" })) },
+        { "reply": calls("read_file", json!({ "path": "note.txt" })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client
+        .start("main", "find the word", Some(budget(30)))
+        .await?;
+    let stopped = client
+        .until(run, |r| {
+            r.objective.as_ref().is_some_and(|o| o.stop.is_some())
+        })
+        .await?;
+    assert_eq!(stopped.run.status, RunState::Waiting);
+    let objective = stopped.objective.ok_or("no objective")?;
+    assert_eq!(objective.stop, Some(ObjectiveStop::Stalled));
+    assert!(objective.stop_detail.is_some_and(|d| d.contains("repeat")));
+    Ok(())
+}

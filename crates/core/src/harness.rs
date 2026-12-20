@@ -315,7 +315,10 @@ impl Harness<'_> {
                 Gate::Revoked => return Err(StorageError::Superseded.into()),
                 Gate::Repeated => {
                     let summary = pending.call.summary();
-                    return failed(format!("the model kept repeating `{summary}`"));
+                    let reason = format!("the model kept repeating `{summary}`");
+                    self.exhaust(execution, Limit::Stalled, Some(reason))
+                        .await?;
+                    return Err(StorageError::Superseded.into());
                 }
             }
         }
