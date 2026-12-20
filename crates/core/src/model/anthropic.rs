@@ -347,7 +347,7 @@ mod tests {
 
     fn tool_turn() -> Vec<Value> {
         vec![
-            json!({"type":"message_start","message":{"model":"m","usage":{"input_tokens":5,"cache_read_input_tokens":2}}}),
+            json!({"type":"message_start","message":{"model":"m","usage":{"input_tokens":5,"cache_read_input_tokens":2,"cache_creation_input_tokens":3}}}),
             json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}),
             json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig"}}),
             json!({"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"read_file","input":{}}}),
@@ -363,7 +363,9 @@ mod tests {
         let response = feed(&tool_turn())?;
         assert_eq!(response.finish_reason, FinishReason::ToolCalls);
         assert_eq!(response.tool_calls[0].arguments, json!({ "path": "x" }));
-        assert_eq!(response.usage.input_tokens, 7);
+        assert_eq!(response.usage.input_tokens, 10);
+        assert_eq!(response.usage.cached_input_tokens, Some(2));
+        assert_eq!(response.usage.cache_write_tokens, Some(3));
 
         let mut turn = Message::new(Role::Assistant, "");
         turn.tool_calls = response.tool_calls;

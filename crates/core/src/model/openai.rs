@@ -462,4 +462,48 @@ mod tests {
         );
         Ok(())
     }
+
+    #[test]
+    fn usage_keeps_each_providers_meaning_and_says_when_none_came()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let finished = r#"data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}"#;
+        let usage = |json: &str| format!(r#"data: {{"choices":[],"usage":{json}}}"#);
+        let openai = usage(
+            r#"{"prompt_tokens":100,"completion_tokens":40,"prompt_tokens_details":{"cached_tokens":80},"completion_tokens_details":{"reasoning_tokens":30}}"#,
+        );
+        let response = feed(&[finished, &openai])?;
+        assert_eq!(
+            (response.usage.input_tokens, response.usage.output_tokens),
+            (100, 40)
+        );
+        assert_eq!(response.usage.cached_input_tokens, Some(80));
+        assert_eq!(response.usage.reasoning_tokens, Some(30));
+        assert!(!response.usage.unreported);
+
+        let deepseek =
+            usage(r#"{"prompt_tokens":50,"completion_tokens":5,"prompt_cache_hit_tokens":20}"#);
+        assert_eq!(
+            feed(&[finished, &deepseek])?.usage.cached_input_tokens,
+            Some(20)
+        );
+
+        let silent = feed(&[finished])?;
+        assert!(silent.usage.unreported);
+        assert_eq!(silent.usage.input_tokens, 0);
+
+        let mut gemini = Stream {
+            separate_reasoning: true,
+            ..Stream::default()
+        };
+        for line in [
+            finished,
+            &usage(
+                r#"{"prompt_tokens":10,"completion_tokens":5,"completion_tokens_details":{"reasoning_tokens":7}}"#,
+            ),
+        ] {
+            gemini.line(line, &|_| {})?;
+        }
+        assert_eq!(gemini.finish()?.usage.output_tokens, 12);
+        Ok(())
+    }
 }

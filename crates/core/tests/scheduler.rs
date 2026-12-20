@@ -1503,3 +1503,89 @@ async fn an_objective_runs_a_thousand_turns_with_a_bounded_prompt() -> TestResul
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn helpers_working_at_once_never_spend_past_the_shared_budget() -> TestResult {
+    let mut rules = vec![
+        json!({ "contains": "Helpers still working", "reply": reply("waiting") }),
+        json!({ "contains": "No requirements recorded", "reply": { "response": {
+            "finish_reason": "tool_calls", "tool_calls": (0..4).map(|k| json!({
+                "id": format!("d{k}"), "name": "delegate",
+                "arguments": { "agent": format!("h{k}"), "task": format!("survey part {k}") } })).collect::<Vec<_>>() } } }),
+    ];
+    for k in (0..40).rev() {
+        rules.push(json!({ "seen": format!("page {k}."), "delay_ms": 20,
+            "reply": calls("read_file", json!({ "path": format!("f{}.txt", k + 1) })) }));
+    }
+    rules.push(json!({ "contains": "survey part", "reply": calls("read_file", json!({ "path": "f0.txt" })) }));
+    let fixture = Fixture::new(Machine::with(8, 8 * GIB), json!(rules))?;
+    for k in 0..=40 {
+        std::fs::write(
+            fixture.temp.path().join(format!("work/f{k}.txt")),
+            format!("page {k}."),
+        )?;
+    }
+    let client = fixture.start().await?;
+    for k in 0..4 {
+        client.agent(&format!("h{k}")).await?;
+    }
+    client.allow_delegation("main").await?;
+    let mut limited = budget(12);
+    limited.helpers = 4;
+    let run = client
+        .start("main", "survey everything", Some(limited))
+        .await?;
+    let report = client
+        .until(run, |r| {
+            r.objective.as_ref().is_some_and(|o| o.stop.is_some())
+        })
+        .await?;
+    let objective = report.objective.ok_or("no objective")?;
+    assert_eq!(objective.stop, Some(ObjectiveStop::Budget));
+    sleep(Duration::from_millis(300)).await;
+    let settled = client.inspect(run).await?.objective.ok_or("no objective")?;
+    assert_eq!(settled.spent.calls, 12, "{:?}", settled.spent);
+    assert!(settled.helpers.len() == 4);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_objective_interrupted_while_its_helper_works_finishes_once_after_restart() -> TestResult
+{
+    let script = json!([
+        { "contains": "[done, evidence d1", "reply": reply("done after restart") },
+        { "contains": "Helpers still working", "reply": reply("waiting") },
+        { "contains": "r1 [pending]", "seen": "Report from @sora",
+          "reply": call("p2", "progress", json!({ "id": "r1", "state": "done", "evidence": ["d1"] })) },
+        { "contains": "r1 [pending]",
+          "reply": call("d1", "delegate", json!({ "agent": "sora", "task": "find the word in note.txt" })) },
+        { "contains": "No requirements recorded",
+          "reply": call("p1", "progress", json!({ "id": "r1", "text": "find the word", "state": "pending" })) },
+        { "contains": "find the word in note.txt", "role": "user", "delay_ms": 400, "reply": reply("heliotrope") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    client.agent("sora").await?;
+    client.allow_delegation("main").await?;
+    let run = client
+        .start("main", "find the word", Some(budget(50)))
+        .await?;
+    client
+        .until(run, |r| {
+            r.children.iter().any(|c| c.status == RunState::Running)
+        })
+        .await?;
+    client.runtime.shutdown().await;
+    drop(client);
+    let client = fixture.start().await?;
+    let report = client.finished(run).await?;
+    assert_eq!(
+        report.run.result.as_deref(),
+        Some("done after restart"),
+        "{report:?}"
+    );
+    let objective = report.objective.ok_or("no objective")?;
+    assert_eq!(objective.helpers.len(), 1, "the helper ran once");
+    assert_eq!(objective.requirements[0].support, Some(Support::Current));
+    Ok(())
+}

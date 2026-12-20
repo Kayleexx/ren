@@ -245,3 +245,68 @@ fn shutdown_pauses_unfinished_work_and_it_resumes() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn a_killed_daemon_resumes_an_objective_and_its_helper_without_repeating_finished_work()
+-> TestResult {
+    let ren = Ren::new()?;
+    let script = ren.temp.path().join("script.json");
+    let reply =
+        |content: &str| json!({ "response": { "content": content, "finish_reason": "stop" } });
+    let call = |id: &str, name: &str, arguments: Value| {
+        json!({ "response": { "finish_reason": "tool_calls",
+            "tool_calls": [{ "id": id, "name": name, "arguments": arguments }] } })
+    };
+    fs::write(
+        &script,
+        json!([
+            { "contains": "[done, evidence d1", "reply": reply("SQLite, says sora") },
+            { "contains": "Helpers still working", "reply": reply("waiting") },
+            { "contains": "r1 [pending]", "seen": "Report from @sora",
+              "reply": call("p2", "progress", json!({ "id": "r1", "state": "done", "evidence": ["d1"] })) },
+            { "contains": "r1 [pending]",
+              "reply": call("d1", "delegate", json!({ "agent": "sora", "task": "name the database in storage.toml" })) },
+            { "contains": "No requirements recorded",
+              "reply": call("p1", "progress", json!({ "id": "r1", "text": "name the database", "state": "pending" })) },
+            { "role": "user", "contains": "name the database in", "reply": call("c1", "read_file", json!({ "path": "storage.toml" })) },
+            { "role": "tool", "delay_ms": 1500, "reply": reply("SQLite") }
+        ])
+        .to_string(),
+    )?;
+    let script = script.to_str().ok_or("path")?.to_owned();
+    ren.ok(&["settings", "--script", &script, "--no-verify"])?;
+    ren.ok(&["new", "sora", "helps"])?;
+    ren.ok(&["permissions", "main", "delegate", "allow"])?;
+    let id = ren
+        .ok(&["run", "main", "--goal", "--detach", "--", "which database?"])?
+        .trim()
+        .to_owned();
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let shown = ren.json(&["inspect", &id, "--json"])?;
+        let read = shown["report"]["children"]
+            .as_array()
+            .is_some_and(|c| !c.is_empty())
+            && ren.json(&["work", "--json"])?.to_string().contains("sora");
+        if read {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{shown}");
+        thread::sleep(Duration::from_millis(20));
+    }
+    thread::sleep(Duration::from_millis(400));
+    ren.kill_daemon()?;
+    let answer = ren.ok(&["resume", &id])?;
+    assert!(answer.contains("SQLite, says sora"), "{answer}");
+    let shown = ren.json(&["objective", &id, "show", "--json"])?;
+    assert_eq!(
+        shown["objective"]["helpers"].as_array().map(Vec::len),
+        Some(1),
+        "{shown}"
+    );
+    assert_eq!(
+        shown["objective"]["requirements"][0]["support"], "current",
+        "{shown}"
+    );
+    Ok(())
+}
