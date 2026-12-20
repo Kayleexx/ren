@@ -379,9 +379,9 @@ def files(count):
     return case
 
 
-def goal(count, helpers=False):
+def goal(count, helpers=False, one=False):
     def case(lab):
-        prompt = task(count)
+        prompt = task(count) + (" Call read_file for exactly one file in each reply." if one else "")
         if helpers:
             for name in ("h1", "h2"):
                 lab.ren("new", name, "Reads files and reports exactly what they say.")
@@ -389,11 +389,11 @@ def goal(count, helpers=False):
             prompt += " Split the files between @h1 and @h2 and ask each for the words in its files."
         run = lab.ren("run", "main", "--goal", "--budget", "standard", "--detach", "--", prompt).strip()
         return answered(lab, run, CODES[:count])
-    case.__name__ = f"goal{count}" + ("_helpers" if helpers else "")
+    case.__name__ = f"goal{count}" + ("_helpers" if helpers else "") + ("_one" if one else "")
     return case
 
 
-SIZES = [files(16), files(24), files(48), goal(16), goal(24), goal(48), goal(48, helpers=True)]
+SIZES = [files(16), files(24), files(48), goal(16), goal(24), goal(48), goal(48, one=True), goal(48, helpers=True)]
 
 REAL = [several_requirements, near_budget, past_turn_limit, turn_limit_then_continue, stopped_then_continue, unrelated_after_stop, three_positions]
 
