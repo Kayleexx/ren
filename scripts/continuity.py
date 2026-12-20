@@ -393,7 +393,25 @@ def goal(count, helpers=False, one=False):
     return case
 
 
-SIZES = [files(16), files(24), files(48), goal(16), goal(24), goal(48), goal(48, one=True), goal(48, helpers=True)]
+def goal_killed(lab):
+    prompt = task(24) + " Call read_file for exactly one file in each reply."
+    run = lab.ren("run", "main", "--goal", "--budget", "standard", "--detach", "--", prompt).strip()
+    finished = "SELECT arguments_json FROM tool_operations WHERE tool = 'read_file' AND status = 'succeeded'"
+    deadline = time.monotonic() + 1800
+    while len(lab.rows(finished)) < 6 and time.monotonic() < deadline:
+        report = lab.report(run)
+        if report["run"]["status"] not in ("queued", "running") or report["objective"].get("stop"):
+            return {**answered(lab, run, CODES[:24]), "reads_before_kill": None}
+        time.sleep(0.2)
+    before = [row[0] for row in lab.rows(finished)]
+    lab.owned.stop(lab.daemon.pid, number=signal.SIGKILL)
+    lab.start()
+    result = answered(lab, run, CODES[:24])
+    after = [row[0] for row in lab.rows(finished)]
+    return {**result, "reads_before_kill": len(before), "reread_after_kill": sum(after.count(path) > 1 for path in before)}
+
+
+SIZES = [goal_killed, files(16), files(24), files(48), goal(16), goal(24), goal(48), goal(48, one=True), goal(48, helpers=True)]
 
 REAL = [several_requirements, near_budget, past_turn_limit, turn_limit_then_continue, stopped_then_continue, unrelated_after_stop, three_positions]
 
