@@ -92,6 +92,13 @@ impl App {
                         vec![]
                     }
                     tasks::Act::Stop(run) => vec![Effect::Send(Request::Cancel { run })],
+                    tasks::Act::Objective(run, action) => {
+                        vec![
+                            Effect::Send(Request::Objective { run, action }),
+                            Effect::Inspect(run),
+                        ]
+                    }
+                    tasks::Act::Continue(run) => vec![Effect::Send(Request::Continue { run })],
                 }
             }
             ref other if cancel && !matches!(other, Overlay::Chats(_)) => vec![],
@@ -120,6 +127,27 @@ impl App {
                     _ => {}
                 }
                 self.overlay = Some(Overlay::YourName(name));
+                vec![]
+            }
+            Overlay::Goal { goal, mut preset } => {
+                match key.code {
+                    _ if cancel => {
+                        self.composer.set(format!("/goal {goal}"));
+                        self.typed();
+                        return vec![];
+                    }
+                    KeyCode::Left => preset = preset.saturating_sub(1),
+                    KeyCode::Right => preset = (preset + 1).min(protocol::Preset::ALL.len() - 1),
+                    KeyCode::Enter => {
+                        let Some(model) = self.workspace.as_ref().map(|w| w.model.clone()) else {
+                            return vec![];
+                        };
+                        let budget = protocol::Preset::ALL[preset].budget(&model);
+                        return self.send(self.selected.clone(), None, &goal, Some(budget));
+                    }
+                    _ => {}
+                }
+                self.overlay = Some(Overlay::Goal { goal, preset });
                 vec![]
             }
             Overlay::ConfirmShutdown => {

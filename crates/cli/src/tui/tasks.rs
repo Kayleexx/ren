@@ -9,7 +9,10 @@ use super::{
 };
 use crate::output;
 use crossterm::event::KeyCode;
-use protocol::{ContextView, RunId, RunReport, RunStep, RunView, state::RunState};
+use protocol::{
+    ContextView, ObjectiveView, RequirementState, RunId, RunReport, RunStep, RunView,
+    state::RunState,
+};
 use ratatui::{
     Frame,
     layout::Rect,
@@ -71,7 +74,7 @@ pub(super) struct TaskPage {
 }
 
 /// What a key on a task page asks the app to do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Act {
     Stay,
     Close,
@@ -80,6 +83,8 @@ pub(super) enum Act {
     Answer,
     Stop(RunId),
     Context(Option<u32>),
+    Objective(RunId, protocol::ObjectiveAction),
+    Continue(RunId),
 }
 
 impl TaskPage {
@@ -148,10 +153,143 @@ impl TaskPage {
             KeyCode::Char('o') if run.parent.is_none() => return Act::Talk,
             KeyCode::Char('a') if !self.report.approvals.is_empty() => return Act::Answer,
             KeyCode::Char('s') if unfinished(run.status) => self.confirming = true,
+            KeyCode::Char('u') if resumable(run) => return Act::Continue(run.id),
+            KeyCode::Char(key @ ('p' | 'r' | 'y')) => {
+                if let Some(action) = self
+                    .report
+                    .objective
+                    .as_ref()
+                    .and_then(|o| steer(o, run, key))
+                {
+                    return Act::Objective(run.id, action);
+                }
+            }
             _ => {}
         }
         Act::Stay
     }
+}
+
+fn resumable(run: &RunView) -> bool {
+    run.parent.is_none() && matches!(run.status, RunState::Failed | RunState::Cancelled)
+}
+
+fn steer(objective: &ObjectiveView, run: &RunView, key: char) -> Option<protocol::ObjectiveAction> {
+    use protocol::ObjectiveAction::{Confirm, Pause, Raise, Resume};
+    let live = unfinished(run.status);
+    match key {
+        'p' if live && objective.stop.is_some() => Some(Resume),
+        'p' if live => Some(Pause),
+        'r' if live => {
+            let b = objective.budget;
+            Some(Raise {
+                budget: protocol::Budget {
+                    tokens: b.tokens.saturating_mul(2),
+                    calls: b.calls.map(|c| c.saturating_mul(2)),
+                    active_secs: b.active_secs.saturating_mul(2),
+                    deadline: None,
+                    helpers: b.helpers,
+                },
+            })
+        }
+        'y' if run.status == RunState::Completed && !objective.confirmed => Some(Confirm),
+        _ => None,
+    }
+}
+
+fn objective_lines(
+    objective: &ObjectiveView,
+    run: &RunView,
+    theme: &Theme,
+    width: usize,
+) -> Vec<Line<'static>> {
+    let g = theme.glyphs;
+    let mut lines = Vec::new();
+    let state = match (objective.stop, run.status) {
+        (_, RunState::Completed) if objective.confirmed => {
+            ("done, confirmed by you".to_owned(), theme.accent)
+        }
+        (_, RunState::Completed) => ("done".to_owned(), theme.accent),
+        (Some(stop), _) => (stop.explain().to_owned(), theme.attention),
+        _ if objective.active_helpers() > 0 => (
+            format!("working with {} helper(s)", objective.active_helpers()),
+            theme.muted,
+        ),
+        _ => ("working".to_owned(), theme.muted),
+    };
+    let revision = if objective.revision > 1 {
+        format!(" (revision {})", objective.revision)
+    } else {
+        String::new()
+    };
+    lines.push(Line::from(vec![
+        Span::styled(format!("objective{revision} "), theme.strong),
+        Span::styled(state.0, state.1),
+    ]));
+    if objective.requirements.is_empty() {
+        lines.push(Line::styled("  no requirements recorded yet", theme.muted));
+    }
+    for r in &objective.requirements {
+        let (mark, tone) = match r.state {
+            RequirementState::Done => (g.done, theme.accent),
+            RequirementState::Pending => (g.option, theme.muted),
+            RequirementState::Blocked => (g.alert, theme.attention),
+            RequirementState::Dropped => ("-", theme.muted),
+        };
+        let mut how = r
+            .support
+            .map_or(r.state.as_str().to_owned(), |s| s.label().to_owned());
+        if r.revision < objective.revision {
+            how.push_str(", earlier goal");
+        }
+        if let Some(note) = &r.note {
+            how.push_str(&format!(": {note}"));
+        }
+        let text = format!("{mark} {}  ({how})", r.text);
+        for (index, line) in wrap(&text, width.saturating_sub(2)).into_iter().enumerate() {
+            let style = if index == 0 { tone } else { theme.muted };
+            lines.push(Line::styled(format!("  {line}"), style));
+        }
+    }
+    let spent = objective.spent;
+    let budget = objective.budget;
+    let calls = budget
+        .calls
+        .map_or(format!("{} model calls", spent.calls), |c| {
+            format!("{} of {c} model calls", spent.calls)
+        });
+    let mut used = format!(
+        "used {} of {} tokens {} {calls} {} {} of {} min working",
+        spent.tokens,
+        budget.tokens,
+        g.sep,
+        g.sep,
+        spent.active_secs / 60,
+        budget.active_secs / 60,
+    );
+    if spent.cached_tokens > 0 {
+        used.push_str(&format!(
+            " {} {} tokens reused from cache",
+            g.sep, spent.cached_tokens
+        ));
+    }
+    if spent.uncertain_tokens > 0 {
+        used.push_str(&format!(
+            " {} {} counted for calls that were cut off",
+            g.sep, spent.uncertain_tokens
+        ));
+    }
+    if spent.unreported_calls > 0 {
+        used.push_str(&format!(
+            " {} {} call(s) estimated",
+            g.sep, spent.unreported_calls
+        ));
+    }
+    for line in wrap(&used, width) {
+        lines.push(Line::styled(line, theme.muted));
+    }
+    lines.push(Line::default());
+    lines
 }
 
 pub(super) fn described(label: &str) -> String {
@@ -222,6 +360,9 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
     ));
     lines.push(Line::from(head));
     lines.push(Line::default());
+    if let Some(objective) = &report.objective {
+        lines.extend(objective_lines(objective, run, theme, width));
+    }
     lines.push(sections(theme, page));
     lines.push(Line::default());
     if let Some(approval) = app
@@ -489,6 +630,21 @@ fn keys(page: &TaskPage, sep: &str) -> String {
     }
     if unfinished(run.status) {
         keys.push("s stop".to_owned());
+    }
+    if let Some(objective) = &page.report.objective {
+        for (key, label) in [('p', "pause"), ('r', "double budget"), ('y', "confirm")] {
+            if steer(objective, run, key).is_some() {
+                let label = if key == 'p' && objective.stop.is_some() {
+                    "resume"
+                } else {
+                    label
+                };
+                keys.push(format!("{key} {label}"));
+            }
+        }
+    }
+    if resumable(run) {
+        keys.push("u continue".to_owned());
     }
     keys.join(&format!(" {sep} "))
 }

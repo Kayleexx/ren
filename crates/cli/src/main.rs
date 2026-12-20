@@ -83,6 +83,22 @@ pub(crate) enum Command {
         /// Return the task id once it is saved, without waiting for it
         #[arg(long)]
         detach: bool,
+        #[command(flatten)]
+        goal: commands::GoalArgs,
+    },
+    #[command(about = "Pause, resume, raise the budget of, revise or confirm an objective")]
+    Objective {
+        #[arg(help = "Task id from `ren work`")]
+        run: String,
+        #[command(subcommand)]
+        action: commands::ObjectiveCommand,
+    },
+    #[command(about = "Continue a failed or stopped task, keeping what it already did")]
+    Continue {
+        #[arg(help = "Task id from `ren work`; without one, the latest unfinished task")]
+        run: Option<String>,
+        #[arg(long, help = "Return the new task id once it is saved")]
+        detach: bool,
     },
     /// Create an agent from a name and a purpose
     New {

@@ -67,6 +67,20 @@ fn action<'a>(line: &'a str, agents: &[AgentView]) -> Intent<'a> {
     }
 }
 
+pub(super) fn sizable(text: &str) -> bool {
+    let steps = text
+        .lines()
+        .filter(|line| {
+            let line = line.trim_start();
+            line.starts_with(['-', '*', '•'])
+                || line.split_once(['.', ')']).is_some_and(|(n, _)| {
+                    !n.is_empty() && n.len() <= 2 && n.bytes().all(|b| b.is_ascii_digit())
+                })
+        })
+        .count();
+    !text.starts_with('/') && (steps >= 3 || text.chars().count() >= 600)
+}
+
 fn split(text: &str) -> (&str, &str) {
     text.split_once(char::is_whitespace)
         .map_or((text, ""), |(first, rest)| (first, rest.trim()))
@@ -150,5 +164,18 @@ mod tests {
         assert_eq!(helped("@main"), Intent::Switch(main));
         assert_eq!(helped(" "), Intent::Nothing);
         Ok(())
+    }
+
+    #[test]
+    fn only_requests_with_several_steps_or_much_text_suggest_an_objective() {
+        use super::sizable;
+        assert!(!sizable("what is in Cargo.toml?"));
+        assert!(sizable(
+            "audit the crate:\n1. list modules\n2. read each\n3. report"
+        ));
+        assert!(sizable("- a\n- b\n- c"));
+        assert!(!sizable("in 2.5 seconds\n3. maybe"));
+        assert!(sizable(&"x ".repeat(400)));
+        assert!(!sizable("/goal - a\n- b\n- c"));
     }
 }

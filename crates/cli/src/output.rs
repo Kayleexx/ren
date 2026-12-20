@@ -161,6 +161,61 @@ pub(crate) fn block_state(state: BlockState) -> &'static str {
     }
 }
 
+pub(crate) fn objective_lines(view: &protocol::ObjectiveView) -> Vec<String> {
+    let mut lines = vec![format!(
+        "objective (revision {}): {}",
+        view.revision,
+        line(&view.goal, 200)
+    )];
+    if let Some(stop) = view.stop {
+        lines.push(format!("  stopped: {}", stop.explain()));
+    }
+    for r in &view.requirements {
+        let support = r.support.map_or("", |s| s.label());
+        let earlier = if r.revision < view.revision {
+            ", earlier goal"
+        } else {
+            ""
+        };
+        lines.push(format!(
+            "  {:<8} {} {}{support}{earlier}",
+            r.state.as_str(),
+            line(&r.text, 100),
+            if support.is_empty() { "" } else { "· " }
+        ));
+        if let Some(note) = &r.note {
+            lines.push(format!("           {}", line(note, 120)));
+        }
+    }
+    for helper in &view.helpers {
+        let state = if helper.done { "done" } else { "working" };
+        lines.push(format!(
+            "  helper   @{} {state}: {}",
+            helper.agent,
+            line(&helper.task, 80)
+        ));
+    }
+    let (b, s) = (view.budget, view.spent);
+    let calls = b.calls.map_or(String::new(), |c| format!(" of {c}"));
+    lines.push(format!(
+        "  budget   {} of {} tokens, {}{calls} model calls, {} of {} min working",
+        s.tokens,
+        b.tokens,
+        s.calls,
+        s.active_secs / 60,
+        b.active_secs / 60
+    ));
+    lines.push(format!(
+        "  tokens   {} reused from cache, {} for calls that were cut off, {} call(s) estimated",
+        s.cached_tokens, s.uncertain_tokens, s.unreported_calls
+    ));
+    lines.push(format!(
+        "  time     {} s with work running, {} s across workers, {} s since it started",
+        s.active_secs, s.worker_secs, s.wall_secs
+    ));
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

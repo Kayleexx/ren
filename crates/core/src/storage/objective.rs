@@ -270,8 +270,12 @@ pub(super) fn status(tx: &Tx<'_>, root: RunId) -> Result<Option<String>, Storage
             } else {
                 format!(", evidence {}", r.evidence.join(" "))
             };
+            let note = r
+                .note
+                .as_deref()
+                .map_or(String::new(), |note| format!(" ({note})"));
             text.push_str(&format!(
-                "- {} [{}{cited}{earlier}] {}\n",
+                "- {} [{}{cited}{earlier}] {}{note}\n",
                 r.id,
                 r.state.as_str(),
                 r.text
@@ -636,6 +640,15 @@ impl Database {
                 Err(error) => Err(format!("invalid arguments: {error}")),
                 Ok(update) => check_update(tx, root, &update)?,
             };
+            if output.is_ok()
+                && let Some(id) = arguments["id"].as_str()
+            {
+                tx.execute(
+                    "UPDATE objectives SET checks = json_remove(checks, '$.\"' || ?2 || '\"')
+                     WHERE run_id = ?1 AND checks IS NOT NULL",
+                    params![root.to_string(), id.trim()],
+                )?;
+            }
             let (succeeded, text) = match output {
                 Ok(text) => (true, text),
                 Err(error) => (false, format!("error: {error}")),

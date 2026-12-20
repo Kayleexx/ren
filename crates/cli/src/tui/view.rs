@@ -546,6 +546,9 @@ fn recipient(app: &App, theme: &Theme) -> Vec<Span<'static>> {
             format!("no agent @{}", clean(name)),
             theme.attention,
         )],
+        Intent::Send(text) if super::intent::sizable(text) => {
+            vec![here, Span::styled("  a bigger job? try /goal", theme.muted)]
+        }
         _ => match &app.composer.helper {
             Some(helper) => asking(helper),
             None => vec![here],

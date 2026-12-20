@@ -144,3 +144,71 @@ fn a_local_model_gets_one_request_at_a_time_however_many_agents_ask() -> TestRes
     assert_eq!(most.load(SeqCst), 1);
     Ok(())
 }
+
+#[test]
+fn an_objective_is_started_inspected_and_a_failed_task_continued_from_the_command_line()
+-> TestResult {
+    let ren = Ren::new()?;
+    let script = ren.temp.path().join("script.json");
+    let reply =
+        |content: &str| json!({ "response": { "content": content, "finish_reason": "stop" } });
+    let call = |id: &str, name: &str, arguments: Value| {
+        json!({ "response": { "finish_reason": "tool_calls",
+            "tool_calls": [{ "id": id, "name": name, "arguments": arguments }] } })
+    };
+    fs::write(
+        &script,
+        json!([
+            { "contains": "did not pass",
+              "reply": call("p3", "progress", json!({ "id": "r1", "state": "done", "evidence": ["c2"],
+                  "check": { "path": "storage.toml", "contains": "SQLite" } })) },
+            { "contains": "[done, evidence c2", "reply": reply("SQLite, read from storage.toml") },
+            { "contains": "r1 [pending]", "seen": "SQLite",
+              "reply": call("p2", "progress", json!({ "id": "r1", "state": "done", "evidence": ["c2"],
+                  "check": { "path": "storage.toml", "contains": "sqlite" } })) },
+            { "contains": "r1 [pending]", "reply": call("c2", "read_file", json!({ "path": "storage.toml" })) },
+            { "contains": "No requirements recorded",
+              "reply": call("p1", "progress", json!({ "id": "r1", "text": "name the database", "state": "pending" })) },
+            { "contains": "original request: broken one", "reply": reply("picked up the first") },
+            { "contains": "broken", "reply": { "terminal_error": "the model gave up" } }
+        ])
+        .to_string(),
+    )?;
+    let script = script.to_str().ok_or("path")?.to_owned();
+    ren.ok(&["settings", "--script", &script, "--no-verify"])?;
+    let answer = ren.ok(&[
+        "run",
+        "main",
+        "--goal",
+        "--budget",
+        "quick",
+        "--",
+        "which database?",
+    ])?;
+    assert!(
+        answer.contains("SQLite, read from storage.toml"),
+        "{answer}"
+    );
+    let work = ren.json(&["work", "--json"])?;
+    let id = work["runs"][0]["id"].as_str().ok_or("no id")?.to_owned();
+    let shown = ren.json(&["objective", &id, "show", "--json"])?;
+    let requirement = &shown["objective"]["requirements"][0];
+    assert_eq!(requirement["state"], "done", "{shown}");
+    assert_eq!(requirement["support"], "checked", "{shown}");
+    assert_eq!(ren.code(&["objective", &id, "pause"])?, Some(2));
+
+    assert_ne!(ren.code(&["run", "main", "--", "broken one"])?, Some(0));
+    assert_ne!(ren.code(&["run", "main", "--", "broken two"])?, Some(0));
+    let work = ren.json(&["work", "--json"])?;
+    let failed = work["runs"]
+        .as_array()
+        .ok_or("runs")?
+        .iter()
+        .find(|run| run["status"] == "failed" && run["input"] == "broken one")
+        .ok_or("no failed run")?;
+    let failed = failed["id"].as_str().ok_or("no id")?.to_owned();
+    let again = ren.ok(&["continue", &failed])?;
+    assert!(again.contains("picked up the first"), "{again}");
+    assert_eq!(ren.code(&["continue", &id])?, Some(2));
+    Ok(())
+}

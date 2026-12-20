@@ -216,7 +216,8 @@ impl Database {
                  SELECT ?1 UNION ALL
                  SELECT r.id FROM runs r JOIN tree t ON r.parent_run = t.run)
              SELECT EXISTS (SELECT 1 FROM approvals a JOIN tree t ON t.run = a.run_id
-                            WHERE a.status = 'pending')",
+                            WHERE a.status = 'pending')
+                 OR EXISTS (SELECT 1 FROM objectives WHERE run_id = ?1 AND stop IS NOT NULL)",
             [run.to_string()],
             |row| row.get(0),
         )?)

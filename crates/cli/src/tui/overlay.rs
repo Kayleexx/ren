@@ -174,6 +174,7 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
             "How ren looks and where it thinks.",
         )),
         Overlay::ConfirmShutdown => Some(("going to sleep?", "Your work is saved.")),
+        Overlay::Goal { .. } => Some(("a bigger job.", "Approve it once; ren keeps going.")),
         _ => None,
     };
     let columns = beside.and_then(|words| split(area).map(|parts| (words, parts)));
@@ -361,6 +362,7 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
                 rows.muted("leave it empty for no name    enter save    esc back"),
             ],
         ),
+        Overlay::Goal { goal, preset } => ("objective", goal_card(app, &rows, goal, *preset)),
         Overlay::ConfirmShutdown => {
             let working = app.runs.iter().filter(|r| unfinished(r.status)).count();
             let mut lines = rows.prose(
@@ -421,5 +423,70 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
             let spot = Rect::new(placed.x + offset, placed.y + button_row, width, 1);
             theme.target(spot.intersection(placed), super::app::Click::Key(code));
         }
+    }
+}
+
+fn goal_card(app: &App, rows: &Rows<'_>, goal: &str, chosen: usize) -> Vec<Line<'static>> {
+    let mut lines = rows.prose(goal, Style::new());
+    lines.push(Line::default());
+    let Some(model) = app.workspace.as_ref().map(|w| &w.model) else {
+        return lines;
+    };
+    let mut choices = Vec::new();
+    for (index, preset) in protocol::Preset::ALL.iter().enumerate() {
+        let label = format!(" {} ", preset.label());
+        let style = if index == chosen {
+            rows.theme.selected
+        } else {
+            rows.theme.muted
+        };
+        choices.push(Span::styled(label, style));
+        choices.push(Span::raw("  "));
+    }
+    lines.push(Line::from(choices));
+    lines.push(Line::default());
+    let budget = protocol::Preset::ALL[chosen].budget(model);
+    let calls = budget
+        .calls
+        .map_or("no limit".to_owned(), |c| c.to_string());
+    for line in [
+        format!("up to {} tokens", grouped(budget.tokens)),
+        format!("up to {calls} model calls"),
+        format!("up to {} of working time", minutes(budget.active_secs)),
+        format!("{} helpers at once", budget.helpers),
+    ] {
+        lines.push(rows.row(false, &line));
+    }
+    lines.push(Line::default());
+    let cost = if model.is_local() {
+        "Runs on this computer."
+    } else {
+        "The limit is in tokens; ren cannot see this provider's prices."
+    };
+    lines.extend(rows.prose(
+        &format!(
+            "@{} plans the work, asks helpers when it helps, and keeps going until it is done, \
+             runs out of budget or needs you. Pause, raise or stop it from the task page. {cost}",
+            app.selected
+        ),
+        rows.theme.muted,
+    ));
+    lines.push(Line::default());
+    lines.push(rows.muted("left/right budget    enter start    esc back"));
+    lines
+}
+
+fn grouped(n: u64) -> String {
+    match n {
+        n if n >= 1_000_000 => format!("{:.1}M", n as f64 / 1e6),
+        n if n >= 1_000 => format!("{}k", n / 1_000),
+        n => n.to_string(),
+    }
+}
+
+fn minutes(secs: u64) -> String {
+    match secs / 60 {
+        m if m >= 60 && m % 60 == 0 => format!("{} hours", m / 60),
+        m => format!("{m} minutes"),
     }
 }

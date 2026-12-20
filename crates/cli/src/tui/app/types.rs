@@ -59,6 +59,10 @@ pub(in crate::tui) enum Overlay {
     NewAgent(NewAgent),
     YourName(String),
     Setup(Box<Setup>),
+    Goal {
+        goal: String,
+        preset: usize,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

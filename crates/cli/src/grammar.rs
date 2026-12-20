@@ -3,8 +3,10 @@
 use std::ffi::OsString;
 
 /// First words that are always commands, never tasks.
-const RESERVED: [&str; 20] = [
+const RESERVED: [&str; 22] = [
     "run",
+    "objective",
+    "continue",
     "ask",
     "new",
     "team",

@@ -230,17 +230,24 @@ impl Inner {
                 for run in live {
                     let view = db.run(run)?;
                     if crate::storage::is_terminal(view.status) {
-                        changed.push((view, false));
+                        changed.push((view, None));
                     } else if view.status == RunState::Waiting && db.needs_user(run)? {
-                        changed.push((view, true));
+                        let stopped = db
+                            .objective(run)?
+                            .filter(|o| o.run == run)
+                            .and_then(|o| o.stop);
+                        changed.push((view, Some(stopped)));
                     }
                 }
                 Ok(changed)
             })
             .await?;
         for (view, blocked) in changed {
-            if blocked {
-                let reason = "waiting for your answer".to_owned();
+            if let Some(stopped) = blocked {
+                let reason = match stopped {
+                    Some(stop) => format!("objective {}", stop.explain()),
+                    None => "waiting for your answer".to_owned(),
+                };
                 self.hub.publish(view.id, Update::Blocked { reason });
             } else {
                 self.hub.cancel(view.id);

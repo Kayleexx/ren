@@ -3,7 +3,11 @@ use super::*;
 /// Palette actions as `(command, description)`.
 pub(super) const CANCELLING: &str = "cancelling…";
 
-pub(in crate::tui) const ACTIONS: [(&str, &str); 31] = [
+pub(in crate::tui) const ACTIONS: [(&str, &str); 32] = [
+    (
+        "goal",
+        "long work: approve a budget once and ren keeps going",
+    ),
     ("inspect", "what the latest task did"),
     ("home", "the lounge: all your agents"),
     ("new", "create an agent: new <name> <purpose>"),
@@ -65,6 +69,7 @@ pub(super) fn aliases(action: &str) -> &'static str {
         "new" => "add agent create",
         "switch" => "talk agent",
         "ask" => "delegate help helper invite",
+        "goal" => "objective long project budget autonomous keep going plan",
         "home" => "lounge welcome agents overview",
         "inspect" => "steps tools helpers repair details",
         "conversation" => "new chat session thread clear",
@@ -141,6 +146,25 @@ impl App {
                 return self.new_agent(form);
             }
             "approvals" => self.question(None),
+            "goal" => {
+                let goal = input
+                    .split_once(char::is_whitespace)
+                    .map_or("", |(_, rest)| rest.trim());
+                if self.exploring {
+                    return self.need_model("Choose a model to start an objective.");
+                }
+                if goal.is_empty() {
+                    self.view = View::Work;
+                    self.composer.set("/goal ".to_owned());
+                    self.typed();
+                    self.notice = Some("say what the objective is after /goal".to_owned());
+                    return vec![];
+                }
+                self.overlay = Some(Overlay::Goal {
+                    goal: goal.to_owned(),
+                    preset: 1,
+                });
+            }
             "inbox" => {
                 self.attention.read = true;
                 self.overlay = Some(Overlay::Inbox { index: 0 });

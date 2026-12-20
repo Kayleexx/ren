@@ -27,9 +27,11 @@ impl App {
                 ));
                 vec![]
             }
-            Intent::Send(text) => self.send(self.selected.clone(), None, text),
-            Intent::SendTo(agent, text) => self.send(agent, None, text),
-            Intent::Delegate(helper, text) => self.send(self.selected.clone(), Some(helper), text),
+            Intent::Send(text) => self.send(self.selected.clone(), None, text, None),
+            Intent::SendTo(agent, text) => self.send(agent, None, text, None),
+            Intent::Delegate(helper, text) => {
+                self.send(self.selected.clone(), Some(helper), text, None)
+            }
         }
     }
 
@@ -64,6 +66,7 @@ impl App {
         agent: AgentName,
         helper: Option<AgentName>,
         text: &str,
+        objective: Option<protocol::Budget>,
     ) -> Vec<Effect> {
         if self.exploring {
             return self.need_model("Choose a model to send this. Your draft is kept.");
@@ -92,7 +95,7 @@ impl App {
                 workspace,
                 agent: agent.clone(),
                 text,
-                objective: None,
+                objective,
             },
         };
         // Retrying an unacknowledged task reuses its id, so it cannot run twice.

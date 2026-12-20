@@ -10,7 +10,7 @@ use protocol::{
     RunReport, state::RunState,
 };
 
-fn run_id(text: &str) -> Result<RunId, ClientError> {
+pub(crate) fn run_id(text: &str) -> Result<RunId, ClientError> {
     text.parse()
         .map_err(|_| usage(format!("`{text}` is not a task id; see `ren work`")))
 }
@@ -106,6 +106,11 @@ pub(crate) async fn inspect(context: &Context, run: String) -> Result<(), Client
     }
     for approval in &report.approvals {
         println!("{}", question(approval));
+    }
+    if let Some(objective) = &report.objective {
+        for line in output::objective_lines(objective) {
+            println!("{line}");
+        }
     }
     Ok(())
 }

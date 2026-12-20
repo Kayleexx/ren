@@ -7,8 +7,8 @@ use crate::{
 };
 use clap::CommandFactory;
 use protocol::{
-    AgentName, Decision, ErrorBody, ErrorKind, Purpose, Request, RunId, TaskText, ToolStatus,
-    Update, WorkspaceView, state::RunState,
+    AgentName, Budget, Decision, ErrorBody, ErrorKind, ObjectiveAction, Preset, Purpose, Request,
+    RunId, TaskText, ToolStatus, Update, WorkspaceView, state::RunState,
 };
 use runtime::paths::{self, DataDir};
 use std::io::{self, BufRead, IsTerminal, Write};
@@ -161,8 +161,29 @@ async fn run(cli: Cli) -> Result<u8, ClientError> {
             agent,
             task,
             detach,
+            goal,
         }) => {
-            return submit(&context, &agent, None, task.join(" "), detach).await;
+            let budget = goal.budget(&context).await?;
+            return submit(&context, &agent, None, task.join(" "), detach, budget).await;
+        }
+        Some(Command::Objective { run, action }) => {
+            return objective(&context, &run, action).await;
+        }
+        Some(Command::Continue { run: None, detach }) => {
+            return submit(&context, "main", None, "continue".to_owned(), detach, None).await;
+        }
+        Some(Command::Continue {
+            run: Some(run),
+            detach,
+        }) => {
+            let run = crate::control::run_id(&run)?;
+            let reply = context.client.call(Request::Continue { run }).await;
+            let run = expect_reply!(reply, Accepted)?;
+            if detach {
+                println!("{run}");
+                return Ok(0);
+            }
+            return follow(&context, run).await;
         }
         Some(Command::Ask {
             helper,
@@ -170,7 +191,7 @@ async fn run(cli: Cli) -> Result<u8, ClientError> {
             from,
             detach,
         }) => {
-            return submit(&context, &from, Some(&helper), task.join(" "), detach).await;
+            return submit(&context, &from, Some(&helper), task.join(" "), detach, None).await;
         }
         Some(Command::Resume { run }) => return control::resume(&context, run).await,
         Some(Command::Stop { run }) => control::stop(&context, run).await?,
@@ -322,12 +343,162 @@ fn named(agent: &str) -> Result<AgentName, ClientError> {
     AgentName::try_from(name.to_owned()).map_err(usage)
 }
 
+#[derive(Debug, clap::Args)]
+pub(crate) struct GoalArgs {
+    #[arg(
+        long,
+        help = "Work on it as an objective: keep going until done, within a budget"
+    )]
+    goal: bool,
+    #[arg(
+        long,
+        requires = "goal",
+        value_enum,
+        default_value = "standard",
+        help = "Budget preset"
+    )]
+    budget: PresetArg,
+    #[arg(long, requires = "goal", help = "Most tokens, instead of the preset's")]
+    tokens: Option<u64>,
+    #[arg(
+        long,
+        requires = "goal",
+        help = "Most model calls, instead of the preset's"
+    )]
+    calls: Option<u64>,
+    #[arg(
+        long,
+        requires = "goal",
+        help = "Most minutes of working time, instead of the preset's"
+    )]
+    minutes: Option<u64>,
+    #[arg(
+        long,
+        requires = "goal",
+        help = "Helpers working at once, instead of the preset's"
+    )]
+    helpers: Option<u32>,
+    #[arg(
+        long,
+        requires = "goal",
+        help = "Stop after this many minutes, waiting included"
+    )]
+    deadline: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+enum PresetArg {
+    Quick,
+    Standard,
+    Large,
+}
+
+impl GoalArgs {
+    async fn budget(&self, context: &Context) -> Result<Option<Budget>, ClientError> {
+        if !self.goal {
+            return Ok(None);
+        }
+        let preset = match self.budget {
+            PresetArg::Quick => Preset::Quick,
+            PresetArg::Standard => Preset::Standard,
+            PresetArg::Large => Preset::Large,
+        };
+        let workspace = context.workspace().await?;
+        let mut budget = preset.budget(&workspace.model);
+        budget.tokens = self.tokens.unwrap_or(budget.tokens);
+        budget.calls = self.calls.or(budget.calls);
+        budget.active_secs = self.minutes.map_or(budget.active_secs, |m| m * 60);
+        budget.helpers = self.helpers.unwrap_or(budget.helpers);
+        budget.deadline = self.deadline.map(|minutes| {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as i64);
+            protocol::Timestamp(now + (minutes * 60_000) as i64)
+        });
+        budget.validate().map_err(usage)?;
+        Ok(Some(budget))
+    }
+}
+
+#[derive(Debug, clap::Subcommand)]
+pub(crate) enum ObjectiveCommand {
+    #[command(about = "Show its goal, requirements, helpers and budget")]
+    Show,
+    #[command(about = "Stop at the next step; nothing is lost")]
+    Pause,
+    #[command(about = "Carry on after a pause or a stall")]
+    Resume,
+    #[command(about = "Give it more budget; only you can")]
+    Raise {
+        #[arg(long)]
+        tokens: Option<u64>,
+        #[arg(long)]
+        calls: Option<u64>,
+        #[arg(long)]
+        minutes: Option<u64>,
+    },
+    #[command(about = "Change what it works toward")]
+    Revise { goal: Vec<String> },
+    #[command(about = "Say the result is right")]
+    Confirm,
+}
+
+async fn objective(
+    context: &Context,
+    run: &str,
+    command: ObjectiveCommand,
+) -> Result<u8, ClientError> {
+    let run = crate::control::run_id(run)?;
+    let current = expect_reply!(context.client.call(Request::Inspect { run }).await, Report)?
+        .objective
+        .ok_or_else(|| usage("that task is not an objective"))?;
+    let action = match command {
+        ObjectiveCommand::Show => None,
+        ObjectiveCommand::Pause => Some(ObjectiveAction::Pause),
+        ObjectiveCommand::Resume => Some(ObjectiveAction::Resume),
+        ObjectiveCommand::Confirm => Some(ObjectiveAction::Confirm),
+        ObjectiveCommand::Revise { goal } => Some(ObjectiveAction::Revise {
+            goal: goal.join(" "),
+        }),
+        ObjectiveCommand::Raise {
+            tokens,
+            calls,
+            minutes,
+        } => {
+            let mut budget = current.budget;
+            budget.tokens = tokens.unwrap_or(budget.tokens.saturating_mul(2));
+            budget.calls = calls.or(budget.calls.map(|c| c.saturating_mul(2)));
+            budget.active_secs = minutes.map_or(budget.active_secs.saturating_mul(2), |m| m * 60);
+            Some(ObjectiveAction::Raise { budget })
+        }
+    };
+    let view = match action {
+        None => current,
+        Some(action) => *expect_reply!(
+            context
+                .client
+                .call(Request::Objective { run, action })
+                .await,
+            Objective
+        )?,
+    };
+    if context.cli.json {
+        output::json("objective", &view);
+    } else {
+        for line in output::objective_lines(&view) {
+            println!("{line}");
+        }
+    }
+    Ok(0)
+}
+
 async fn submit(
     context: &Context,
     agent: &str,
     helper: Option<&str>,
     task: String,
     detach: bool,
+    objective: Option<Budget>,
 ) -> Result<u8, ClientError> {
     let agent = named(agent)?;
     let helper = helper.map(named).transpose()?;
@@ -355,7 +526,7 @@ async fn submit(
             workspace: workspace.id,
             agent,
             text,
-            objective: None,
+            objective,
         },
     };
     let id = new_request_id();

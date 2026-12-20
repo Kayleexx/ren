@@ -55,7 +55,63 @@ struct Stopped {
     error: Option<String>,
 }
 
+fn chosen(tx: &Tx<'_>, run: RunId, agent: &str) -> Result<Vec<Stopped>, StorageError> {
+    let mut found = Vec::new();
+    let mut next: Option<String> = tx.query_row(
+        "SELECT continues FROM runs WHERE id = ?1",
+        [run.to_string()],
+        |row| row.get(0),
+    )?;
+    while let Some(id) = next.take() {
+        if found.len() >= MAX_CHAIN {
+            break;
+        }
+        let (input, status, error, withheld, continues): (
+            String,
+            String,
+            Option<String>,
+            bool,
+            Option<String>,
+        ) = tx.query_row(
+            "SELECT input, status, error, withheld, continues FROM runs WHERE id = ?1",
+            [&id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )?;
+        let state = RunState::parse(&status).ok_or(StorageError::Value(status))?;
+        let stopped: RunId = parse_id(id)?;
+        if !matches!(state, RunState::Failed | RunState::Cancelled)
+            || withheld
+            || history::barred(tx, agent, stopped)?
+        {
+            break;
+        }
+        let again = asks_to_continue(&input);
+        found.push(Stopped {
+            run: stopped,
+            input,
+            cancelled: state == RunState::Cancelled,
+            error,
+        });
+        if again {
+            next = continues;
+        }
+    }
+    Ok(found)
+}
+
 fn chain(tx: &Tx<'_>, execution: &Execution, agent: &str) -> Result<Vec<Stopped>, StorageError> {
+    let explicit = chosen(tx, execution.run, agent)?;
+    if !explicit.is_empty() {
+        return Ok(explicit);
+    }
     let current = execution.session.to_string();
     let mut statement = tx.prepare_cached(
         "SELECT id FROM sessions WHERE agent_id = ?1 AND delegated = 0
