@@ -5,7 +5,7 @@ use rusqlite::{OptionalExtension, params};
 pub(super) const ORDINARY_TOKENS: u64 = 400_000;
 pub(super) const ORDINARY_ACTIVE_MS: i64 = 20 * 60 * 1000;
 
-const SPEND: &str = "CASE i.status
+const SPEND: &str = "CASE WHEN i.reserved > 0 THEN i.reserved ELSE CASE i.status
     WHEN 'completed' THEN CASE
         WHEN coalesce(json_extract(i.response_json, '$.usage.unreported'), 0)
             OR coalesce(json_extract(i.response_json, '$.usage.input_tokens'), 0) = 0
@@ -15,7 +15,19 @@ const SPEND: &str = "CASE i.status
             + coalesce(json_extract(i.response_json, '$.usage.output_tokens'), 0) END
     WHEN 'failed' THEN coalesce(json_extract(i.request_json, '$.rejected.input_tokens')
         + coalesce(json_extract(i.request_json, '$.rejected.output_tokens'), 0), i.reserved)
-    ELSE i.reserved END";
+    ELSE i.reserved END END";
+
+pub(super) fn charge(tx: &Tx<'_>, invocation: &str) -> Result<(), StorageError> {
+    tx.execute(
+        &format!(
+            "UPDATE model_invocations SET reserved = (SELECT max({SPEND}, 0) FROM
+                 (SELECT id, status, response_json, request_json, 0 AS reserved
+                  FROM model_invocations WHERE id = ?1) i) WHERE id = ?1"
+        ),
+        [invocation],
+    )?;
+    Ok(())
+}
 
 const UNCERTAIN: &str = "CASE WHEN i.status IN ('intent', 'interrupted')
     OR (i.status = 'failed' AND json_extract(i.request_json, '$.rejected') IS NULL)

@@ -290,7 +290,7 @@ fn stub(call: &crate::model::ToolCall) -> String {
     )
 }
 
-fn evict(history: &mut [Entry], current: RunId, room: usize, keep: &[String]) {
+fn evict(history: &mut Vec<Entry>, current: RunId, room: usize, keep: &[String]) {
     let calls: std::collections::HashMap<String, crate::model::ToolCall> = history
         .iter()
         .filter(|e| e.run == current)
@@ -302,6 +302,7 @@ fn evict(history: &mut [Entry], current: RunId, room: usize, keep: &[String]) {
         .collect();
     let mut size: Vec<usize> = own.iter().map(|&i| tokens(&history[i].message)).collect();
     let mut evicted = vec![false; own.len()];
+    let mut dropped = vec![false; own.len()];
     let mut total = 0;
     for position in 0..own.len() {
         total += size[position];
@@ -333,6 +334,49 @@ fn evict(history: &mut [Entry], current: RunId, room: usize, keep: &[String]) {
             size[p] = shrunk;
             evicted[p] = true;
         }
+        let mut p = 1;
+        while total > room / 2 && p < position {
+            let end = (p + 1..=position)
+                .find(|&q| q == position || history[own[q]].message.role != Role::Tool)
+                .unwrap_or(position);
+            let exchange = p..end;
+            let cited = exchange.clone().any(|q| {
+                history[own[q]]
+                    .message
+                    .tool_call_id
+                    .as_ref()
+                    .is_some_and(|id| keep.contains(id))
+            });
+            let recent = latest.is_some() && history[own[p]].invocation == latest;
+            if !dropped[p] && !cited && !recent {
+                for q in exchange {
+                    dropped[q] = true;
+                    total -= size[q];
+                }
+            }
+            p = end;
+        }
+    }
+    let gone = dropped.iter().filter(|d| **d).count();
+    if gone == 0 {
+        return;
+    }
+    let removed: std::collections::HashSet<usize> = own
+        .iter()
+        .zip(&dropped)
+        .filter(|(_, d)| **d)
+        .map(|(&i, _)| i)
+        .collect();
+    let mut index = 0;
+    history.retain(|_| {
+        index += 1;
+        !removed.contains(&(index - 1))
+    });
+    if let Some(request) = history.iter_mut().find(|e| e.run == current) {
+        request.message.content.push_str(&format!(
+            "\n\n[{gone} earlier messages of this task are left out to save room. What they \
+             found is kept by Ren; read files again if you need them.]"
+        ));
     }
 }
 

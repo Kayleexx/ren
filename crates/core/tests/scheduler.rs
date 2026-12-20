@@ -1425,3 +1425,81 @@ async fn an_identical_assignment_reuses_a_report_only_while_what_it_read_is_unch
     }
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "stress: cargo test --release -p runtime --test scheduler thousand -- --ignored --nocapture"]
+async fn an_objective_runs_a_thousand_turns_with_a_bounded_prompt() -> TestResult {
+    let turns = 1000;
+    let mut rules =
+        vec![json!({ "seen": format!("page {turns}."), "reply": reply("read the whole book") })];
+    for k in (0..turns).rev() {
+        rules.push(json!({ "seen": format!("page {k}."),
+            "reply": calls("read_file", json!({ "path": format!("p/{}.txt", k + 1) })) }));
+    }
+    rules.push(json!({ "reply": calls("read_file", json!({ "path": "p/0.txt" })) }));
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), json!(rules))?;
+    std::fs::create_dir(fixture.temp.path().join("work/p"))?;
+    for k in 0..=turns {
+        let text = format!("page {k}. {}", "words to fill the page ".repeat(40));
+        std::fs::write(fixture.temp.path().join(format!("work/p/{k}.txt")), text)?;
+    }
+    let client = fixture.start().await?;
+    let started = Instant::now();
+    let budget = Budget {
+        tokens: 100_000_000,
+        calls: None,
+        active_secs: 3600,
+        deadline: None,
+        helpers: 1,
+    };
+    let run = client
+        .start("main", "read the book page by page", Some(budget))
+        .await?;
+    let report = loop {
+        let report = client.inspect(run).await?;
+        if report.run.status != RunState::Running && report.run.status != RunState::Queued {
+            break report;
+        }
+        if started.elapsed() > Duration::from_secs(600) {
+            return Err(format!("unfinished after {} steps", report.steps.len()).into());
+        }
+        sleep(Duration::from_millis(200)).await;
+    };
+    assert_eq!(
+        report.run.result.as_deref(),
+        Some("read the whole book"),
+        "{:?}",
+        report.run.error
+    );
+    let lens = |call| {
+        client.call(Request::Context {
+            run,
+            call: Some(call),
+        })
+    };
+    let (Response::Context(middle), Response::Context(last)) =
+        (lens(500).await?, lens(turns + 1).await?)
+    else {
+        return Err("no context".into());
+    };
+    assert!(
+        last.estimated <= last.budget,
+        "{} of {}",
+        last.estimated,
+        last.budget
+    );
+    assert!(
+        last.estimated <= middle.estimated * 3 / 2,
+        "{} then {}",
+        middle.estimated,
+        last.estimated
+    );
+    eprintln!(
+        "1001 calls in {:?}; prompt at call 500 {} tokens, at call 1001 {} of {}",
+        started.elapsed(),
+        middle.estimated,
+        last.estimated,
+        last.budget
+    );
+    Ok(())
+}

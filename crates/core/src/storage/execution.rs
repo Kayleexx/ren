@@ -175,6 +175,9 @@ impl Database {
                     uncertain && spent.is_none()
                 ],
             )?;
+            if spent.is_some() {
+                super::budget::charge(tx, &invocation.to_string())?;
+            }
             Ok(())
         })
     }
@@ -632,7 +635,7 @@ pub(super) fn record_response(
     if changed != 1 {
         return Err(StorageError::Superseded);
     }
-    Ok(())
+    super::budget::charge(tx, &invocation.to_string())
 }
 
 fn accept_response(
