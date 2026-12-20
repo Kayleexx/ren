@@ -7,6 +7,7 @@ use super::{
     freshness::{self, Boundary, Redo, Verdict},
     learn, parse_id,
     policy::{Authorization, authorize_in, enforce_in},
+    progress,
     recall::experience,
 };
 use crate::{
@@ -90,11 +91,11 @@ pub enum Gate {
 }
 
 /// Consumption so far, for budget checks.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Usage {
     pub tool_failures: u32,
     pub failing_turns: u32,
-    pub unproductive: u32,
+    pub stall: Option<String>,
 }
 
 impl Database {
@@ -106,7 +107,7 @@ impl Database {
         transcript(&self.connection, execution, max_bytes)
     }
 
-    pub fn usage(&self, execution: &Execution, window: u32) -> Result<Usage, StorageError> {
+    pub fn usage(&self, execution: &Execution) -> Result<Usage, StorageError> {
         let mut statement = self.connection.prepare_cached(
             "WITH turns AS (
                  SELECT i.id FROM model_invocations i JOIN attempts a ON a.id = i.attempt_id
@@ -114,22 +115,35 @@ impl Database {
                      SELECT 1 FROM session_messages m
                      WHERE m.invocation_id = i.id AND m.superseded = 0)
                  ORDER BY i.created_at DESC, i.rowid DESC LIMIT ?2)
-             SELECT EXISTS (
-                 SELECT 1 FROM tool_operations o
-                 WHERE o.invocation_id = t.id AND o.status = 'succeeded' AND o.superseded = 0
-                   AND NOT EXISTS (
-                       SELECT 1 FROM tool_operations p
-                       WHERE p.task_id = o.task_id AND p.status = 'succeeded'
-                         AND p.superseded = 0 AND p.rowid < o.rowid
-                         AND p.outcome_json IS o.outcome_json))
+             SELECT
+                 (SELECT count(*) FROM tool_operations o
+                  WHERE o.invocation_id = t.id AND o.status = 'succeeded' AND o.superseded = 0
+                    AND NOT EXISTS (
+                        SELECT 1 FROM tool_operations p
+                        WHERE p.task_id = o.task_id AND p.status = 'succeeded'
+                          AND p.superseded = 0 AND p.rowid < o.rowid
+                          AND length(p.outcome_json) = length(o.outcome_json)
+                          AND substr(p.outcome_json, 1, 160) = substr(o.outcome_json, 1, 160)
+                          AND p.outcome_json = o.outcome_json)),
+                 (SELECT count(*) FROM tool_operations o
+                  WHERE o.invocation_id = t.id AND o.superseded = 0),
+                 coalesce((SELECT group_concat(m.content, ' ') FROM session_messages m
+                  WHERE m.invocation_id = t.id AND m.role = 'assistant' AND m.superseded = 0), '')
              FROM turns t",
         )?;
-        let productive = statement
-            .query_map(params![execution.task.to_string(), window], |row| {
-                row.get::<_, bool>(0)
-            })?
+        let turns = statement
+            .query_map(
+                params![execution.task.to_string(), progress::LOOKBACK],
+                |row| {
+                    Ok(progress::Turn {
+                        new_results: row.get(0)?,
+                        calls: row.get(1)?,
+                        text: row.get(2)?,
+                    })
+                },
+            )?
             .collect::<Result<Vec<_>, _>>()?;
-        let unproductive = productive.iter().take_while(|p| !**p).count() as u32;
+        let stall = progress::stalled(&turns);
         let tool_failures = self.connection.query_row(
             "SELECT count(*) FROM tool_operations WHERE task_id = ?1 AND status = 'failed'
              AND instr(coalesce(outcome_json, ''), ?2) != 2",
@@ -145,7 +159,7 @@ impl Database {
         Ok(Usage {
             tool_failures,
             failing_turns,
-            unproductive,
+            stall,
         })
     }
 

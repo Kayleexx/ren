@@ -170,6 +170,9 @@ pub(crate) fn objective_lines(view: &protocol::ObjectiveView) -> Vec<String> {
     if let Some(stop) = view.stop {
         lines.push(format!("  stopped: {}", stop.explain()));
     }
+    if let Some(detail) = &view.stop_detail {
+        lines.push(format!("  why: {}", line(detail, 200)));
+    }
     for r in &view.requirements {
         let support = r.support.map_or("", |s| s.label());
         let earlier = if r.revision < view.revision {

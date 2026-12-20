@@ -23,6 +23,7 @@ mod migrate;
 mod notice;
 mod objective;
 mod policy;
+mod progress;
 mod recall;
 mod repair;
 mod runs;

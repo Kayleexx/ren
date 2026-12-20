@@ -226,6 +226,11 @@ fn objective_lines(
         Span::styled(format!("objective{revision} "), theme.strong),
         Span::styled(state.0, state.1),
     ]));
+    if let Some(detail) = &objective.stop_detail {
+        for line in wrap(detail, width.saturating_sub(2)) {
+            lines.push(Line::styled(format!("  {line}"), theme.muted));
+        }
+    }
     if objective.requirements.is_empty() {
         lines.push(Line::styled("  no requirements recorded yet", theme.muted));
     }

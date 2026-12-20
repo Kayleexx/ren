@@ -1252,7 +1252,7 @@ async fn turns_that_learn_nothing_new_stop_the_task_with_a_reason() -> TestResul
     let report = client.finished(run).await?;
     assert_eq!(report.run.status, RunState::Failed);
     let error = report.run.error.unwrap_or_default();
-    assert!(error.contains("no new information"), "{error}");
+    assert!(error.contains("found nothing new"), "{error}");
     Ok(())
 }
 
@@ -1587,5 +1587,68 @@ async fn an_objective_interrupted_while_its_helper_works_finishes_once_after_res
     let objective = report.objective.ok_or("no objective")?;
     assert_eq!(objective.helpers.len(), 1, "the helper ran once");
     assert_eq!(objective.requirements[0].support, Some(Support::Current));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_objective_may_think_for_many_turns_but_not_repeat_itself_forever() -> TestResult {
+    let thoughts = [
+        "First I compare the storage options against the latency goal.",
+        "Second, the write amplification of each engine matters most here.",
+        "Third, recovery time after a crash favours the journal approach.",
+        "Fourth, memory overhead rules out keeping every index resident.",
+        "Fifth, the operational burden of compaction tuning is a real cost.",
+        "Sixth, licensing of the embedded engines is acceptable for both.",
+        "Seventh, benchmarks from the notes show steady tail latency.",
+        "Eighth, the remaining question is how backups interact with snapshots.",
+        "Ninth, snapshot isolation answers that question without extra locks.",
+        "Tenth, I now have enough to conclude.",
+    ];
+    let mut rules = vec![
+        json!({ "contains": "[done", "reply": reply("SQLite fits") }),
+        json!({ "contains": "No requirements recorded",
+                "reply": call("p1", "progress", json!({ "id": "r1", "text": "decide", "state": "pending" })) }),
+    ];
+    for thought in thoughts {
+        rules.push(json!({ "contains": "r1 [pending]", "times": 1, "reply": reply(thought) }));
+    }
+    rules.push(json!({ "contains": "r1 [pending]",
+        "reply": call("p2", "progress", json!({ "id": "r1", "state": "done", "note": "reasoned from the notes" })) }));
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), json!(rules))?;
+    let client = fixture.start().await?;
+    let run = client
+        .start("main", "pick a storage engine", Some(budget(60)))
+        .await?;
+    let report = client.finished(run).await?;
+    assert_eq!(
+        report.run.result.as_deref(),
+        Some("SQLite fits"),
+        "{:?}",
+        report.run.error
+    );
+
+    let stuck = json!([
+        { "contains": "No requirements recorded",
+          "reply": call("p1", "progress", json!({ "id": "r1", "text": "decide", "state": "pending" })) },
+        { "contains": "r1 [pending]", "reply": reply("I am still thinking about the answer.") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), stuck)?;
+    let client = fixture.start().await?;
+    let run = client
+        .start("main", "pick a storage engine", Some(budget(60)))
+        .await?;
+    let stopped = client
+        .until(run, |r| {
+            r.objective.as_ref().is_some_and(|o| o.stop.is_some())
+        })
+        .await?;
+    let objective = stopped.objective.ok_or("no objective")?;
+    assert_eq!(objective.stop, Some(ObjectiveStop::Stalled));
+    assert!(
+        objective
+            .stop_detail
+            .is_some_and(|d| d.contains("repeated"))
+    );
+    assert!(objective.spent.calls < 10, "{:?}", objective.spent);
     Ok(())
 }

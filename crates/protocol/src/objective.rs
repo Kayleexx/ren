@@ -188,6 +188,8 @@ pub struct ObjectiveView {
     pub budget: Budget,
     pub spent: Spent,
     pub stop: Option<ObjectiveStop>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_detail: Option<String>,
     pub requirements: Vec<RequirementView>,
     pub helpers: Vec<HelperView>,
     pub confirmed: bool,

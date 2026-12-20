@@ -284,6 +284,7 @@ impl super::Database {
             } else {
                 Limit::Time
             },
+            None,
         )
     }
 
@@ -291,12 +292,17 @@ impl super::Database {
         &mut self,
         execution: &super::Execution,
         why: Limit,
+        detail: Option<&str>,
     ) -> Result<(), StorageError> {
         self.write(|tx| {
             super::execution::owned(tx, execution)?;
             match scope(tx, execution.run)? {
                 Scope::Objective(root) => {
                     stop(tx, root, why.stop())?;
+                    tx.execute(
+                        "UPDATE objectives SET stop_detail = ?2 WHERE run_id = ?1",
+                        params![root.to_string(), detail],
+                    )?;
                     super::delegate::park(tx, execution, protocol::state::WaitReason::Input)
                 }
                 Scope::Run(run) => super::finish::finish(
@@ -304,7 +310,7 @@ impl super::Database {
                     run,
                     protocol::state::RunState::Failed,
                     None,
-                    Some(why.reason()),
+                    Some(detail.unwrap_or(why.reason())),
                 ),
             }
         })

@@ -13,6 +13,7 @@ CREATE TABLE objectives (
     deadline_at INTEGER,
     helpers     INTEGER NOT NULL CHECK (helpers > 0),
     stop        TEXT CHECK (stop IN ('paused', 'budget', 'stalled', 'deadline')),
+    stop_detail TEXT,
     confirmed   INTEGER NOT NULL DEFAULT 0,
     checks      TEXT,
     revised_at  INTEGER,
@@ -34,3 +35,7 @@ CREATE TABLE context_blocks_next (
 INSERT INTO context_blocks_next SELECT * FROM context_blocks;
 DROP TABLE context_blocks;
 ALTER TABLE context_blocks_next RENAME TO context_blocks;
+
+CREATE INDEX tool_operations_by_outcome ON tool_operations
+    (task_id, length(outcome_json), substr(outcome_json, 1, 160))
+    WHERE status = 'succeeded' AND superseded = 0;

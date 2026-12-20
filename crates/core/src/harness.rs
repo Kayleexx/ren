@@ -21,7 +21,6 @@ use std::{collections::HashSet, sync::Arc, time::Duration};
 use tokio::{sync::Semaphore, task::JoinSet};
 
 const MAX_RETRIES: u32 = 3;
-const STALL_TURNS: u32 = 8;
 const MAX_TOOL_FAILURES: u32 = 6;
 const MAX_REPEATS: u32 = 4;
 const MAX_CALLS_PER_TURN: usize = 16;
@@ -71,11 +70,9 @@ impl Harness<'_> {
                 }
                 continue;
             }
-            let usage = self
-                .read(execution, |db, e| db.usage(e, STALL_TURNS))
-                .await?;
-            if usage.unproductive >= STALL_TURNS {
-                return self.exhaust(execution, Limit::Stalled).await;
+            let usage = self.read(execution, |db, e| db.usage(e)).await?;
+            if let Some(reason) = usage.stall.clone() {
+                return self.exhaust(execution, Limit::Stalled, Some(reason)).await;
             }
             if usage.tool_failures >= MAX_TOOL_FAILURES && usage.failing_turns > 1 {
                 return failed("stopped after repeated invalid or failing tool calls".to_owned());
@@ -165,9 +162,16 @@ impl Harness<'_> {
         Ok(())
     }
 
-    async fn exhaust(&self, execution: &Execution, limit: Limit) -> Result<(), RunError> {
+    async fn exhaust(
+        &self,
+        execution: &Execution,
+        limit: Limit,
+        detail: Option<String>,
+    ) -> Result<(), RunError> {
         match self
-            .read(execution, move |db, e| db.exhaust(e, limit))
+            .read(execution, move |db, e| {
+                db.exhaust(e, limit, detail.as_deref())
+            })
             .await
         {
             Ok(()) | Err(StorageError::Superseded) => Ok(()),

@@ -25,6 +25,7 @@ type Row = (
     u32,
     Option<String>,
     bool,
+    Option<String>,
 );
 
 const MAX_REQUIREMENTS: usize = 40;
@@ -310,8 +311,8 @@ pub(super) fn status(tx: &Tx<'_>, root: RunId) -> Result<Option<String>, Storage
 fn view(tx: &Tx<'_>, root: RunId) -> Result<Option<ObjectiveView>, StorageError> {
     let row: Option<Row> = tx
         .query_row(
-            "SELECT goal, revision, tokens, calls, active_ms, deadline_at, helpers, stop, confirmed
-             FROM objectives WHERE run_id = ?1",
+            "SELECT goal, revision, tokens, calls, active_ms, deadline_at, helpers, stop, confirmed,
+                 stop_detail FROM objectives WHERE run_id = ?1",
             [root.to_string()],
             |row| {
                 Ok((
@@ -324,11 +325,23 @@ fn view(tx: &Tx<'_>, root: RunId) -> Result<Option<ObjectiveView>, StorageError>
                     row.get(6)?,
                     row.get(7)?,
                     row.get(8)?,
+                    row.get(9)?,
                 ))
             },
         )
         .optional()?;
-    let Some((goal, revision, tokens, calls, active_ms, deadline, helpers, stop, confirmed)) = row
+    let Some((
+        goal,
+        revision,
+        tokens,
+        calls,
+        active_ms,
+        deadline,
+        helpers,
+        stop,
+        confirmed,
+        detail,
+    )) = row
     else {
         return Ok(None);
     };
@@ -396,6 +409,7 @@ fn view(tx: &Tx<'_>, root: RunId) -> Result<Option<ObjectiveView>, StorageError>
             wall_secs: secs(spent.wall_ms),
         },
         stop: stop.as_deref().and_then(ObjectiveStop::parse),
+        stop_detail: detail.filter(|_| stop.is_some()),
         requirements: requirements(tx, root)?,
         helpers: helpers_view,
         confirmed,
@@ -695,7 +709,10 @@ impl Database {
                     tx.execute("UPDATE objectives SET stop = 'paused' WHERE run_id = ?1", [&id])?;
                 }
                 ObjectiveAction::Resume => {
-                    tx.execute("UPDATE objectives SET stop = NULL WHERE run_id = ?1", [&id])?;
+                    tx.execute(
+                        "UPDATE objectives SET stop = NULL, stop_detail = NULL WHERE run_id = ?1",
+                        [&id],
+                    )?;
                 }
                 ObjectiveAction::Raise { budget } => {
                     budget.validate().map_err(&refuse)?;
