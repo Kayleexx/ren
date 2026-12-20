@@ -275,6 +275,7 @@ fn a_repair_is_shown_from_the_record_and_a_redone_helper_is_listed_once() -> Tes
             ],
         }],
         spent: protocol::Spend::default(),
+        objective: None,
     };
     let theme = Theme::detect(app.prefs.theme, true, |_| None);
     let drawn: Vec<String> = crate::tui::execution::tree(&app, &theme, &report, 80)

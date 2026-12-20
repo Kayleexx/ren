@@ -92,6 +92,7 @@ impl App {
                 workspace,
                 agent: agent.clone(),
                 text,
+                objective: None,
             },
         };
         // Retrying an unacknowledged task reuses its id, so it cannot run twice.

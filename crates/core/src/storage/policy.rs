@@ -199,6 +199,13 @@ impl Database {
                 tools.push(tool);
             }
         }
+        if self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM objectives WHERE run_id = ?1)",
+            [execution.run.to_string()],
+            |row| row.get::<_, bool>(0),
+        )? {
+            tools.extend(Tool::OBJECTIVE);
+        }
         Ok((tools, delegates))
     }
 

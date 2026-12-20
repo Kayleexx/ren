@@ -127,6 +127,7 @@ fn report(run: protocol::RunView) -> Box<protocol::RunReport> {
         reason: None,
         repairs: Vec::new(),
         spent: protocol::Spend::default(),
+        objective: None,
         run,
         attempts: 1,
         recoveries: 0,

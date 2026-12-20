@@ -109,6 +109,7 @@ impl Harness<'_> {
                     self.outdated(execution.run, "a file it read has changed");
                     continue;
                 }
+                self.check_requirements(execution).await?;
                 let committed = self
                     .read(execution, move |db, e| {
                         db.complete(e, invocation, &response)
@@ -119,6 +120,7 @@ impl Harness<'_> {
                         self.outdated(execution.run, reason);
                         continue;
                     }
+                    Committed::Continue => continue,
                     Committed::Accepted | Committed::Ended => return Ok(()),
                 }
             }
@@ -127,6 +129,40 @@ impl Harness<'_> {
             })
             .await?;
         }
+    }
+
+    async fn check_requirements(&self, execution: &Execution) -> Result<(), RunError> {
+        let wanted = self.read(execution, |db, e| db.wanted_checks(e)).await?;
+        if wanted.is_empty() {
+            return Ok(());
+        }
+        let sandbox = self.sandbox.clone();
+        let limit = output_limit(execution);
+        let results = self
+            .governor
+            .run_tool(TOOL_TIMEOUT, move || {
+                wanted
+                    .into_iter()
+                    .map(|(id, path, contains)| {
+                        let call = ToolCall {
+                            id: String::new(),
+                            name: Tool::SearchFiles.name().to_owned(),
+                            arguments: serde_json::json!({ "query": contains, "path": path }),
+                            origin: None,
+                            extra: None,
+                        };
+                        let found = tool::execute(&sandbox, &call, limit).is_ok_and(|output| {
+                            output.lines().any(|line| line.contains(&contains))
+                        });
+                        (id, found)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .await
+            .unwrap_or_default();
+        self.read(execution, move |db, e| db.record_checks(e, &results))
+            .await?;
+        Ok(())
     }
 
     async fn exhaust(&self, execution: &Execution, limit: Limit) -> Result<(), RunError> {
@@ -325,6 +361,21 @@ impl Harness<'_> {
                 for (operation, call) in ready {
                     self.publish_tool(execution.run, &call.summary(), ToolStatus::Started);
                     self.memory(execution, operation, tool, &call).await?;
+                }
+            }
+            Some(Some(tool @ (Tool::Progress | Tool::StopHelper))) => {
+                for (operation, call) in ready {
+                    let call_id = call.id.clone();
+                    let arguments = call.arguments.clone();
+                    self.read(execution, move |db, e| match tool {
+                        Tool::Progress => db.progress_tool(e, operation, &call_id, &arguments),
+                        _ => {
+                            let cited = arguments["call"].as_str().unwrap_or_default().to_owned();
+                            db.stop_helper_tool(e, operation, &call_id, &cited)
+                        }
+                    })
+                    .await?;
+                    self.publish_tool(execution.run, &call.summary(), ToolStatus::Succeeded);
                 }
             }
             _ => self.execute(execution, ready, limit).await?,
@@ -665,7 +716,13 @@ fn independent(pending: &Pending) -> bool {
     pending.excess
         || !matches!(
             Tool::named(&pending.call.name),
-            Some(Tool::Delegate | Tool::RecallMemory | Tool::Remember)
+            Some(
+                Tool::Delegate
+                    | Tool::RecallMemory
+                    | Tool::Remember
+                    | Tool::Progress
+                    | Tool::StopHelper
+            )
         )
 }
 

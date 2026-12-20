@@ -50,6 +50,7 @@ pub enum Committed {
     Accepted,
     Outdated(&'static str),
     Ended,
+    Continue,
 }
 
 /// A transcript message and where it came from.
@@ -216,6 +217,17 @@ impl Database {
                 record_response(tx, invocation, response)?;
                 freshness::rewind(tx, execution.run, &redo, Some(invocation))?;
                 return Ok(Committed::Outdated(redo.reason));
+            }
+            if super::objective::coordinator(tx, execution.run)? {
+                if !super::finish::unfinished_children(tx, execution.run)?.is_empty() {
+                    accept_response(tx, execution, invocation, response)?;
+                    super::delegate::park(tx, execution, WaitReason::Dependency)?;
+                    return Ok(Committed::Ended);
+                }
+                if super::objective::outstanding(tx, execution.run)? {
+                    accept_response(tx, execution, invocation, response)?;
+                    return Ok(Committed::Continue);
+                }
             }
             accept_response(tx, execution, invocation, response)?;
             experience(tx, execution.run, &response.content)?;

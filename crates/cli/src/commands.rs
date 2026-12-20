@@ -355,6 +355,7 @@ async fn submit(
             workspace: workspace.id,
             agent,
             text,
+            objective: None,
         },
     };
     let id = new_request_id();

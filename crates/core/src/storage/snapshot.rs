@@ -5,7 +5,7 @@ use super::{
     delegate::park,
     execution::{owned, transcript},
     freshness::{self, Boundary, Redo, Seen, Verdict},
-    graph, history,
+    graph, history, objective,
     policy::enforce_in,
     recall::{held, recall},
 };
@@ -33,6 +33,7 @@ pub struct Snapshot {
     pub files: Vec<Attached>,
     pub connections: Vec<Recalled>,
     pub cited: Vec<String>,
+    pub objective: Option<String>,
 }
 
 #[derive(Debug)]
@@ -233,7 +234,7 @@ fn gather(
         entry.message.role != Role::Tool && !entry.message.content.is_empty()
     });
     earlier.retain(|entry| !barred.contains(&entry.run));
-    Ok(Some(Gathered::Ready(Snapshot {
+    Ok(Some(Gathered::Ready(Box::new(Snapshot {
         history: transcript,
         recall,
         changes,
@@ -241,11 +242,12 @@ fn gather(
         files: attached(tx, run)?,
         connections,
         cited: Vec::new(),
-    })))
+        objective: None,
+    }))))
 }
 
 enum Gathered {
-    Ready(Snapshot),
+    Ready(Box<Snapshot>),
     Repaired,
 }
 
@@ -285,11 +287,22 @@ impl Database {
             }
             let session = execution.session.to_string();
             freshness::age_reports(tx, &session)?;
-            let snapshot = match gather(tx, execution, history_bytes)? {
+            let coordinating = objective::coordinator(tx, execution.run)?;
+            if coordinating {
+                objective::deliver(tx, execution)?;
+            }
+            let mut snapshot = match gather(tx, execution, history_bytes)? {
                 None => return Ok(Begin::Ended),
                 Some(Gathered::Repaired) => return Ok(Begin::Repaired),
-                Some(Gathered::Ready(snapshot)) => snapshot,
+                Some(Gathered::Ready(snapshot)) => *snapshot,
             };
+            if coordinating {
+                snapshot.objective = objective::status(tx, execution.run)?;
+                snapshot.cited = objective::requirements(tx, execution.run)?
+                    .into_iter()
+                    .flat_map(|r| r.evidence)
+                    .collect();
+            }
             let mut used = seen(&snapshot);
             used.reports = freshness::current_reports(tx, &session)?;
             let recalled = serde_json::to_string(&used)?;

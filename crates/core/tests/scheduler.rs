@@ -2,9 +2,10 @@
 //! background learning.
 
 use protocol::{
-    ActivityView, AgentName, Decision, EventCursor, EventKind, LearningView, MemoryDraft,
-    MemoryKind, MemoryStatus, MemoryView, ModelSettings, Permission, Purpose, Request, RequestId,
-    Response, RunId, RunReport, StepAction, TaskText, Urgency, WorkspaceId, state::RunState,
+    ActivityView, AgentName, Budget, Decision, EventCursor, EventKind, LearningView, MemoryDraft,
+    MemoryKind, MemoryStatus, MemoryView, ModelSettings, ObjectiveAction, ObjectiveStop,
+    ObjectiveView, Permission, Purpose, Request, RequestId, RequirementState, Response, RunId,
+    RunReport, StepAction, Support, TaskText, Urgency, WorkspaceId, state::RunState,
 };
 use runtime::{
     agent::Runtime,
@@ -140,11 +141,23 @@ impl Client {
     }
 
     async fn submit(&self, agent: &str, task: &str) -> TestResult<RunId> {
+        self.start(agent, task, None).await
+    }
+
+    async fn objective(&self, run: RunId, action: ObjectiveAction) -> TestResult<ObjectiveView> {
+        match self.call(Request::Objective { run, action }).await? {
+            Response::Objective(view) => Ok(*view),
+            other => Err(format!("{other:?}").into()),
+        }
+    }
+
+    async fn start(&self, agent: &str, task: &str, objective: Option<Budget>) -> TestResult<RunId> {
         let response = self
             .call(Request::Submit {
                 workspace: self.workspace,
                 agent: AgentName::try_from(agent.to_owned())?,
                 text: TaskText::try_from(task.to_owned())?,
+                objective,
             })
             .await?;
         match response {
@@ -1240,5 +1253,107 @@ async fn turns_that_learn_nothing_new_stop_the_task_with_a_reason() -> TestResul
     assert_eq!(report.run.status, RunState::Failed);
     let error = report.run.error.unwrap_or_default();
     assert!(error.contains("no new information"), "{error}");
+    Ok(())
+}
+
+fn call(id: &str, name: &str, arguments: serde_json::Value) -> serde_json::Value {
+    json!({ "response": { "finish_reason": "tool_calls",
+        "tool_calls": [{ "id": id, "name": name, "arguments": arguments }] } })
+}
+
+fn budget(calls: u64) -> Budget {
+    Budget {
+        tokens: 10_000_000,
+        calls: Some(calls),
+        active_secs: 3600,
+        deadline: None,
+        helpers: 2,
+    }
+}
+
+#[tokio::test]
+async fn an_objective_keeps_working_while_a_helper_reports_and_finishes_only_with_evidence()
+-> TestResult {
+    let script = json!([
+        { "contains": "[done, evidence d1", "reply": reply("the word is heliotrope, from @sora") },
+        { "contains": "Helpers still working", "reply": reply("waiting for @sora") },
+        { "contains": "r1 [pending]", "seen": "Report from @sora",
+          "reply": call("p2", "progress", json!({ "id": "r1", "state": "done", "evidence": ["d1"] })) },
+        { "contains": "r1 [pending]",
+          "reply": call("d1", "delegate", json!({ "agent": "sora", "task": "find the word in note.txt" })) },
+        { "contains": "No requirements recorded",
+          "reply": call("p1", "progress", json!({ "id": "r1", "text": "find the word", "state": "pending" })) },
+        { "contains": "find the word in note.txt", "role": "user", "delay_ms": 200, "reply": reply("heliotrope") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    client.agent("sora").await?;
+    client.allow_delegation("main").await?;
+    let run = client
+        .start("main", "find the word", Some(budget(50)))
+        .await?;
+    let report = client.finished(run).await?;
+    assert_eq!(
+        report.run.result.as_deref(),
+        Some("the word is heliotrope, from @sora")
+    );
+    let objective = report.objective.ok_or("no objective")?;
+    assert_eq!(objective.requirements.len(), 1);
+    assert_eq!(objective.requirements[0].state, RequirementState::Done);
+    assert_eq!(objective.requirements[0].support, Some(Support::Current));
+    assert_eq!(objective.active_helpers(), 0);
+    assert_eq!(objective.helpers.len(), 1);
+    assert!(
+        objective.spent.calls >= 5 && objective.spent.tokens > 0,
+        "{:?}",
+        objective.spent
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_objective_out_of_budget_waits_for_the_user_and_continues_when_raised() -> TestResult {
+    let mut rules = vec![json!({ "seen": "page 5.", "reply": reply("all pages read") })];
+    for k in (0..5).rev() {
+        rules.push(json!({ "seen": format!("page {k}."),
+            "reply": calls("read_file", json!({ "path": format!("f{}.txt", k + 1) })) }));
+    }
+    rules.push(json!({ "reply": calls("read_file", json!({ "path": "f0.txt" })) }));
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), json!(rules))?;
+    for k in 0..=5 {
+        std::fs::write(
+            fixture.temp.path().join(format!("work/f{k}.txt")),
+            format!("page {k}."),
+        )?;
+    }
+    let client = fixture.start().await?;
+    let run = client
+        .start("main", "read every page", Some(budget(3)))
+        .await?;
+    let stopped = client
+        .until(run, |r| {
+            r.objective.as_ref().is_some_and(|o| o.stop.is_some())
+                && r.run.status == RunState::Waiting
+        })
+        .await?;
+    let objective = stopped.objective.ok_or("no objective")?;
+    assert_eq!(objective.stop, Some(ObjectiveStop::Budget));
+    assert_eq!(objective.spent.calls, 3);
+    client.objective(run, ObjectiveAction::Pause).await?;
+    client
+        .objective(run, ObjectiveAction::Raise { budget: budget(20) })
+        .await?;
+    let paused = client.inspect(run).await?;
+    assert_eq!(
+        paused.objective.and_then(|o| o.stop),
+        Some(ObjectiveStop::Paused)
+    );
+    client.objective(run, ObjectiveAction::Resume).await?;
+    let report = client.finished(run).await?;
+    assert_eq!(
+        report.run.result.as_deref(),
+        Some("all pages read"),
+        "{report:?}"
+    );
     Ok(())
 }

@@ -261,6 +261,7 @@ impl Runtime {
                 workspace,
                 agent,
                 text,
+                objective,
             } => {
                 if resource::disk_is_low(&self.inner.data_dir) {
                     return Err(refuse(ErrorKind::Storage, DISK_LOW));
@@ -268,11 +269,39 @@ impl Runtime {
                 self.check_attachments(workspace, agent.clone(), text.as_str())
                     .await?;
                 let (run, agent) = store
-                    .call(move |db| db.submit(workspace, &agent, &text, request_id))
+                    .call(move |db| {
+                        db.submit_with(
+                            workspace,
+                            &agent,
+                            &text,
+                            request_id,
+                            objective.as_ref(),
+                            None,
+                        )
+                    })
                     .await
                     .map_err(storage_error)?;
                 self.inner.wake(agent);
                 Response::Accepted(run)
+            }
+            Request::Continue { run } => {
+                if resource::disk_is_low(&self.inner.data_dir) {
+                    return Err(refuse(ErrorKind::Storage, DISK_LOW));
+                }
+                let (run, agent) = store
+                    .call(move |db| db.continue_run(run, request_id))
+                    .await
+                    .map_err(storage_error)?;
+                self.inner.wake(agent);
+                Response::Accepted(run)
+            }
+            Request::Objective { run, action } => {
+                let view = store
+                    .call(move |db| db.change_objective(run, &action))
+                    .await
+                    .map_err(storage_error)?;
+                self.settle().await?;
+                Response::Objective(Box::new(view))
             }
             Request::Delegate {
                 workspace,
@@ -348,7 +377,11 @@ impl Runtime {
             ),
             Request::Inspect { run } => {
                 let mut report = store
-                    .call(move |db| db.inspect_run(run))
+                    .call(move |db| {
+                        let mut report = db.inspect_run(run)?;
+                        report.objective = db.objective(run)?.filter(|o| o.run == run);
+                        Ok(report)
+                    })
                     .await
                     .map_err(storage_error)?;
                 self.explain_wait(&mut report.run);

@@ -361,4 +361,6 @@ pub struct RunReport {
     pub reason: Option<String>,
     pub repairs: Vec<RepairView>,
     pub spent: Spend,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub objective: Option<crate::ObjectiveView>,
 }

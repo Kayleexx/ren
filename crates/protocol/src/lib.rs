@@ -8,6 +8,7 @@ mod input;
 mod local;
 mod memory;
 mod model;
+mod objective;
 mod request;
 pub mod state;
 mod view;
@@ -42,6 +43,10 @@ pub use memory::{
     MemoryView, RevisionView, Urgency, UseView, topic,
 };
 pub use model::{Endpoint, EnvVarName, ModelName, ModelSettings, ServerKind};
+pub use objective::{
+    Budget, HelperView, ObjectiveAction, ObjectiveStop, ObjectiveView, Preset, RequirementState,
+    RequirementView, Spent, Support,
+};
 pub use request::{Request, Response};
 pub use view::{
     ActivityItem, ActivityKind, ActivityView, AgentView, ApprovalKind, ApprovalView, Avatar,

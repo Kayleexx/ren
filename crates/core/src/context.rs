@@ -70,6 +70,18 @@ fn instructions(config: &RunConfig, tools: &[ToolSpec]) -> String {
              save it with `remember`.",
         );
     }
+    if tools.iter().any(|tool| tool.name == Tool::Progress.name()) {
+        text.push_str(
+            "\n\nThe user approved this task as an objective with a budget, so keep working \
+             until it is met; nobody needs to tell you to continue. First record every \
+             requirement with `progress`. Prefer searching to reading whole files, and read \
+             only what a requirement needs. Hand independent, clearly scoped parts to other \
+             agents with `delegate`, saying what to find and what evidence to return; their \
+             reports arrive later as messages, so keep working meanwhile and stop helpers you \
+             no longer need. Mark a requirement done only with the ids of the calls or reports \
+             that show it. Answer only when every requirement is done, blocked or dropped.",
+        );
+    }
     text
 }
 
@@ -419,7 +431,8 @@ pub(crate) fn build(
         .iter()
         .map(|(_, n)| estimate(&n.text) + 8)
         .sum();
-    let fixed = tokens(&system) + schemas + changed;
+    let status = snapshot.objective.take();
+    let fixed = tokens(&system) + schemas + changed + status.as_deref().map_or(0, estimate);
     let room = (budget - budget / 8).saturating_sub(fixed);
     evict(&mut history, current, room, &snapshot.cited);
     fit(&mut history, current, room);
@@ -546,6 +559,18 @@ pub(crate) fn build(
         .into_iter()
         .filter(|part| !part.is_empty())
         .collect();
+    if let Some(status) = &status {
+        blocks.push(block(
+            "objective",
+            "",
+            0,
+            estimate(status),
+            "the approved objective and its progress",
+        ));
+        if !shape.appends {
+            prefix.push(status.clone());
+        }
+    }
     let late = snapshot.changes.iter().map(|(after, note)| {
         let text = format!(
             "Added while you were working (follow it from now on; it is not a new request):\n- {}",
@@ -590,6 +615,9 @@ pub(crate) fn build(
         {
             messages.append(&mut due);
         }
+    }
+    if let Some(status) = status.filter(|_| shape.appends) {
+        messages.push(Message::new(Role::User, status));
     }
     let request = ModelRequest {
         messages,

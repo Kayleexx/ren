@@ -262,7 +262,16 @@ fn create_child(
         [parent.run.to_string()],
         |row| row.get(0),
     )?;
-    if children >= MAX_CHILDREN {
+    let coordinating = super::objective::coordinator(tx, parent.run)?;
+    if coordinating {
+        let (active, allowed) = super::objective::active_helpers(tx, parent.run)?;
+        if active >= allowed {
+            return Ok(Err(format!(
+                "{active} helpers are already working, the most this objective allows at once; \
+                 wait for a report or stop one"
+            )));
+        }
+    } else if children >= MAX_CHILDREN {
         return Ok(Err(format!(
             "this task has already delegated {MAX_CHILDREN} times"
         )));
@@ -328,5 +337,23 @@ fn create_child(
         params![run.to_string(), serde_json::to_string(&config)?],
     )?;
     tx.event(EventKind::RunQueued { run })?;
+    if coordinating {
+        let call: String = tx.query_row(
+            "SELECT call_id FROM tool_operations WHERE id = ?1",
+            [operation.to_string()],
+            |row| row.get(0),
+        )?;
+        let output = super::objective::assigned(agent, &call);
+        let session = parent.session.to_string();
+        super::finish::answer_call(
+            tx,
+            parent.run,
+            &session,
+            &operation.to_string(),
+            &call,
+            true,
+            &output,
+        )?;
+    }
     Ok(Ok(()))
 }

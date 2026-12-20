@@ -179,6 +179,7 @@ impl Database {
             recoveries,
             steps,
             children,
+            objective: None,
         })
     }
 }

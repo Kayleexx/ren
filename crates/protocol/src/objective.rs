@@ -1,0 +1,227 @@
+use crate::{AgentName, ModelSettings, RunId, Timestamp};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Budget {
+    pub tokens: u64,
+    pub calls: Option<u64>,
+    pub active_secs: u64,
+    pub deadline: Option<Timestamp>,
+    pub helpers: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Preset {
+    Quick,
+    Standard,
+    Large,
+}
+
+impl Preset {
+    pub const ALL: [Self; 3] = [Self::Quick, Self::Standard, Self::Large];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Quick => "quick",
+            Self::Standard => "standard",
+            Self::Large => "large",
+        }
+    }
+
+    pub fn budget(self, model: &ModelSettings) -> Budget {
+        let (context, _) = model.token_limits();
+        let (calls, minutes) = match self {
+            Self::Quick => (50, 30),
+            Self::Standard => (200, 120),
+            Self::Large => (800, 480),
+        };
+        Budget {
+            tokens: calls * u64::from(context) / 2,
+            calls: Some(calls),
+            active_secs: minutes * 60,
+            deadline: None,
+            helpers: if model.is_local() { 2 } else { 4 },
+        }
+    }
+}
+
+impl Budget {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.tokens == 0 || self.active_secs == 0 || self.helpers == 0 {
+            return Err("an objective needs some tokens, time and at least one helper");
+        }
+        if self.calls == Some(0) {
+            return Err("an objective needs at least one model call");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ObjectiveAction {
+    Pause,
+    Resume,
+    Raise { budget: Budget },
+    Revise { goal: String },
+    Confirm,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ObjectiveStop {
+    Paused,
+    Budget,
+    Stalled,
+    Deadline,
+}
+
+impl ObjectiveStop {
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "paused" => Some(Self::Paused),
+            "budget" => Some(Self::Budget),
+            "stalled" => Some(Self::Stalled),
+            "deadline" => Some(Self::Deadline),
+            _ => None,
+        }
+    }
+
+    pub const fn explain(self) -> &'static str {
+        match self {
+            Self::Paused => "paused by you",
+            Self::Budget => "used its approved budget; raise it to continue",
+            Self::Stalled => "stopped making progress; resume to try again or revise the goal",
+            Self::Deadline => "the deadline passed; raise the budget to continue",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequirementState {
+    Pending,
+    Done,
+    Blocked,
+    Dropped,
+}
+
+impl RequirementState {
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "pending" => Some(Self::Pending),
+            "done" => Some(Self::Done),
+            "blocked" => Some(Self::Blocked),
+            "dropped" => Some(Self::Dropped),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Done => "done",
+            Self::Blocked => "blocked",
+            Self::Dropped => "dropped",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Support {
+    Claimed,
+    Evidenced,
+    Current,
+    Checked,
+}
+
+impl Support {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Claimed => "said done, nothing cited",
+            Self::Evidenced => "evidence cited",
+            Self::Current => "evidence still current",
+            Self::Checked => "checked by Ren",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequirementView {
+    pub id: String,
+    pub text: String,
+    pub state: RequirementState,
+    pub support: Option<Support>,
+    pub evidence: Vec<String>,
+    pub note: Option<String>,
+    pub revision: u32,
+    pub check: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Spent {
+    pub tokens: u64,
+    pub uncertain_tokens: u64,
+    pub cached_tokens: u64,
+    pub unreported_calls: u64,
+    pub calls: u64,
+    pub active_secs: u64,
+    pub worker_secs: u64,
+    pub wall_secs: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HelperView {
+    pub run: RunId,
+    pub agent: AgentName,
+    pub task: String,
+    pub done: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObjectiveView {
+    pub run: RunId,
+    pub goal: String,
+    pub revision: u32,
+    pub budget: Budget,
+    pub spent: Spent,
+    pub stop: Option<ObjectiveStop>,
+    pub requirements: Vec<RequirementView>,
+    pub helpers: Vec<HelperView>,
+    pub confirmed: bool,
+}
+
+impl ObjectiveView {
+    pub fn outstanding(&self) -> usize {
+        self.requirements
+            .iter()
+            .filter(|r| r.state == RequirementState::Pending && r.revision == self.revision)
+            .count()
+    }
+
+    pub fn active_helpers(&self) -> usize {
+        self.helpers.iter().filter(|h| !h.done).count()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presets_grow_with_the_model_and_stay_valid() {
+        let model = ModelSettings::Mock {
+            script: "/s".into(),
+        };
+        let budgets: Vec<Budget> = Preset::ALL.iter().map(|p| p.budget(&model)).collect();
+        assert!(budgets.iter().all(|b| b.validate().is_ok()));
+        assert!(budgets.windows(2).all(|w| w[0].tokens < w[1].tokens));
+        assert!(
+            budgets
+                .windows(2)
+                .all(|w| w[0].active_secs < w[1].active_secs)
+        );
+    }
+}

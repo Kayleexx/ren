@@ -51,6 +51,8 @@ pub enum Tool {
     Remember,
     /// Not callable: whether the agent may read the project's shared notes.
     SharedMemory,
+    Progress,
+    StopHelper,
 }
 
 impl Tool {
@@ -77,6 +79,8 @@ impl Tool {
             Self::RecallMemory => "recall_memory",
             Self::Remember => "remember",
             Self::SharedMemory => "shared_memory",
+            Self::Progress => "progress",
+            Self::StopHelper => "stop_helper",
         }
     }
 
@@ -88,7 +92,7 @@ impl Tool {
             | Self::RecallMemory
             | Self::SharedMemory => Effect::ReadOnly,
             Self::Calculate | Self::Sha256 => Effect::Pure,
-            Self::Delegate | Self::Remember => Effect::Internal,
+            Self::Delegate | Self::Remember | Self::Progress | Self::StopHelper => Effect::Internal,
         }
     }
 
@@ -152,6 +156,27 @@ impl Tool {
                 json!(["content"]),
             ),
             Self::SharedMemory => ("", json!({}), json!([])),
+            Self::Progress => (
+                "Record one requirement of the objective and its state. List every requirement \
+                 first, then mark each done with the ids of the tool calls or helper reports that \
+                 show it, or blocked or dropped with a note. Add a check when a file must contain \
+                 a text once the requirement is met.",
+                json!({ "id": { "type": "string", "description": "short key such as r1" },
+                        "text": { "type": "string", "description": "what must be true" },
+                        "state": { "type": "string", "enum": ["pending", "done", "blocked", "dropped"] },
+                        "evidence": { "type": "array", "items": { "type": "string" },
+                                      "description": "ids of calls or reports that show it" },
+                        "note": { "type": "string" },
+                        "check": { "type": "object", "properties": {
+                            "path": { "type": "string" }, "contains": { "type": "string" } },
+                            "required": ["path", "contains"], "additionalProperties": false } }),
+                json!(["id", "state"]),
+            ),
+            Self::StopHelper => (
+                "Stop a helper whose work is no longer needed.",
+                json!({ "call": { "type": "string", "description": "id of the delegate call" } }),
+                json!(["call"]),
+            ),
         };
         ToolSpec {
             name: self.name(),
@@ -161,8 +186,13 @@ impl Tool {
         }
     }
 
+    pub const OBJECTIVE: [Self; 2] = [Self::Progress, Self::StopHelper];
+
     pub fn named(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|tool| tool.name() == name)
+        Self::ALL
+            .into_iter()
+            .chain(Self::OBJECTIVE)
+            .find(|tool| tool.name() == name)
     }
 }
 
@@ -253,7 +283,12 @@ pub fn execute(sandbox: &Sandbox, call: &ToolCall, limit: usize) -> Result<Strin
         ));
     };
     let mut output = match tool {
-        Tool::Delegate | Tool::RecallMemory | Tool::Remember | Tool::SharedMemory => {
+        Tool::Delegate
+        | Tool::RecallMemory
+        | Tool::Remember
+        | Tool::SharedMemory
+        | Tool::Progress
+        | Tool::StopHelper => {
             return Err(format!("`{}` is not run here", call.name));
         }
         Tool::ListFiles => {

@@ -33,6 +33,18 @@ impl Database {
         text: &TaskText,
         request: RequestId,
     ) -> Result<(RunId, AgentId), StorageError> {
+        self.submit_with(workspace, agent, text, request, None, None)
+    }
+
+    pub fn submit_with(
+        &mut self,
+        workspace: WorkspaceId,
+        agent: &AgentName,
+        text: &TaskText,
+        request: RequestId,
+        objective: Option<&protocol::Budget>,
+        continues: Option<RunId>,
+    ) -> Result<(RunId, AgentId), StorageError> {
         let agent = self.agent(workspace, agent)?;
         if agent.status == AgentState::Disabled {
             return Err(StorageError::rejected(
@@ -72,20 +84,27 @@ impl Database {
                     ),
                 ));
             }
-            let session = tx.session_of(agent.id)?;
+            let session = match continues {
+                Some(stopped) => super::objective::continuable(tx, stopped, agent.id)?,
+                None => tx.session_of(agent.id)?,
+            };
             let run = RunId::new(tx.new_id());
             tx.execute(
-                "INSERT INTO runs (id, session_id, request_id, status, created_at, input)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO runs (id, session_id, request_id, status, created_at, input, continues)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
                     run.to_string(),
                     session.to_string(),
                     request.to_string(),
                     RunState::Queued.as_str(),
                     tx.now().0,
-                    text.as_str()
+                    text.as_str(),
+                    continues.map(|stopped| stopped.to_string())
                 ],
             )?;
+            if let Some(budget) = objective {
+                super::objective::create(tx, run, text.as_str(), budget)?;
+            }
             tx.execute(
                 "INSERT INTO tasks (id, run_id, status, created_at) VALUES (?1, ?2, 'ready', ?3)",
                 params![

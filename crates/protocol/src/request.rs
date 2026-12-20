@@ -1,11 +1,12 @@
 use crate::EventCursor;
 use crate::{
-    ActivityView, AgentName, AgentView, AttachmentView, Avatar, ConnectionQuery, ConnectionsView,
-    ContextView, DaemonStatus, Decision, Discovery, EntitiesView, HostedProvider, LearningView,
-    MemoryChange, MemoryDetail, MemoryDraft, MemoryEdit, MemoryId, MemoryView, MessageView,
-    ModelList, ModelReport, ModelSettings, OperationId, Permission, PermissionView, PullProgress,
-    Purpose, RunId, RunReport, RunView, SearchScope, SearchView, SessionChange, SessionId,
-    SessionView, TaskText, Update, WorkspaceId, WorkspaceView,
+    ActivityView, AgentName, AgentView, AttachmentView, Avatar, Budget, ConnectionQuery,
+    ConnectionsView, ContextView, DaemonStatus, Decision, Discovery, EntitiesView, HostedProvider,
+    LearningView, MemoryChange, MemoryDetail, MemoryDraft, MemoryEdit, MemoryId, MemoryView,
+    MessageView, ModelList, ModelReport, ModelSettings, ObjectiveAction, ObjectiveView,
+    OperationId, Permission, PermissionView, PullProgress, Purpose, RunId, RunReport, RunView,
+    SearchScope, SearchView, SessionChange, SessionId, SessionView, TaskText, Update, WorkspaceId,
+    WorkspaceView,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -66,6 +67,15 @@ pub enum Request {
         workspace: WorkspaceId,
         agent: AgentName,
         text: TaskText,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        objective: Option<Budget>,
+    },
+    Objective {
+        run: RunId,
+        action: ObjectiveAction,
+    },
+    Continue {
+        run: RunId,
     },
     Delegate {
         workspace: WorkspaceId,
@@ -223,6 +233,7 @@ pub enum Response {
     Activity(ActivityView),
     Permissions(Vec<PermissionView>),
     Report(Box<RunReport>),
+    Objective(Box<ObjectiveView>),
     Context(Box<ContextView>),
     Memories(Vec<MemoryView>),
     MemoryDetail(Box<MemoryDetail>),

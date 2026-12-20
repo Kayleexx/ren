@@ -21,6 +21,7 @@ mod lens;
 mod memory;
 mod migrate;
 mod notice;
+mod objective;
 mod policy;
 mod recall;
 mod repair;
