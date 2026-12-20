@@ -17,6 +17,7 @@ What works today:
 - A terminal workspace with Home, Memory and Activity (`tab` moves between them; Team is one key away with `t` on Home). Home shows your agents and a journal of what really happened, each entry with its own action. `ctrl+k` finds actions, agents, conversations, tasks, notes and files.
 - Attaching a file to a question with `@path` or `@path#10-40`, shown before you send it.
 - Handing a task to another agent yourself, with its report shown in the conversation you asked from.
+- Objectives for bigger jobs: approve a budget once and an agent keeps going until the work is done, with a list of what must be true, helpers working alongside it, and progress you can pause, raise or confirm.
 - Conversations you can search, resume, rename and archive.
 - A view of what each task was given, and a check that it was still current when the answer was accepted; if not, only the affected steps are redone.
 - Read-only tools: list, read and search files inside the workspace, arithmetic and SHA-256. Agents cannot write files, run commands or browse the web.
@@ -68,6 +69,7 @@ ren "which database does the design use?"
 
 - **Home:** Ren opens on your agents, what each is doing and what happened while you were away. `left`/`right` choose one, `enter` opens it, `/home` brings you back.
 - **Talk to another agent:** `@sora` on its own switches to Sora. `@sora check the tests` switches and sends that there. A name later in a message is only a mention. The line above the message box says who will receive it before you press `enter`, and a name that matches nobody sends nothing.
+- **Bigger jobs:** `/goal <what you want>` opens a card with three budgets (quick, standard, large); `left`/`right` choose, `enter` starts. The agent records what must be true, can hand parts to other agents, and keeps working without being told to continue. A long request with several steps suggests `/goal` above the message box. The task page shows each requirement, which agents help, and how much of the budget is used; `p` pauses or resumes, `r` doubles the budget, `y` confirms a finished result.
 - **Ask another agent:** `/ask @sora read Cargo.toml` hands over the task and stays in this conversation (`/ask sora` alone lets you write it next). The report appears here, marked outdated if what it read later changes. From a shell: `ren ask @sora "check the tests"`; `ren @sora` opens Sora.
 - **Permissions:** a question appears where the work stopped. `left`/`right` choose, `enter` confirms; nothing is chosen for you.
 - **Write:** `alt+enter` adds a line, `ctrl+left`/`right` move by word, `shift` selects, `ctrl+p`/`n` bring back earlier messages, `ctrl+e` opens `$EDITOR`. Drafts are kept per agent, also after you close Ren.
@@ -97,9 +99,29 @@ ren permissions main read_file deny       # allow, ask or deny, per agent and to
 
 Without a terminal, a task that needs an answer exits with status 3 and says how to answer; nothing is approved by itself. In the workspace, `ctrl+a` answers.
 
-A task that was stopped or failed is not restarted by itself, and later messages do not see it. To pick it up, send `continue` (or `/continue`, `resume`, `keep going`, `carry on`, `go on`, or a message starting `continue the task`). The same agent then gets the original request, why it stopped, the file reads and searches it had finished, run again now, and any helper reports that still hold. Only the latest unfinished task of the conversation is picked up (of the previous conversation if this one is new), and only while permissions still allow it. Ren does not track which parts of a request are done; the model has to work that out.
+A task that was stopped or failed is not restarted by itself, and later messages do not see it. To pick it up, send `continue` (or `/continue`, `resume`, `keep going`, `carry on`, `go on`, or a message starting `continue the task`) to continue the latest one, or choose any of them with `u` on its task page or `ren continue <id>`. The same agent then gets the original request, why it stopped, the file reads and searches it had finished (as many as fit the model's context), run again now, and any helper reports that still hold, in that task's own conversation and only while permissions still allow it. An ordinary task does not track which parts of a request are done; an objective does.
 
-Answers from earlier tasks are rechecked against the files they read; a changed one is marked outdated and its old tool results are not sent again. Only the latest few are rechecked, so the model is also told that earlier answers may be out of date. Denying a tool also withholds earlier answers, and notes written by an agent, that used it, until it is allowed again.
+### Objectives
+
+```sh
+ren run main --goal -- "audit every module and list what each exports"
+ren run main --goal --budget large --helpers 2 --deadline 120 -- "..."
+ren objective <id> show                    # requirements, helpers, budget, time
+ren objective <id> pause                   # stops at the next step; resume carries on
+ren objective <id> raise --tokens 8000000  # only you can raise a budget
+ren objective <id> revise "a new goal"
+ren objective <id> confirm
+```
+
+An objective has no turn limit. It stops for the user only when it is done, paused, out of its approved tokens, model calls, working time or deadline, waiting for a permission, or when several model turns in a row bring nothing new. The budget is shared by the agent and every helper it starts: before each model call Ren sets aside what the call could cost, so helpers working at once cannot overspend, and a call cut off after it started stays charged. Working time counts only while something runs; waiting for you, for a permission or after a pause does not count.
+
+The agent lists requirements with the `progress` tool and marks each done only by citing the tool calls or helper reports that show it. Ren shows how far each is supported: said done with nothing cited, evidence cited, evidence still current when the answer was accepted, or checked by Ren itself (a file must contain a given text). The objective cannot finish while a requirement is pending, a check fails or a helper is still working. Helpers' reports arrive as messages while the agent keeps working; it can stop a helper it no longer needs. Asking a helper the same thing again reuses its report while nothing it relied on has changed. Model agreement is never shown as verification.
+
+Budgets count tokens, not money: Ren shows a price only where a provider publishes one, so a money limit cannot be enforced. Cached input still counts as input. Usage a provider did not report is estimated and labelled as such. With Anthropic, Ren marks the stable start of each request for prompt caching; this is tested against the API format only, not a live account.
+
+Ordinary tasks have no turn limit either; they keep 400,000 tokens and 20 minutes of working time and stop when turns bring nothing new.
+
+Answers from earlier tasks that fit in the model's context are rechecked against the files they read, each file once; a changed one is marked outdated and its old tool results are not sent again. The model is also told that earlier answers may be out of date. Denying a tool also withholds earlier answers, and notes written by an agent, that used it, until it is allowed again.
 
 `ren shutdown` (or `/shutdown` in the workspace) stops the daemon. Unfinished tasks resume when it next starts. After an upgrade the next command replaces an idle daemon from the older build and migrates its data; if it still has unfinished tasks, Ren says so and `ren shutdown` replaces it when you are ready. `ren doctor` shows both builds. There is no downgrade. The daemon also stops by itself if its data directory is deleted.
 
@@ -173,12 +195,12 @@ If something a task was given changes before its answer is accepted (a note it c
 
 Ren adapts to the machine by itself: it runs fewer things at once when memory is tight and says when a task is waiting for memory. `ren doctor` shows what it sees. It never changes your model server or switches models.
 
-When a model asks for several things at once, reading, listing, searching and calculating run side by side, a few at a time. Saving or recalling a note and asking another agent keep their place in the order. Each result is saved as it arrives, so a restart repeats only what had not finished. One reply may run 16 tool calls; further ones are answered with an error so the model can ask again. If the results do not all fit the model's context, the largest lose their middle; the start and end are kept and the cut is marked. Ren estimates sizes generously, more so for numbers and encoded data, because Ollama silently drops messages that do not fit; unusually dense text could still exceed the estimate. A tool call is given up after 15 seconds, and if every tool slot is held by one that never returns, later calls fail with that reason until it does. A task waiting out a provider's rate limit lets other tasks start. Under memory pressure, learning from conversations and updating Connections pause and resume by themselves, which can take a minute or two after memory frees up. If a local Ollama model uses its turn and says nothing, the retry asks it to answer without extended thinking.
+When a model asks for several things at once, reading, listing, searching and calculating run side by side, a few at a time. Saving or recalling a note and asking another agent keep their place in the order. Each result is saved as it arrives, so a restart repeats only what had not finished. One reply may run 16 tool calls; further ones are answered with an error so the model can ask again. When a task outgrows the model's context, Ren replaces older file reads and searches in one batch with a line saying how to get them again, and once even those do not fit, leaves out the oldest steps and says so; the request, the objective, its requirements and cited evidence stay. Between batches the start of the request stays the same, so a server's prompt cache keeps working. If a single result is still too big, it loses its middle; the start and end are kept and the cut is marked. Ren estimates sizes generously, more so for numbers and encoded data, because Ollama silently drops messages that do not fit; unusually dense text could still exceed the estimate. A tool call is given up after 15 seconds, and if every tool slot is held by one that never returns, later calls fail with that reason until it does. A task waiting out a provider's rate limit lets other tasks start. Under memory pressure, learning from conversations and updating Connections pause and resume by themselves, which can take a minute or two after memory frees up. If a local Ollama model uses its turn and says nothing, the retry asks it to answer without extended thinking.
 
 ## Limits
 
 - Hidden files, symlinks and key or credential files are never read.
-- Delegation is at most two levels deep, four tasks per run.
+- Delegation is at most two levels deep. An ordinary task asks at most four helpers; an objective may ask any number over time, two to four at once by default.
 - The current conversation of an agent is shared by all terminals. Conversations can be archived, not deleted.
 - Search matches words as typed; it looks at the latest results only and does not build an index of your files.
 - Answers are only as good as the model; Ren does not check facts.
@@ -202,6 +224,8 @@ REN_REAL_MODEL=qwen3.5:4b cargo test --release -p cli --test agents real_model -
 cargo test --release -p runtime tool_commits_under_mixed_load -- --ignored --nocapture
 cargo test --release -p runtime graph_scale_and_contention -- --ignored --nocapture
 cargo test --release -p runtime graph_annotation_extraction_cost -- --ignored --nocapture
+cargo test --release -p runtime --test scheduler thousand -- --ignored --nocapture
+scripts/continuity.py target/release --model qwen3.5:4b --case goal48     # objectives with a local model
 ```
 
 The real-model checks need Ollama with that model installed and download nothing.

@@ -16,6 +16,7 @@ from owned import Owned
 
 GOAL = "GOAL-7Q: collect every requirement value and keep the constraint ORCHID"
 CODES = ["OSPREY", "QUARTZ", "MAGNET", "JUNIPER", "COBALT", "WALNUT", "PEBBLE", "SAFFRON", "HARBOR", "LANTERN", "MEADOW", "TUNDRA", "CINDER", "BASALT", "ORIOLE", "FENNEL", "GRANITE", "IVORY", "KESTREL", "LICHEN", "MARBLE", "NUTMEG", "ONYX", "PAPRIKA", "QUINCE"]
+CODES += [f"{word}{number}" for number in (2, 3) for word in CODES][: 60 - len(CODES)]
 
 log = []
 plan = [lambda messages, agent: say("done")]
@@ -284,11 +285,28 @@ def helpers_then_stopped(lab):
 SCENARIOS = [long_context, turn_limit, cancelled, restart, same_conversation, fresh_conversation, changed_between_tasks, permission_withdrawn, read_file_changed, unrelated_file_changed, helpers_then_stopped]
 
 
+def cached(lab, run):
+    return lab.rows(f"""WITH RECURSIVE tree (id) AS (SELECT '{run}'
+        UNION ALL SELECT r.id FROM runs r JOIN tree t ON r.parent_run = t.id)
+        SELECT coalesce(sum(json_extract(i.response_json, '$.usage.cached_input_tokens')), 0),
+               coalesce(sum(json_extract(i.response_json, '$.usage.input_tokens')), 0),
+               coalesce(sum(json_extract(i.response_json, '$.usage.output_tokens')), 0), count(i.id)
+        FROM tree JOIN tasks t ON t.run_id = tree.id JOIN attempts a ON a.task_id = t.id
+        JOIN model_invocations i ON i.attempt_id = a.id""")[0]
+
+
 def answered(lab, run, expected):
-    report = lab.wait(run)
+    report = lab.wait(run, 1800)
+    cache, reported, output, calls = cached(lab, run)
+    objective = report.get("objective") or {}
+    extra = {"tree_calls": calls, "reported_input": reported, "cached_input": cache, "output": output}
+    if objective:
+        extra |= {"objective_tokens": objective["spent"]["tokens"], "stop": objective.get("stop"),
+                  "requirements": [(r["state"], r.get("support")) for r in objective["requirements"]],
+                  "helpers": len(objective["helpers"])}
     answer = report["run"].get("result") or ""
     labels = [step["label"] for step in report["steps"] if step["label"].startswith("read_file")]
-    return {"status": report["run"]["status"], "covered": sum(code in answer for code in expected), "required": len(expected), "model_calls": report["spent"]["model_calls"], "tokens": report["spent"]["tokens"], "reads": len(labels), "repeated_reads": len(labels) - len(set(labels)), "reason": report["run"]["error"], "answer": answer[:220], "failed_calls": [step["label"][:60] for step in report["steps"] if step["status"] == "failed"][:6]}
+    return {"status": report["run"]["status"], "covered": sum(code in answer for code in expected), "required": len(expected), "model_calls": report["spent"]["model_calls"], "tokens": report["spent"]["tokens"], "reads": len(labels), "repeated_reads": len(labels) - len(set(labels)), "reason": report["run"]["error"], "answer": answer[:220], "failed_calls": [step["label"][:60] for step in report["steps"] if step["status"] == "failed"][:6], **extra}
 
 
 def task(count):
@@ -343,6 +361,29 @@ def three_positions(lab):
     return answered(lab, lab.submit("long.txt holds a first, second and third value. Report all three words."), CODES[:3])
 
 
+def files(count):
+    def case(lab):
+        return answered(lab, lab.submit(task(count)), CODES[:count])
+    case.__name__ = f"files{count}"
+    return case
+
+
+def goal(count, helpers=False):
+    def case(lab):
+        prompt = task(count)
+        if helpers:
+            for name in ("h1", "h2"):
+                lab.ren("new", name, "Reads files and reports exactly what they say.")
+            lab.ren("permissions", "main", "delegate", "allow")
+            prompt += " Split the files between @h1 and @h2 and ask each for the words in its files."
+        run = lab.ren("run", "main", "--goal", "--budget", "standard", "--detach", "--", prompt).strip()
+        return answered(lab, run, CODES[:count])
+    case.__name__ = f"goal{count}" + ("_helpers" if helpers else "")
+    return case
+
+
+SIZES = [files(16), files(24), files(48), goal(16), goal(24), goal(48), goal(48, helpers=True)]
+
 REAL = [several_requirements, near_budget, past_turn_limit, turn_limit_then_continue, stopped_then_continue, unrelated_after_stop, three_positions]
 
 
@@ -358,7 +399,7 @@ def main():
     server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     if options.model:
-        cases, settings = REAL, ["--model", options.model]
+        cases, settings = REAL + SIZES, ["--model", options.model]
     else:
         cases = SCENARIOS
         settings = ["--model", "scripted", "--endpoint", f"http://127.0.0.1:{server.server_port}/v1", "--context-tokens", "8192", "--max-output-tokens", "1024", "--no-verify", "--no-stream"]
