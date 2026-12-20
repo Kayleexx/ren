@@ -40,6 +40,7 @@ fn listed<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<String>, D::E
 }
 
 const MIN_QUOTE: usize = 8;
+const LISTED_CALLS: u32 = 8;
 
 fn recorded(outcome: &str) -> Option<u32> {
     let after = outcome.split_once("(revision ")?.1;
@@ -51,6 +52,33 @@ fn recorded(outcome: &str) -> Option<u32> {
 fn resolved(outcome: &str) -> Option<Vec<String>> {
     let list = outcome.split_once("; evidence ")?.1.trim_end_matches('"');
     Some(list.split_whitespace().map(str::to_owned).collect())
+}
+
+fn citable(tx: &Tx<'_>, root: RunId) -> Result<String, StorageError> {
+    let mut statement = tx.prepare_cached(
+        "WITH RECURSIVE tree (id) AS (SELECT ?1
+             UNION ALL SELECT r.id FROM runs r JOIN tree t ON r.parent_run = t.id)
+         SELECT o.call_id, o.tool, substr(o.arguments_json, 1, 60) FROM tree
+         JOIN tasks t ON t.run_id = tree.id JOIN tool_operations o ON o.task_id = t.id
+         WHERE o.status = 'succeeded' AND o.superseded = 0
+           AND o.tool NOT IN ('progress', 'stop_helper')
+         ORDER BY o.rowid DESC LIMIT ?2",
+    )?;
+    let calls = statement
+        .query_map(params![root.to_string(), LISTED_CALLS], |row| {
+            Ok(format!(
+                "{} = {} {}",
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(if calls.is_empty() {
+        "no call has succeeded yet".to_owned()
+    } else {
+        format!("recent calls you can cite by id: {}", calls.join("; "))
+    })
 }
 
 fn needle(quote: &str) -> String {
@@ -283,8 +311,9 @@ fn check_update(
     if !missing.is_empty() {
         return Ok(Err(format!(
             "not usable as evidence: {} (give the id of a successful tool call or helper report, \
-             or quote at least {MIN_QUOTE} characters exactly as a result showed them)",
-            missing.join(", ")
+             or quote at least {MIN_QUOTE} characters exactly as a result showed them; {})",
+            missing.join(", "),
+            citable(tx, root)?
         )));
     }
     if let Some(check) = &update.check

@@ -473,7 +473,7 @@ async fn a_helper_can_ask_its_own_helper_without_blocking_and_reports_once_it_ha
 async fn a_requirement_may_cite_a_quote_from_a_result_instead_of_its_call_id() -> TestResult {
     let script = json!([
         { "contains": "[done, evidence c1", "reply": reply("heliotrope") },
-        { "contains": "r1 [pending]", "seen": "not usable as evidence",
+        { "contains": "r1 [pending]", "seen": "c1 = read_file",
           "reply": call("p3", "progress", json!({ "id": "r1", "state": "done", "evidence": ["HELIO trope"] })) },
         { "contains": "r1 [pending]", "seen": "heliotrope",
           "reply": call("p2", "progress", json!({ "id": "r1", "state": "done", "evidence": ["a sentence nobody said"] })) },
