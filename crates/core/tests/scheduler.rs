@@ -1380,3 +1380,48 @@ async fn an_answer_still_in_context_is_rechecked_however_many_came_after_it() ->
     assert_eq!(answer(&client, "main", "anything new?").await?, "flagged");
     Ok(())
 }
+
+#[tokio::test]
+async fn an_identical_assignment_reuses_a_report_only_while_what_it_read_is_unchanged() -> TestResult
+{
+    for change in [false, true] {
+        let script = json!([
+            { "contains": "[done", "reply": reply("finished") },
+            { "contains": "Helpers still working", "reply": reply("waiting") },
+            { "seen": "as d2", "contains": "r1 [pending]",
+              "reply": call("p2", "progress", json!({ "id": "r1", "state": "done", "evidence": ["d2"] })) },
+            { "seen": "Report from @sora", "contains": "r1 [pending]", "delay_ms": 400,
+              "reply": call("d2", "delegate", json!({ "agent": "sora", "task": "Read note.txt" })) },
+            { "contains": "r1 [pending]",
+              "reply": call("d1", "delegate", json!({ "agent": "sora", "task": "read note.txt" })) },
+            { "contains": "No requirements recorded",
+              "reply": call("p1", "progress", json!({ "id": "r1", "text": "read it", "state": "pending" })) },
+            { "role": "user", "contains": "note.txt", "reply": calls("read_file", json!({ "path": "note.txt" })) },
+            { "role": "tool", "reply": reply("it says something") }
+        ]);
+        let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+        let client = fixture.start().await?;
+        client.agent("sora").await?;
+        client.allow_delegation("main").await?;
+        let run = client
+            .start("main", "read the note twice", Some(budget(60)))
+            .await?;
+        if change {
+            client
+                .until(run, |r| {
+                    r.children.iter().any(|c| c.status == RunState::Completed)
+                })
+                .await?;
+            std::fs::write(fixture.temp.path().join("work/note.txt"), "violet")?;
+        }
+        let report = client.finished(run).await?;
+        assert_eq!(
+            report.run.result.as_deref(),
+            Some("finished"),
+            "change {change}: {report:?}"
+        );
+        let helpers = report.objective.ok_or("no objective")?.helpers.len();
+        assert_eq!(helpers, if change { 2 } else { 1 }, "change: {change}");
+    }
+    Ok(())
+}

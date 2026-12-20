@@ -15,6 +15,7 @@ CREATE TABLE objectives (
     stop        TEXT CHECK (stop IN ('paused', 'budget', 'stalled', 'deadline')),
     confirmed   INTEGER NOT NULL DEFAULT 0,
     checks      TEXT,
+    revised_at  INTEGER,
     created_at  INTEGER NOT NULL
 ) STRICT;
 

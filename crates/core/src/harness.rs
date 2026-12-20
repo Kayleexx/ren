@@ -581,6 +581,9 @@ impl Harness<'_> {
         call: &ToolCall,
     ) -> Result<(), RunError> {
         let delegated = match tool::delegation(call) {
+            Ok(request) if self.reused(execution, operation, call, &request).await? => {
+                return Ok(());
+            }
             Ok(request) => {
                 self.read(execution, move |db, e| {
                     db.delegate(e, operation, &request.agent, &request.task)
@@ -593,6 +596,43 @@ impl Harness<'_> {
             Ok(()) => Ok(()),
             refused => self.refuse(execution, operation, call, refused).await,
         }
+    }
+
+    async fn reused(
+        &self,
+        execution: &Execution,
+        operation: OperationId,
+        call: &ToolCall,
+        request: &tool::Delegation,
+    ) -> Result<bool, RunError> {
+        let (agent, task) = (request.agent.clone(), request.task.clone());
+        let found = self
+            .read(execution, move |db, e| db.reusable_report(e, &agent, &task))
+            .await?;
+        let Some((child, seen)) = found else {
+            return Ok(false);
+        };
+        let limit = output_limit(execution);
+        let sandbox = self.sandbox.clone();
+        let keys: Vec<String> = self.key.iter().map(|k| k.expose().to_owned()).collect();
+        let holds = self
+            .governor
+            .run_tool(TOOL_TIMEOUT, move || {
+                !seen
+                    .iter()
+                    .any(|observed| changed(&sandbox, &keys, observed, limit))
+            })
+            .await
+            .unwrap_or(false);
+        if !holds {
+            return Ok(false);
+        }
+        let (agent, task, id) = (request.agent.clone(), request.task.clone(), call.id.clone());
+        Ok(self
+            .read(execution, move |db, e| {
+                db.reuse_report(e, operation, &id, child, &agent, &task)
+            })
+            .await?)
     }
 
     /// Reads or writes notes; the effect and the answer commit together.
