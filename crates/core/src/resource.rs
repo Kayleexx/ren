@@ -66,10 +66,9 @@ impl Pressure {
             return Self::Constrained;
         };
         let stalled = |value: Option<f32>, limit| value.is_some_and(|v| v > limit);
-        if available < (total / 20).max(256 * MIB) || stalled(sample.stall_full, 10.0) {
+        if available < (total / 20).max(64 * MIB) || stalled(sample.stall_full, 10.0) {
             Self::Critical
-        } else if available < (total / 100 * 15).max(512 * MIB) || stalled(sample.stall_some, 20.0)
-        {
+        } else if available < (total / 100 * 15).max(FLOOR) || stalled(sample.stall_some, 20.0) {
             Self::Constrained
         } else {
             Self::Normal
@@ -600,6 +599,24 @@ mod tests {
         assert_eq!(with(0.0, 0.0), Pressure::Normal);
         assert_eq!(with(35.0, 2.0), Pressure::Constrained);
         assert_eq!(with(60.0, 25.0), Pressure::Critical);
+    }
+
+    #[test]
+    fn a_small_machine_is_judged_by_its_share_free_not_a_fixed_size() {
+        let with = |total: u64, available: u64| {
+            let sample = Sample {
+                cpus: 2,
+                memory_total: Some(total),
+                memory_available: Some(available),
+                ..Sample::default()
+            };
+            Pressure::of(&sample, sample.memory_available)
+        };
+        assert_eq!(with(450 * MIB, 400 * MIB), Pressure::Normal);
+        assert_eq!(with(450 * MIB, 100 * MIB), Pressure::Constrained);
+        assert_eq!(with(450 * MIB, 40 * MIB), Pressure::Critical);
+        assert_eq!(with(16 * GIB, 2 * GIB), Pressure::Constrained);
+        assert_eq!(with(16 * GIB, 600 * MIB), Pressure::Critical);
     }
 
     #[tokio::test(start_paused = true)]
