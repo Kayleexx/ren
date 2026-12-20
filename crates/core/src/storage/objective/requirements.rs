@@ -1,6 +1,6 @@
 use super::*;
 
-const MAX_REQUIREMENTS: usize = 40;
+const MAX_REQUIREMENTS: usize = 100;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -15,10 +15,28 @@ struct Progress {
     id: String,
     text: Option<String>,
     state: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "listed")]
     evidence: Vec<String>,
     note: Option<String>,
     check: Option<Check>,
+}
+
+fn listed<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Given {
+        Many(Vec<String>),
+        One(String),
+    }
+    Ok(match Given::deserialize(from)? {
+        Given::Many(items) => items,
+        Given::One(text) => serde_json::from_str::<Vec<String>>(&text).unwrap_or_else(|_| {
+            text.split(',')
+                .map(|part| part.trim().to_owned())
+                .filter(|part| !part.is_empty())
+                .collect()
+        }),
+    })
 }
 
 const MIN_QUOTE: usize = 8;
@@ -46,6 +64,30 @@ fn needle(quote: &str) -> String {
 fn resolve(tx: &Tx<'_>, root: RunId, evidence: &str) -> Result<Option<String>, StorageError> {
     if cited(tx, root, evidence)? {
         return Ok(Some(evidence.to_owned()));
+    }
+    for token in evidence.split(|c: char| c.is_whitespace() || ",:;()[]".contains(c)) {
+        if token.len() > 2 && cited(tx, root, token)? {
+            return Ok(Some(token.to_owned()));
+        }
+    }
+    if let Some((tool, arguments)) = evidence.trim().split_once(' ')
+        && let Ok(arguments) = serde_json::from_str::<serde_json::Value>(arguments)
+    {
+        let call: Option<String> = tx
+            .query_row(
+                "WITH RECURSIVE tree (id) AS (SELECT ?1
+                     UNION ALL SELECT r.id FROM runs r JOIN tree t ON r.parent_run = t.id)
+                 SELECT o.call_id FROM tree JOIN tasks t ON t.run_id = tree.id
+                 JOIN tool_operations o ON o.task_id = t.id
+                 WHERE o.tool = ?2 AND o.arguments_json = ?3 AND o.status = 'succeeded'
+                   AND o.superseded = 0 ORDER BY o.rowid DESC LIMIT 1",
+                params![root.to_string(), tool, arguments.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(call) = call.filter(|call| !call.is_empty()) {
+            return Ok(Some(call));
+        }
     }
     let needle = needle(evidence);
     if needle.chars().count() < MIN_QUOTE {

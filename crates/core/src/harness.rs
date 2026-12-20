@@ -74,7 +74,8 @@ impl Harness<'_> {
                 return self.exhaust(execution, Limit::Stalled, Some(reason)).await;
             }
             if usage.tool_failures >= MAX_TOOL_FAILURES && usage.failing_turns > 1 {
-                return failed("stopped after repeated invalid or failing tool calls".to_owned());
+                let reason = "stopped after repeated invalid or failing tool calls".to_owned();
+                return self.exhaust(execution, Limit::Stalled, Some(reason)).await;
             }
             // Read every turn, so a changed permission applies from the next call.
             let tools = if self.use_tools {
