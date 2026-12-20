@@ -63,7 +63,7 @@ pub(super) fn recalled(database: &mut Database, execution: &Execution) -> Outcom
     })?;
     match begun {
         Begin::Ready(_, text) => Ok(text),
-        Begin::Ended | Begin::Repaired => Err("revoked".into()),
+        Begin::Ended | Begin::Repaired | Begin::Stopped(_) => Err("revoked".into()),
     }
 }
 

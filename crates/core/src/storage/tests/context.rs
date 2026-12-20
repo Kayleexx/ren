@@ -89,7 +89,7 @@ pub(super) fn call_model(
     })?;
     match begun {
         Begin::Ready(id, shown) => Ok((id, shown)),
-        Begin::Ended | Begin::Repaired => Err("the run ended".into()),
+        Begin::Ended | Begin::Repaired | Begin::Stopped(_) => Err("the run ended".into()),
     }
 }
 

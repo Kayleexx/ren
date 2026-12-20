@@ -153,7 +153,7 @@ impl Database {
                 params![task.to_string(), fence, attempt.to_string(), lease_end(tx)],
             )?;
             tx.execute(
-                "INSERT INTO attempts VALUES (?1, ?2, ?3, 'running', ?4)",
+                "INSERT INTO attempts VALUES (?1, ?2, ?3, 'running', ?4, NULL)",
                 params![attempt.to_string(), task.to_string(), fence, tx.now().0],
             )?;
             let config: String = tx.query_row(
@@ -199,8 +199,8 @@ impl Database {
                 [interrupted.as_str()],
             )?;
             tx.execute(
-                "UPDATE attempts SET status = ?1 WHERE status = 'running'",
-                [released.as_str()],
+                "UPDATE attempts SET status = ?1, ended_at = ?2 WHERE status = 'running'",
+                params![released.as_str(), tx.now().0],
             )?;
             tx.execute(
                 "UPDATE tasks SET status = 'ready', claimed_by = NULL, lease_until = NULL
@@ -235,7 +235,9 @@ fn abandon(tx: &Tx<'_>, task: TaskId) -> Result<(), StorageError> {
         params![task.to_string(), interrupted.as_str()],
     )?;
     tx.execute(
-        "UPDATE attempts SET status = ?2 WHERE task_id = ?1 AND status = 'running'",
+        "UPDATE attempts SET status = ?2, ended_at = max(started_at, coalesce(
+             (SELECT max(i.created_at) FROM model_invocations i WHERE i.attempt_id = attempts.id),
+             started_at)) WHERE task_id = ?1 AND status = 'running'",
         params![task.to_string(), abandoned.as_str()],
     )?;
     Ok(())

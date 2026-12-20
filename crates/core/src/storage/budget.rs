@@ -1,0 +1,322 @@
+use super::{StorageError, Tx};
+use protocol::RunId;
+use rusqlite::{OptionalExtension, params};
+
+pub(super) const ORDINARY_TOKENS: u64 = 400_000;
+pub(super) const ORDINARY_ACTIVE_MS: i64 = 20 * 60 * 1000;
+
+const SPEND: &str = "CASE i.status
+    WHEN 'completed' THEN CASE
+        WHEN coalesce(json_extract(i.response_json, '$.usage.unreported'), 0)
+            OR coalesce(json_extract(i.response_json, '$.usage.input_tokens'), 0) = 0
+        THEN max(length(i.response_json) / 4 + (SELECT coalesce(sum(b.tokens), 0)
+            FROM context_blocks b WHERE b.invocation_id = i.id), 1)
+        ELSE json_extract(i.response_json, '$.usage.input_tokens')
+            + coalesce(json_extract(i.response_json, '$.usage.output_tokens'), 0) END
+    WHEN 'failed' THEN coalesce(json_extract(i.request_json, '$.rejected.input_tokens')
+        + coalesce(json_extract(i.request_json, '$.rejected.output_tokens'), 0), i.reserved)
+    ELSE i.reserved END";
+
+const UNCERTAIN: &str = "CASE WHEN i.status IN ('intent', 'interrupted')
+    OR (i.status = 'failed' AND json_extract(i.request_json, '$.rejected') IS NULL)
+    THEN i.reserved ELSE 0 END";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Limits {
+    pub tokens: u64,
+    pub calls: Option<u64>,
+    pub active_ms: i64,
+    pub deadline_at: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Spent {
+    pub tokens: u64,
+    pub uncertain_tokens: u64,
+    pub calls: u64,
+    pub active_ms: i64,
+    pub worker_ms: i64,
+    pub wall_ms: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Limit {
+    Tokens,
+    Calls,
+    Time,
+    Deadline,
+    Stalled,
+}
+
+impl Limit {
+    pub(super) const fn reason(self) -> &'static str {
+        match self {
+            Self::Tokens => "stopped: the task used its token budget",
+            Self::Calls => "stopped: the task used its model call budget",
+            Self::Time => "stopped: the task used its time budget",
+            Self::Deadline => "stopped: the deadline passed",
+            Self::Stalled => "stopped: no new information in the last model turns",
+        }
+    }
+
+    pub(super) const fn stop(self) -> &'static str {
+        match self {
+            Self::Deadline => "deadline",
+            Self::Stalled => "stalled",
+            Self::Tokens | Self::Calls | Self::Time => "budget",
+        }
+    }
+}
+
+/// What a run's spending counts against: its objective's whole tree, or only itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Scope {
+    Objective(RunId),
+    Run(RunId),
+}
+
+impl Scope {
+    pub(super) const fn root(self) -> RunId {
+        match self {
+            Self::Objective(run) | Self::Run(run) => run,
+        }
+    }
+}
+
+/// Why the objective this run belongs to is stopped, if it is.
+pub(super) fn stopped(tx: &Tx<'_>, run: RunId) -> Result<Option<String>, StorageError> {
+    let root = root_of(tx, run)?;
+    Ok(tx
+        .query_row(
+            "SELECT stop FROM objectives WHERE run_id = ?1",
+            [root.to_string()],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten())
+}
+
+/// Stops an objective; its runs stop at their next boundary.
+pub(super) fn stop(tx: &Tx<'_>, root: RunId, why: &str) -> Result<(), StorageError> {
+    tx.execute(
+        "UPDATE objectives SET stop = ?2 WHERE run_id = ?1 AND stop IS NULL",
+        params![root.to_string(), why],
+    )?;
+    tx.event(protocol::EventKind::RunWaiting { run: root })?;
+    Ok(())
+}
+
+pub(super) fn root_of(tx: &Tx<'_>, run: RunId) -> Result<RunId, StorageError> {
+    let root: String = tx.query_row(
+        "WITH RECURSIVE up (id, parent) AS (
+             SELECT id, parent_run FROM runs WHERE id = ?1
+             UNION ALL SELECT r.id, r.parent_run FROM runs r JOIN up ON r.id = up.parent)
+         SELECT id FROM up WHERE parent IS NULL",
+        [run.to_string()],
+        |row| row.get(0),
+    )?;
+    super::parse_id(root)
+}
+
+pub(super) fn scope(tx: &Tx<'_>, run: RunId) -> Result<Scope, StorageError> {
+    let root = root_of(tx, run)?;
+    let objective: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM objectives WHERE run_id = ?1)",
+        [root.to_string()],
+        |row| row.get(0),
+    )?;
+    Ok(if objective {
+        Scope::Objective(root)
+    } else {
+        Scope::Run(run)
+    })
+}
+
+pub(super) fn limits(tx: &Tx<'_>, scope: Scope) -> Result<Limits, StorageError> {
+    let ordinary = Limits {
+        tokens: ORDINARY_TOKENS,
+        calls: None,
+        active_ms: ORDINARY_ACTIVE_MS,
+        deadline_at: None,
+    };
+    let Scope::Objective(root) = scope else {
+        return Ok(ordinary);
+    };
+    let row: Option<(i64, Option<i64>, i64, Option<i64>)> = tx
+        .query_row(
+            "SELECT tokens, calls, active_ms, deadline_at FROM objectives WHERE run_id = ?1",
+            [root.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+    Ok(
+        row.map_or(ordinary, |(tokens, calls, active_ms, deadline_at)| Limits {
+            tokens: tokens.unsigned_abs(),
+            calls: calls.map(i64::unsigned_abs),
+            active_ms,
+            deadline_at,
+        }),
+    )
+}
+
+pub(super) fn spent(tx: &Tx<'_>, scope: Scope) -> Result<Spent, StorageError> {
+    let scoped = match scope {
+        Scope::Objective(_) => {
+            "WITH RECURSIVE scoped (id) AS (SELECT ?1
+                 UNION ALL SELECT r.id FROM runs r JOIN scoped s ON r.parent_run = s.id)"
+        }
+        Scope::Run(_) => "WITH scoped (id) AS (SELECT ?1)",
+    };
+    let root = scope.root().to_string();
+    let (tokens, uncertain, calls): (i64, i64, i64) = tx.query_row(
+        &format!(
+            "{scoped} SELECT coalesce(sum({SPEND}), 0),
+                 coalesce(sum({UNCERTAIN}), 0), count(i.id)
+             FROM scoped CROSS JOIN tasks t ON t.run_id = scoped.id
+             CROSS JOIN attempts a ON a.task_id = t.id
+             CROSS JOIN model_invocations i ON i.attempt_id = a.id"
+        ),
+        [&root],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    let now = tx.now().0;
+    let mut statement = tx.prepare_cached(&format!(
+        "{scoped} SELECT a.started_at, coalesce(a.ended_at, ?2)
+         FROM scoped CROSS JOIN tasks t ON t.run_id = scoped.id
+         CROSS JOIN attempts a ON a.task_id = t.id ORDER BY a.started_at"
+    ))?;
+    let intervals = statement
+        .query_map(params![root, now], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let (active_ms, worker_ms) = elapsed(&intervals);
+    let created: i64 = tx.query_row(
+        "SELECT created_at FROM runs WHERE id = ?1",
+        [&root],
+        |row| row.get(0),
+    )?;
+    Ok(Spent {
+        tokens: tokens.unsigned_abs(),
+        uncertain_tokens: uncertain.unsigned_abs(),
+        calls: calls.unsigned_abs(),
+        active_ms,
+        worker_ms,
+        wall_ms: now.saturating_sub(created).max(0),
+    })
+}
+
+/// Time with at least one worker running, and the sum over workers, from sorted intervals.
+fn elapsed(intervals: &[(i64, i64)]) -> (i64, i64) {
+    let mut active = 0;
+    let mut worker = 0;
+    let mut open: Option<(i64, i64)> = None;
+    for &(start, end) in intervals {
+        let end = end.max(start);
+        worker += end - start;
+        open = match open {
+            Some((from, to)) if start <= to => Some((from, to.max(end))),
+            Some((from, to)) => {
+                active += to - from;
+                Some((start, end))
+            }
+            None => Some((start, end)),
+        };
+    }
+    if let Some((from, to)) = open {
+        active += to - from;
+    }
+    (active, worker)
+}
+
+/// Whether starting a call that may cost `reserve` tokens would go past any limit.
+pub(super) fn check(tx: &Tx<'_>, run: RunId, reserve: u64) -> Result<Option<Limit>, StorageError> {
+    let scope = scope(tx, run)?;
+    let limits = limits(tx, scope)?;
+    let spent = spent(tx, scope)?;
+    Ok(if limits.deadline_at.is_some_and(|at| tx.now().0 >= at) {
+        Some(Limit::Deadline)
+    } else if spent.active_ms >= limits.active_ms {
+        Some(Limit::Time)
+    } else if limits.calls.is_some_and(|calls| spent.calls >= calls) {
+        Some(Limit::Calls)
+    } else if spent.tokens.saturating_add(reserve) > limits.tokens {
+        Some(Limit::Tokens)
+    } else {
+        None
+    })
+}
+
+/// How much active time is left before the time limit or deadline, in milliseconds.
+pub(super) fn time_left(tx: &Tx<'_>, run: RunId) -> Result<i64, StorageError> {
+    let scope = scope(tx, run)?;
+    let limits = limits(tx, scope)?;
+    let spent = spent(tx, scope)?;
+    let mut left = limits.active_ms - spent.active_ms;
+    if let Some(at) = limits.deadline_at {
+        left = left.min(at - tx.now().0);
+    }
+    Ok(left.max(0))
+}
+
+impl super::Database {
+    /// Active time left to this run's budget; spent time is counted across restarts.
+    pub fn time_left(&mut self, run: RunId) -> Result<std::time::Duration, StorageError> {
+        let left = self.write(|tx| time_left(tx, run))?;
+        Ok(std::time::Duration::from_millis(left.unsigned_abs()))
+    }
+
+    /// Ends an execution whose time ran out.
+    pub fn out_of_time(&mut self, execution: &super::Execution) -> Result<(), StorageError> {
+        let deadline = self.write(|tx| {
+            Ok(limits(tx, scope(tx, execution.run)?)?
+                .deadline_at
+                .is_some_and(|at| tx.now().0 >= at))
+        })?;
+        self.exhaust(
+            execution,
+            if deadline {
+                Limit::Deadline
+            } else {
+                Limit::Time
+            },
+        )
+    }
+
+    /// Ends an execution at a limit: an objective pauses for the user, a task fails.
+    pub fn exhaust(
+        &mut self,
+        execution: &super::Execution,
+        why: Limit,
+    ) -> Result<(), StorageError> {
+        self.write(|tx| {
+            super::execution::owned(tx, execution)?;
+            match scope(tx, execution.run)? {
+                Scope::Objective(root) => {
+                    stop(tx, root, why.stop())?;
+                    super::delegate::park(tx, execution, protocol::state::WaitReason::Input)
+                }
+                Scope::Run(run) => super::finish::finish(
+                    tx,
+                    run,
+                    protocol::state::RunState::Failed,
+                    None,
+                    Some(why.reason()),
+                ),
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::elapsed;
+
+    #[test]
+    fn overlapping_workers_count_once_for_active_time_and_each_for_worker_time() {
+        assert_eq!(elapsed(&[]), (0, 0));
+        assert_eq!(elapsed(&[(0, 10), (5, 15), (20, 25)]), (20, 25));
+        assert_eq!(elapsed(&[(0, 30), (5, 10)]), (30, 35));
+        assert_eq!(elapsed(&[(10, 5)]), (0, 0));
+    }
+}

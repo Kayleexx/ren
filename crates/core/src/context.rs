@@ -256,6 +256,77 @@ fn portable(history: Vec<Entry>, current: RunId, identity: &str) -> Vec<Entry> {
     kept
 }
 
+fn reconstructible(name: &str) -> bool {
+    matches!(
+        Tool::named(name),
+        Some(
+            Tool::ListFiles
+                | Tool::ReadFile
+                | Tool::SearchFiles
+                | Tool::Calculate
+                | Tool::Sha256
+                | Tool::RecallMemory
+        )
+    )
+}
+
+fn stub(call: &crate::model::ToolCall) -> String {
+    format!(
+        "[result omitted to save room: `{}`. Call it again if you need it; it is checked \
+         again when you do.]",
+        call.summary()
+    )
+}
+
+/// Replays the task turn by turn and, whenever its results outgrow `room`, replaces the
+/// cheapest to fetch again with a stub until they fill half of it. Replaying the same history
+/// always evicts the same results, so the request keeps its prefix between batches.
+fn evict(history: &mut [Entry], current: RunId, room: usize, keep: &[String]) {
+    let calls: std::collections::HashMap<String, crate::model::ToolCall> = history
+        .iter()
+        .filter(|e| e.run == current)
+        .flat_map(|e| e.message.tool_calls.iter())
+        .map(|call| (call.id.clone(), call.clone()))
+        .collect();
+    let own: Vec<usize> = (0..history.len())
+        .filter(|&i| history[i].run == current)
+        .collect();
+    let mut size: Vec<usize> = own.iter().map(|&i| tokens(&history[i].message)).collect();
+    let mut evicted = vec![false; own.len()];
+    let mut total = 0;
+    for position in 0..own.len() {
+        total += size[position];
+        if total <= room {
+            continue;
+        }
+        let latest = history[own[position]].invocation;
+        let mut candidates: Vec<(usize, usize)> = (0..position)
+            .filter(|&p| !evicted[p] && history[own[p]].message.role == Role::Tool)
+            .filter(|&p| latest.is_none() || history[own[p]].invocation != latest)
+            .filter_map(|p| {
+                let id = history[own[p]].message.tool_call_id.as_ref()?;
+                let call = calls.get(id)?;
+                (reconstructible(&call.name) && !keep.contains(id)).then_some((p, size[p]))
+            })
+            .collect();
+        candidates.sort_by_key(|&(p, size)| (std::cmp::Reverse(size / 256), p));
+        for (p, _) in candidates {
+            if total <= room / 2 {
+                break;
+            }
+            let message = &mut history[own[p]].message;
+            let Some(call) = message.tool_call_id.as_ref().and_then(|id| calls.get(id)) else {
+                continue;
+            };
+            message.content = stub(call);
+            let shrunk = tokens(message);
+            total = total + shrunk - size[p];
+            size[p] = shrunk;
+            evicted[p] = true;
+        }
+    }
+}
+
 fn fit(history: &mut [Entry], current: RunId, room: usize) {
     let own = history.iter().filter(|e| e.run == current);
     let total: usize = own.map(|e| tokens(&e.message)).sum();
@@ -352,11 +423,9 @@ pub(crate) fn build(
         .map(|(_, n)| estimate(&n.text) + 8)
         .sum();
     let fixed = tokens(&system) + schemas + changed;
-    fit(
-        &mut history,
-        current,
-        (budget - budget / 8).saturating_sub(fixed),
-    );
+    let room = (budget - budget / 8).saturating_sub(fixed);
+    evict(&mut history, current, room, &snapshot.cited);
+    fit(&mut history, current, room);
     let own: usize = history
         .iter()
         .filter(|e| e.run == current)
@@ -789,5 +858,70 @@ mod tests {
         assert!(history[1].message.content.contains("[truncated: "));
         assert!(sizes[1].abs_diff(sizes[2]) <= 200, "{sizes:?}");
         assert!(history.iter().map(|e| tokens(&e.message)).sum::<usize>() <= 2_000 + 40);
+    }
+
+    fn reads(turns: usize) -> Vec<Entry> {
+        let run = RunId::new(Uuid::from_u128(1));
+        let mut history = vec![entry(1, "read every file")];
+        for turn in 0..turns {
+            let invocation = Some(protocol::InvocationId::new(Uuid::from_u128(
+                100 + turn as u128,
+            )));
+            let id = format!("c{turn}");
+            let mut asked = Message::new(Role::Assistant, "");
+            asked.tool_calls = vec![ToolCall {
+                id: id.clone(),
+                name: "read_file".into(),
+                arguments: serde_json::json!({ "path": format!("f{turn}.rs") }),
+                origin: None,
+                extra: None,
+            }];
+            let mut result = Message::new(Role::Tool, format!("{turn} {}", "word ".repeat(1200)));
+            result.tool_call_id = Some(id);
+            for message in [asked, result] {
+                history.push(Entry {
+                    run,
+                    seq: history.len() as i64,
+                    message,
+                    invocation,
+                });
+            }
+        }
+        history
+    }
+
+    #[test]
+    fn eviction_comes_in_batches_keeps_the_newest_and_the_cited_and_is_repeatable() {
+        let run = RunId::new(Uuid::from_u128(1));
+        let room = 12_000;
+        let mut previous: Option<Vec<Entry>> = None;
+        let mut batches = 0;
+        for turns in 1..=30 {
+            let mut history = reads(turns);
+            evict(&mut history, run, room, &["c0".to_owned()]);
+            let total: usize = history.iter().map(|e| tokens(&e.message)).sum();
+            assert!(total <= room, "{turns} turns: {total}");
+            assert!(!history[2].message.content.starts_with("[result omitted"));
+            assert!(
+                !history
+                    .last()
+                    .is_some_and(|e| e.message.content.starts_with('['))
+            );
+            let texts = |h: &[Entry]| h.iter().map(|e| e.message.clone()).collect::<Vec<_>>();
+            let mut again = reads(turns);
+            evict(&mut again, run, room, &["c0".to_owned()]);
+            assert_eq!(texts(&again), texts(&history));
+            if let Some(previous) = previous.replace(history.clone())
+                && texts(&history[..previous.len()]) != texts(&previous)
+            {
+                batches += 1;
+            }
+        }
+        assert!((1..=8).contains(&batches), "{batches} batches");
+        let last = previous.unwrap_or_default();
+        let stub = last
+            .iter()
+            .find(|e| e.message.content.starts_with("[result omitted"));
+        assert!(stub.is_some_and(|e| e.message.content.contains("read_file")));
     }
 }

@@ -8,7 +8,6 @@ use super::{
     learn, parse_id,
     policy::{Authorization, authorize_in, enforce_in},
     recall::experience,
-    repair::TOKENS,
 };
 use crate::{
     model::{Message, ModelResponse, ToolCall},
@@ -92,10 +91,10 @@ pub enum Gate {
 /// Consumption so far, for budget checks.
 #[derive(Clone, Copy, Debug)]
 pub struct Usage {
-    pub steps: u32,
-    pub tokens: u64,
     pub tool_failures: u32,
     pub failing_turns: u32,
+    /// Latest model turns in a row that brought no result unlike any before it.
+    pub unproductive: u32,
 }
 
 impl Database {
@@ -107,21 +106,30 @@ impl Database {
         transcript(&self.connection, execution, max_bytes)
     }
 
-    pub fn usage(&self, execution: &Execution) -> Result<Usage, StorageError> {
-        let (steps, tokens): (u32, i64) = self.connection.query_row(
-            &format!(
-                "SELECT coalesce(sum(i.status = 'completed'), 0),
-                     coalesce(sum(CASE i.status WHEN 'completed' THEN
-                         coalesce(nullif({TOKENS}, 0), length(i.response_json) / 4
-                             + (SELECT coalesce(sum(b.tokens), 0)
-                                FROM context_blocks b WHERE b.invocation_id = i.id))
-                         ELSE {TOKENS} END), 0)
-                 FROM model_invocations i JOIN attempts a ON a.id = i.attempt_id
-                 WHERE a.task_id = ?1 AND i.status IN ('completed', 'failed')"
-            ),
-            [execution.task.to_string()],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+    pub fn usage(&self, execution: &Execution, window: u32) -> Result<Usage, StorageError> {
+        let mut statement = self.connection.prepare_cached(
+            "WITH turns AS (
+                 SELECT i.id FROM model_invocations i JOIN attempts a ON a.id = i.attempt_id
+                 WHERE a.task_id = ?1 AND i.status = 'completed' AND EXISTS (
+                     SELECT 1 FROM session_messages m
+                     WHERE m.invocation_id = i.id AND m.superseded = 0)
+                 ORDER BY i.created_at DESC, i.rowid DESC LIMIT ?2)
+             SELECT EXISTS (
+                 SELECT 1 FROM tool_operations o
+                 WHERE o.invocation_id = t.id AND o.status = 'succeeded' AND o.superseded = 0
+                   AND NOT EXISTS (
+                       SELECT 1 FROM tool_operations p
+                       WHERE p.task_id = o.task_id AND p.status = 'succeeded'
+                         AND p.superseded = 0 AND p.rowid < o.rowid
+                         AND p.outcome_json IS o.outcome_json))
+             FROM turns t",
         )?;
+        let productive = statement
+            .query_map(params![execution.task.to_string(), window], |row| {
+                row.get::<_, bool>(0)
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let unproductive = productive.iter().take_while(|p| !**p).count() as u32;
         let tool_failures = self.connection.query_row(
             "SELECT count(*) FROM tool_operations WHERE task_id = ?1 AND status = 'failed'
              AND instr(coalesce(outcome_json, ''), ?2) != 2",
@@ -135,10 +143,9 @@ impl Database {
             |row| row.get(0),
         )?;
         Ok(Usage {
-            steps,
-            tokens: tokens.unsigned_abs(),
             tool_failures,
             failing_turns,
+            unproductive,
         })
     }
 
@@ -147,6 +154,7 @@ impl Database {
         execution: &Execution,
         invocation: InvocationId,
         usage: Option<crate::model::Usage>,
+        uncertain: bool,
     ) -> Result<(), StorageError> {
         let spent = usage
             .map(|usage| serde_json::to_string(&usage))
@@ -157,9 +165,15 @@ impl Database {
             tx.execute(
                 "UPDATE model_invocations SET status = ?2, request_json =
                      CASE WHEN ?3 IS NULL THEN request_json
-                     ELSE json_set(request_json, '$.rejected', json(?3)) END
+                     ELSE json_set(request_json, '$.rejected', json(?3)) END,
+                     reserved = CASE WHEN ?4 THEN reserved ELSE 0 END
                  WHERE id = ?1 AND status = 'intent'",
-                params![invocation.to_string(), failed.as_str(), spent],
+                params![
+                    invocation.to_string(),
+                    failed.as_str(),
+                    spent,
+                    uncertain && spent.is_none()
+                ],
             )?;
             Ok(())
         })

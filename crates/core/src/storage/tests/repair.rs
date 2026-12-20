@@ -332,7 +332,7 @@ fn call_model_after_repair(
     Ok((
         match begun {
             Begin::Ready(id, ()) => Some(id),
-            Begin::Ended | Begin::Repaired => None,
+            Begin::Ended | Begin::Repaired | Begin::Stopped(_) => None,
         },
         (),
     ))
@@ -679,6 +679,8 @@ fn a_call_without_reported_usage_counts_as_unknown_and_still_fills_the_budget() 
     let spent = db.spend(run)?;
     assert_eq!((spent.model_calls, spent.unreported_calls), (1, 1));
     assert_eq!(spent.tokens, 0);
-    assert!(db.usage(&execution)?.tokens >= 400);
+    let budget =
+        db.write(|tx| super::super::budget::spent(tx, super::super::budget::Scope::Run(run)))?;
+    assert!(budget.tokens >= 400);
     Ok(())
 }

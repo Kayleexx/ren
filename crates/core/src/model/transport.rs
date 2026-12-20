@@ -28,7 +28,11 @@ pub(super) async fn exchange(
         .map(Duration::from_secs);
     let mut whole = Vec::new();
     let mut pending = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(lost)? {
+    let cut = |error: reqwest::Error| match status.is_success() {
+        true => ModelError::Interrupted(unreachable(&error, endpoint).to_string()),
+        false => unreachable(&error, endpoint),
+    };
+    while let Some(chunk) = response.chunk().await.map_err(cut)? {
         if whole.len() + chunk.len() > MAX_RESPONSE_BYTES {
             return Err(ModelError::Terminal(
                 "model response is too large".to_owned(),

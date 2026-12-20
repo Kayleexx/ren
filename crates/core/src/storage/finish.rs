@@ -78,8 +78,8 @@ pub(super) fn finish(
         [run.to_string()],
     )?;
     tx.execute(
-        "UPDATE attempts SET status = ?2 WHERE task_id = ?1 AND status = 'running'",
-        params![task, attempt_state.as_str()],
+        "UPDATE attempts SET status = ?2, ended_at = ?3 WHERE task_id = ?1 AND status = 'running'",
+        params![task, attempt_state.as_str(), tx.now().0],
     )?;
     tx.execute(
         "UPDATE mailbox_messages SET consumed_at = ?3

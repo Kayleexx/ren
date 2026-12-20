@@ -1194,3 +1194,51 @@ async fn a_reply_full_of_bad_calls_still_reaches_the_model() -> TestResult {
     assert_eq!(answer(&client, "main", "go").await?, "recovered");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_task_needing_far_more_than_twenty_turns_runs_to_its_end() -> TestResult {
+    let turns = 30;
+    let mut rules =
+        vec![json!({ "role": "user", "reply": calls("read_file", json!({ "path": "f0.txt" })) })];
+    for k in 0..turns {
+        let next = if k + 1 == turns {
+            reply("read them all")
+        } else {
+            calls("read_file", json!({ "path": format!("f{}.txt", k + 1) }))
+        };
+        rules.insert(
+            0,
+            json!({ "role": "tool", "contains": format!("page {k}."), "reply": next }),
+        );
+    }
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), json!(rules))?;
+    for k in 0..turns {
+        std::fs::write(
+            fixture.temp.path().join(format!("work/f{k}.txt")),
+            format!("page {k}."),
+        )?;
+    }
+    let client = fixture.start().await?;
+    let run = client.submit("main", "read every page").await?;
+    let report = client.finished(run).await?;
+    assert_eq!(report.run.result.as_deref(), Some("read them all"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn turns_that_learn_nothing_new_stop_the_task_with_a_reason() -> TestResult {
+    let script = json!([
+        { "role": "tool", "times": 3, "reply": calls("read_file", json!({ "path": "note.txt", "limit": 5 })) },
+        { "role": "tool", "times": 3, "reply": calls("read_file", json!({ "path": "note.txt", "limit": 6 })) },
+        { "role": "tool", "times": 3, "reply": calls("read_file", json!({ "path": "note.txt", "limit": 7 })) },
+        { "reply": calls("read_file", json!({ "path": "note.txt" })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client.submit("main", "go around in circles").await?;
+    let report = client.finished(run).await?;
+    assert_eq!(report.run.status, RunState::Failed);
+    let error = report.run.error.unwrap_or_default();
+    assert!(error.contains("no new information"), "{error}");
+    Ok(())
+}

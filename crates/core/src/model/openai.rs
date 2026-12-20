@@ -28,6 +28,12 @@ impl OpenAiModel {
         self.endpoint.url().host_str() != Some("api.mistral.ai")
     }
 
+    // Google does not document whether its compatible endpoint counts thoughts in
+    // completion_tokens, so they are added: overcounting is the safe side of a budget.
+    fn separate_reasoning(&self) -> bool {
+        self.endpoint.url().host_str() == Some("generativelanguage.googleapis.com")
+    }
+
     fn body(&self, request: &ModelRequest) -> Value {
         let mut body = json!({
             "model": self.name,
@@ -82,7 +88,10 @@ impl OpenAiModel {
         if let Some(key) = &self.key {
             call = call.bearer_auth(key.expose());
         }
-        let mut stream = Stream::default();
+        let mut stream = Stream {
+            separate_reasoning: self.separate_reasoning(),
+            ..Stream::default()
+        };
         let streaming = self.streaming;
         let body = exchange(call, &self.endpoint, self.key.as_ref(), |line| {
             if streaming {
@@ -94,7 +103,7 @@ impl OpenAiModel {
         if streaming {
             stream.finish()
         } else {
-            let response = parse_complete(&body)?;
+            let response = parse_complete(&body, self.separate_reasoning())?;
             draft(&response.content);
             Ok(response)
         }
@@ -159,6 +168,8 @@ struct WireUsage {
     prompt_tokens_details: Option<PromptDetails>,
     #[serde(default)]
     prompt_cache_hit_tokens: Option<u64>,
+    #[serde(default)]
+    completion_tokens_details: Option<CompletionDetails>,
 }
 
 #[derive(Deserialize)]
@@ -167,15 +178,32 @@ struct PromptDetails {
     cached_tokens: Option<u64>,
 }
 
-impl From<WireUsage> for Usage {
-    fn from(usage: WireUsage) -> Self {
-        Self {
-            input_tokens: usage.prompt_tokens,
-            output_tokens: usage.completion_tokens,
-            cached_input_tokens: usage
+#[derive(Deserialize)]
+struct CompletionDetails {
+    #[serde(default)]
+    reasoning_tokens: Option<u64>,
+}
+
+impl WireUsage {
+    fn normalize(self, separate_reasoning: bool) -> Usage {
+        let reasoning = self
+            .completion_tokens_details
+            .and_then(|details| details.reasoning_tokens);
+        let extra = if separate_reasoning {
+            reasoning.unwrap_or(0)
+        } else {
+            0
+        };
+        Usage {
+            input_tokens: self.prompt_tokens,
+            output_tokens: self.completion_tokens + extra,
+            cached_input_tokens: self
                 .prompt_tokens_details
                 .and_then(|details| details.cached_tokens)
-                .or(usage.prompt_cache_hit_tokens),
+                .or(self.prompt_cache_hit_tokens),
+            cache_write_tokens: None,
+            reasoning_tokens: reasoning,
+            unreported: false,
         }
     }
 }
@@ -232,8 +260,9 @@ struct Stream {
     content: String,
     calls: BTreeMap<usize, PartialCall>,
     finish: Option<String>,
-    usage: Usage,
+    usage: Option<Usage>,
     model: Option<String>,
+    separate_reasoning: bool,
 }
 
 impl Stream {
@@ -244,8 +273,9 @@ impl Stream {
         if data == "[DONE]" {
             return Ok(());
         }
-        let chunk: Chunk = serde_json::from_str(data)
-            .map_err(|_| ModelError::transient("the model server sent an unreadable chunk"))?;
+        let chunk: Chunk = serde_json::from_str(data).map_err(|_| {
+            ModelError::Interrupted("the model server sent an unreadable chunk".to_owned())
+        })?;
         self.chunk(chunk, draft)
     }
 
@@ -260,7 +290,7 @@ impl Stream {
         }
         self.model = chunk.model.or(self.model.take());
         if let Some(usage) = chunk.usage {
-            self.usage = usage.into();
+            self.usage = Some(usage.normalize(self.separate_reasoning));
         }
         // Reasoning fields are deliberately ignored: private reasoning is never shown or stored.
         for choice in chunk.choices.into_iter().take(1) {
@@ -290,7 +320,11 @@ impl Stream {
 
     fn finish(self) -> Result<ModelResponse, ModelError> {
         let finish = match self.finish.as_deref() {
-            None => return Err(ModelError::transient("the response stream was interrupted")),
+            None => {
+                return Err(ModelError::Interrupted(
+                    "the response stream was interrupted".to_owned(),
+                ));
+            }
             Some("length") => FinishReason::Length,
             Some("content_filter") => {
                 return Err(ModelError::Terminal(
@@ -320,16 +354,20 @@ impl Stream {
             content: self.content,
             tool_calls,
             finish_reason: finish,
-            usage: self.usage,
+            usage: self.usage.unwrap_or(Usage::UNREPORTED),
             model: self.model,
         })
     }
 }
 
-fn parse_complete(body: &[u8]) -> Result<ModelResponse, ModelError> {
-    let chunk: Chunk = serde_json::from_slice(body)
-        .map_err(|_| ModelError::transient("the model server sent an unreadable response"))?;
-    let mut stream = Stream::default();
+fn parse_complete(body: &[u8], separate_reasoning: bool) -> Result<ModelResponse, ModelError> {
+    let chunk: Chunk = serde_json::from_slice(body).map_err(|_| {
+        ModelError::Interrupted("the model server sent an unreadable response".to_owned())
+    })?;
+    let mut stream = Stream {
+        separate_reasoning,
+        ..Stream::default()
+    };
     stream.chunk(chunk, &|_| {})?;
     stream.finish()
 }
@@ -395,13 +433,10 @@ mod tests {
     #[test]
     fn interrupted_and_broken_streams_are_never_complete() {
         let partial = r#"data: {"choices":[{"delta":{"content":"half"}}]}"#;
-        assert!(matches!(
-            feed(&[partial]),
-            Err(ModelError::Transient { .. })
-        ));
+        assert!(matches!(feed(&[partial]), Err(ModelError::Interrupted(_))));
         assert!(matches!(
             feed(&["data: {oops"]),
-            Err(ModelError::Transient { .. })
+            Err(ModelError::Interrupted(_))
         ));
     }
 

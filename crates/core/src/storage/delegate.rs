@@ -201,11 +201,25 @@ impl Database {
             } else {
                 return Ok(false);
             };
-            // The attempt ran as far as it could; resuming starts a new one.
+            park(tx, execution, reason)?;
+            Ok(true)
+        })
+    }
+}
+
+/// Stops an execution at a boundary until something it waits for changes. The attempt ran as
+/// far as it could; resuming starts a new one.
+pub(super) fn park(
+    tx: &Tx<'_>,
+    execution: &Execution,
+    reason: WaitReason,
+) -> Result<(), StorageError> {
+    {
+        {
             let ended = AttemptState::Running.transition(AttemptState::Succeeded)?;
             tx.execute(
-                "UPDATE attempts SET status = ?2 WHERE id = ?1",
-                params![execution.attempt.to_string(), ended.as_str()],
+                "UPDATE attempts SET status = ?2, ended_at = ?3 WHERE id = ?1",
+                params![execution.attempt.to_string(), ended.as_str(), tx.now().0],
             )?;
             set_task(tx, execution.task, TaskState::Waiting(reason))?;
             tx.execute(
@@ -218,8 +232,8 @@ impl Database {
                 params![execution.run.to_string(), waiting.as_str()],
             )?;
             tx.event(EventKind::RunWaiting { run: execution.run })?;
-            Ok(true)
-        })
+            Ok(())
+        }
     }
 }
 

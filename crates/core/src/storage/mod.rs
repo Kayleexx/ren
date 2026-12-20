@@ -5,6 +5,7 @@ mod activity;
 mod agents;
 mod attach;
 mod browse;
+mod budget;
 mod claim;
 mod continuation;
 mod delegate;
@@ -32,6 +33,7 @@ mod tests;
 mod workspaces;
 
 pub use attach::{Attached, Step, Unread};
+pub use budget::Limit;
 pub use claim::{LEASE, Next};
 pub use delegate::{MAX_CHILDREN, MAX_DEPTH};
 pub use execution::{

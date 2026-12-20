@@ -26,7 +26,6 @@ use tokio::{
     time,
 };
 
-const RUN_DEADLINE: Duration = Duration::from_secs(20 * 60);
 const FAILURE_PAUSE: Duration = Duration::from_secs(2);
 
 pub(crate) struct Connected {
@@ -168,6 +167,7 @@ impl Inner {
     ) -> Result<(), StorageError> {
         let cancel = self.hub.token(run);
         if let Some(execution) = self.store.call(move |db| db.claim(run)).await? {
+            let left = self.store.call(move |db| db.time_left(run)).await?;
             let failure = tokio::select! {
                 biased;
                 // Whoever cancelled has recorded the outcome; on shutdown the run is resumed.
@@ -177,10 +177,16 @@ impl Inner {
                 }
                 // The claim was lost, so nothing more from this execution may be written.
                 () = self.keep_alive(&execution) => None,
-                result = time::timeout(RUN_DEADLINE, self.drive(&execution, admission)) => match result {
+                result = time::timeout(left, self.drive(&execution, admission)) => match result {
                     Ok(Ok(())) | Ok(Err(RunError::Storage(StorageError::Superseded))) => None,
                     Ok(Err(error)) => Some(error.to_string()),
-                    Err(_) => Some("stopped: the task exceeded its time limit".to_owned()),
+                    Err(_) => {
+                        let ended = execution.clone();
+                        match self.store.call(move |db| db.out_of_time(&ended)).await {
+                            Ok(()) | Err(StorageError::Superseded) => None,
+                            Err(error) => return Err(error),
+                        }
+                    }
                 },
             };
             if let Some(reason) = failure {

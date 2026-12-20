@@ -11,7 +11,7 @@ use crate::{
     resource::{Admission, Governor, Pressure},
     secret::{Secret, redact},
     storage::{
-        Attached, Begin, Committed, EXCESS_CALLS, Entry, Execution, Gate, Observed, Owner,
+        Attached, Begin, Committed, EXCESS_CALLS, Entry, Execution, Gate, Limit, Observed, Owner,
         StorageError, Store, ToolRequest,
     },
     tool::{self, Effect, Sandbox, Tool},
@@ -20,9 +20,9 @@ use protocol::{AgentName, InvocationId, MemoryKind, OperationId, Role, RunId, To
 use std::{collections::HashSet, sync::Arc, time::Duration};
 use tokio::{sync::Semaphore, task::JoinSet};
 
-const MAX_STEPS: u32 = 20;
-const MAX_RUN_TOKENS: u64 = 400_000;
 const MAX_RETRIES: u32 = 3;
+/// Twice the identical-call limit: turns that only repeat what is already known.
+const STALL_TURNS: u32 = 8;
 const MAX_TOOL_FAILURES: u32 = 6;
 const MAX_REPEATS: u32 = 4;
 const MAX_CALLS_PER_TURN: usize = 16;
@@ -72,12 +72,11 @@ impl Harness<'_> {
                 }
                 continue;
             }
-            let usage = self.read(execution, |db, e| db.usage(e)).await?;
-            if usage.steps >= MAX_STEPS {
-                return failed(format!("stopped after {MAX_STEPS} model turns"));
-            }
-            if usage.tokens >= MAX_RUN_TOKENS {
-                return failed("stopped: the task used its token budget".to_owned());
+            let usage = self
+                .read(execution, |db, e| db.usage(e, STALL_TURNS))
+                .await?;
+            if usage.unproductive >= STALL_TURNS {
+                return self.exhaust(execution, Limit::Stalled).await;
             }
             if usage.tool_failures >= MAX_TOOL_FAILURES && usage.failing_turns > 1 {
                 return failed("stopped after repeated invalid or failing tool calls".to_owned());
@@ -128,6 +127,16 @@ impl Harness<'_> {
                 db.record_tool_turn(e, invocation, &response)
             })
             .await?;
+        }
+    }
+
+    async fn exhaust(&self, execution: &Execution, limit: Limit) -> Result<(), RunError> {
+        match self
+            .read(execution, move |db, e| db.exhaust(e, limit))
+            .await
+        {
+            Ok(()) | Err(StorageError::Superseded) => Ok(()),
+            Err(error) => Err(error.into()),
         }
     }
 
@@ -192,6 +201,7 @@ impl Harness<'_> {
                     Begin::Ready(begun, request) => (begun, request),
                     Begin::Repaired => return Ok(Generated::Repaired),
                     Begin::Ended => return Ok(Generated::Ended),
+                    Begin::Stopped(reason) => return failed(reason.to_owned()),
                 };
                 invocation = begun;
                 request.answer_directly = directly;
@@ -211,8 +221,9 @@ impl Harness<'_> {
                 Ok(response) => return Ok(Generated::Response(invocation, response)),
                 Err(rejected) => rejected,
             };
+            let uncertain = matches!(error, ModelError::Interrupted(_));
             self.read(execution, move |db, e| {
-                db.fail_invocation(e, invocation, usage)
+                db.fail_invocation(e, invocation, usage, uncertain)
             })
             .await?;
             let reason = self.clean(&error.to_string());
@@ -227,7 +238,11 @@ impl Harness<'_> {
                     retries += 1;
                     self.admission.rest(backoff(retries, retry_after)).await;
                 }
-                ModelError::Transient { .. } => {
+                ModelError::Interrupted(_) if retries < MAX_RETRIES => {
+                    retries += 1;
+                    self.admission.rest(backoff(retries, None)).await;
+                }
+                ModelError::Transient { .. } | ModelError::Interrupted(_) => {
                     return failed(format!("{reason} (gave up after {MAX_RETRIES} retries)"));
                 }
                 ModelError::ContextOverflow(_) if tight < MAX_TIGHTENING => tight += 1,

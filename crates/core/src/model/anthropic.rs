@@ -191,6 +191,9 @@ impl Stream {
                 .sum();
                 self.usage.cached_input_tokens =
                     message["usage"]["cache_read_input_tokens"].as_u64();
+                self.usage.cache_write_tokens =
+                    message["usage"]["cache_creation_input_tokens"].as_u64();
+                self.usage.unreported = message["usage"]["input_tokens"].as_u64().is_none();
             }
             "content_block_start" => {
                 let block = &event["content_block"];
@@ -246,7 +249,7 @@ impl Stream {
                     text(&event["error"]["type"]),
                     text(&event["error"]["message"])
                 );
-                return Err(ModelError::transient(message));
+                return Err(ModelError::Interrupted(message));
             }
             _ => {}
         }
@@ -254,7 +257,8 @@ impl Stream {
     }
 
     fn finish(self) -> Result<ModelResponse, ModelError> {
-        let interrupted = || ModelError::transient("the response stream was interrupted");
+        let interrupted =
+            || ModelError::Interrupted("the response stream was interrupted".to_owned());
         let stop = self.stop.filter(|_| self.done).ok_or_else(interrupted)?;
         let finish_reason = match stop.as_str() {
             "tool_use" => FinishReason::ToolCalls,
@@ -387,16 +391,13 @@ mod tests {
     fn unfinished_refused_and_failed_streams_are_never_answers() {
         let mut cut = tool_turn();
         cut.pop();
-        assert!(matches!(feed(&cut), Err(ModelError::Transient { .. })));
+        assert!(matches!(feed(&cut), Err(ModelError::Interrupted(_))));
         let refusal = [
             json!({"type":"message_delta","delta":{"stop_reason":"refusal"}}),
             json!({"type":"message_stop"}),
         ];
         assert!(matches!(feed(&refusal), Err(ModelError::Terminal(_))));
         let overloaded = [json!({"type":"error","error":{"type":"overloaded_error"}})];
-        assert!(matches!(
-            feed(&overloaded),
-            Err(ModelError::Transient { .. })
-        ));
+        assert!(matches!(feed(&overloaded), Err(ModelError::Interrupted(_))));
     }
 }

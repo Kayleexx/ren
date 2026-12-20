@@ -1,6 +1,8 @@
 use super::{
     Attached, Database, Entry, Execution, Recall, Recalled, StorageError, Tx,
     attach::attached,
+    budget,
+    delegate::park,
     execution::{owned, transcript},
     freshness::{self, Boundary, Redo, Seen, Verdict},
     graph, history,
@@ -8,7 +10,7 @@ use super::{
     recall::{held, recall},
 };
 use crate::model::Role;
-use protocol::{ErrorKind, InvocationId, RunId};
+use protocol::{ErrorKind, InvocationId, RunId, state::WaitReason};
 use rusqlite::{OptionalExtension, params};
 
 const MAX_CHANGES: usize = 8;
@@ -19,6 +21,8 @@ pub enum Begin<T> {
     Ready(InvocationId, T),
     Ended,
     Repaired,
+    /// A limit was reached; the run fails with this reason.
+    Stopped(&'static str),
 }
 
 #[derive(Debug, Default)]
@@ -29,6 +33,8 @@ pub struct Snapshot {
     pub earlier: Vec<Earlier>,
     pub files: Vec<Attached>,
     pub connections: Vec<Recalled>,
+    /// Calls cited as evidence by the objective, never evicted from its context.
+    pub cited: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -236,6 +242,7 @@ fn gather(
         earlier,
         files: attached(tx, run)?,
         connections,
+        cited: Vec::new(),
     })))
 }
 
@@ -274,6 +281,10 @@ impl Database {
             if enforce_in(tx, execution.run)? {
                 return Ok(Begin::Ended);
             }
+            if budget::stopped(tx, execution.run)?.is_some() {
+                park(tx, execution, WaitReason::Input)?;
+                return Ok(Begin::Ended);
+            }
             let session = execution.session.to_string();
             freshness::age_reports(tx, &session)?;
             let snapshot = match gather(tx, execution, history_bytes)? {
@@ -286,6 +297,18 @@ impl Database {
             let recalled = serde_json::to_string(&used)?;
             let (request, record, blocks) = prepare(snapshot)
                 .map_err(|reason| StorageError::rejected(ErrorKind::InvalidInput, reason))?;
+            let input: usize = blocks.iter().map(|block| block.tokens).sum();
+            let reserve = input as u64 + u64::from(execution.config.model.token_limits().1);
+            if let Some(limit) = budget::check(tx, execution.run, reserve)? {
+                return match budget::scope(tx, execution.run)? {
+                    budget::Scope::Objective(root) => {
+                        budget::stop(tx, root, limit.stop())?;
+                        park(tx, execution, WaitReason::Input)?;
+                        Ok(Begin::Ended)
+                    }
+                    budget::Scope::Run(_) => Ok(Begin::Stopped(limit.reason())),
+                };
+            }
             let id = InvocationId::new(tx.new_id());
             let run = execution.run.to_string();
             let generation: Option<u32> = tx
@@ -295,13 +318,14 @@ impl Database {
                 .optional()?;
             tx.execute(
                 "INSERT INTO model_invocations (id, attempt_id, status, request_json,
-                     created_at, generation) VALUES (?1, ?2, 'intent', ?3, ?4, ?5)",
+                     created_at, generation, reserved) VALUES (?1, ?2, 'intent', ?3, ?4, ?5, ?6)",
                 params![
                     id.to_string(),
                     execution.attempt.to_string(),
                     record,
                     tx.now().0,
-                    generation.unwrap_or(0)
+                    generation.unwrap_or(0),
+                    reserve as i64
                 ],
             )?;
             let mut insert = tx.prepare_cached(

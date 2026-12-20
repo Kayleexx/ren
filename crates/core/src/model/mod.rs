@@ -101,6 +101,23 @@ pub struct Usage {
     pub output_tokens: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cached_input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unreported: bool,
+}
+
+impl Usage {
+    pub const UNREPORTED: Self = Self {
+        input_tokens: 0,
+        output_tokens: 0,
+        cached_input_tokens: None,
+        cache_write_tokens: None,
+        reasoning_tokens: None,
+        unreported: true,
+    };
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -129,6 +146,8 @@ pub enum ModelError {
     Terminal(String),
     #[error("the request does not fit the model's context window: {0}")]
     ContextOverflow(String),
+    #[error("{0}")]
+    Interrupted(String),
 }
 
 impl ModelError {
@@ -137,6 +156,10 @@ impl ModelError {
             message: message.into(),
             retry_after: None,
         }
+    }
+
+    pub fn retryable(&self) -> bool {
+        matches!(self, Self::Transient { .. } | Self::Interrupted(_))
     }
 }
 
