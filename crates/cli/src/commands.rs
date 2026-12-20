@@ -384,6 +384,12 @@ pub(crate) struct GoalArgs {
         help = "Stop after this many minutes, waiting included"
     )]
     deadline: Option<u64>,
+    #[arg(
+        long,
+        requires = "goal",
+        help = "Have another agent check the result before it finishes (uses the same budget)"
+    )]
+    review: bool,
 }
 
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
@@ -409,6 +415,7 @@ impl GoalArgs {
         budget.calls = self.calls.or(budget.calls);
         budget.active_secs = self.minutes.map_or(budget.active_secs, |m| m * 60);
         budget.helpers = self.helpers.unwrap_or(budget.helpers);
+        budget.review = self.review;
         budget.deadline = self.deadline.map(|minutes| {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

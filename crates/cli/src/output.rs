@@ -190,6 +190,12 @@ pub(crate) fn objective_lines(view: &protocol::ObjectiveView) -> Vec<String> {
             lines.push(format!("           {}", line(note, 120)));
         }
     }
+    if let Some(review) = &view.review {
+        lines.push(format!(
+            "  review   advice from another agent, not proof: {}",
+            line(review, 200)
+        ));
+    }
     for helper in &view.helpers {
         let state = if helper.done { "done" } else { "working" };
         lines.push(format!(
@@ -208,6 +214,17 @@ pub(crate) fn objective_lines(view: &protocol::ObjectiveView) -> Vec<String> {
         s.active_secs / 60,
         b.active_secs / 60
     ));
+    lines.push(match view.cost_ceiling() {
+        Some((_, 0.0)) => "  cost     none".to_owned(),
+        Some((spent, cap)) => format!(
+            "  cost     at most ${spent:.2} so far, at most ${cap:.2} for the whole budget \
+             (an upper bound from the provider's listed prices)"
+        ),
+        None => {
+            "  cost     unknown: the provider lists no reliable price, so only tokens are limited"
+                .to_owned()
+        }
+    });
     lines.push(format!(
         "  tokens   {} reused from cache, {} for calls that were cut off, {} call(s) estimated",
         s.cached_tokens, s.uncertain_tokens, s.unreported_calls

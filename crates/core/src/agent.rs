@@ -296,10 +296,13 @@ impl Runtime {
                 Response::Accepted(run)
             }
             Request::Objective { run, action } => {
-                let view = store
-                    .call(move |db| db.change_objective(run, &action))
+                let (mut view, model) = store
+                    .call(move |db| Ok((db.change_objective(run, &action)?, db.model_of(run)?)))
                     .await
                     .map_err(storage_error)?;
+                if let Some(model) = model {
+                    view.price = self.price(&model);
+                }
                 self.settle().await?;
                 Response::Objective(Box::new(view))
             }
@@ -376,14 +379,19 @@ impl Runtime {
                     .map_err(storage_error)?,
             ),
             Request::Inspect { run } => {
-                let mut report = store
+                let report = store
                     .call(move |db| {
                         let mut report = db.inspect_run(run)?;
                         report.objective = db.objective(run)?.filter(|o| o.run == run);
-                        Ok(report)
+                        let model = db.model_of(run)?;
+                        Ok((report, model))
                     })
                     .await
                     .map_err(storage_error)?;
+                let (mut report, model) = report;
+                if let (Some(objective), Some(model)) = (report.objective.as_mut(), model) {
+                    objective.price = self.price(&model);
+                }
                 self.explain_wait(&mut report.run);
                 Response::Report(Box::new(report))
             }
@@ -702,6 +710,21 @@ impl Runtime {
     }
 
     /// Adds the live reason a run has not started, which storage does not keep.
+    fn price(&self, model: &protocol::ModelSettings) -> protocol::Price {
+        match model {
+            protocol::ModelSettings::OpenaiCompatible { endpoint, name, .. }
+                if !model.is_local() =>
+            {
+                crate::model::remote::price_of(
+                    &self.inner.data_dir,
+                    endpoint.url().as_ref(),
+                    name.as_str(),
+                )
+            }
+            _ => protocol::Price::Free,
+        }
+    }
+
     fn explain_wait(&self, run: &mut RunView) {
         if run.waiting.is_none() && matches!(run.status, RunState::Queued | RunState::Running) {
             run.waiting = self.inner.hub.waiting(run.id);

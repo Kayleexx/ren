@@ -62,6 +62,7 @@ pub(in crate::tui) enum Overlay {
     Goal {
         goal: String,
         preset: usize,
+        review: bool,
     },
 }
 

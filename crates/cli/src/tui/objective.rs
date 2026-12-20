@@ -28,6 +28,7 @@ pub(super) fn steer(
                     active_secs: b.active_secs.saturating_mul(2),
                     deadline: None,
                     helpers: b.helpers,
+                    review: b.review,
                 },
             })
         }
@@ -129,6 +130,20 @@ pub(super) fn lines(
             g.sep, spent.unreported_calls
         ));
     }
+    if let Some(review) = &objective.review {
+        let text = format!("review by another agent (advice, not proof): {review}");
+        for line in wrap(&text, width) {
+            lines.push(Line::styled(line, theme.muted));
+        }
+    }
+    match objective.cost_ceiling() {
+        Some((_, 0.0)) => {}
+        Some((spent, cap)) => used.push_str(&format!(
+            " {} at most ${spent:.2} of at most ${cap:.2}",
+            g.sep
+        )),
+        None => used.push_str(&format!(" {} cost unknown", g.sep)),
+    }
     for line in wrap(&used, width) {
         lines.push(Line::styled(line, theme.muted));
     }
@@ -136,7 +151,13 @@ pub(super) fn lines(
     lines
 }
 
-pub(super) fn card(app: &App, rows: &Rows<'_>, goal: &str, chosen: usize) -> Vec<Line<'static>> {
+pub(super) fn card(
+    app: &App,
+    rows: &Rows<'_>,
+    goal: &str,
+    chosen: usize,
+    review: bool,
+) -> Vec<Line<'static>> {
     let mut lines = rows.prose(goal, Style::new());
     lines.push(Line::default());
     let Some(model) = app.workspace.as_ref().map(|w| &w.model) else {
@@ -164,6 +185,11 @@ pub(super) fn card(app: &App, rows: &Rows<'_>, goal: &str, chosen: usize) -> Vec
         format!("up to {calls} model calls"),
         format!("up to {} of working time", minutes(budget.active_secs)),
         format!("{} helpers at once", budget.helpers),
+        if review {
+            "another agent checks the result before it finishes".to_owned()
+        } else {
+            "no extra check by another agent".to_owned()
+        },
     ] {
         lines.push(rows.row(false, &line));
     }
@@ -171,7 +197,7 @@ pub(super) fn card(app: &App, rows: &Rows<'_>, goal: &str, chosen: usize) -> Vec
     let cost = if model.is_local() {
         "Runs on this computer."
     } else {
-        "The limit is in tokens; ren cannot see this provider's prices."
+        "The limit is in tokens; the task page shows the most it can cost when the provider lists prices."
     };
     lines.extend(rows.prose(
         &format!(
@@ -182,7 +208,7 @@ pub(super) fn card(app: &App, rows: &Rows<'_>, goal: &str, chosen: usize) -> Vec
         rows.theme.muted,
     ));
     lines.push(Line::default());
-    lines.push(rows.muted("left/right budget    enter start    esc back"));
+    lines.push(rows.muted("left/right budget    tab review    enter start    esc back"));
     lines
 }
 

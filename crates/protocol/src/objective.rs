@@ -8,6 +8,8 @@ pub struct Budget {
     pub active_secs: u64,
     pub deadline: Option<Timestamp>,
     pub helpers: u32,
+    #[serde(default)]
+    pub review: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,6 +44,7 @@ impl Preset {
             active_secs: minutes * 60,
             deadline: None,
             helpers: if model.is_local() { 2 } else { 4 },
+            review: false,
         }
     }
 }
@@ -193,6 +196,24 @@ pub struct ObjectiveView {
     pub requirements: Vec<RequirementView>,
     pub helpers: Vec<HelperView>,
     pub confirmed: bool,
+    #[serde(default)]
+    pub price: crate::Price,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<String>,
+}
+
+impl ObjectiveView {
+    pub fn cost_ceiling(&self) -> Option<(f64, f64)> {
+        let per_token = match self.price {
+            crate::Price::Free => 0.0,
+            crate::Price::Paid { input, output } => input.max(output) as f64 / 1e12,
+            crate::Price::Unknown => return None,
+        };
+        Some((
+            self.spent.tokens as f64 * per_token,
+            self.budget.tokens as f64 * per_token,
+        ))
+    }
 }
 
 impl ObjectiveView {

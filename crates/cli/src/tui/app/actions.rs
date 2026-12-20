@@ -163,6 +163,7 @@ impl App {
                 self.overlay = Some(Overlay::Goal {
                     goal: goal.to_owned(),
                     preset: 1,
+                    review: false,
                 });
             }
             "inbox" => {

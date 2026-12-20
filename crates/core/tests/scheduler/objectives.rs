@@ -160,6 +160,7 @@ async fn an_objective_runs_a_thousand_turns_with_a_bounded_prompt() -> TestResul
         active_secs: 3600,
         deadline: None,
         helpers: 1,
+        review: false,
     };
     let run = client
         .start("main", "read the book page by page", Some(budget))
@@ -388,5 +389,43 @@ fn budget(calls: u64) -> Budget {
         active_secs: 3600,
         deadline: None,
         helpers: 2,
+        review: false,
     }
+}
+
+#[tokio::test]
+async fn a_requested_review_by_another_agent_comes_before_the_answer_and_is_only_advice()
+-> TestResult {
+    let script = json!([
+        { "seen": "Report from @sora", "contains": "[done", "reply": reply("the word is heliotrope") },
+        { "contains": "Helpers still working", "reply": reply("waiting") },
+        { "contains": "[done", "seen": "independent review",
+          "reply": call("v1", "delegate", json!({ "agent": "sora",
+              "task": "Review: does c1 show the word? c1 says heliotrope" })) },
+        { "contains": "r1 [pending]", "seen": "heliotrope",
+          "reply": call("p2", "progress", json!({ "id": "r1", "state": "done", "evidence": ["c1"] })) },
+        { "contains": "r1 [pending]", "reply": call("c1", "read_file", json!({ "path": "note.txt" })) },
+        { "contains": "No requirements recorded",
+          "reply": call("p1", "progress", json!({ "id": "r1", "text": "find the word", "state": "pending" })) },
+        { "role": "user", "contains": "Review:", "reply": reply("supported: c1 shows heliotrope") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    client.agent("sora").await?;
+    client.allow_delegation("main").await?;
+    let mut reviewed = budget(50);
+    reviewed.review = true;
+    let run = client
+        .start("main", "find the word", Some(reviewed))
+        .await?;
+    let report = client.finished(run).await?;
+    assert_eq!(
+        report.run.result.as_deref(),
+        Some("the word is heliotrope"),
+        "{report:?}"
+    );
+    let objective = report.objective.ok_or("no objective")?;
+    assert!(objective.review.is_some_and(|r| r.contains("supported")));
+    assert_eq!(objective.requirements[0].support, Some(Support::Current));
+    Ok(())
 }

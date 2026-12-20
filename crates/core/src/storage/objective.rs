@@ -26,12 +26,13 @@ type Row = (
     Option<String>,
     bool,
     Option<String>,
+    bool,
 );
 
 mod helpers;
 mod requirements;
 
-pub(super) use helpers::{active_helpers, assigned, deliver, parked, wake};
+pub(super) use helpers::{active_helpers, assigned, deliver, parked, review_pending, wake};
 pub(super) use requirements::{outstanding, requirements};
 
 const MAX_TEXT: usize = 300;
@@ -47,7 +48,7 @@ pub(super) fn create(
         .map_err(|reason| StorageError::rejected(ErrorKind::InvalidInput, reason))?;
     tx.execute(
         "INSERT INTO objectives (run_id, goal, tokens, calls, active_ms, deadline_at, helpers,
-             created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+             created_at, review) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             run.to_string(),
             goal,
@@ -56,7 +57,8 @@ pub(super) fn create(
             (budget.active_secs * 1000) as i64,
             budget.deadline.map(|at| at.0),
             budget.helpers,
-            tx.now().0
+            tx.now().0,
+            budget.review
         ],
     )?;
     Ok(())
@@ -154,6 +156,14 @@ pub(super) fn status(tx: &Tx<'_>, root: RunId) -> Result<Option<String>, Storage
             ));
         }
     }
+    if view.budget.review {
+        text.push_str(
+            "The user asked for an independent review: once every requirement is settled, ask \
+             another agent with `delegate` to check them against the evidence you cite, starting \
+             the task with 'Review:' and quoting that evidence. Its report is advice to weigh, \
+             not proof.\n",
+        );
+    }
     let working: Vec<String> = view
         .helpers
         .iter()
@@ -183,7 +193,7 @@ fn view(tx: &Tx<'_>, root: RunId, detailed: bool) -> Result<Option<ObjectiveView
     let row: Option<Row> = tx
         .query_row(
             "SELECT goal, revision, tokens, calls, active_ms, deadline_at, helpers, stop, confirmed,
-                 stop_detail FROM objectives WHERE run_id = ?1",
+                 stop_detail, review FROM objectives WHERE run_id = ?1",
             [root.to_string()],
             |row| {
                 Ok((
@@ -197,6 +207,7 @@ fn view(tx: &Tx<'_>, root: RunId, detailed: bool) -> Result<Option<ObjectiveView
                     row.get(7)?,
                     row.get(8)?,
                     row.get(9)?,
+                    row.get(10)?,
                 ))
             },
         )
@@ -212,6 +223,7 @@ fn view(tx: &Tx<'_>, root: RunId, detailed: bool) -> Result<Option<ObjectiveView
         stop,
         confirmed,
         detail,
+        review,
     )) = row
     else {
         return Ok(None);
@@ -272,6 +284,7 @@ fn view(tx: &Tx<'_>, root: RunId, detailed: bool) -> Result<Option<ObjectiveView
             active_secs: secs(active_ms),
             deadline: deadline.map(Timestamp),
             helpers,
+            review,
         },
         spent: Spent {
             tokens: spent.tokens,
@@ -288,10 +301,26 @@ fn view(tx: &Tx<'_>, root: RunId, detailed: bool) -> Result<Option<ObjectiveView
         requirements: requirements(tx, root)?,
         helpers: helpers_view,
         confirmed,
+        price: protocol::Price::Unknown,
+        review: review
+            .then(|| helpers::review_report(tx, root))
+            .transpose()?
+            .flatten(),
     }))
 }
 
 impl Database {
+    pub fn model_of(&self, run: RunId) -> Result<Option<protocol::ModelSettings>, StorageError> {
+        let config: Option<String> = self.connection.query_row(
+            "SELECT config_json FROM runs WHERE id = ?1",
+            [run.to_string()],
+            |row| row.get(0),
+        )?;
+        Ok(config
+            .and_then(|json| serde_json::from_str::<super::RunConfig>(&json).ok())
+            .map(|config| config.model))
+    }
+
     pub fn continue_run(
         &mut self,
         stopped: RunId,

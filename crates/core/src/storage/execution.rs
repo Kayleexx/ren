@@ -263,7 +263,9 @@ impl Database {
                     super::delegate::park(tx, execution, WaitReason::Dependency)?;
                     return Ok(Committed::Ended);
                 }
-                if super::objective::outstanding(tx, execution.run)? {
+                if super::objective::outstanding(tx, execution.run)?
+                    || super::objective::review_pending(tx, execution)?
+                {
                     accept_response(tx, execution, invocation, response)?;
                     return Ok(Committed::Continue);
                 }

@@ -82,9 +82,10 @@ pub struct HostedProvider {
 }
 
 /// What a provider's own API says a model costs. Most say nothing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Price {
+    #[default]
     Unknown,
     Free,
     /// Millionths of a US dollar per million tokens.

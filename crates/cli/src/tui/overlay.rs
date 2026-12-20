@@ -362,9 +362,13 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
                 rows.muted("leave it empty for no name    enter save    esc back"),
             ],
         ),
-        Overlay::Goal { goal, preset } => (
+        Overlay::Goal {
+            goal,
+            preset,
+            review,
+        } => (
             "objective",
-            super::objective::card(app, &rows, goal, *preset),
+            super::objective::card(app, &rows, goal, *preset, *review),
         ),
         Overlay::ConfirmShutdown => {
             let working = app.runs.iter().filter(|r| unfinished(r.status)).count();

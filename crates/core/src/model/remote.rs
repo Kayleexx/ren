@@ -16,6 +16,13 @@ use std::{
 const CACHE: &str = "models.json";
 const TIMEOUT: Duration = Duration::from_secs(30);
 
+pub(crate) fn price_of(data_dir: &Path, endpoint: &str, model: &str) -> Price {
+    cached(data_dir)
+        .remove(endpoint)
+        .and_then(|list| list.models.into_iter().find(|m| m.id == model))
+        .map_or(Price::Unknown, |m| m.price)
+}
+
 fn cached(data_dir: &Path) -> BTreeMap<String, ModelList> {
     fs::read(data_dir.join(CACHE))
         .ok()
@@ -138,17 +145,27 @@ fn price(pricing: &Value) -> Price {
             .and_then(|text| text.parse::<f64>().ok())
             .filter(|value| *value >= 0.0)
     };
+    let extra = |field: &str| pricing[field].is_null() || read(field).is_some();
+    let fees = ["request", "image", "web_search"]
+        .iter()
+        .any(|field| read(field).unwrap_or(0.0) > 0.0);
+    if !extra("input_cache_write") || !extra("internal_reasoning") || fees {
+        return Price::Unknown;
+    }
     match (read("prompt"), read("completion")) {
         (Some(input), Some(output)) if input == 0.0 && output == 0.0 => {
-            if read("request").unwrap_or(0.0) == 0.0 {
-                Price::Free
-            } else {
-                Price::Unknown
-            }
+            let charged = [
+                "input_cache_write",
+                "input_cache_read",
+                "internal_reasoning",
+            ]
+            .iter()
+            .any(|field| read(field).unwrap_or(0.0) > 0.0);
+            if charged { Price::Unknown } else { Price::Free }
         }
         (Some(input), Some(output)) => Price::Paid {
-            input: (input * 1e12).round() as u64,
-            output: (output * 1e12).round() as u64,
+            input: (input.max(read("input_cache_write").unwrap_or(0.0)) * 1e12).round() as u64,
+            output: (output.max(read("internal_reasoning").unwrap_or(0.0)) * 1e12).round() as u64,
         },
         _ => Price::Unknown,
     }
@@ -187,6 +204,23 @@ mod tests {
             }
         );
         assert_eq!(models[2].price, Price::Unknown);
+        let bound = |pricing: Value| price(&pricing);
+        assert_eq!(
+            bound(json!({ "prompt": "0.000001", "completion": "0.000002",
+                          "input_cache_write": "0.0000015", "internal_reasoning": "0.000003" })),
+            Price::Paid {
+                input: 1_500_000,
+                output: 3_000_000
+            }
+        );
+        assert_eq!(
+            bound(json!({ "prompt": "0.000001", "completion": "0.000002", "request": "0.01" })),
+            Price::Unknown
+        );
+        assert_eq!(
+            bound(json!({ "prompt": "0", "completion": "0", "input_cache_read": "0.000001" })),
+            Price::Unknown
+        );
         assert_eq!(models[3].tools, Some(false));
         assert_eq!((models[4].tools, models[4].context_tokens), (None, None));
     }

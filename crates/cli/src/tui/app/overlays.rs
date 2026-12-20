@@ -129,7 +129,11 @@ impl App {
                 self.overlay = Some(Overlay::YourName(name));
                 vec![]
             }
-            Overlay::Goal { goal, mut preset } => {
+            Overlay::Goal {
+                goal,
+                mut preset,
+                mut review,
+            } => {
                 match key.code {
                     _ if cancel => {
                         self.composer.set(format!("/goal {goal}"));
@@ -138,16 +142,22 @@ impl App {
                     }
                     KeyCode::Left => preset = preset.saturating_sub(1),
                     KeyCode::Right => preset = (preset + 1).min(protocol::Preset::ALL.len() - 1),
+                    KeyCode::Tab => review = !review,
                     KeyCode::Enter => {
                         let Some(model) = self.workspace.as_ref().map(|w| w.model.clone()) else {
                             return vec![];
                         };
-                        let budget = protocol::Preset::ALL[preset].budget(&model);
+                        let mut budget = protocol::Preset::ALL[preset].budget(&model);
+                        budget.review = review;
                         return self.send(self.selected.clone(), None, &goal, Some(budget));
                     }
                     _ => {}
                 }
-                self.overlay = Some(Overlay::Goal { goal, preset });
+                self.overlay = Some(Overlay::Goal {
+                    goal,
+                    preset,
+                    review,
+                });
                 vec![]
             }
             Overlay::ConfirmShutdown => {
