@@ -21,7 +21,8 @@ impl Database {
         Ok(entries)
     }
 
-    pub fn transcript(
+    #[cfg(test)]
+    pub(crate) fn transcript(
         &self,
         execution: &Execution,
         max_bytes: usize,
