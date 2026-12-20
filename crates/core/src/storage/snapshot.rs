@@ -3,11 +3,12 @@ use super::{
     attach::attached,
     budget,
     delegate::park,
-    execution::{owned, transcript},
+    execution::owned,
     freshness::{self, Boundary, Redo, Seen, Verdict},
     graph, history, objective,
     policy::enforce_in,
     recall::{held, recall},
+    transcript::transcript,
 };
 use crate::model::Role;
 use protocol::{ErrorKind, InvocationId, RunId, state::WaitReason};

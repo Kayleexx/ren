@@ -32,6 +32,7 @@ mod snapshot;
 mod store;
 #[cfg(test)]
 mod tests;
+mod transcript;
 mod workspaces;
 
 pub use attach::{Attached, Step, Unread};

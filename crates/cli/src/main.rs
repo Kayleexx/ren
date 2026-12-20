@@ -21,6 +21,7 @@ mod control;
 mod doctor;
 mod grammar;
 mod memory;
+mod objective;
 mod output;
 mod settings;
 mod tui;
@@ -84,14 +85,14 @@ pub(crate) enum Command {
         #[arg(long)]
         detach: bool,
         #[command(flatten)]
-        goal: commands::GoalArgs,
+        goal: objective::GoalArgs,
     },
     #[command(about = "Pause, resume, raise the budget of, revise or confirm an objective")]
     Objective {
         #[arg(help = "Task id from `ren work`")]
         run: String,
         #[command(subcommand)]
-        action: commands::ObjectiveCommand,
+        action: objective::ObjectiveCommand,
     },
     #[command(about = "Continue a failed or stopped task, keeping what it already did")]
     Continue {

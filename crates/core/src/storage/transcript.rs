@@ -1,0 +1,147 @@
+use super::{Database, Entry, Execution, StorageError, parse_id};
+use crate::model::{Message, Role};
+use protocol::RunId;
+use rusqlite::params;
+
+impl Database {
+    pub fn latest_turn(&self, execution: &Execution) -> Result<Vec<Entry>, StorageError> {
+        let mut entries = entries(
+            &self.connection,
+            "SELECT m.run_id, m.role, m.content, m.tool_calls_json, m.tool_call_id,
+                 m.invocation_id, m.seq, m.tokens
+             FROM session_messages m
+             WHERE m.session_id = ?1 AND m.run_id = ?2 AND m.superseded = 0
+               AND m.seq >= coalesce((SELECT max(l.seq) FROM session_messages l
+                   WHERE l.session_id = ?1 AND l.run_id = ?2 AND l.superseded = 0
+                     AND l.role = 'assistant'), 0)
+             ORDER BY m.seq",
+            execution,
+        )?;
+        in_call_order(&mut entries);
+        Ok(entries)
+    }
+
+    pub fn transcript(
+        &self,
+        execution: &Execution,
+        max_bytes: usize,
+    ) -> Result<Vec<Entry>, StorageError> {
+        transcript(&self.connection, execution, max_bytes)
+    }
+}
+
+pub(super) fn transcript(
+    connection: &rusqlite::Connection,
+    execution: &Execution,
+    max_bytes: usize,
+) -> Result<Vec<Entry>, StorageError> {
+    let mut statement = connection.prepare(
+        "SELECT m.run_id, m.role, CASE WHEN r.outdated AND m.role = 'assistant' THEN
+                    '[outdated: information behind this answer has changed]' || char(10)
+                    ELSE '' END || m.content,
+                m.tool_calls_json, m.tool_call_id, m.invocation_id, m.seq, m.tokens
+         FROM session_messages m JOIN runs r ON r.id = m.run_id
+         WHERE m.session_id = ?1 AND m.superseded = 0
+           AND (r.status = 'completed' AND r.withheld = 0 OR r.id = ?2)
+         ORDER BY m.seq DESC",
+    )?;
+    let mut rows = statement.query(params![
+        execution.session.to_string(),
+        execution.run.to_string()
+    ])?;
+    let mut entries: Vec<Entry> = Vec::new();
+    let mut bytes = 0;
+    while let Some(row) = rows.next()? {
+        let run: RunId = parse_id(row.get(0)?)?;
+        if bytes > max_bytes && entries.last().is_some_and(|e| e.run != run) {
+            break;
+        }
+        let role: String = row.get(1)?;
+        let calls: Option<String> = row.get(3)?;
+        let invocation: Option<String> = row.get(5)?;
+        let content: String = row.get(2)?;
+        bytes += content.len() + calls.as_ref().map_or(0, String::len);
+        entries.push(Entry {
+            run,
+            seq: row.get(6)?,
+            message: Message {
+                role: Role::parse(&role).ok_or(StorageError::Value(role))?,
+                content,
+                tool_calls: calls
+                    .map(|json| serde_json::from_str(&json))
+                    .transpose()?
+                    .unwrap_or_default(),
+                tool_call_id: row.get(4)?,
+            },
+            invocation: invocation.map(parse_id).transpose()?,
+            tokens: row
+                .get::<_, Option<i64>>(7)?
+                .filter(|_| run == execution.run)
+                .map(|t| t.unsigned_abs() as usize),
+        });
+    }
+    entries.reverse();
+    in_call_order(&mut entries);
+    Ok(entries)
+}
+
+fn entries(
+    connection: &rusqlite::Connection,
+    sql: &str,
+    execution: &Execution,
+) -> Result<Vec<Entry>, StorageError> {
+    let mut statement = connection.prepare_cached(sql)?;
+    let rows = statement.query_map(
+        params![execution.session.to_string(), execution.run.to_string()],
+        |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, i64>(6)?,
+                row.get::<_, Option<i64>>(7)?,
+            ))
+        },
+    )?;
+    let mut entries = Vec::new();
+    for row in rows {
+        let (run, role, content, calls, tool_call_id, invocation, seq, tokens) = row?;
+        entries.push(Entry {
+            run: parse_id(run)?,
+            seq,
+            message: Message {
+                role: Role::parse(&role).ok_or(StorageError::Value(role))?,
+                content,
+                tool_calls: calls
+                    .map(|json| serde_json::from_str(&json))
+                    .transpose()?
+                    .unwrap_or_default(),
+                tool_call_id,
+            },
+            invocation: invocation.map(parse_id).transpose()?,
+            tokens: tokens.map(|t| t.unsigned_abs() as usize),
+        });
+    }
+    Ok(entries)
+}
+
+fn in_call_order(entries: &mut [Entry]) {
+    let mut rest = entries;
+    while let Some((turn, after)) = rest.split_first_mut() {
+        let results = after
+            .iter()
+            .take_while(|e| e.message.role == Role::Tool && e.run == turn.run)
+            .count();
+        let (results, after) = after.split_at_mut(results);
+        let asked = &turn.message.tool_calls;
+        results.sort_by_key(|result| {
+            asked
+                .iter()
+                .position(|call| Some(&call.id) == result.message.tool_call_id.as_ref())
+        });
+        rest = after;
+    }
+}
