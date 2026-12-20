@@ -22,6 +22,7 @@ mod memory;
 mod memory_map;
 mod memory_view;
 mod motion;
+mod objective;
 mod overlay;
 mod permissions;
 mod pet;

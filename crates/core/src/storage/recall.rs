@@ -255,6 +255,7 @@ fn current_notes(
     reader: &Reader,
     run: RunId,
     session: &str,
+    with_notes: bool,
 ) -> Result<(Vec<Found>, Vec<Found>), StorageError> {
     let input: String = tx.query_row(
         "SELECT input FROM runs WHERE id = ?1",
@@ -271,6 +272,9 @@ fn current_notes(
     };
     let mut rules = listed("m.urgency = 'rule'", "m.updated_at, m.id", usize::MAX)?;
     because(&mut rules, "a rule in force");
+    if !with_notes {
+        return Ok((rules, Vec::new()));
+    }
     let mut notes = listed(
         "m.urgency = 'decision'",
         "m.updated_at DESC, m.id DESC",
@@ -304,7 +308,11 @@ fn current_notes(
     Ok((rules, notes))
 }
 
-pub(super) fn recall(tx: &Tx<'_>, execution: &Execution) -> Result<Recall, StorageError> {
+pub(super) fn recall(
+    tx: &Tx<'_>,
+    execution: &Execution,
+    with_notes: bool,
+) -> Result<Recall, StorageError> {
     let run = execution.run;
     let reader = reader(tx, run)?;
     for scope in [
@@ -318,7 +326,8 @@ pub(super) fn recall(tx: &Tx<'_>, execution: &Execution) -> Result<Recall, Stora
         let scope = shared_scope(&reader.workspace);
         notice::depend(tx, run, &format!("scope:{scope}"))?;
     }
-    let (rules, notes) = current_notes(tx, &reader, run, &execution.session.to_string())?;
+    let session = execution.session.to_string();
+    let (rules, notes) = current_notes(tx, &reader, run, &session, with_notes)?;
     depend_on(tx, run, &reader, &rules)?;
     depend_on(tx, run, &reader, &notes)?;
     let plain = |found: Vec<Found>| found.into_iter().map(|f| f.recalled).collect();
@@ -335,7 +344,7 @@ pub(super) fn recall_now(tx: &Tx<'_>, run: RunId) -> Result<Recall, StorageError
         [run.to_string()],
         |row| row.get(0),
     )?;
-    let (rules, notes) = current_notes(tx, &reader, run, &session)?;
+    let (rules, notes) = current_notes(tx, &reader, run, &session, true)?;
     let plain = |found: Vec<Found>| found.into_iter().map(|f| f.recalled).collect();
     Ok(Recall {
         rules: plain(rules),

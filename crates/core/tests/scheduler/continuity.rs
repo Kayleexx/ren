@@ -1,0 +1,206 @@
+use super::*;
+
+async fn answer(client: &Client, agent: &str, text: &str) -> TestResult<String> {
+    let run = client.submit(agent, text).await?;
+    let report = client.finished(run).await?;
+    Ok(report.run.result.or(report.run.error).unwrap_or_default())
+}
+
+async fn after_a_failed_read() -> TestResult<(Fixture, Client)> {
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), reading_then_failing())?;
+    let client = fixture.start().await?;
+    assert_eq!(answer(&client, "main", "read the note").await?, "boom");
+    Ok((fixture, client))
+}
+
+#[tokio::test]
+async fn only_an_explicit_request_continues_unfinished_work() -> TestResult {
+    let (_fixture, client) = after_a_failed_read().await?;
+    client.agent("sora").await?;
+    assert_eq!(answer(&client, "sora", "continue").await?, "saw nothing");
+    assert_eq!(answer(&client, "main", "continue").await?, "saw heliotrope");
+    assert_eq!(answer(&client, "main", "continue").await?, "saw heliotrope");
+    let (_fixture, client) = after_a_failed_read().await?;
+    assert_eq!(answer(&client, "main", "hello").await?, "saw nothing");
+    assert_eq!(answer(&client, "main", "continue").await?, "saw nothing");
+    Ok(())
+}
+
+#[tokio::test]
+async fn continuing_reads_again_and_respects_permissions() -> TestResult {
+    let (fixture, client) = after_a_failed_read().await?;
+    std::fs::write(fixture.temp.path().join("work/note.txt"), "violet")?;
+    assert_eq!(answer(&client, "main", "continue").await?, "saw violet");
+    let (_fixture, client) = after_a_failed_read().await?;
+    client.permit("main", "read_file", Permission::Deny).await?;
+    assert_eq!(answer(&client, "main", "continue").await?, "saw nothing");
+    Ok(())
+}
+
+#[tokio::test]
+async fn earlier_answers_are_marked_outdated_or_withheld() -> TestResult {
+    let script = json!([
+        { "role": "user", "seen": "[outdated", "reply": reply("flagged") },
+        { "role": "user", "seen": "heliotrope", "reply": reply("saw heliotrope") },
+        { "role": "user", "contains": "read the note", "times": 1,
+          "reply": calls("read_file", json!({ "path": "note.txt" })) },
+        { "role": "tool", "reply": reply("the note says heliotrope") },
+        { "role": "user", "reply": reply("saw nothing") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    answer(&client, "main", "read the note").await?;
+    assert_eq!(
+        answer(&client, "main", "and the note?").await?,
+        "saw heliotrope"
+    );
+    std::fs::write(fixture.temp.path().join("work/note.txt"), "violet")?;
+    assert_eq!(answer(&client, "main", "the note again?").await?, "flagged");
+
+    let script = json!([
+        { "role": "user", "seen": "heliotrope", "reply": reply("saw heliotrope") },
+        { "role": "user", "contains": "read the note", "times": 1,
+          "reply": calls("read_file", json!({ "path": "note.txt" })) },
+        { "role": "tool", "reply": reply("the note says heliotrope") },
+        { "role": "user", "reply": reply("saw nothing") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    answer(&client, "main", "read the note").await?;
+    client.permit("main", "read_file", Permission::Deny).await?;
+    assert_eq!(
+        answer(&client, "main", "what did the note say?").await?,
+        "saw nothing"
+    );
+    client.new_conversation("main").await?;
+    assert_eq!(
+        answer(&client, "main", "what did the note say?").await?,
+        "saw nothing"
+    );
+    client
+        .permit("main", "read_file", Permission::Allow)
+        .await?;
+    assert_eq!(
+        answer(&client, "main", "what did the note say?").await?,
+        "saw heliotrope"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_stopped_task_and_its_helpers_report_can_be_continued() -> TestResult {
+    let script = json!([
+        { "role": "user", "seen": "the user stopped it", "contains": "reported: cobalt",
+          "reply": reply("has the report") },
+        { "role": "user", "contains": "ask sora", "times": 1,
+          "reply": calls("delegate", json!({ "agent": "sora", "task": "name a metal" })) },
+        { "role": "user", "contains": "name a metal", "reply": reply("cobalt") },
+        { "role": "tool", "delay_ms": 60000, "reply": reply("never") },
+        { "role": "user", "reply": reply("saw nothing") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    client.agent("sora").await?;
+    client.allow_delegation("main").await?;
+    let run = client.submit("main", "ask sora").await?;
+    client
+        .until(run, |r| {
+            r.children.iter().any(|c| c.status == RunState::Completed)
+                && r.run.status == RunState::Running
+        })
+        .await?;
+    client.call(Request::Cancel { run }).await?;
+    client.finished(run).await?;
+    assert_eq!(answer(&client, "main", "continue").await?, "has the report");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_reply_full_of_bad_calls_still_reaches_the_model() -> TestResult {
+    let bad: Vec<_> = (0..8)
+        .map(|n| {
+            json!({ "id": format!("c{n}"), "name": "read_file",
+            "arguments": { "path": format!("missing{n}") } })
+        })
+        .collect();
+    let script = json!([
+        { "role": "user", "reply": { "response":
+            { "finish_reason": "tool_calls", "tool_calls": bad } } },
+        { "role": "tool", "reply": reply("recovered") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    assert_eq!(answer(&client, "main", "go").await?, "recovered");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_task_needing_far_more_than_twenty_turns_runs_to_its_end() -> TestResult {
+    let turns = 30;
+    let mut rules =
+        vec![json!({ "role": "user", "reply": calls("read_file", json!({ "path": "f0.txt" })) })];
+    for k in 0..turns {
+        let next = if k + 1 == turns {
+            reply("read them all")
+        } else {
+            calls("read_file", json!({ "path": format!("f{}.txt", k + 1) }))
+        };
+        rules.insert(
+            0,
+            json!({ "role": "tool", "contains": format!("page {k}."), "reply": next }),
+        );
+    }
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), json!(rules))?;
+    for k in 0..turns {
+        std::fs::write(
+            fixture.temp.path().join(format!("work/f{k}.txt")),
+            format!("page {k}."),
+        )?;
+    }
+    let client = fixture.start().await?;
+    let run = client.submit("main", "read every page").await?;
+    let report = client.finished(run).await?;
+    assert_eq!(report.run.result.as_deref(), Some("read them all"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn turns_that_learn_nothing_new_stop_the_task_with_a_reason() -> TestResult {
+    let script = json!([
+        { "role": "tool", "times": 3, "reply": calls("read_file", json!({ "path": "note.txt", "limit": 5 })) },
+        { "role": "tool", "times": 3, "reply": calls("read_file", json!({ "path": "note.txt", "limit": 6 })) },
+        { "role": "tool", "times": 3, "reply": calls("read_file", json!({ "path": "note.txt", "limit": 7 })) },
+        { "reply": calls("read_file", json!({ "path": "note.txt" })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client.submit("main", "go around in circles").await?;
+    let report = client.finished(run).await?;
+    assert_eq!(report.run.status, RunState::Failed);
+    let error = report.run.error.unwrap_or_default();
+    assert!(error.contains("found nothing new"), "{error}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_answer_still_in_context_is_rechecked_however_many_came_after_it() -> TestResult {
+    let script = json!([
+        { "role": "user", "seen": "[outdated", "reply": reply("flagged") },
+        { "role": "user", "contains": "read the note", "times": 1,
+          "reply": calls("read_file", json!({ "path": "note.txt" })) },
+        { "role": "tool", "reply": reply("the note says heliotrope") },
+        { "role": "user", "reply": reply("noted") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    answer(&client, "main", "read the note").await?;
+    for k in 0..12 {
+        assert_eq!(
+            answer(&client, "main", &format!("chat {k}")).await?,
+            "noted"
+        );
+    }
+    std::fs::write(fixture.temp.path().join("work/note.txt"), "violet")?;
+    assert_eq!(answer(&client, "main", "anything new?").await?, "flagged");
+    Ok(())
+}

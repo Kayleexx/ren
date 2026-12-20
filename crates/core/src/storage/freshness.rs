@@ -246,7 +246,8 @@ fn live_operations(tx: &Tx<'_>, run: RunId) -> Result<Vec<Live>, StorageError> {
          FROM tool_operations o JOIN tasks t ON t.id = o.task_id
          JOIN session_messages m ON m.invocation_id = o.invocation_id
              AND m.superseded = 0 AND m.role = 'assistant'
-         WHERE t.run_id = ?1 AND o.superseded = 0 AND o.status = 'succeeded'
+         WHERE t.run_id = ?1 AND o.tool IN ('recall_memory', 'delegate')
+           AND o.superseded = 0 AND o.status = 'succeeded'
          ORDER BY m.seq, o.rowid",
     )?;
     let found = statement

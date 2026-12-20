@@ -39,3 +39,7 @@ ALTER TABLE context_blocks_next RENAME TO context_blocks;
 CREATE INDEX tool_operations_by_outcome ON tool_operations
     (task_id, length(outcome_json), substr(outcome_json, 1, 160))
     WHERE status = 'succeeded' AND superseded = 0;
+CREATE INDEX tool_operations_dependent ON tool_operations (task_id)
+    WHERE tool IN ('recall_memory', 'delegate') AND superseded = 0 AND status = 'succeeded';
+CREATE INDEX tool_operations_repeats ON tool_operations
+    (task_id, tool, substr(arguments_json, 1, 160)) WHERE superseded = 0;

@@ -160,7 +160,7 @@ fn gather(
         added.clear();
         before.clear();
     }
-    let mut recall = recall(tx, execution)?;
+    let mut recall = recall(tx, execution, !continuing)?;
     let mut changes = Vec::new();
     if continuing {
         recall.notes.clear();

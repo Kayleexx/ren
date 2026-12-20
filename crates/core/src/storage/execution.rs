@@ -398,8 +398,8 @@ fn record_intent(
 fn repeats(tx: &Tx<'_>, execution: &Execution, call: &ToolCall) -> Result<u32, StorageError> {
     Ok(tx.query_row(
         "SELECT count(*) FROM tool_operations o
-         WHERE o.task_id = ?1 AND o.tool = ?2 AND o.arguments_json = ?3
-         AND o.superseded = 0 AND NOT EXISTS (SELECT 1 FROM session_messages m
+         WHERE o.task_id = ?1 AND o.tool = ?2 AND substr(o.arguments_json, 1, 160) = substr(?3, 1, 160)
+         AND o.arguments_json = ?3 AND o.superseded = 0 AND NOT EXISTS (SELECT 1 FROM session_messages m
              WHERE m.invocation_id = o.invocation_id AND m.superseded = 1)",
         params![
             execution.task.to_string(),
