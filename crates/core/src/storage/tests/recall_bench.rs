@@ -294,7 +294,24 @@ async fn tool_commits_under_mixed_load() -> TestResult {
                     .map(|n| started(db, workspace, &format!("w{n}"), "read", id + 1 + n))
                     .collect::<Result<Vec<_>, _>>()
                     .map_err(corrupt)?;
-                let broad = started(db, workspace, "main", "zzall", id + 5).map_err(corrupt)?;
+                let unbounded = protocol::Budget {
+                    tokens: u64::MAX / 4,
+                    calls: None,
+                    active_secs: 86_400,
+                    deadline: None,
+                    helpers: 1,
+                    review: false,
+                };
+                let (run, _) = db.submit_with(
+                    workspace,
+                    &AgentName::main(),
+                    &TaskText::try_from("zzall".to_owned())
+                        .map_err(|e| StorageError::Corrupt(e.to_owned()))?,
+                    request(id + 5),
+                    Some(&unbounded),
+                    None,
+                )?;
+                let broad = db.claim(run)?.ok_or(StorageError::Superseded)?;
                 Ok((broad, writers))
             })
             .await?;
