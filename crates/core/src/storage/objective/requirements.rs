@@ -21,13 +21,65 @@ struct Progress {
     check: Option<Check>,
 }
 
+const MIN_QUOTE: usize = 8;
+
 fn recorded(outcome: &str) -> Option<u32> {
-    outcome
-        .rsplit_once("(revision ")?
-        .1
-        .trim_end_matches([')', '"'])
+    let after = outcome.split_once("(revision ")?.1;
+    after[..after.find(|c: char| !c.is_ascii_digit())?]
         .parse()
         .ok()
+}
+
+fn resolved(outcome: &str) -> Option<Vec<String>> {
+    let list = outcome.split_once("; evidence ")?.1.trim_end_matches('"');
+    Some(list.split_whitespace().map(str::to_owned).collect())
+}
+
+fn needle(quote: &str) -> String {
+    quote
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn resolve(tx: &Tx<'_>, root: RunId, evidence: &str) -> Result<Option<String>, StorageError> {
+    if cited(tx, root, evidence)? {
+        return Ok(Some(evidence.to_owned()));
+    }
+    let needle = needle(evidence);
+    if needle.chars().count() < MIN_QUOTE {
+        return Ok(None);
+    }
+    let flat = |column: &str| {
+        format!(
+            "replace(replace(replace(replace(lower({column}), ' ', ''), '\\n', ''), char(10), ''), '\\t', '')"
+        )
+    };
+    let call: Option<String> = tx
+        .query_row(
+            &format!(
+                "WITH RECURSIVE tree (id) AS (SELECT ?1
+                     UNION ALL SELECT r.id FROM runs r JOIN tree t ON r.parent_run = t.id)
+                 SELECT o.call_id FROM tree JOIN tasks t ON t.run_id = tree.id
+                 JOIN tool_operations o ON o.task_id = t.id
+                 LEFT JOIN runs c ON c.parent_operation = o.id
+                 WHERE o.status = 'succeeded' AND o.superseded = 0
+                   AND o.tool NOT IN ('progress', 'stop_helper')
+                   AND (instr({}, ?2) > 0
+                        OR (c.status = 'completed' AND c.outdated = 0 AND instr({}, ?2) > 0))
+                 ORDER BY o.rowid DESC LIMIT 1",
+                flat("o.outcome_json"),
+                flat("c.result")
+            ),
+            params![root.to_string(), needle],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match call {
+        Some(call) if cited(tx, root, &call)? => Ok(Some(call)),
+        _ => Ok(None),
+    }
 }
 
 fn cited(tx: &Tx<'_>, root: RunId, call: &str) -> Result<bool, StorageError> {
@@ -94,6 +146,9 @@ pub(in crate::storage) fn requirements(
         entry.note = update.note;
         if let Some(check) = update.check {
             entry.check = Some(format!("{} contains {:?}", check.path, check.contains));
+        }
+        if let Some(calls) = resolved(&outcome) {
+            entry.evidence = calls;
         }
         entry.revision = recorded(&outcome).unwrap_or(entry.revision);
     }
@@ -175,14 +230,18 @@ fn check_update(
         }
     }
     let mut missing = Vec::new();
-    for call in &update.evidence {
-        if !cited(tx, root, call)? {
-            missing.push(call.as_str());
+    let mut calls = Vec::new();
+    for evidence in &update.evidence {
+        match resolve(tx, root, evidence)? {
+            Some(call) if !calls.contains(&call) => calls.push(call),
+            Some(_) => {}
+            None => missing.push(evidence.as_str()),
         }
     }
     if !missing.is_empty() {
         return Ok(Err(format!(
-            "not usable as evidence: {} (cite the ids of your own successful tool calls or of finished helper reports)",
+            "not usable as evidence: {} (give the id of a successful tool call or helper report, \
+             or quote at least {MIN_QUOTE} characters exactly as a result showed them)",
             missing.join(", ")
         )));
     }
@@ -194,8 +253,13 @@ fn check_update(
         ));
     }
     let revision = revision(tx, root)?;
+    let cited = if calls.is_empty() {
+        String::new()
+    } else {
+        format!("; evidence {}", calls.join(" "))
+    };
     Ok(Ok(format!(
-        "recorded {id}: {} (revision {revision})",
+        "recorded {id}: {} (revision {revision}){cited}",
         state.as_str()
     )))
 }
@@ -295,5 +359,17 @@ mod tests {
         assert_eq!(recorded("recorded r1: done (revision 3)"), Some(3));
         assert_eq!(recorded("\"recorded r1: done (revision 12)\""), Some(12));
         assert_eq!(recorded("error: nope"), None);
+        assert_eq!(
+            recorded("recorded r1: done (revision 4); evidence c1 c2"),
+            Some(4)
+        );
+        assert_eq!(
+            super::resolved("\"recorded r1: done (revision 4); evidence c1 c2\""),
+            Some(vec!["c1".to_owned(), "c2".to_owned()])
+        );
+        assert_eq!(
+            super::needle("req0.txt:92: Value:  OSPREY"),
+            "req0.txt:92:value:osprey"
+        );
     }
 }

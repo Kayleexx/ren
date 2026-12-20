@@ -120,7 +120,8 @@ class Lab:
         deadline = time.monotonic() + seconds
         while True:
             report = self.report(run)
-            if report["run"]["status"] in ("completed", "failed", "cancelled"):
+            stopped = (report.get("objective") or {}).get("stop")
+            if report["run"]["status"] in ("completed", "failed", "cancelled") or stopped:
                 return report
             if time.monotonic() > deadline:
                 self.ren("stop", run)
@@ -315,7 +316,8 @@ def answered(lab, run, expected):
                   "helpers": len(objective["helpers"])}
     answer = report["run"].get("result") or ""
     labels = [step["label"] for step in report["steps"] if step["label"].startswith("read_file")]
-    return {"status": report["run"]["status"], "covered": sum(code in answer for code in expected), "required": len(expected), "model_calls": report["spent"]["model_calls"], "tokens": report["spent"]["tokens"], "reads": len(labels), "repeated_reads": len(labels) - len(set(labels)), "reason": report["run"]["error"], "answer": answer[:220], "failed_calls": [step["label"][:60] for step in report["steps"] if step["status"] == "failed"][:6], **extra}
+    stop = objective.get("stop_detail") or objective.get("stop")
+    return {"status": f"stopped ({stop})" if stop else report["run"]["status"], "covered": sum(code in answer for code in expected), "required": len(expected), "model_calls": report["spent"]["model_calls"], "tokens": report["spent"]["tokens"], "reads": len(labels), "repeated_reads": len(labels) - len(set(labels)), "reason": report["run"]["error"], "answer": answer[:220], "failed_calls": [step["label"][:60] for step in report["steps"] if step["status"] == "failed"][:6], **extra}
 
 
 def task(count):

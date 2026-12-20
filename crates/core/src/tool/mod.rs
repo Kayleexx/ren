@@ -159,13 +159,13 @@ impl Tool {
             Self::Progress => (
                 "Record one requirement of the objective and its state. List every requirement \
                  first, then mark each done with the ids of the tool calls or helper reports that \
-                 show it, or blocked or dropped with a note. Add a check when a file must contain \
+                 show it, or exact quotes from their results, or blocked or dropped with a note. Add a check when a file must contain \
                  a text once the requirement is met.",
                 json!({ "id": { "type": "string", "description": "short key such as r1" },
                         "text": { "type": "string", "description": "what must be true" },
                         "state": { "type": "string", "enum": ["pending", "done", "blocked", "dropped"] },
                         "evidence": { "type": "array", "items": { "type": "string" },
-                                      "description": "ids of calls or reports that show it" },
+                                      "description": "ids of calls or reports, or exact quotes from their results" },
                         "note": { "type": "string" },
                         "check": { "type": "object", "properties": {
                             "path": { "type": "string" }, "contains": { "type": "string" } },

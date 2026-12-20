@@ -87,7 +87,8 @@ fn instructions(config: &RunConfig, tools: &[ToolSpec]) -> String {
              agents with `delegate`, saying what to find and what evidence to return; their \
              reports arrive later as messages, so keep working meanwhile and stop helpers you \
              no longer need. Mark a requirement done only with the ids of the calls or reports \
-             that show it. Answer only when every requirement is done, blocked or dropped.",
+             that show it, or exact quotes from what they returned. Answer only when every \
+             requirement is done, blocked or dropped.",
         );
     }
     text

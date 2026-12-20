@@ -468,3 +468,32 @@ async fn a_helper_can_ask_its_own_helper_without_blocking_and_reports_once_it_ha
     assert!(objective.helpers.iter().all(|h| h.done));
     Ok(())
 }
+
+#[tokio::test]
+async fn a_requirement_may_cite_a_quote_from_a_result_instead_of_its_call_id() -> TestResult {
+    let script = json!([
+        { "contains": "[done, evidence c1", "reply": reply("heliotrope") },
+        { "contains": "r1 [pending]", "seen": "not usable as evidence",
+          "reply": call("p3", "progress", json!({ "id": "r1", "state": "done", "evidence": ["HELIO trope"] })) },
+        { "contains": "r1 [pending]", "seen": "heliotrope",
+          "reply": call("p2", "progress", json!({ "id": "r1", "state": "done", "evidence": ["a sentence nobody said"] })) },
+        { "contains": "r1 [pending]", "reply": call("c1", "read_file", json!({ "path": "note.txt" })) },
+        { "contains": "No requirements recorded",
+          "reply": call("p1", "progress", json!({ "id": "r1", "text": "find the word", "state": "pending" })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client
+        .start("main", "find the word", Some(budget(30)))
+        .await?;
+    let report = client.finished(run).await?;
+    assert_eq!(
+        report.run.result.as_deref(),
+        Some("heliotrope"),
+        "{report:?}"
+    );
+    let requirement = &report.objective.ok_or("no objective")?.requirements[0];
+    assert_eq!(requirement.evidence, ["c1"]);
+    assert_eq!(requirement.support, Some(Support::Current));
+    Ok(())
+}
