@@ -29,6 +29,18 @@ pub(super) fn authorize(call: RequestBuilder, key: Option<&Secret>) -> RequestBu
     }
 }
 
+fn mark_cached(message: &mut Value) {
+    if let Some(text) = message["content"].as_str() {
+        message["content"] = json!([{ "type": "text", "text": text }]);
+    }
+    if let Some(block) = message["content"]
+        .as_array_mut()
+        .and_then(|blocks| blocks.last_mut())
+    {
+        block["cache_control"] = json!({ "type": "ephemeral" });
+    }
+}
+
 impl AnthropicModel {
     fn body(&self, request: &ModelRequest, thinking: bool) -> Value {
         let mut system = String::new();
@@ -83,10 +95,14 @@ impl AnthropicModel {
                 }
             }
         }
+        let stable = messages.len().saturating_sub(2);
+        if let Some(message) = messages.get_mut(stable) {
+            mark_cached(message);
+        }
         let mut body = json!({
             "model": self.name,
             "max_tokens": request.max_output_tokens,
-            "system": system,
+            "system": [{ "type": "text", "text": system, "cache_control": { "type": "ephemeral" } }],
             "messages": messages,
             "stream": true,
         });
@@ -99,6 +115,12 @@ impl AnthropicModel {
                             "input_schema": tool.parameters })
                 })
                 .collect();
+            if let Some(last) = body["tools"]
+                .as_array_mut()
+                .and_then(|tools| tools.last_mut())
+            {
+                last["cache_control"] = json!({ "type": "ephemeral" });
+            }
         }
         body
     }
@@ -371,7 +393,16 @@ mod tests {
             answer_directly: false,
         };
         let body = model.body(&request, true);
-        assert_eq!(body["system"], "rules");
+        assert_eq!(body["system"][0]["text"], "rules");
+        let ephemeral = json!({ "type": "ephemeral" });
+        assert_eq!(body["system"][0]["cache_control"], ephemeral);
+        assert_eq!(body["tools"][0]["cache_control"], ephemeral);
+        assert_eq!(
+            body["messages"][1]["content"][1]["cache_control"],
+            ephemeral
+        );
+        let marked = body.to_string().matches("cache_control").count();
+        assert_eq!(marked, 3, "at most four breakpoints are allowed: {body}");
         assert_eq!(body["messages"].as_array().map(Vec::len), Some(3));
         assert_eq!(body["messages"][1]["content"][0]["signature"], "sig");
         assert_eq!(
