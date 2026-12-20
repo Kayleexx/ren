@@ -9,7 +9,7 @@ use protocol::{Permission, RunId, state::RunState};
 use rusqlite::params;
 
 const MAX_CHAIN: usize = 8;
-const MAX_STEPS: usize = 32;
+const STEP_TOKENS: usize = 400;
 const MAX_REQUEST_CHARS: usize = 4000;
 const COMMANDS: [&str; 6] = [
     "continue",
@@ -269,7 +269,7 @@ pub(super) fn unfinished(
         (None, false) => "it failed",
     };
     let request: String = origin.input.chars().take(MAX_REQUEST_CHARS).collect();
-    let header = format!(
+    let mut header = format!(
         "The user asks you to continue your unfinished task.\n\
          The original request: {request}\n\
          Why it did not finish: {reason}.\n\
@@ -281,14 +281,20 @@ pub(super) fn unfinished(
     let mut reports = Vec::new();
     for stopped in chain.iter().rev() {
         for step in steps_of(tx, stopped.run)? {
-            if steps.len() < MAX_STEPS
-                && !steps.contains(&step)
-                && allowed(tx, execution.run, &agent, &step.tool)?
-            {
+            if !steps.contains(&step) && allowed(tx, execution.run, &agent, &step.tool)? {
                 steps.push(step);
             }
         }
         reports.extend(reports_of(tx, execution, &agent, stopped.run)?);
+    }
+    let (context, output) = execution.config.model.token_limits();
+    let room = (context.saturating_sub(output) as usize / 2 / STEP_TOKENS).max(1);
+    let dropped = steps.len().saturating_sub(room);
+    steps.drain(..dropped);
+    if dropped > 0 {
+        header.push_str(&format!(
+            "\nThe {dropped} earliest reads are left out to fit; read them again if you need them."
+        ));
     }
     Ok(Some(Unfinished {
         header,
