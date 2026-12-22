@@ -568,7 +568,7 @@ fn check_update(
     if !missing.is_empty() {
         return Ok(Err(format!(
             "not usable as evidence: {} (give the id of a successful tool call or helper report, \
-             or quote at least {MIN_QUOTE} characters exactly as a result showed them; {})",
+             or quote at least {MIN_QUOTE} characters other than spaces, exactly as a result showed them; {})",
             missing.join(", "),
             citable(tx, root)?
         )));
