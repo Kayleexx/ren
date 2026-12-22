@@ -58,28 +58,34 @@ fn global(arguments: &[OsString], index: usize) -> Option<usize> {
 
 const NOT_COMMANDS: &[&str] = &[
     "agents",
+    "check",
     "config",
     "daemon",
     "delete",
     "exit",
     "forget",
     "goal",
+    "health",
     "history",
     "info",
     "init",
     "install",
     "list",
+    "log",
     "login",
     "logs",
+    "ls",
     "model",
     "models",
     "pause",
+    "ping",
     "ps",
     "quit",
     "remove",
     "restart",
     "sessions",
     "setup",
+    "show",
     "start",
     "status",
     "tasks",
@@ -87,6 +93,7 @@ const NOT_COMMANDS: &[&str] = &[
     "update",
     "upgrade",
     "version",
+    "whoami",
 ];
 
 pub(crate) fn rewrite(arguments: Vec<OsString>) -> Result<Vec<OsString>, String> {
@@ -224,7 +231,9 @@ mod tests {
 
     #[test]
     fn a_single_word_that_looks_like_a_command_is_not_sent_to_a_model() {
-        for word in ["status", "start", "version"] {
+        for word in [
+            "status", "start", "version", "health", "check", "ping", "ls", "show", "log", "whoami",
+        ] {
             assert!(run(&[word]).is_err_and(|error| error.contains("ren -- ")));
         }
         for said in [
