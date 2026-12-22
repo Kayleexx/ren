@@ -3,6 +3,8 @@
 //! Paths are opened with `openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS)`, so the kernel itself
 //! refuses escapes without a check-then-open race. Hidden and credential-like names are refused.
 
+mod stream;
+
 use protocol::FileHit;
 use rustix::fs::{CWD, Dir, FileType, Mode, OFlags, ResolveFlags, openat, openat2};
 use serde::{Deserialize, Serialize};
@@ -15,6 +17,10 @@ use std::{
 };
 
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
+const WINDOW: usize = 32 * 1024;
+const HEADER_ROOM: usize = 256;
+const SHOWN: usize = 200;
+const LEAD: usize = 60;
 const MAX_ENTRIES: usize = 500;
 const MAX_MATCHES: usize = 100;
 const MAX_VISITED: usize = 5000;
@@ -215,9 +221,28 @@ impl Sandbox {
         path: &str,
         offset: Option<usize>,
         limit: Option<usize>,
+        byte: Option<u64>,
+        room: usize,
     ) -> Result<String, String> {
         let (found, note) = self.locate(path)?;
-        let mut text = Self::text(self.open(&found)?)?;
+        let file = self.open(&found)?;
+        let before = file.metadata().map_err(|e| e.to_string())?;
+        if byte.is_some() || before.is_file() && before.len() > MAX_FILE_BYTES {
+            let from = byte.map_or_else(
+                || stream::From::Line(offset.unwrap_or(1).max(1)),
+                stream::From::Byte,
+            );
+            let room = room.saturating_sub(HEADER_ROOM).clamp(1, WINDOW);
+            let text = stream::window(&file, from, limit.unwrap_or(usize::MAX), room)?;
+            let after = file.metadata().map_err(|e| e.to_string())?;
+            if (after.len(), after.mtime(), after.mtime_nsec())
+                != (before.len(), before.mtime(), before.mtime_nsec())
+            {
+                return Err("the file changed while it was read; read it again".to_owned());
+            }
+            return Ok(noted(note, text));
+        }
+        let mut text = Self::text(file)?;
         if offset.is_some() || limit.is_some() {
             text = text
                 .lines()
@@ -304,15 +329,51 @@ impl Sandbox {
         Ok(true)
     }
 
-    fn lines(&self, path: &Path, mut found: impl FnMut(usize, &str) -> bool) {
-        let Ok(text) = self.open(path).and_then(Self::text) else {
-            return;
-        };
-        for (number, line) in text.lines().enumerate() {
-            if !found(number + 1, line) {
-                break;
-            }
+    fn matching(
+        &self,
+        path: &Path,
+        query: &str,
+        fold: bool,
+        deadline: Instant,
+        mut found: impl FnMut(usize, u64, String) -> bool,
+    ) -> Result<(), String> {
+        let file = self.open(path)?;
+        if !file.metadata().is_ok_and(|m| m.is_file()) {
+            return Err("not a regular file".to_owned());
         }
+        let mut carried: Vec<u8> = Vec::new();
+        let mut matched = 0;
+        stream::pieces(&file, |piece| {
+            let carry = carried.len();
+            carried.extend_from_slice(piece.bytes);
+            let text = String::from_utf8_lossy(&carried);
+            let hit = if fold {
+                text.to_lowercase().find(query)
+            } else {
+                text.find(query)
+            };
+            let mut more = Instant::now() < deadline;
+            if let Some(hit) = hit.filter(|_| matched != piece.line) {
+                matched = piece.line;
+                let line = text.trim();
+                let excerpt = if line.len() <= SHOWN {
+                    line.to_owned()
+                } else {
+                    let lead = text.len() - text.trim_start().len();
+                    let from = line.floor_char_boundary(hit.saturating_sub(lead + LEAD));
+                    line[from..].chars().take(SHOWN).collect()
+                };
+                let at = (piece.at + stream::byte_of(&carried, hit)).saturating_sub(carry as u64);
+                more &= found(piece.line, at, excerpt);
+            }
+            carried = if piece.ends_line {
+                Vec::new()
+            } else {
+                carried.split_off(carried.len().saturating_sub(query.len()))
+            };
+            more
+        })?;
+        Ok(())
     }
 
     pub(super) fn search(&self, query: &str, path: &str) -> Result<String, String> {
@@ -321,22 +382,26 @@ impl Sandbox {
         }
         let mut matches = Vec::new();
         let (found, _) = self.locate(path)?;
-        let mut visit = |child: &Path| {
-            self.lines(child, |number, line| {
-                if line.contains(query) && matches.len() < MAX_MATCHES {
-                    let line: String = line.trim().chars().take(200).collect();
-                    matches.push(format!("{}:{number}: {line}", child.display()));
+        let deadline = Instant::now() + SEARCH_TIME;
+        let mut visit = |child: &Path| -> Result<bool, String> {
+            self.matching(child, query, false, deadline, |number, at, line| {
+                let place = if line.len() >= SHOWN {
+                    format!("{number} (byte {at})")
+                } else {
+                    number.to_string()
+                };
+                if matches.len() < MAX_MATCHES {
+                    matches.push(format!("{}:{place}: {line}", child.display()));
                 }
                 matches.len() < MAX_MATCHES
-            });
-            matches.len() < MAX_MATCHES
+            })?;
+            Ok(matches.len() < MAX_MATCHES && Instant::now() < deadline)
         };
         let file = self.open(&found)?;
         let complete = if file.metadata().is_ok_and(|m| m.is_file()) {
-            Self::text(file)?;
-            visit(&found)
+            visit(&found)?
         } else {
-            self.walk(found.clone(), visit)?
+            self.walk(found.clone(), |child| visit(child).unwrap_or(true))?
         };
         if matches.is_empty() {
             matches.push("no matches".to_owned());
@@ -351,6 +416,7 @@ impl Sandbox {
         let query = query.trim().to_lowercase();
         let mut named = Vec::new();
         let mut inside = Vec::new();
+        let deadline = Instant::now() + SEARCH_TIME;
         let walked = self.walk(PathBuf::from("."), |child| {
             let path = child.display().to_string();
             let lower = path.to_lowercase();
@@ -358,16 +424,13 @@ impl Sandbox {
                 named.push(path.clone());
             }
             if contents && query.chars().count() >= 3 && inside.len() < MAX_HITS {
-                self.lines(child, |number, line| {
-                    let hit = line.to_lowercase().contains(&query);
-                    if hit {
-                        inside.push(FileHit {
-                            path: path.clone(),
-                            line: u32::try_from(number).ok(),
-                            excerpt: line.trim().chars().take(120).collect(),
-                        });
-                    }
-                    !hit
+                let _ = self.matching(child, &query, true, deadline, |number, _, line| {
+                    inside.push(FileHit {
+                        path: path.clone(),
+                        line: u32::try_from(number).ok(),
+                        excerpt: line.chars().take(120).collect(),
+                    });
+                    false
                 });
             }
             true
@@ -391,16 +454,30 @@ impl Sandbox {
 
     pub fn measure(&self, reference: &Reference) -> Result<(u64, u32), String> {
         let (found, _) = self.locate(&reference.path)?;
-        let text = Self::text(self.open(&found)?)?;
+        let file = self.open(&found)?;
         let skip = reference.from.map_or(0, |from| from.saturating_sub(1)) as usize;
         let take = match (reference.from, reference.to) {
             (Some(from), Some(to)) => to.saturating_sub(from) as usize + 1,
             _ => usize::MAX,
         };
+        let large = file.metadata().is_ok_and(|m| m.len() > MAX_FILE_BYTES);
+        if large && reference.from.is_none() {
+            return Err("file is larger than 2 MiB; name a line range".to_owned());
+        }
         let (mut bytes, mut lines) = (0, 0);
-        for line in text.lines().skip(skip).take(take) {
-            bytes += line.len() as u64 + 1;
-            lines += 1;
+        if large {
+            stream::pieces(&file, |piece| {
+                if piece.line > skip {
+                    bytes += piece.bytes.len() as u64;
+                    lines += u32::from(piece.ends_line);
+                }
+                piece.line <= skip.saturating_add(take) && bytes <= MAX_FILE_BYTES
+            })?;
+        } else {
+            for line in Self::text(file)?.lines().skip(skip).take(take) {
+                bytes += line.len() as u64 + 1;
+                lines += 1;
+            }
         }
         if lines == 0 && reference.from.is_some() {
             return Err("the file has no such lines".to_owned());
@@ -495,11 +572,14 @@ mod tests {
         symlink(".env", root.join("visible"))?;
         let sandbox = Sandbox::new(root.clone(), root.join("data"));
 
-        assert_eq!(sandbox.read("sub/a.txt", Some(2), Some(1))?, "two needle");
+        assert_eq!(
+            sandbox.read("sub/a.txt", Some(2), Some(1), None, 4096)?,
+            "two needle"
+        );
         let absolute = root.join("sub/a.txt");
         assert!(
             sandbox
-                .read(&absolute.to_string_lossy(), None, None)
+                .read(&absolute.to_string_lossy(), None, None, None, 4096)
                 .is_ok()
         );
         for path in [
@@ -514,7 +594,10 @@ mod tests {
             "data/ren.db",
             "sub",
         ] {
-            assert!(sandbox.read(path, None, None).is_err(), "{path}");
+            assert!(
+                sandbox.read(path, None, None, None, 4096).is_err(),
+                "{path}"
+            );
         }
         assert_eq!(sandbox.list(".")?, "sub/");
         assert_eq!(sandbox.search("needle", ".")?, "sub/a.txt:2: two needle");
@@ -540,20 +623,23 @@ mod tests {
         symlink(temp.path().join("outside.txt"), root.join("Link"))?;
         let sandbox = Sandbox::new(root.clone(), root.join("data"));
 
-        let read = sandbox.read("docs/readme.md", Some(2), None)?;
+        let read = sandbox.read("docs/readme.md", Some(2), None, None, 4096)?;
         assert_eq!(read, "[no `docs/readme.md`; this is `Docs/README.md`]\ntwo");
         assert!(sandbox.list("docs")?.ends_with("README.md"));
         assert_eq!(sandbox.search("two", "DOCS")?, "Docs/README.md:2: two");
         // An exact name wins, and two candidates are named instead of guessed between.
-        assert_eq!(sandbox.read("twin.txt", None, None)?, "lower");
+        assert_eq!(sandbox.read("twin.txt", None, None, None, 4096)?, "lower");
         let unsure = sandbox
-            .read("Twin.txt", None, None)
+            .read("Twin.txt", None, None, None, 4096)
             .err()
             .unwrap_or_default();
         assert!(unsure.contains("TWIN.txt, twin.txt"), "{unsure}");
         // Looking again never reaches what could not be read directly.
         for path in ["link", "credentials.TXT", "DATA/ren.db", "missing.md"] {
-            assert!(sandbox.read(path, None, None).is_err(), "{path}");
+            assert!(
+                sandbox.read(path, None, None, None, 4096).is_err(),
+                "{path}"
+            );
         }
         Ok(())
     }
@@ -563,5 +649,59 @@ mod tests {
         let found = references("see @src/a.rs#3-9, @b.md and @sky or mail a@b.com @x#2.");
         let labels: Vec<String> = found.iter().map(Reference::label).collect();
         assert_eq!(labels, ["src/a.rs lines 3-9", "b.md", "x line 2"]);
+    }
+
+    #[test]
+    fn a_large_file_and_a_long_line_are_read_in_bounded_pieces() -> TestResult {
+        let temp = tempfile::tempdir()?;
+        let sandbox = Sandbox::new(temp.path().to_owned(), temp.path().join("data"));
+        let mut big: String = (1..=200_000).map(|n| format!("row {n}\n")).collect();
+        big.push_str(&"é".repeat(2_000_000));
+        big.push_str("needle-in-a-long-line");
+        big.push_str(&"x".repeat(100_000));
+        big.push_str("\nlast\n");
+        std::fs::write(temp.path().join("big.log"), &big)?;
+
+        let head = sandbox.read("big.log", None, None, None, 4096)?;
+        assert!(head.len() <= 4096, "{}", head.len());
+        assert!(
+            head.contains("row 1\n") && head.contains("continues"),
+            "{head}"
+        );
+        let ranged = sandbox.read("big.log", Some(150_000), Some(2), None, 4096)?;
+        assert!(
+            ranged.contains("lines 150000-150001") && ranged.ends_with("row 150000\nrow 150001\n"),
+            "{ranged}"
+        );
+
+        let found = sandbox.search("needle-in-a-long-line", "big.log")?;
+        assert!(found.len() < 600, "{}", found.len());
+        assert!(found.contains("big.log:200001 (byte "), "{found}");
+        let at: u64 = found
+            .split("(byte ")
+            .nth(1)
+            .and_then(|rest| rest.split(')').next())
+            .ok_or("no byte")?
+            .parse()?;
+        let around = sandbox.read("big.log", None, None, Some(at), 4096)?;
+        assert!(around.contains("needle-in-a-long-line"), "{around}");
+        let odd = sandbox.read("big.log", None, None, Some(at - 1), 4096)?;
+        assert!(!odd.contains('\u{fffd}'), "{odd}");
+
+        std::fs::write(
+            temp.path().join("blob"),
+            [vec![b'a'; 3_000_000], vec![0]].concat(),
+        )?;
+        std::fs::write(
+            temp.path().join("early"),
+            [vec![0], vec![b'a'; 3_000_000]].concat(),
+        )?;
+        assert!(sandbox.read("early", None, None, None, 4096).is_err());
+        assert!(
+            sandbox
+                .read("blob", None, None, Some(2_999_000), 4096)
+                .is_err()
+        );
+        Ok(())
     }
 }

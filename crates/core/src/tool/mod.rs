@@ -118,7 +118,9 @@ impl Tool {
                 "Read a text file in the workspace.",
                 json!({ "path": path,
                         "offset": { "type": "integer", "description": "first line, from 1" },
-                        "limit": { "type": "integer", "description": "number of lines" } }),
+                        "limit": { "type": "integer", "description": "number of lines" },
+                        "byte": { "type": "integer",
+                                  "description": "start at this byte, inside very long lines" } }),
                 json!(["path"]),
             ),
             Self::SearchFiles => (
@@ -269,6 +271,7 @@ struct Read {
     path: String,
     offset: Option<usize>,
     limit: Option<usize>,
+    byte: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -322,7 +325,7 @@ pub fn execute(sandbox: &Sandbox, call: &ToolCall, limit: usize) -> Result<Strin
         }
         Tool::ReadFile => {
             let args: Read = arguments(call)?;
-            sandbox.read(&args.path, args.offset, args.limit)?
+            sandbox.read(&args.path, args.offset, args.limit, args.byte, limit)?
         }
         Tool::SearchFiles => {
             let args: Search = arguments(call)?;
@@ -374,7 +377,7 @@ pub(crate) fn omit_middle(text: &mut String, limit: usize) {
             "lines {first}-{last} of this result; read_file with offset and limit shows any part"
         )
     } else {
-        format!("inside line {first} of this result; a line range cannot show only that part")
+        format!("inside line {first} of this result; read_file with byte shows any part")
     };
     let marker = format!(
         "\n[truncated: {} of {total} bytes left out here, {recover}]\n",
