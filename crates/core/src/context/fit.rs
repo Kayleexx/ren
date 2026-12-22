@@ -57,6 +57,8 @@ fn excerpt(result: &str, asked: &std::collections::BTreeSet<String>) -> Vec<Stri
         .filter(|(score, ..)| *score > 0)
         .collect();
     scored.sort_by_key(|&(score, index, _)| (std::cmp::Reverse(score), index));
+    let best = scored.first().map_or(0, |&(score, ..)| score);
+    scored.retain(|&(score, ..)| score * 4 >= best);
     scored.truncate(KEPT_LINES);
     scored.sort_by_key(|&(_, index, _)| index);
     scored
@@ -72,7 +74,7 @@ fn stub(call: &ToolCall, result: &str, asked: &std::collections::BTreeSet<String
         return format!("[result omitted to save room; call `{summary}` again if you need it]");
     }
     format!(
-        "{SHORTENED}; the lines that match the request:\n{}\ncall again for the rest]",
+        "{SHORTENED}; the lines that match the request:\n{}\ncall again only if you need more than this]",
         kept.join("\n")
     )
 }

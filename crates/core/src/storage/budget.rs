@@ -179,7 +179,8 @@ pub(super) fn spent(tx: &Tx<'_>, scope: Scope) -> Result<Spent, StorageError> {
     let mut totals = tx.prepare_cached(&format!(
         "{scoped} SELECT coalesce(sum(i.reserved), 0), coalesce(sum(CASE
              WHEN i.status IN ('intent', 'interrupted') THEN i.reserved ELSE 0 END), 0),
-             count(*), coalesce(sum(i.reserved = 0), 0), coalesce(sum(i.status = 'failed'), 0) {from}"
+             coalesce(sum(i.status != 'failed' OR i.reserved > 0), 0),
+             coalesce(sum(i.reserved = 0), 0), coalesce(sum(i.status = 'failed'), 0) {from}"
     ))?;
     let (mut tokens, mut uncertain, calls, unpriced, failed): (i64, i64, i64, i64, i64) = totals
         .query_row([&root], |row| {

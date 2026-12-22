@@ -18,7 +18,11 @@ use crate::{
 };
 use protocol::{AgentName, InvocationId, MemoryKind, OperationId, Role, RunId, ToolStatus, Update};
 use sha2::{Digest, Sha256};
-use std::{collections::HashSet, sync::Arc, time::Duration};
+use std::{
+    collections::HashSet,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::{sync::Semaphore, task::JoinSet};
 
 const MAX_RETRIES: u32 = 3;
@@ -30,6 +34,8 @@ const MAX_TOOL_OUTPUT: usize = 32 * 1024;
 const TOOL_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_TIGHTENING: u32 = 2;
 const MAX_CUTS: u32 = 2;
+const MAX_BUSY: Duration = Duration::from_secs(15 * 60);
+const MAX_DOUBLINGS: u32 = 8;
 const LONG_ID: usize = 12;
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
 
@@ -167,6 +173,7 @@ impl Harness<'_> {
         let mut retries = 0;
         let mut directly = false;
         let mut cuts = 0;
+        let mut busy_since = None;
         let mut tight = u32::from(self.local_model && self.governor.pressure() > Pressure::Normal);
         loop {
             let tools = tools.clone();
@@ -248,6 +255,17 @@ impl Harness<'_> {
                 ModelError::Interrupted(_) if retries < MAX_RETRIES => {
                     retries += 1;
                     self.admission.rest(backoff(retries, None)).await;
+                }
+                ModelError::Transient { retry_after, .. }
+                    if busy_since.get_or_insert_with(Instant::now).elapsed() < MAX_BUSY
+                        && self.read(execution, |db, e| db.in_objective(e)).await? =>
+                {
+                    retries = (retries + 1).min(MAX_DOUBLINGS);
+                    let pause = backoff(retries, None).max(retry_after.unwrap_or_default());
+                    let text = "the model server is busy; trying again shortly";
+                    self.waiting(execution.run, Some(text));
+                    self.admission.rest(pause.min(MAX_BACKOFF)).await;
+                    self.waiting(execution.run, None);
                 }
                 ModelError::Transient { .. } | ModelError::Interrupted(_) => {
                     return failed(format!("{reason} (gave up after {MAX_RETRIES} retries)"));

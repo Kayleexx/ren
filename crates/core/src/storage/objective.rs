@@ -42,6 +42,7 @@ pub(super) use review::{neutral, review_pending};
 const MAX_TEXT: usize = 300;
 const LISTED_WHOLE: usize = 12;
 const SETTLED_TEXT: usize = 60;
+const RECENT_READS: u32 = 400;
 
 pub(super) fn create(
     tx: &Tx<'_>,
@@ -154,7 +155,17 @@ pub(super) fn status(
             .iter()
             .filter(|r| r.state != RequirementState::Pending)
             .count();
+        let read = files_read(tx, root)?;
         for r in &view.requirements {
+            let known = r
+                .text
+                .split(|c: char| c.is_whitespace() || "`'\",;:()[]".contains(c))
+                .map(|word| word.trim_end_matches('.'))
+                .find_map(|word| read.get(word))
+                .filter(|_| r.state == RequirementState::Pending)
+                .map_or(String::new(), |call| {
+                    format!(", its file was read in {call}: settle it from that")
+                });
             let earlier = if r.revision < view.revision {
                 ", earlier revision"
             } else {
@@ -172,7 +183,7 @@ pub(super) fn status(
                 format!(" ({})", note.chars().take(what).collect::<String>())
             });
             text.push_str(&format!(
-                "- {} [{}{support}{earlier}] {}{note}\n",
+                "- {} [{}{known}{support}{earlier}] {}{note}\n",
                 r.id,
                 r.state.as_str(),
                 r.text.chars().take(what).collect::<String>()
@@ -353,6 +364,25 @@ fn view(tx: &Tx<'_>, root: RunId, detailed: bool) -> Result<Option<ObjectiveView
             .transpose()?
             .flatten(),
     }))
+}
+
+fn files_read(tx: &Tx<'_>, root: RunId) -> Result<BTreeMap<String, String>, StorageError> {
+    let mut statement = tx.prepare_cached(
+        "SELECT json_extract(o.arguments_json, '$.path'), o.call_id FROM tool_operations o
+         WHERE +o.task_id = (SELECT id FROM tasks WHERE run_id = ?1) AND o.tool = 'read_file'
+           AND o.status = 'succeeded' AND o.superseded = 0
+         ORDER BY o.rowid DESC LIMIT ?2",
+    )?;
+    let rows = statement.query_map(params![root.to_string(), RECENT_READS], |row| {
+        Ok((row.get::<_, Option<String>>(0)?, row.get(1)?))
+    })?;
+    let mut found = BTreeMap::new();
+    for row in rows {
+        if let (Some(path), call) = row? {
+            found.entry(path).or_insert(call);
+        }
+    }
+    Ok(found)
 }
 
 fn forget_stall(tx: &Tx<'_>, root: RunId) -> Result<(), StorageError> {

@@ -112,8 +112,9 @@ impl Database {
              SELECT
                  (SELECT count(*) FROM tool_operations o
                   WHERE o.invocation_id = t.id AND o.status = 'succeeded' AND o.superseded = 0
-                    AND NOT EXISTS (
-                        SELECT 1 FROM tool_operations p
+                    AND 2 > (
+                        SELECT coalesce(sum(CASE WHEN p.folded > 0 THEN 1 ELSE 2 END), 0)
+                        FROM tool_operations p
                         WHERE p.task_id = ?1 AND p.status = 'succeeded'
                           AND p.superseded = 0 AND p.rowid < o.rowid
                           AND length(p.outcome_json) = length(o.outcome_json)
@@ -150,6 +151,10 @@ impl Database {
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(progress::stalled(&turns))
         })
+    }
+
+    pub fn in_objective(&mut self, execution: &Execution) -> Result<bool, StorageError> {
+        self.write(|tx| super::objective::asynchronous(tx, execution.run))
     }
 
     pub fn fail_invocation(
@@ -405,9 +410,8 @@ fn repeats(tx: &Tx<'_>, execution: &Execution, call: &ToolCall) -> Result<u32, S
     Ok(tx.query_row(
         "SELECT count(*) FROM tool_operations o
          WHERE o.task_id = ?1 AND o.tool = ?2 AND substr(o.arguments_json, 1, 160) = substr(?3, 1, 160)
-         AND o.arguments_json = ?3 AND o.superseded = 0 AND NOT EXISTS (SELECT 1 FROM session_messages m
+         AND o.arguments_json = ?3 AND o.superseded = 0 AND o.folded = 0 AND NOT EXISTS (SELECT 1 FROM session_messages m
              WHERE m.invocation_id = o.invocation_id AND (m.superseded = 1
-                 OR (m.folded > 0 AND m.tool_call_id = o.call_id)
                  OR m.seq <= coalesce((SELECT resumed FROM objectives WHERE run_id = ?4), 0)))",
         params![
             execution.task.to_string(),

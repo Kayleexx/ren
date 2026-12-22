@@ -242,3 +242,66 @@ async fn reports_that_arrive_close_together_cost_the_coordinator_one_turn() -> T
     assert_eq!(turns.count(), 3, "assign, wait, answer");
     Ok(())
 }
+
+#[tokio::test]
+async fn an_objective_waits_for_a_busy_model_server_without_spending_its_calls() -> TestResult {
+    let script = json!([
+        { "times": 5, "reply": { "transient_error": "at capacity" } },
+        { "reply": reply("finished") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let mut few = budget();
+    few.calls = Some(2);
+    let run = client.start("main", "keep going", Some(few)).await?;
+    let report = client.until(run, stopped).await?;
+    assert_eq!(report.run.result.as_deref(), Some("finished"));
+    assert_eq!(report.objective.map(|o| o.spent.calls), Some(1));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_pending_requirement_says_when_its_file_was_already_read() -> TestResult {
+    let script = json!([
+        { "contains": "r1 [pending, its file was read in c1", "reply": call("p2", "progress",
+            json!({ "updates": [{ "id": "r1", "state": "done", "evidence": ["c1"] }] })) },
+        { "contains": "r1 [pending]", "reply": call("c1", "read_file", json!({ "path": "note.txt" })) },
+        { "contains": "r1 [done", "reply": reply("settled") },
+        { "contains": "No requirements recorded", "reply": call("p1", "progress",
+            json!({ "updates": [{ "id": "r1", "state": "pending", "text": "the word in `note.txt`." }] })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client.start("main", "find it", Some(budget())).await?;
+    let report = client.until(run, stopped).await?;
+    assert_eq!(report.run.result.as_deref(), Some("settled"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn fetching_shortened_results_once_more_is_not_going_in_circles() -> TestResult {
+    let order = (0..10).chain(0..6);
+    let mut script: Vec<serde_json::Value> = order
+        .enumerate()
+        .map(|(n, k)| {
+            let path = format!("p{k}.txt");
+            once(json!({ "reply": call(&format!("c{n}"), "read_file", json!({ "path": path })) }))
+        })
+        .collect();
+    script.push(json!({ "reply": reply("compared them all") }));
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), json!(script))?;
+    for k in 0..10 {
+        let text = format!("page {k}\n{}", "filler words on a line\n".repeat(120));
+        std::fs::write(fixture.temp.path().join(format!("work/p{k}.txt")), text)?;
+    }
+    let client = fixture.start().await?;
+    let run = client.start("main", "compare", Some(budget())).await?;
+    let report = client.until(run, stopped).await?;
+    let detail = report.objective.map(|o| o.stop_detail);
+    assert_eq!(
+        report.run.result.as_deref(),
+        Some("compared them all"),
+        "{detail:?}"
+    );
+    Ok(())
+}

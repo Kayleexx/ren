@@ -367,10 +367,15 @@ impl Database {
                 "UPDATE session_messages SET folded = ?3, shown = ?4
                  WHERE session_id = ?1 AND seq = ?2",
             )?;
+            let mut called = tx.prepare_cached(
+                "UPDATE tool_operations SET folded = 1 WHERE task_id = ?1 AND call_id =
+                     (SELECT tool_call_id FROM session_messages WHERE session_id = ?2 AND seq = ?3)",
+            )?;
             for Fold { seq, gone, shown } in folds {
                 fold.execute(params![session, seq, if gone { 2 } else { 1 }, shown])?;
+                called.execute(params![execution.task.to_string(), session, seq])?;
             }
-            drop(fold);
+            drop((fold, called));
             tx.execute(
                 "UPDATE runs SET read_seq = ?2, recalled = ?3 WHERE id = ?1",
                 params![run, freshness::log_position(tx)?, recalled],
