@@ -309,7 +309,15 @@ impl Stream {
     ) -> Result<(), ModelError> {
         if let Some(error) = chunk.error {
             let text: String = error.to_string().chars().take(ERROR_CHARS).collect();
-            return Err(classify(StatusCode::INTERNAL_SERVER_ERROR, &text, None));
+            let begun = !self.content.is_empty() || !self.calls.is_empty();
+            return Err(
+                match classify(StatusCode::INTERNAL_SERVER_ERROR, &text, None) {
+                    ModelError::Transient { message, .. } if begun => {
+                        ModelError::Interrupted(message)
+                    }
+                    other => other,
+                },
+            );
         }
         self.model = chunk.model.or(self.model.take());
         if let Some(usage) = chunk.usage {
@@ -341,8 +349,15 @@ impl Stream {
     }
 
     fn finish(mut self) -> Result<ModelResponse, ModelError> {
-        if !self.answering && self.content.trim_start().starts_with(THINK) {
-            self.content.clear();
+        if !self.answering
+            && let Some(unclosed) = self.content.trim_start().strip_prefix(THINK)
+        {
+            let whole = self.finish.as_deref() == Some("stop") && self.calls.is_empty();
+            self.content = match unclosed.split_once("\n\n") {
+                _ if !whole => String::new(),
+                Some((_, answer)) if !answer.trim().is_empty() => answer.trim().to_owned(),
+                _ => unclosed.trim().to_owned(),
+            };
         }
         if let Some((thought, answer)) = self.content.split_once(LONE_THOUGHT)
             && !thought.contains(THINK)
@@ -439,6 +454,11 @@ mod tests {
             "The answer"
         );
         assert_eq!(read(&["<think>never closed"], "length")?, "");
+        assert_eq!(
+            read(&["<think>I have it all.\n\nThe ", "answer"], "stop")?,
+            "The answer"
+        );
+        assert_eq!(read(&["<think>only this"], "stop")?, "only this");
         assert_eq!(read(&["a <think> tag"], "stop")?, "a <think> tag");
         assert_eq!(read(&["never opened\n</think>\n\nyes"], "stop")?, "yes");
         assert_eq!(
@@ -499,6 +519,15 @@ mod tests {
     fn interrupted_and_broken_streams_are_never_complete() {
         let partial = r#"data: {"choices":[{"delta":{"content":"half"}}]}"#;
         assert!(matches!(feed(&[partial]), Err(ModelError::Interrupted(_))));
+        let stopped = r#"data: {"error":{"message":"host stopped before the answer finished"}}"#;
+        assert!(matches!(
+            feed(&[partial, stopped]),
+            Err(ModelError::Interrupted(_))
+        ));
+        assert!(matches!(
+            feed(&[stopped]),
+            Err(ModelError::Transient { .. })
+        ));
         assert!(matches!(
             feed(&["data: {oops"]),
             Err(ModelError::Interrupted(_))

@@ -239,7 +239,7 @@ def restart(lab):
     run = lab.submit(GOAL)
     while len(log) < mark + 5:
         time.sleep(0.05)
-    lab.owned.stop(lab.daemon.pid, grace=0.0, number=signal.SIGKILL)
+    lab.owned.stop(lab.daemon.pid, number=signal.SIGKILL)
     started = time.monotonic()
     lab.start()
     while len(log) < mark + 6:
