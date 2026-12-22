@@ -626,21 +626,34 @@ const TELLING: &str = "our staging host is called marlin";
 
 #[tokio::test]
 async fn an_answer_built_on_a_file_that_changed_is_redone() -> TestResult {
+    redone_after_a_change(json!({ "path": "note.txt" }), 0).await
+}
+
+#[tokio::test]
+async fn a_range_of_a_large_file_that_changed_is_redone() -> TestResult {
+    let filler = 3 * 1024 * 1024;
+    redone_after_a_change(json!({ "path": "note.txt", "byte": filler }), filler).await
+}
+
+async fn redone_after_a_change(read: serde_json::Value, filler: usize) -> TestResult {
     let script = json!([
-        { "role": "user", "reply": calls("read_file", json!({ "path": "note.txt" })) },
+        { "role": "user", "reply": calls("read_file", read) },
         { "role": "tool", "contains": "heliotrope", "delay_ms": 2000, "reply": reply("heliotrope") },
         { "role": "tool", "contains": "violet", "reply": reply("violet") }
     ]);
     let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let note = fixture.temp.path().join("work/note.txt");
+    let written = |colour: &str| std::fs::write(&note, "-\n".repeat(filler / 2) + colour);
+    written("heliotrope")?;
     let client = fixture.start().await?;
     let run = client.submit("main", "what colour").await?;
     client
         .until(run, |r| {
-            r.steps.iter().any(|s| s.label.starts_with("read_file"))
+            r.steps.iter().filter(|s| s.label == "model call").count() == 2
         })
         .await?;
     sleep(Duration::from_millis(50)).await;
-    std::fs::write(fixture.temp.path().join("work/note.txt"), "violet")?;
+    written("violet")?;
     let report = client.finished(run).await?;
     assert_eq!(report.run.result.as_deref(), Some("violet"));
     client.all_rest().await
