@@ -137,6 +137,8 @@ pub enum Support {
     Claimed,
     Evidenced,
     Current,
+    Reviewed,
+    Disputed,
     Checked,
 }
 
@@ -146,6 +148,8 @@ impl Support {
             Self::Claimed => "said done, nothing cited",
             Self::Evidenced => "evidence cited",
             Self::Current => "evidence still current",
+            Self::Reviewed => "another agent agreed, not proof",
+            Self::Disputed => "another agent disagreed",
             Self::Checked => "checked by Ren",
         }
     }

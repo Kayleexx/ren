@@ -424,13 +424,15 @@ async fn a_requested_review_by_another_agent_comes_before_the_answer_and_is_only
         { "contains": "Helpers still working", "reply": reply("waiting") },
         { "contains": "[done", "seen": "independent review",
           "reply": call("v1", "delegate", json!({ "agent": "sora",
-              "task": "Review: does c1 show the word? c1 says heliotrope" })) },
+              "task": "Review: surely the word is heliotrope" })) },
         { "contains": "r1 [pending]", "seen": "heliotrope",
           "reply": call("p2", "progress", json!({ "id": "r1", "state": "done", "evidence": ["c1"] })) },
         { "contains": "r1 [pending]", "reply": call("c1", "read_file", json!({ "path": "note.txt" })) },
         { "contains": "No requirements recorded",
           "reply": call("p1", "progress", json!({ "id": "r1", "text": "find the word", "state": "pending" })) },
-        { "role": "user", "contains": "Review:", "reply": reply("supported: c1 shows heliotrope") }
+        { "role": "user", "contains": "surely", "reply": reply("biased") },
+        { "role": "user", "contains": "- r1: find the word (see note.txt)",
+          "reply": reply("r1: confirmed, \"the word is heliotrope\"") }
     ]);
     let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
     let client = fixture.start().await?;
@@ -448,8 +450,8 @@ async fn a_requested_review_by_another_agent_comes_before_the_answer_and_is_only
         "{report:?}"
     );
     let objective = report.objective.ok_or("no objective")?;
-    assert!(objective.review.is_some_and(|r| r.contains("supported")));
-    assert_eq!(objective.requirements[0].support, Some(Support::Current));
+    assert!(objective.review.is_some_and(|r| r.contains("confirmed")));
+    assert_eq!(objective.requirements[0].support, Some(Support::Reviewed));
     Ok(())
 }
 

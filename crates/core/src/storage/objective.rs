@@ -31,11 +31,11 @@ type Row = (
 
 mod helpers;
 mod requirements;
+mod review;
 
-pub(super) use helpers::{
-    active_helpers, assigned, deliver, parked, review_pending, same_work, undelivered, wake,
-};
+pub(super) use helpers::{active_helpers, assigned, deliver, parked, same_work, undelivered, wake};
 pub(super) use requirements::{outstanding, requirements};
+pub(super) use review::{neutral, review_pending};
 
 const MAX_TEXT: usize = 300;
 const LISTED_WHOLE: usize = 12;
@@ -160,6 +160,7 @@ pub(super) fn status(
             };
             let support = match r.support {
                 Some(Support::Claimed) => ", no evidence cited",
+                Some(Support::Disputed) => ", refuted by the review",
                 Some(_) => ", evidenced",
                 None => "",
             };
@@ -181,9 +182,9 @@ pub(super) fn status(
     if view.budget.review {
         text.push_str(
             "The user asked for an independent review: once every requirement is settled, ask \
-             another agent with `delegate` to check them against the evidence you cite, starting \
-             the task with 'Review:' and quoting that evidence. Its report is advice to weigh, \
-             not proof.\n",
+             another agent with `delegate`, with 'Review:' as the task. Ren gives it the \
+             statements and their sources but not your conclusions. Compare what it found with \
+             yours; its report is advice to weigh, not proof.\n",
         );
     }
     let working: Vec<String> = view
@@ -302,6 +303,10 @@ fn view(tx: &Tx<'_>, root: RunId, detailed: bool) -> Result<Option<ObjectiveView
             })
         })
         .collect::<Result<Vec<_>, StorageError>>()?;
+    let mut requirements = requirements(tx, root)?;
+    if review {
+        review::apply(tx, root, &mut requirements)?;
+    }
     let secs = |ms: i64| ms.max(0).unsigned_abs() / 1000;
     Ok(Some(ObjectiveView {
         run: root,
@@ -327,12 +332,12 @@ fn view(tx: &Tx<'_>, root: RunId, detailed: bool) -> Result<Option<ObjectiveView
         },
         stop: stop.as_deref().and_then(ObjectiveStop::parse),
         stop_detail: detail.filter(|_| stop.is_some()),
-        requirements: requirements(tx, root)?,
+        requirements,
         helpers: helpers_view,
         confirmed,
         price: protocol::Price::Unknown,
         review: review
-            .then(|| helpers::review_report(tx, root))
+            .then(|| review::review_report(tx, root))
             .transpose()?
             .flatten(),
     }))

@@ -10,6 +10,8 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -75,6 +77,39 @@ class Server(BaseHTTPRequestHandler):
             self.wfile.write(reply)
         except OSError:
             pass
+
+
+class Router(BaseHTTPRequestHandler):
+    upstream, helper = "", ""
+
+    def log_message(self, *arguments):
+        pass
+
+    def forward(self, body=None):
+        request = urllib.request.Request(self.upstream + self.path.removeprefix("/v1"), body, {name: self.headers[name] for name in ("Authorization", "Content-Type") if self.headers[name]} | {"User-Agent": "python"})
+        try:
+            answer = urllib.request.urlopen(request, timeout=600)
+        except urllib.error.HTTPError as error:
+            answer = error
+        with answer:
+            self.send_response(answer.status)
+            self.send_header("Content-Type", answer.headers.get("Content-Type", "application/json"))
+            self.end_headers()
+            try:
+                while chunk := answer.read1(65536):
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+            except OSError:
+                pass
+
+    def do_GET(self):
+        self.forward()
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if not body["messages"][0]["content"].startswith("You are @main,"):
+            body["model"] = self.helper
+        self.forward(json.dumps(body).encode())
 
 
 class Lab:
@@ -401,6 +436,13 @@ def goal(count, helpers=False, one=False):
     return case
 
 
+def goal_reviewed(lab):
+    lab.ren("new", "checker", "Checks statements against their sources.")
+    lab.ren("permissions", "main", "delegate", "allow")
+    run = lab.ren("run", "main", "--goal", "--review", "--budget", "standard", *lab.budget, "--detach", "--", task(8) + " Record one requirement for each file.").strip()
+    return answered(lab, run, CODES[:8])
+
+
 def goal_killed(lab):
     prompt = task(24) + " Call read_file for exactly one file in each reply."
     run = lab.ren("run", "main", "--goal", "--budget", "standard", *lab.budget, "--detach", "--", prompt).strip()
@@ -419,7 +461,7 @@ def goal_killed(lab):
     return {**result, "reads_before_kill": len(before), "reread_after_kill": sum(after.count(path) > 1 for path in before)}
 
 
-SIZES = [goal_killed, files(16), files(24), files(48), goal(16), goal(24), goal(48), goal(48, one=True), goal(48, helpers=True), goal(24, one=True), goal(100)]
+SIZES = [goal_killed, goal_reviewed, files(16), files(24), files(48), goal(16), goal(24), goal(48), goal(48, one=True), goal(48, helpers=True), goal(24, one=True), goal(100)]
 
 REAL = [several_requirements, near_budget, past_turn_limit, turn_limit_then_continue, stopped_then_continue, unrelated_after_stop, three_positions]
 
@@ -429,6 +471,7 @@ def main():
     parser.add_argument("bindir", type=pathlib.Path)
     parser.add_argument("--model")
     parser.add_argument("--endpoint")
+    parser.add_argument("--helper-model", help="model of every agent but main, through a local router")
     parser.add_argument("--key-env", help="environment variable holding the key of a hosted endpoint")
     parser.add_argument("--context-tokens", type=int)
     parser.add_argument("--max-output-tokens", type=int)
@@ -442,6 +485,11 @@ def main():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     if options.model:
         cases, settings = REAL + SIZES, ["--model", options.model]
+        if options.helper_model:
+            Router.upstream, Router.helper = options.endpoint, options.helper_model
+            router = ThreadingHTTPServer(("127.0.0.1", 0), Router)
+            threading.Thread(target=router.serve_forever, daemon=True).start()
+            options.endpoint = f"http://127.0.0.1:{router.server_port}/v1"
         if options.endpoint:
             settings += ["--endpoint", options.endpoint]
         for flag, value in (("--api-key-env", options.key_env), ("--context-tokens", options.context_tokens), ("--max-output-tokens", options.max_output_tokens)):

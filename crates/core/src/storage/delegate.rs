@@ -265,8 +265,14 @@ fn create_child(
         |row| row.get(0),
     )?;
     let coordinating = super::objective::asynchronous(tx, parent.run)?;
+    let neutral = if coordinating {
+        super::objective::neutral(tx, parent.run, task.as_str())?
+    } else {
+        None
+    };
+    let task = neutral.as_deref().unwrap_or(task.as_str());
     if coordinating {
-        if let Some(call) = super::objective::same_work(tx, parent.run, agent, task.as_str())? {
+        if let Some(call) = super::objective::same_work(tx, parent.run, agent, task)? {
             return Ok(Err(format!(
                 "@{agent} is already working on exactly this (assigned in {call}); its report \
                  arrives as a message"
@@ -312,7 +318,7 @@ fn create_child(
             session.to_string(),
             operation.to_string(),
             tx.now().0,
-            task.as_str(),
+            task,
             parent.run.to_string(),
             operation.to_string()
         ],

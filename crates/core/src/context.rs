@@ -84,13 +84,13 @@ fn instructions(config: &RunConfig, tools: &[ToolSpec]) -> String {
         text.push_str(
             "\n\nThe user approved this task as an objective with a budget, so keep working \
              until it is met; nobody needs to tell you to continue. First record all \
-             requirements in one `progress` call, and later settle several at once. Prefer searching to reading whole files, and read \
-             only what a requirement needs. Hand independent, clearly scoped parts to other \
+             requirements in one `progress` call, and later settle several at once. Prefer \
+             searching to reading whole files, and read only what a requirement needs. Hand independent, clearly scoped parts to other \
              agents with `delegate`, saying what to find and what evidence to return; their \
              reports arrive later as messages, so keep working meanwhile and stop helpers you \
              no longer need. Mark a requirement done only with the ids of the calls or reports \
-             that show it, or exact quotes from what they returned, and note what you found. Answer only when every \
-             requirement is done, blocked or dropped.",
+             that show it, or exact quotes from what they returned, and note what you found. \
+             Answer only when every requirement is done, blocked or dropped.",
         );
     }
     text
