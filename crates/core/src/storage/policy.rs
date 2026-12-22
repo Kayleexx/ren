@@ -359,6 +359,28 @@ impl Database {
     }
 }
 
+fn release(tx: &Tx<'_>, agent: AgentId, tool: &str) -> Result<(), StorageError> {
+    let mut statement = tx.prepare_cached(
+        "SELECT a.operation_id, a.run_id FROM approvals a
+         JOIN tool_operations o ON o.id = a.operation_id
+         JOIN runs r ON r.id = a.run_id JOIN sessions s ON s.id = r.session_id
+         WHERE a.status = 'pending' AND a.kind = 'permission' AND s.agent_id = ?1 AND o.tool = ?2",
+    )?;
+    let waiting = statement
+        .query_map(params![agent.to_string(), tool], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (operation, run) in waiting {
+        tx.execute(
+            "UPDATE approvals SET status = 'allowed' WHERE operation_id = ?1",
+            [operation],
+        )?;
+        unblock(tx, parse_id(run)?)?;
+    }
+    Ok(())
+}
+
 /// Stores a rule, advances its revision and names the unfinished runs that used it.
 fn grant(
     tx: &Tx<'_>,
@@ -372,5 +394,8 @@ fn grant(
         params![agent.to_string(), tool, permission.as_str()],
     )?;
     tx.event(EventKind::PermissionChanged { agent })?;
+    if permission == Permission::Allow {
+        release(tx, agent, tool)?;
+    }
     notice::advance(tx, &grant_key(&agent.to_string(), tool))
 }

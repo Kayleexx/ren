@@ -731,3 +731,83 @@ async fn a_requirement_has_one_helper_at_a_time_and_removing_it_stops_that_helpe
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn always_allow_answers_every_waiting_question_it_covers_and_nothing_else() -> TestResult {
+    let script = json!([
+        { "role": "user", "contains": "ask main",
+          "reply": calls("delegate", json!({ "agent": "main", "task": "read two" })) },
+        { "role": "user", "contains": "read", "reply": calls("read_file", json!({ "path": "note.txt" })) },
+        { "role": "tool", "reply": reply("done") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    client.agent("sora").await?;
+    client.agent("max").await?;
+    client.allow_delegation("sora").await?;
+    client.permit("main", "read_file", Permission::Ask).await?;
+    client.permit("max", "read_file", Permission::Ask).await?;
+    let first = client.start("main", "read one", None).await?;
+    let second = client.start("sora", "ask main", None).await?;
+    let other = client.start("max", "read three", None).await?;
+    let mut asked = Vec::new();
+    for _ in 0..200 {
+        asked = client.activity().await?.approvals;
+        if asked.len() == 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(asked.len(), 3, "{asked:?}");
+    client
+        .permit("main", "read_file", Permission::Allow)
+        .await?;
+    client.finished(first).await?;
+    client.finished(second).await?;
+    let left = client.activity().await?.approvals;
+    assert!(left.len() == 1 && left[0].run == other, "{left:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_answered_question_does_not_wait_for_a_busy_helper() -> TestResult {
+    let script = json!([
+        { "contains": "slow work", "role": "user", "delay_ms": 8000, "reply": reply("slow result") },
+        { "contains": "Helpers still working", "seen": "heliotrope", "reply": reply("waiting") },
+        { "seen": "as d1", "contains": "r1 [pending",
+          "reply": calls("read_file", json!({ "path": "note.txt" })) },
+        { "contains": "r1 [pending",
+          "reply": call("d1", "delegate", json!({ "agent": "sora", "task": "slow work" })) },
+        { "reply": call("p1", "progress", json!({ "id": "r1", "text": "look", "state": "pending" })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    client.agent("sora").await?;
+    client.allow_delegation("main").await?;
+    client.permit("main", "read_file", Permission::Ask).await?;
+    let run = client.start("main", "look", Some(budget(30))).await?;
+    client.until(run, |r| !r.approvals.is_empty()).await?;
+    let operation = client.inspect(run).await?.approvals[0].operation;
+    client
+        .call(Request::Decide {
+            operation,
+            decision: Decision::AllowOnce,
+        })
+        .await?;
+    let report = client
+        .until(run, |r| {
+            r.steps
+                .iter()
+                .any(|s| s.label.starts_with("read_file") && s.status == "succeeded")
+        })
+        .await?;
+    assert!(
+        report
+            .children
+            .iter()
+            .any(|c| c.status != RunState::Completed),
+        "{:?}",
+        report.children
+    );
+    Ok(())
+}

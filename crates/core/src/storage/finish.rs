@@ -234,7 +234,9 @@ pub(super) fn answer_call(
 
 /// Returns a waiting run to the queue once nothing it waits for is left.
 pub(super) fn unblock(tx: &Tx<'_>, run: RunId) -> Result<(), StorageError> {
-    if run_status(tx, run)? != RunState::Waiting || !unfinished_children(tx, run)?.is_empty() {
+    if run_status(tx, run)? != RunState::Waiting
+        || (!super::objective::asynchronous(tx, run)? && !unfinished_children(tx, run)?.is_empty())
+    {
         return Ok(());
     }
     let asked: bool = tx.query_row(
