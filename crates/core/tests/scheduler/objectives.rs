@@ -855,3 +855,73 @@ async fn rewording_a_requirement_drops_the_check_written_for_the_old_wording() -
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn what_needs_the_user_survives_a_restart_and_takes_one_answer() -> TestResult {
+    let script = json!([
+        { "contains": "ask first", "role": "user", "reply": calls("read_file", json!({ "path": "note.txt" })) },
+        { "role": "tool", "reply": reply("read it") },
+        { "reply": call("p1", "progress", json!({ "id": "r1", "text": "one", "state": "pending" })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    client.agent("sora").await?;
+    client.permit("sora", "read_file", Permission::Ask).await?;
+    let asked = client.start("sora", "ask first", None).await?;
+    let mut goals = Vec::new();
+    for k in 0..12 {
+        client.agent(&format!("g{k}")).await?;
+        let task = format!("goal {k}");
+        goals.push(
+            client
+                .start(&format!("g{k}"), &task, Some(budget(1)))
+                .await?,
+        );
+    }
+    for run in &goals {
+        client
+            .until(*run, |r| {
+                r.run.status == RunState::Waiting
+                    && r.objective.as_ref().is_some_and(|o| o.stop.is_some())
+            })
+            .await?;
+    }
+    client.until(asked, |r| !r.approvals.is_empty()).await?;
+    client
+        .objective(
+            goals[0],
+            ObjectiveAction::Add {
+                text: "two".to_owned(),
+            },
+        )
+        .await?;
+    let workspace = client.workspace;
+    client.runtime.shutdown().await;
+    let mut client = fixture.start().await?;
+    client.workspace = workspace;
+    let view = client.activity().await?;
+    assert_eq!(view.stopped.len(), 12, "{:?}", view.stopped);
+    assert_eq!(view.approvals.len(), 1);
+    let kept = client
+        .inspect(goals[0])
+        .await?
+        .objective
+        .ok_or("no objective")?;
+    assert_eq!((kept.revision, kept.history.len()), (2, 1));
+    let answer = || {
+        client.call(Request::Decide {
+            operation: view.approvals[0].operation,
+            decision: Decision::Deny,
+        })
+    };
+    let (first, second) = tokio::join!(answer(), answer());
+    assert!(first.is_ok() != second.is_ok(), "{first:?} {second:?}");
+    client.finished(asked).await?;
+    client.call(Request::Cancel { run: goals[0] }).await?;
+    let view = client.activity().await?;
+    assert!(
+        view.approvals.is_empty() && view.stopped.len() == 11,
+        "{view:?}"
+    );
+    Ok(())
+}

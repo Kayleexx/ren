@@ -285,3 +285,59 @@ fn an_answer_only_ever_applies_to_the_request_on_screen() -> TestResult {
     assert!(!effects.iter().any(|e| matches!(e, Effect::Send(_))));
     Ok(())
 }
+
+#[test]
+fn quiet_hides_finished_work_but_never_what_needs_the_user() -> TestResult {
+    let mut app = app()?;
+    let stopped = protocol::StoppedView {
+        run: RunId::new(Uuid::from_u128(1)),
+        agent: AgentName::main(),
+        goal: "ship it".into(),
+        stop: protocol::ObjectiveStop::Budget,
+    };
+    let done = protocol::ActivityItem {
+        kind: protocol::ActivityKind::Completed,
+        run: protocol::RunView {
+            id: RunId::new(Uuid::from_u128(2)),
+            agent: AgentName::main(),
+            input: "tidy".into(),
+            status: RunState::Completed,
+            result: None,
+            error: None,
+            created_at: protocol::Timestamp(0),
+            parent: None,
+            waiting: None,
+        },
+    };
+    let view = |stopped| protocol::ActivityView {
+        cursor: protocol::EventCursor(1),
+        approvals: Vec::new(),
+        stopped,
+        items: vec![done.clone()],
+        proposals: 0,
+    };
+    app.attention.apply(Some(view(Vec::new())));
+    assert!(
+        app.attention
+            .headline("·", false)
+            .is_some_and(|h| h.contains("1 update"))
+    );
+    assert_eq!(app.attention.headline("·", true), None);
+    app.attention.apply(Some(view(vec![stopped])));
+    app.prefs.quiet = true;
+    let shown = screen(&app, 100, 30)?;
+    assert!(shown.contains("@main's objective stopped"), "{shown}");
+    app.act("inbox", "/inbox");
+    let shown = screen(&app, 100, 30)?;
+    assert!(
+        shown.contains("NEEDS YOU") && shown.contains("ship it"),
+        "{shown}"
+    );
+    let effects = press(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(effects.as_slice(), [Effect::Open(_)]),
+        "{effects:?}"
+    );
+    assert_eq!(app.attention.needs(), 1);
+    Ok(())
+}
