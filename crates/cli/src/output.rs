@@ -178,20 +178,33 @@ pub(crate) fn objective_lines(view: &protocol::ObjectiveView, completed: bool) -
     }
     for r in &view.requirements {
         let support = r.support.map_or("", |s| s.label());
-        let earlier = if r.revision < view.revision {
+        let earlier = if r.revision < view.goal_revision {
             ", earlier goal"
         } else {
             ""
         };
+        let state = match (&r.assignee, r.removed) {
+            (_, true) => "removed",
+            (Some(_), _) => "working",
+            _ => r.state.as_str(),
+        };
+        let who = r
+            .assignee
+            .as_ref()
+            .filter(|_| !r.removed)
+            .map_or(String::new(), |agent| format!(" · @{agent}"));
         lines.push(format!(
-            "  {:<8} {} {}{support}{earlier}",
-            r.state.as_str(),
+            "  {state:<8} {:<4} {} {}{support}{earlier}{who}",
+            r.id,
             line(&r.text, 100),
             if support.is_empty() { "" } else { "· " }
         ));
         if let Some(note) = &r.note {
             lines.push(format!("           {}", line(note, 120)));
         }
+    }
+    for change in &view.history {
+        lines.push(format!("  changed  {}", line(change, 160)));
     }
     if let Some(review) = &view.review {
         lines.push(format!(

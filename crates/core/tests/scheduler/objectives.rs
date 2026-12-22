@@ -610,3 +610,124 @@ async fn a_requirement_recorded_for_an_earlier_goal_is_not_counted_for_the_new_o
     assert_eq!(objective.requirements[0].revision, 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn changing_one_requirement_keeps_the_others_and_redoes_the_answer() -> TestResult {
+    for remove in [false, true] {
+        let done = |id: &str| {
+            json!({ "id": id, "text": format!("name {id}"), "state": "done",
+            "evidence": ["none"], "note": "a judgement" })
+        };
+        let script = json!([
+            { "contains": "r2 [pending", "reply": call("p2", "progress", json!({ "id": "r2", "state": "done",
+                "evidence": ["none"], "note": "looked again" })) },
+            { "contains": "Objective (revision 2)", "reply": reply("second answer") },
+            { "contains": "2 settled, 0 pending", "delay_ms": 800, "reply": reply("first answer") },
+            { "reply": call("p1", "progress", json!({ "updates": [done("r1"), done("r2")] })) }
+        ]);
+        let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+        let client = fixture.start().await?;
+        let run = client.start("main", "name both", Some(budget(20))).await?;
+        client
+            .until(run, |r| {
+                r.objective
+                    .as_ref()
+                    .is_some_and(|o| o.requirements.len() == 2)
+            })
+            .await?;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let change = if remove {
+            ObjectiveAction::Remove {
+                id: "r2".to_owned(),
+            }
+        } else {
+            ObjectiveAction::Reword {
+                id: "r2".to_owned(),
+                text: "name the second thing differently".to_owned(),
+            }
+        };
+        client.objective(run, change).await?;
+        let report = client.finished(run).await?;
+        assert_eq!(
+            report.run.result.as_deref(),
+            Some("second answer"),
+            "{report:?}"
+        );
+        let objective = report.objective.ok_or("no objective")?;
+        let [r1, r2] = objective.requirements.as_slice() else {
+            return Err(format!("{objective:?}").into());
+        };
+        assert_eq!((r1.state, r1.revision), (RequirementState::Done, 1));
+        assert_eq!(objective.goal_revision, 1);
+        assert_eq!(objective.history.len(), 1);
+        assert_eq!(r2.removed, remove);
+        if remove {
+            assert_eq!(r2.state, RequirementState::Dropped);
+        } else {
+            assert_eq!((r2.state, r2.revision), (RequirementState::Done, 2));
+            assert_eq!(r2.text, "name the second thing differently");
+        }
+        let total = if remove { "of 1" } else { "of 2" };
+        let shortfall = objective.shortfall().unwrap_or_default();
+        assert!(
+            shortfall.contains(total) && !shortfall.contains("dropped"),
+            "{shortfall}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_requirement_has_one_helper_at_a_time_and_removing_it_stops_that_helper() -> TestResult {
+    let script = json!([
+        { "contains": "r1: look", "role": "user", "delay_ms": 5000, "reply": reply("found") },
+        { "contains": "Removed by the user, leave out: r1", "reply": reply("finished without it") },
+        { "seen": "already assigned to @sora", "reply": reply("waiting") },
+        { "seen": "as d1", "contains": "r1 [pending",
+          "reply": call("d2", "delegate", json!({ "agent": "max", "task": "r1: check it too" })) },
+        { "contains": "r1 [pending",
+          "reply": call("d1", "delegate", json!({ "agent": "sora", "task": "r1: look" })) },
+        { "reply": call("p1", "progress", json!({ "id": "r1", "text": "look", "state": "pending" })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    client.agent("sora").await?;
+    client.agent("max").await?;
+    client.allow_delegation("main").await?;
+    let run = client.start("main", "look", Some(budget(30))).await?;
+    let waiting = client
+        .until(run, |r| r.run.status == RunState::Waiting)
+        .await?;
+    let objective = waiting.objective.ok_or("no objective")?;
+    assert_eq!(objective.helpers.len(), 1, "{objective:?}");
+    assert_eq!(
+        objective.requirements[0]
+            .assignee
+            .as_ref()
+            .map(AgentName::as_str),
+        Some("sora")
+    );
+    client
+        .objective(
+            run,
+            ObjectiveAction::Remove {
+                id: "r1".to_owned(),
+            },
+        )
+        .await?;
+    let report = client.finished(run).await?;
+    assert_eq!(
+        report.run.result.as_deref(),
+        Some("finished without it"),
+        "{report:?}"
+    );
+    assert!(
+        report
+            .children
+            .iter()
+            .all(|c| c.status == RunState::Cancelled),
+        "{:?}",
+        report.children
+    );
+    Ok(())
+}

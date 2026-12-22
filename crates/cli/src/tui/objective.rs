@@ -79,21 +79,25 @@ pub(super) fn lines(
     }
     for r in &objective.requirements {
         let (mark, tone) = match r.state {
+            RequirementState::Pending if r.assignee.is_some() => (g.option, theme.accent),
             RequirementState::Done => (g.done, theme.accent),
             RequirementState::Pending => (g.option, theme.muted),
             RequirementState::Blocked => (g.alert, theme.attention),
             RequirementState::Dropped => ("-", theme.muted),
         };
-        let mut how = r
-            .support
-            .map_or(r.state.as_str().to_owned(), |s| s.label().to_owned());
-        if r.revision < objective.revision {
+        let mut how = match (&r.assignee, r.support) {
+            _ if r.removed => "removed by you".to_owned(),
+            (Some(agent), _) => format!("@{agent} is working on it"),
+            (None, Some(support)) => support.label().to_owned(),
+            (None, None) => r.state.as_str().to_owned(),
+        };
+        if r.revision < objective.goal_revision && !r.removed {
             how.push_str(", earlier goal");
         }
         if let Some(note) = &r.note {
             how.push_str(&format!(": {note}"));
         }
-        let text = format!("{mark} {}  ({how})", r.text);
+        let text = format!("{mark} {} {}  ({how})", r.id, r.text);
         for (index, line) in wrap(&text, width.saturating_sub(2)).into_iter().enumerate() {
             let style = if index == 0 { tone } else { theme.muted };
             lines.push(Line::styled(format!("  {line}"), style));

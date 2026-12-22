@@ -3,7 +3,7 @@ use super::*;
 const MAX_NOTED: usize = 80;
 const UNPROVEN: &str = "; nothing can show it";
 const MIN_FOUND: usize = 3;
-const MAX_REQUIREMENTS: usize = 100;
+pub(super) const MAX_REQUIREMENTS: usize = 100;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -305,8 +305,22 @@ pub(in crate::storage) fn requirements(
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?
         .collect::<Result<Vec<_>, _>>()?;
+    let history = super::edits::edits(tx, root)?;
+    let said = super::edits::said(&history);
     let mut order = Vec::new();
     let mut found: BTreeMap<String, RequirementView> = BTreeMap::new();
+    let blank = |id: &str| RequirementView {
+        id: id.to_owned(),
+        text: String::new(),
+        state: RequirementState::Pending,
+        support: None,
+        evidence: Vec::new(),
+        note: None,
+        revision: 1,
+        check: None,
+        removed: false,
+        assignee: None,
+    };
     for (arguments, outcome) in rows {
         let Ok(arguments) = serde_json::from_str(&arguments) else {
             continue;
@@ -322,18 +336,14 @@ pub(in crate::storage) fn requirements(
             };
             let entry = found.entry(id.to_owned()).or_insert_with(|| {
                 order.push(id.to_owned());
-                RequirementView {
-                    id: id.to_owned(),
-                    text: String::new(),
-                    state,
-                    support: None,
-                    evidence: Vec::new(),
-                    note: None,
-                    revision: 1,
-                    check: None,
-                }
+                blank(id)
             });
-            if let Some(text) = update.text {
+            let asked = recorded(recorded_as).unwrap_or(entry.revision);
+            let user = said.get(id);
+            if user.is_some_and(|user| user.removed || asked < user.revision) {
+                continue;
+            }
+            if let Some(text) = update.text.filter(|_| user.is_none()) {
                 entry.text = text;
             }
             entry.state = state;
@@ -351,6 +361,29 @@ pub(in crate::storage) fn requirements(
             }
             entry.revision = recorded(recorded_as).unwrap_or(entry.revision);
         }
+    }
+    for (id, user) in &said {
+        let entry = found.entry((*id).to_owned()).or_insert_with(|| {
+            order.push((*id).to_owned());
+            blank(id)
+        });
+        if let Some(text) = &user.text {
+            entry.text.clone_from(text);
+        }
+        if user.removed {
+            entry.state = RequirementState::Dropped;
+            entry.removed = true;
+            entry.evidence.clear();
+            entry.note = None;
+        }
+        entry.revision = entry.revision.max(user.revision);
+    }
+    let holding = super::helpers::holders(tx, root)?;
+    for view in found.values_mut() {
+        view.assignee = holding
+            .iter()
+            .find(|(_, _, task)| super::helpers::named(task).contains(&view.id.as_str()))
+            .and_then(|(_, agent, _)| AgentName::try_from(agent.clone()).ok());
     }
     let checks = checks(tx, root)?;
     let completed = run_status(tx, root)? == RunState::Completed;
@@ -424,9 +457,9 @@ fn checks(tx: &Tx<'_>, root: RunId) -> Result<BTreeMap<String, bool>, StorageErr
 }
 
 pub(in crate::storage) fn outstanding(tx: &Tx<'_>, root: RunId) -> Result<bool, StorageError> {
-    let current = revision(tx, root)?;
+    let goal = super::edits::goal_revision(&super::edits::edits(tx, root)?);
     Ok(requirements(tx, root)?.iter().any(|r| {
-        r.revision == current
+        r.revision >= goal
             && (r.state == RequirementState::Pending
                 || (r.state == RequirementState::Done
                     && r.check.is_some()
@@ -473,6 +506,12 @@ fn check_update(
             return Ok(Err(format!("at most {MAX_REQUIREMENTS} requirements")));
         }
         known.push(id.to_owned());
+    }
+    if super::edits::said(&super::edits::edits(tx, root)?)
+        .get(id)
+        .is_some_and(|user| user.removed)
+    {
+        return Ok(Err(format!("the user removed {id}; leave it out")));
     }
     let mut missing = Vec::new();
     let mut calls = Vec::new();

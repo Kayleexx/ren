@@ -395,6 +395,8 @@ fn the_budget_card_and_an_objective_page_fit_every_size_and_say_what_they_mean()
         run: run.id,
         goal,
         revision: 2,
+        goal_revision: 2,
+        history: Vec::new(),
         budget: protocol::Preset::Standard.budget(&protocol::ModelSettings::Mock {
             script: "/s".into(),
         }),
@@ -417,6 +419,8 @@ fn the_budget_card_and_an_objective_page_fit_every_size_and_say_what_they_mean()
             note: None,
             revision: 1,
             check: None,
+            removed: false,
+            assignee: None,
         }],
         helpers: Vec::new(),
         confirmed: false,

@@ -18,6 +18,84 @@ pub(in crate::storage) fn active_helpers(
     )?)
 }
 
+pub(super) fn named(task: &str) -> Vec<&str> {
+    task.split_once(':').map_or_else(Vec::new, |(ids, _)| {
+        ids.split([',', ' ']).filter(|id| !id.is_empty()).collect()
+    })
+}
+
+pub(super) fn holders(
+    tx: &Tx<'_>,
+    root: RunId,
+) -> Result<Vec<(RunId, String, String)>, StorageError> {
+    let mut statement = tx.prepare_cached(
+        "WITH RECURSIVE tree (id) AS (SELECT ?1
+             UNION ALL SELECT r.id FROM runs r JOIN tree t ON r.parent_run = t.id)
+         SELECT r.id, a.name, r.input FROM tree JOIN runs r ON r.id = tree.id
+         JOIN sessions s ON s.id = r.session_id JOIN agents a ON a.id = s.agent_id
+         WHERE r.id != ?1 AND r.status IN ('queued', 'running', 'waiting') ORDER BY r.rowid",
+    )?;
+    let rows = statement
+        .query_map([root.to_string()], |row| {
+            Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.into_iter()
+        .map(|(run, agent, task)| Ok((parse_id(run)?, agent, task)))
+        .collect()
+}
+
+pub(in crate::storage) fn taken(
+    tx: &Tx<'_>,
+    parent: RunId,
+    task: &str,
+) -> Result<Option<String>, StorageError> {
+    let wanted = named(task);
+    if wanted.is_empty() || !super::coordinator(tx, parent)? {
+        return Ok(None);
+    }
+    let known = requirements(tx, parent)?;
+    let held = holders(tx, parent)?;
+    for r in known.iter().filter(|r| wanted.contains(&r.id.as_str())) {
+        if r.removed {
+            return Ok(Some(format!("the user removed {}; do not assign it", r.id)));
+        }
+        if let Some((_, agent, _)) = held
+            .iter()
+            .find(|(_, _, task)| named(task).contains(&r.id.as_str()))
+        {
+            return Ok(Some(format!(
+                "{} is already assigned to @{agent}; wait for its report or stop it first",
+                r.id
+            )));
+        }
+    }
+    Ok(None)
+}
+
+pub(super) fn stop_working_on(
+    tx: &Tx<'_>,
+    root: RunId,
+    history: &[super::edits::Edit],
+) -> Result<(), StorageError> {
+    let said = super::edits::said(history);
+    let latest = history.last().map_or(0, |edit| edit.revision);
+    let gone = |id: &&str| {
+        said.get(id)
+            .is_some_and(|s| s.removed || s.revision == latest)
+    };
+    for (run, _, task) in holders(tx, root)? {
+        let ids = named(&task);
+        if !ids.is_empty()
+            && ids.iter().all(gone)
+            && !crate::storage::is_terminal(crate::storage::execution::run_status(tx, run)?)
+        {
+            finish(tx, run, RunState::Cancelled, None, None)?;
+        }
+    }
+    Ok(())
+}
+
 pub(in crate::storage) fn assigned(agent: &AgentName, call: &str) -> String {
     format!(
         "assigned to @{agent}; its report arrives as a message when it is done (cite it as {call}). \

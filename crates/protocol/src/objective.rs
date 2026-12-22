@@ -68,6 +68,9 @@ pub enum ObjectiveAction {
     Resume,
     Raise { budget: Budget },
     Revise { goal: String },
+    Add { text: String },
+    Reword { id: String, text: String },
+    Remove { id: String },
     Confirm,
 }
 
@@ -170,6 +173,10 @@ pub struct RequirementView {
     pub note: Option<String>,
     pub revision: u32,
     pub check: Option<String>,
+    #[serde(default)]
+    pub removed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<AgentName>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,6 +204,10 @@ pub struct ObjectiveView {
     pub run: RunId,
     pub goal: String,
     pub revision: u32,
+    #[serde(default)]
+    pub goal_revision: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<String>,
     pub budget: Budget,
     pub spent: Spent,
     pub stop: Option<ObjectiveStop>,
@@ -242,7 +253,7 @@ impl ObjectiveView {
     pub fn outstanding(&self) -> usize {
         self.requirements
             .iter()
-            .filter(|r| r.state == RequirementState::Pending && r.revision == self.revision)
+            .filter(|r| r.state == RequirementState::Pending && r.revision >= self.goal_revision)
             .count()
     }
 
@@ -250,9 +261,9 @@ impl ObjectiveView {
         if self.requirements.is_empty() {
             return Some("answered, but no requirements were recorded to check it against".into());
         }
-        let count = |wanted: &dyn Fn(&RequirementView) -> bool| {
-            self.requirements.iter().filter(|r| wanted(r)).count()
-        };
+        let kept = || self.requirements.iter().filter(|r| !r.removed);
+        let count =
+            |wanted: &dyn Fn(&RequirementView) -> bool| kept().filter(|r| wanted(r)).count();
         let parts: Vec<String> = [
             (count(&|r| r.state == RequirementState::Pending), "open"),
             (count(&|r| r.state == RequirementState::Blocked), "blocked"),
@@ -271,7 +282,7 @@ impl ObjectiveView {
             format!(
                 "finished in part: {} of {}",
                 parts.join(", "),
-                self.requirements.len()
+                kept().count()
             )
         })
     }

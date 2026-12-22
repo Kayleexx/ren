@@ -86,6 +86,9 @@ impl Database {
             if exists.is_some() {
                 return Ok(Ok(()));
             }
+            if let Some(refusal) = super::objective::taken(tx, execution.run, task.as_str())? {
+                return Ok(Err(refusal));
+            }
             let parent = Parent {
                 run: execution.run,
                 session: execution.session,

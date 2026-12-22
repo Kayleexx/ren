@@ -29,12 +29,13 @@ type Row = (
     bool,
 );
 
+mod edits;
 mod helpers;
 mod requirements;
 mod review;
 
 pub(super) use helpers::{
-    active_helpers, assigned, deliver, parked, reported, same_work, undelivered, wake,
+    active_helpers, assigned, deliver, parked, reported, same_work, taken, undelivered, wake,
 };
 pub(super) use requirements::{outstanding, requirements};
 pub(super) use review::{neutral, review_pending};
@@ -155,8 +156,23 @@ pub(super) fn status(
         return Ok((None, Vec::new()));
     };
     let mut text = format!("Objective (revision {}): {}\n", view.revision, view.goal);
-    if view.revision > 1 {
+    if view.goal_revision > 1 {
         text.push_str("The user revised it; requirements recorded for an earlier revision may no longer apply.\n");
+    }
+    let removed: Vec<&str> = view
+        .requirements
+        .iter()
+        .filter(|r| r.removed)
+        .map(|r| r.id.as_str())
+        .collect();
+    if view.revision > 1 {
+        text.push_str("The user changed it while you worked: redo only what the change affects, keep the rest, and write the answer for this revision.\n");
+    }
+    if !removed.is_empty() {
+        text.push_str(&format!(
+            "Removed by the user, leave out: {}\n",
+            removed.join(", ")
+        ));
     }
     if view.requirements.is_empty() {
         text.push_str(
@@ -167,13 +183,13 @@ pub(super) fn status(
         let settled = view
             .requirements
             .iter()
-            .filter(|r| r.state != RequirementState::Pending)
+            .filter(|r| r.state != RequirementState::Pending && !r.removed)
             .count();
         let read = files_read(tx, root)?;
         let mut brief = Vec::new();
         let mut listed = 0;
         let mut unsettled = 0;
-        for r in &view.requirements {
+        for r in view.requirements.iter().filter(|r| !r.removed) {
             let known = r
                 .text
                 .split(|c: char| c.is_whitespace() || "`'\",;:()[]".contains(c))
@@ -184,7 +200,7 @@ pub(super) fn status(
                     unsettled += 1;
                     format!(", read in {call}")
                 });
-            let earlier = if r.revision < view.revision {
+            let earlier = if r.revision < view.goal_revision {
                 ", earlier revision"
             } else {
                 ""
@@ -225,7 +241,7 @@ pub(super) fn status(
         if !brief.is_empty() {
             text.push_str(&format!("Done with evidence: {}\n", brief.join("; ")));
         }
-        let pending = view.requirements.len() - settled;
+        let pending = view.requirements.len() - removed.len() - settled;
         text.push_str(&format!("{settled} settled, {pending} pending."));
         if unsettled > 0 {
             text.push_str(
@@ -233,7 +249,7 @@ pub(super) fn status(
             );
         }
         if pending > 1 {
-            text.push_str(" Settle every one you have evidence for in the same `progress` call.");
+            text.push_str(" Settle every one you have evidence for in the same `progress` call. Start a helper's task with the ids it covers and a colon.");
         }
         text.push('\n');
     }
@@ -371,11 +387,14 @@ fn view(tx: &Tx<'_>, root: RunId, detailed: bool) -> Result<Option<ObjectiveView
     if review {
         review::apply(tx, root, &mut requirements)?;
     }
+    let history = edits::edits(tx, root)?;
     let secs = |ms: i64| ms.max(0).unsigned_abs() / 1000;
     Ok(Some(ObjectiveView {
         run: root,
         goal,
         revision,
+        goal_revision: edits::goal_revision(&history),
+        history: history.iter().map(edits::described).collect(),
         budget: Budget {
             tokens: tokens.unsigned_abs(),
             calls: calls.map(i64::unsigned_abs),
@@ -573,19 +592,10 @@ impl Database {
                         ],
                     )?;
                 }
-                ObjectiveAction::Revise { goal } => {
-                    let goal = goal.trim();
-                    if goal.is_empty() || goal.len() > protocol::MAX_TASK_BYTES {
-                        return Err(refuse("the goal is empty or too long"));
-                    }
-                    tx.execute(
-                        "UPDATE objectives SET revision = revision + 1, goal = ?2, revised_at = ?3,
-                             stop = CASE WHEN stop = 'stalled' THEN NULL ELSE stop END
-                         WHERE run_id = ?1",
-                        params![id, goal, tx.now().0],
-                    )?;
-                    forget_stall(tx, root)?;
-                }
+                ObjectiveAction::Revise { .. }
+                | ObjectiveAction::Add { .. }
+                | ObjectiveAction::Reword { .. }
+                | ObjectiveAction::Remove { .. } => edits::edit(tx, root, action)?,
             }
             if !finished {
                 for parked in parked(tx, root)? {

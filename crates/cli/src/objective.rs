@@ -108,6 +108,12 @@ pub(crate) enum ObjectiveCommand {
     },
     #[command(about = "Change what it works toward")]
     Revise { goal: Vec<String> },
+    #[command(about = "Add one requirement")]
+    Add { text: Vec<String> },
+    #[command(about = "Change one requirement; the others are kept")]
+    Change { id: String, text: Vec<String> },
+    #[command(about = "Take one requirement out; it does not count as done")]
+    Remove { id: String },
     #[command(about = "Say the result is right")]
     Confirm,
 }
@@ -127,6 +133,14 @@ pub(crate) async fn run(
         ObjectiveCommand::Show => None,
         ObjectiveCommand::Pause => Some(ObjectiveAction::Pause),
         ObjectiveCommand::Resume => Some(ObjectiveAction::Resume),
+        ObjectiveCommand::Add { text } => Some(ObjectiveAction::Add {
+            text: text.join(" "),
+        }),
+        ObjectiveCommand::Change { id, text } => Some(ObjectiveAction::Reword {
+            id,
+            text: text.join(" "),
+        }),
+        ObjectiveCommand::Remove { id } => Some(ObjectiveAction::Remove { id }),
         ObjectiveCommand::Confirm => Some(ObjectiveAction::Confirm),
         ObjectiveCommand::Revise { goal } => Some(ObjectiveAction::Revise {
             goal: goal.join(" "),
