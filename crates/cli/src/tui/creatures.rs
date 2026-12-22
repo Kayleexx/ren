@@ -12,8 +12,7 @@ pub(super) struct Sprite {
 }
 
 pub(super) struct Creature {
-    pub small: Sprite,
-    pub large: Sprite,
+    pub sprite: Sprite,
     // A flicked ear moves alone; wings, beaks and hems move as a pair.
     pub one_sided: bool,
     // Coat, shade and light, one set per colour variation.
@@ -26,15 +25,7 @@ pub(super) struct Creature {
 }
 
 const CAT: Creature = Creature {
-    small: Sprite {
-        art: &[
-            ".o.....", ".opo...", ".opoooo", "ooooooo", "ooooooo", "ooooooo", "sooooll", "ssoollp",
-            ".ooooll",
-        ],
-        eye: (3, 3),
-        gesture: &[(0, "......."), (1, ".oo....")],
-    },
-    large: Sprite {
+    sprite: Sprite {
         art: &[
             ".ss.......",
             ".sos......",
@@ -70,15 +61,7 @@ const CAT: Creature = Creature {
 };
 
 const BUNNY: Creature = Creature {
-    small: Sprite {
-        art: &[
-            "..oo...", "..opo..", "..opo..", "..opooo", ".oooooo", "ooooooo", "ooooooo", "ppooolp",
-            ".oooold",
-        ],
-        eye: (3, 4),
-        gesture: &[(0, "......."), (1, "oo....."), (2, ".opo...")],
-    },
-    large: Sprite {
+    sprite: Sprite {
         art: &[
             "...ss.....",
             "..spps....",
@@ -120,15 +103,7 @@ const BUNNY: Creature = Creature {
 };
 
 const BEAR: Creature = Creature {
-    small: Sprite {
-        art: &[
-            ".......", ".oo....", "opo.ooo", "ooooooo", "ooooooo", "ooooooo", "ooooolo", "ooooold",
-            ".ooooll",
-        ],
-        eye: (3, 4),
-        gesture: &[(1, "......."), (2, "ooo.ooo")],
-    },
-    large: Sprite {
+    sprite: Sprite {
         art: &[
             "..........",
             ".ssss.....",
@@ -164,15 +139,7 @@ const BEAR: Creature = Creature {
 };
 
 const FROG: Creature = Creature {
-    small: Sprite {
-        art: &[
-            ".......", "..ooo..", ".ooooo.", "ooooooo", "ooooooo", "ooooooo", "opddddd", "oooolll",
-            ".oollll",
-        ],
-        eye: (2, 2),
-        gesture: &[(7, "ooollll"), (8, ".olllll")],
-    },
-    large: Sprite {
+    sprite: Sprite {
         art: &[
             "..........",
             "...sss....",
@@ -208,15 +175,7 @@ const FROG: Creature = Creature {
 };
 
 const OWL: Creature = Creature {
-    small: Sprite {
-        art: &[
-            "oo.....", "ossoooo", "oslllso", "slllllo", "slllllo", "olllloa", "ooolllo", ".oololo",
-            "...aa..",
-        ],
-        eye: (2, 3),
-        gesture: &[(0, ".......")],
-    },
-    large: Sprite {
+    sprite: Sprite {
         art: &[
             "ss........",
             "sos.......",
@@ -252,15 +211,7 @@ const OWL: Creature = Creature {
 };
 
 const GHOST: Creature = Creature {
-    small: Sprite {
-        art: &[
-            "...oooo", ".oooooo", ".oooooo", "ooooooo", "ooooooo", "opooood", "opooooo", "ooooooo",
-            "oo..ooo",
-        ],
-        eye: (3, 3),
-        gesture: &[(8, ".oo..oo")],
-    },
-    large: Sprite {
+    sprite: Sprite {
         art: &[
             ".......sss",
             ".....ssooo",
@@ -296,15 +247,7 @@ const GHOST: Creature = Creature {
 };
 
 const FOX: Creature = Creature {
-    small: Sprite {
-        art: &[
-            "o......", "os.....", "osso...", "osooooo", "ooooooo", "ooooooo", "loooooo", "lllooll",
-            "..lllld",
-        ],
-        eye: (3, 4),
-        gesture: &[(0, "......."), (1, "oo.....")],
-    },
-    large: Sprite {
+    sprite: Sprite {
         art: &[
             "s.........",
             "sss.......",
@@ -340,21 +283,7 @@ const FOX: Creature = Creature {
 };
 
 const AXOLOTL: Creature = Creature {
-    small: Sprite {
-        art: &[
-            ".......", "s..oooo", "ssooooo", ".oooooo", "ssooooo", ".oooooo", "spooodo", "..ooodd",
-            "..ooooo",
-        ],
-        eye: (3, 3),
-        gesture: &[
-            (0, "s......"),
-            (1, ".s.oooo"),
-            (2, ".oooooo"),
-            (3, "ssooooo"),
-            (4, ".oooooo"),
-        ],
-    },
-    large: Sprite {
+    sprite: Sprite {
         art: &[
             "..........",
             "..........",
@@ -401,15 +330,7 @@ const AXOLOTL: Creature = Creature {
 };
 
 const PANDA: Creature = Creature {
-    small: Sprite {
-        art: &[
-            ".......", "sss....", "sssoooo", ".oooooo", "oosssoo", "ossssoo", "oosssoo", "ooooood",
-            ".oooooo",
-        ],
-        eye: (3, 4),
-        gesture: &[(1, ".......")],
-    },
-    large: Sprite {
+    sprite: Sprite {
         art: &[
             "..........",
             ".ssss.....",
@@ -445,15 +366,7 @@ const PANDA: Creature = Creature {
 };
 
 const CORGI: Creature = Creature {
-    small: Sprite {
-        art: &[
-            ".......", "oo.....", "opo....", "opoooll", "ooooool", "ooooool", "oooooll", "oolllld",
-            "..lllll",
-        ],
-        eye: (3, 4),
-        gesture: &[(1, "......."), (2, "oo.....")],
-    },
-    large: Sprite {
+    sprite: Sprite {
         art: &[
             "..........",
             ".ss.......",
@@ -489,15 +402,7 @@ const CORGI: Creature = Creature {
 };
 
 const RACCOON: Creature = Creature {
-    small: Sprite {
-        art: &[
-            ".......", "ss.....", "slsoooo", "olllool", "sssssol", "sssssol", "ossslll", ".olllld",
-            "...llll",
-        ],
-        eye: (3, 4),
-        gesture: &[(1, "......."), (2, "sssoooo")],
-    },
-    large: Sprite {
+    sprite: Sprite {
         art: &[
             "..........",
             "ss........",
@@ -533,20 +438,7 @@ const RACCOON: Creature = Creature {
 };
 
 const BAT: Creature = Creature {
-    small: Sprite {
-        art: &[
-            ".......", "...o...", "...opo.", "s..oooo", "ssooooo", "sssoooo", "s.spooo", "...oolo",
-            "....ooo",
-        ],
-        eye: (3, 4),
-        gesture: &[
-            (2, "s..opo."),
-            (3, "sssoooo"),
-            (5, "..soooo"),
-            (6, "...pool"),
-        ],
-    },
-    large: Sprite {
+    sprite: Sprite {
         art: &[
             "..........",
             "....s.....",
@@ -591,15 +483,7 @@ const BAT: Creature = Creature {
 };
 
 const DUCK: Creature = Creature {
-    small: Sprite {
-        art: &[
-            "......o", ".....oo", "...oooo", "..ooooo", "..ooooo", "..ooooo", "..opaaa", "..oooaa",
-            "...oooo",
-        ],
-        eye: (3, 3),
-        gesture: &[(7, "..ooodd"), (8, "...ooaa")],
-    },
-    large: Sprite {
+    sprite: Sprite {
         art: &[
             ".........s",
             "........ss",
@@ -635,15 +519,7 @@ const DUCK: Creature = Creature {
 };
 
 const PENGUIN: Creature = Creature {
-    small: Sprite {
-        art: &[
-            "...oooo", "..ooooo", ".oooooo", ".ollllo", "ollllll", "ollllaa", "ollllla", "oolllll",
-            "..aa...",
-        ],
-        eye: (2, 3),
-        gesture: &[(3, "oollllo"), (5, ".llllaa"), (6, ".llllla")],
-    },
-    large: Sprite {
+    sprite: Sprite {
         art: &[
             ".......sss",
             ".....ssooo",
@@ -684,15 +560,7 @@ const PENGUIN: Creature = Creature {
 };
 
 const HAMSTER: Creature = Creature {
-    small: Sprite {
-        art: &[
-            ".......", ".oo....", "opoooll", "ooooool", "ooooooo", "ooooooo", "lpooool", "lloolld",
-            ".llllll",
-        ],
-        eye: (3, 3),
-        gesture: &[(1, ".......")],
-    },
-    large: Sprite {
+    sprite: Sprite {
         art: &[
             "..........",
             "..sss.....",
@@ -728,15 +596,7 @@ const HAMSTER: Creature = Creature {
 };
 
 const CAPYBARA: Creature = Creature {
-    small: Sprite {
-        art: &[
-            ".......", ".......", ".oo....", ".osoooo", "ooooooo", "ooooooo", "ooossss", "ooossdd",
-            ".oossss",
-        ],
-        eye: (3, 4),
-        gesture: &[(2, ".......")],
-    },
-    large: Sprite {
+    sprite: Sprite {
         art: &[
             "..........",
             "..........",
@@ -772,15 +632,7 @@ const CAPYBARA: Creature = Creature {
 };
 
 const DRAGON: Creature = Creature {
-    small: Sprite {
-        art: &[
-            "a......", ".a..o..", ".ooooss", "ooooooo", "ooooooo", "ooooooo", "sooosdo", "ssoolll",
-            "..ollll",
-        ],
-        eye: (3, 3),
-        gesture: &[(7, "ssooaaa")],
-    },
-    large: Sprite {
+    sprite: Sprite {
         art: &[
             ".aa.......",
             "..aa......",

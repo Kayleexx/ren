@@ -18,7 +18,7 @@ use ratatui::{
 
 const CARD: u16 = 26;
 const GAP: u16 = 2;
-const CARD_ROWS: u16 = 10;
+const CARD_ROWS: u16 = 14;
 const CARDS_UP_TO: usize = 12;
 const TWO_COLUMNS: u16 = 88;
 const DETAIL: u16 = 124;
@@ -30,7 +30,7 @@ pub(super) fn draw(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) 
     let cards = app.prefs.mascot
         && theme.unicode
         && area.width >= TWO_COLUMNS
-        && area.height >= 26
+        && area.height >= 30
         && app.agents.len() <= CARDS_UP_TO;
     let width = area.width.min(CARDS_UP_TO as u16 * (CARD + GAP));
     let area = Rect::new(
@@ -123,7 +123,6 @@ fn portrait(app: &App, theme: &Theme, agent: &AgentView, chosen: bool) -> Vec<Li
         app.avatar_clock(mood),
         app.mood_began(&agent.name),
         app.greeted.filter(|_| chosen),
-        false,
     )
 }
 
@@ -142,7 +141,7 @@ fn draw_cards(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) -> u1
         let inner = theme.panel(frame, rect, fill);
         match app.agents.get(index) {
             Some(agent) => {
-                let art = (avatar::SMALL_WIDTH as u16).min(inner.width);
+                let art = (avatar::WIDTH as u16).min(inner.width);
                 let pad = " ".repeat(usize::from((inner.width - art) / 2));
                 let mut lines: Vec<Line<'static>> = portrait(app, theme, agent, chosen)
                     .into_iter()
@@ -173,7 +172,7 @@ fn draw_cards(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) -> u1
             }
             None => {
                 let style = if chosen { theme.accent } else { theme.muted };
-                let middle = Rect::new(inner.x, inner.y + 3, inner.width, 1).intersection(inner);
+                let middle = Rect::new(inner.x, inner.y + 5, inner.width, 1).intersection(inner);
                 frame.render_widget(
                     Paragraph::new(Line::styled("+ new agent", style))
                         .centered()
@@ -262,7 +261,7 @@ fn draw_agent(
 ) {
     let g = theme.glyphs;
     let width = usize::from(area.width);
-    let pictured = pictured && app.prefs.mascot && area.height >= 14 && width >= 44;
+    let pictured = pictured && app.prefs.mascot && area.height >= 18 && width >= 50;
     let mut head = vec![Line::from(vec![
         Span::styled(format!("@{}", agent.name), theme.accent),
         Span::raw("  "),
@@ -276,7 +275,7 @@ fn draw_agent(
         ),
     ])];
     let beside = if pictured {
-        width.saturating_sub(avatar::SMALL_WIDTH + 3)
+        width.saturating_sub(avatar::WIDTH + 3)
     } else {
         width
     };
@@ -313,7 +312,7 @@ fn draw_agent(
             let used = line.width();
             if let Some(text) = words.next() {
                 line.spans.push(Span::raw(
-                    " ".repeat((avatar::SMALL_WIDTH + 3).saturating_sub(used)),
+                    " ".repeat((avatar::WIDTH + 3).saturating_sub(used)),
                 ));
                 line.spans.extend(
                     text.spans
@@ -328,8 +327,8 @@ fn draw_agent(
             Rect::new(
                 area.x,
                 area.y,
-                avatar::SMALL_WIDTH as u16,
-                avatar::SMALL_ROWS as u16,
+                avatar::WIDTH as u16,
+                theme.creature_rows() as u16,
             )
             .intersection(area),
             area,

@@ -281,7 +281,7 @@ fn team_draws_each_agents_own_creature_and_pages_the_cards() -> TestResult {
     let shown = drawn(&app, &theme, 120, 40)?;
     assert!(shown.contains("1-4 of 6"), "{shown}");
     for (n, one) in app.agents.iter().take(4).enumerate() {
-        let art = theme.portrait(one.avatar, app.mood(one), None, None, None, false);
+        let art = theme.portrait(one.avatar, app.mood(one), None, None, None);
         for row in art {
             let row = row.to_string();
             assert!(shown.contains(row.trim()), "agent{n} {row:?}\n{shown}");

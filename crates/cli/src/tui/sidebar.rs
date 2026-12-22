@@ -19,7 +19,6 @@ use std::collections::{HashMap, HashSet};
 
 pub(super) const WIDTH: u16 = 34;
 const HELPERS_SHOWN: usize = 5;
-const PORTRAIT_ROWS: usize = 5;
 const HISTORY_SHOWN: usize = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -46,8 +45,12 @@ pub(super) fn draw(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect, 
         Vec::new()
     };
     let history = history(app, theme, width);
-    let pictured = app.prefs.mascot && rows >= 18;
-    let smallest = if pictured { PORTRAIT_ROWS + 3 } else { 5 };
+    let pictured = app.prefs.mascot && rows >= theme.creature_rows() + 11;
+    let smallest = if pictured {
+        theme.creature_rows() + 6
+    } else {
+        5
+    };
     let mut room = rows.saturating_sub(smallest);
     let mut take = |block: &Vec<Line<'static>>| {
         let fits = !block.is_empty() && block.len() <= room;
@@ -234,7 +237,7 @@ fn agents(
         .filter(|run| unfinished(run.status) || run.agent == app.selected)
         .map(|run| helpers(app, run.id).len().min(HELPERS_SHOWN))
         .sum();
-    let everyone = pictured && ranked.len() * (PORTRAIT_ROWS + 1) + under + 3 <= rows;
+    let everyone = pictured && ranked.len() * (theme.creature_rows() + 2) + under + 4 <= rows;
 
     let mut out = vec![kit::heading(
         theme,
@@ -254,11 +257,12 @@ fn agents(
         let helpers = run.map_or_else(Vec::new, |run| helpers(app, run.id));
         let shown_helpers = helpers.len().min(HELPERS_SHOWN);
         let drawn = everyone || chosen && pictured;
-        let own = match (drawn, chosen) {
-            (true, _) => PORTRAIT_ROWS + 1 + usize::from(chosen),
-            (false, true) => 2,
-            (false, false) => 1,
+        let above = if drawn {
+            theme.creature_rows() + 1 + usize::from(chosen)
+        } else {
+            0
         };
+        let own = above + 1 + usize::from(chosen);
         let used = own + shown_helpers + usize::from(helpers.len() > shown_helpers);
         if out.len() + used > rows.saturating_sub(1) && shown > 0 {
             break;
@@ -272,12 +276,9 @@ fn agents(
             out.extend(pictured_row(app, theme, agent, width));
             if chosen {
                 portrait = Some((at, out.len() - at));
-                if let Some(said) = remark(app) {
-                    let text = fit(said, width.saturating_sub(2), g.ellipsis);
-                    out.push(Line::styled(format!("  {text}"), theme.muted));
-                }
             }
-        } else if chosen {
+        }
+        if chosen {
             out.push(kit::row(
                 theme,
                 true,
@@ -293,6 +294,10 @@ fn agents(
                 ],
                 width,
             ));
+            if let Some(said) = remark(app).filter(|_| drawn) {
+                let text = fit(said, width.saturating_sub(2), g.ellipsis);
+                out.push(Line::styled(format!("  {text}"), theme.muted));
+            }
         } else {
             let mut spans = vec![Span::styled(format!("{symbol} "), symbol_style)];
             if let Some(face) = app.face(theme, &agent.name) {
@@ -361,40 +366,23 @@ fn agents(
 }
 
 fn pictured_row(app: &App, theme: &Theme, agent: &AgentView, width: usize) -> Vec<Line<'static>> {
-    let g = theme.glyphs;
     let chosen = agent.name == app.selected;
-    let (state, state_style) = status(app, theme, agent);
     let picture = if chosen {
-        theme.figure(companion(app), false)
+        theme.figure(companion(app))
     } else {
         lounge::portrait(app, theme, agent)
     };
-    let across = picture.iter().map(Line::width).max().unwrap_or(0);
-    let room = width.saturating_sub(across + 2);
-    let name_style = if chosen { theme.accent } else { theme.strong };
-    let name = Span::styled(fit(agent.name.as_str(), room, g.ellipsis), name_style);
-    let state = Span::styled(fit(state, room, g.ellipsis), state_style);
-    let mut words = [Vec::new(), vec![name], vec![state]].into_iter();
     picture
         .into_iter()
-        .take(PORTRAIT_ROWS)
         .map(|line| {
-            let used = line.width();
-            let mut spans = vec![if chosen {
-                Span::styled(kit::bar_glyph(theme), theme.accent)
-            } else {
-                Span::raw(" ")
-            }];
+            let lead = if chosen { kit::bar_glyph(theme) } else { " " };
+            let mut spans = vec![Span::styled(lead, theme.accent), Span::raw(" ")];
+            let room = width.saturating_sub(line.width() + 2);
             spans.extend(line.spans);
-            spans.push(Span::raw(" ".repeat((across + 1).saturating_sub(used))));
-            spans.extend(words.next().unwrap_or_default());
-            let taken: usize = spans.iter().map(Span::width).sum();
-            spans.push(Span::raw(" ".repeat(width.saturating_sub(taken))));
+            spans.push(Span::raw(" ".repeat(room)));
             if chosen {
-                for span in &mut spans {
-                    if span.style.bg.is_none() {
-                        span.style = span.style.bg_of(theme.selected);
-                    }
+                for span in spans.iter_mut().filter(|span| span.style.bg.is_none()) {
+                    span.style = span.style.bg_of(theme.selected);
                 }
             }
             Line::from(spans)

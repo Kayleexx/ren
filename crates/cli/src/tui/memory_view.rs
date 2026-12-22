@@ -125,10 +125,11 @@ fn empty(page: &MemoryPage) -> bool {
 fn introduction(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
     let width = usize::from(area.width);
     let mut lines = Vec::new();
-    if app.prefs.mascot && area.height >= 18 {
+    if app.prefs.mascot && usize::from(area.height) >= theme.creature_rows() + 9 {
         let pose = app.pet.frame(app.pet_facts()).0;
-        lines.extend(theme.figure(Figure::Ren(pose), false));
-        theme.seat(Rect::new(area.x, area.y, super::view::CAT, 5), area);
+        lines.extend(theme.figure(Figure::Ren(pose)));
+        let rows = theme.creature_rows() as u16;
+        theme.seat(Rect::new(area.x, area.y, super::view::CAT, rows), area);
         lines.push(Line::default());
     }
     lines.push(Line::styled("Nothing remembered yet.", theme.strong));

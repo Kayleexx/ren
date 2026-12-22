@@ -703,7 +703,7 @@ pub(super) fn companion(app: &App) -> Figure {
 
 /// Company during a conversation, with whatever it has to say.
 pub(super) fn company(app: &App, theme: &Theme, inline: bool) -> Vec<Line<'static>> {
-    let mut cat = theme.figure(companion(app), false);
+    let mut cat = theme.figure(companion(app));
     if let Some(said) = remark(app) {
         if inline {
             cat[2].spans.push(Span::raw("   "));
@@ -812,11 +812,13 @@ fn conversation(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect, wid
             frame.render_widget(Paragraph::new(bar), top);
             area = rest;
         }
-        if area.height >= 14 && app.prefs.mascot {
-            let [talk, below] =
-                Layout::vertical([Constraint::Min(0), Constraint::Length(5)]).areas(area);
+        let rows = theme.creature_rows() as u16;
+        if area.height >= rows + 10 && app.prefs.mascot {
+            let [talk, below] = Layout::vertical([Constraint::Min(0), Constraint::Length(rows)])
+                .spacing(1)
+                .areas(area);
             frame.render_widget(Paragraph::new(company(app, theme, true)), below);
-            theme.seat(Rect::new(below.x, below.y, CAT, 5), below);
+            theme.seat(Rect::new(below.x, below.y, CAT, rows), below);
             talk
         } else {
             area

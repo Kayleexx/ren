@@ -436,22 +436,17 @@ impl Theme {
         clock: Option<u64>,
         changed: Option<u64>,
         greeted: Option<u64>,
-        large: bool,
     ) -> Vec<Line<'static>> {
-        let (width, rows) = if large {
-            (avatar::LARGE_WIDTH, avatar::LARGE_ROWS)
-        } else {
-            (avatar::SMALL_WIDTH, avatar::SMALL_ROWS)
-        };
         if !self.unicode {
+            let width = avatar::WIDTH;
             let blank = || Line::raw(" ".repeat(width + 2));
             let face = self.face(avatar, mood, clock);
             let pad = Span::raw(" ".repeat(width + 2 - face.width()));
             let mut lines = vec![Line::from(vec![face, pad])];
-            lines.resize_with(rows, blank);
+            lines.resize_with(self.creature_rows(), blank);
             return lines;
         }
-        let portrait = avatar::portrait(avatar, mood, clock, changed, greeted, large);
+        let portrait = avatar::portrait(avatar, mood, clock, changed, greeted);
         self.soon(portrait.due);
         let mut lines = self.paint(&portrait.grid, self.palette(avatar));
         for (number, line) in lines.iter_mut().enumerate() {
@@ -482,33 +477,22 @@ impl Theme {
                 .map(|row| Line::from(Span::styled(row, self.accent)))
                 .collect();
         }
-        let mut lines = self.paint(&pet::pixels(pose, false), self.ren());
-        self.mark(&mut lines, pose, 1);
-        lines
-    }
-
-    /// The mascot drawn large, for roomy screens.
-    pub(super) fn mascot_large(&self, pose: Pose) -> Vec<Line<'static>> {
-        if !self.unicode {
-            return self.mascot(pose);
-        }
-        self.drew.set(true);
-        let mut lines = self.paint(&pet::pixels(pose, true), self.ren());
-        self.mark(&mut lines, pose, 2);
+        let mut lines = self.paint(&pet::pixels(pose), self.ren());
+        self.mark(&mut lines, pose);
         lines
     }
 
     // Hearts, question marks and the like, written over the cells of the picture.
-    fn mark(&self, lines: &mut [Line<'static>], pose: Pose, scale: usize) {
+    fn mark(&self, lines: &mut [Line<'static>], pose: Pose) {
         for (row, column, text) in pet::marks(pose) {
             let style = match text {
                 "♥" => Style::new().fg(self.tint(Ink::Pink, self.ren()).unwrap_or(Color::Reset)),
                 _ => self.accent,
             };
-            let Some(line) = lines.get_mut(row * scale) else {
+            let Some(line) = lines.get_mut(row * 2) else {
                 continue;
             };
-            let at = (column * scale).min(line.spans.len().saturating_sub(1));
+            let at = column.min(line.spans.len().saturating_sub(1));
             for (offset, c) in text.chars().enumerate() {
                 if let Some(span) = line.spans.get_mut(at + offset) {
                     *span = Span::styled(c.to_string(), style.add_modifier(Modifier::BOLD));
@@ -517,9 +501,12 @@ impl Theme {
         }
     }
 
-    pub(super) fn figure(&self, figure: Figure, large: bool) -> Vec<Line<'static>> {
+    pub(super) const fn creature_rows(&self) -> usize {
+        if self.unicode { avatar::ROWS } else { 5 }
+    }
+
+    pub(super) fn figure(&self, figure: Figure) -> Vec<Line<'static>> {
         match figure {
-            Figure::Ren(pose) if large => self.mascot_large(pose),
             Figure::Ren(pose) => self.mascot(pose),
             Figure::Agent {
                 avatar,
@@ -527,7 +514,7 @@ impl Theme {
                 clock,
                 changed,
                 greeted,
-            } => self.portrait(avatar, mood, clock, changed, greeted, large),
+            } => self.portrait(avatar, mood, clock, changed, greeted),
         }
     }
 
@@ -564,7 +551,7 @@ impl Theme {
         if usize::from(width) < pet::WIDTH + 3 + title.width().max(subtitle.width()) {
             return vec![title, subtitle];
         }
-        let mut lines = self.figure(figure, false);
+        let mut lines = self.figure(figure);
         for (line, text) in lines.iter_mut().skip(2).zip([title, subtitle]) {
             line.spans.push(Span::raw("   "));
             line.spans.push(Span::styled(text.to_string(), text.style));

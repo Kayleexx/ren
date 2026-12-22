@@ -73,9 +73,8 @@ pub(super) fn introduction(
 ) {
     let mut lines = Vec::new();
     let mut cat = None;
-    if let Some(figure) = figure {
-        // The large cat is 32 cells wide and, with its words, 14 rows tall.
-        lines = theme.figure(figure, area.width >= 34 && area.height >= 16);
+    if let Some(figure) = figure.filter(|_| usize::from(area.height) > theme.creature_rows() + 3) {
+        lines = theme.figure(figure);
         let width = lines.iter().map(Line::width).max().unwrap_or(0) as u16;
         cat = Some((width, lines.len() as u16));
         lines.push(Line::default());

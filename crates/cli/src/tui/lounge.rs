@@ -13,7 +13,7 @@ use ratatui::{
     widgets::Paragraph,
 };
 
-const TILE: u16 = 22;
+const TILE: u16 = 24;
 const WIDTH: u16 = 96;
 
 impl App {
@@ -102,7 +102,7 @@ pub(super) fn portrait(app: &App, theme: &Theme, agent: &AgentView) -> Vec<Line<
             greeted: None,
         }
     };
-    theme.figure(figure, false)
+    theme.figure(figure)
 }
 
 fn centered(frame: &mut Frame<'_>, area: Rect, line: Line<'static>) {
@@ -154,8 +154,10 @@ pub(super) fn draw(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) 
 
     let chosen = app.chosen_tile();
     let columns = usize::from(width / TILE).max(1);
-    let art = app.prefs.mascot && area.height >= 18 && width >= TILE;
-    let tall = if art { 11 } else { 5 };
+    let art =
+        app.prefs.mascot && usize::from(area.height) >= theme.creature_rows() + 9 && width >= TILE;
+    let above = if art { theme.creature_rows() as u16 } else { 0 };
+    let tall = above + 4;
     let shown = window(chosen, app.agents.len(), columns);
     let across = shown.len() as u16 * TILE.min(width);
     let mut left = x + width.saturating_sub(across) / 2;
@@ -171,7 +173,7 @@ pub(super) fn draw(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) 
             frame.buffer_mut().set_style(tile, theme.selected);
         }
         let line = |offset: u16| Rect::new(left, y + offset, wide, u16::from(y + offset < bottom));
-        let mut at = 0;
+        let at = above;
         if art {
             let picture = portrait(app, theme, agent);
             let across = picture.iter().map(Line::width).max().unwrap_or(0) as u16;
@@ -183,7 +185,6 @@ pub(super) fn draw(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) 
                 rows.min(bottom.saturating_sub(y)),
             );
             frame.render_widget(Paragraph::new(picture), place);
-            at = 6;
         }
         let (state, style) = view::status(app, theme, agent);
         let room = usize::from(wide.saturating_sub(2));

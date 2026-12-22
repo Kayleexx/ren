@@ -109,18 +109,17 @@ fn every_creature_in_the_sidebar_is_drawn_exactly_as_it_is_elsewhere() -> TestRe
     app.selected = AgentName::try_from("sora".to_owned())?;
     answered(&mut app, &["done."]);
     let theme = unicode(&app);
-    let mut terminal = Terminal::new(TestBackend::new(160, 66))?;
+    let mut terminal = Terminal::new(TestBackend::new(160, 80))?;
     terminal.draw(|frame| draw(&app, &theme, frame))?;
     let buffer = terminal.backend().buffer();
     for agent in &app.agents {
         let art = if agent.name == app.selected {
-            theme.figure(crate::tui::view::companion(&app), false)
+            theme.figure(crate::tui::view::companion(&app))
         } else {
             crate::tui::lounge::portrait(&app, &theme, agent)
         };
         let pixels: Vec<_> = art
             .iter()
-            .take(5)
             .enumerate()
             .flat_map(|(y, line)| {
                 line.spans
@@ -133,7 +132,7 @@ fn every_creature_in_the_sidebar_is_drawn_exactly_as_it_is_elsewhere() -> TestRe
             .collect();
         assert!(!pixels.is_empty());
         let intact = (0..40).any(|left| {
-            (0..60).any(|top| {
+            (0..70).any(|top| {
                 pixels.iter().all(|(x, y, symbol, style)| {
                     let cell = &buffer[(left + x, top + y)];
                     cell.symbol() == symbol

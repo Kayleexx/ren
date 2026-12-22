@@ -541,17 +541,12 @@ impl Pet {
     }
 }
 
-pub(super) const WIDTH: usize = 16;
-const HEIGHT: usize = 10;
+pub(super) const WIDTH: usize = 24;
+const HEIGHT: usize = avatar::ROWS * 2;
 
-/// Ren as the cat that `main` wears, posed; the large drawing is twice the canvas each way.
-pub(super) fn pixels(pose: Pose, large: bool) -> Grid {
+pub(super) fn pixels(pose: Pose) -> Grid {
     let cat = creatures::ALL[0];
-    let (sprite, size, scale) = if large {
-        (&cat.large, 3, 2)
-    } else {
-        (&cat.small, 2, 1)
-    };
+    let (sprite, size) = (&cat.sprite, avatar::EYE);
     let mut rows = avatar::assemble(cat, sprite, pose.ear_down);
     let face = match pose.eyes {
         Eyes::Open | Eyes::Puzzled => avatar::Eyes::Open,
@@ -561,7 +556,7 @@ pub(super) fn pixels(pose: Pose, large: bool) -> Grid {
         Eyes::Wide => avatar::Eyes::Wide,
         Eyes::Happy => avatar::Eyes::Happy,
     };
-    avatar::stamp(&mut rows, sprite, face, size);
+    avatar::stamp(&mut rows, sprite, face);
     let (x, y) = sprite.eye;
     let art_width = rows.first().map_or(0, Vec::len);
     if pose.eyes == Eyes::Puzzled {
@@ -571,7 +566,7 @@ pub(super) fn pixels(pose: Pose, large: bool) -> Grid {
         }
     }
     if pose.blush {
-        for dy in 0..scale {
+        for dy in 0..2 {
             for dx in 0..size {
                 let left = x + dx - 1;
                 for x in [left, art_width - 1 - left] {
@@ -588,14 +583,13 @@ pub(super) fn pixels(pose: Pose, large: bool) -> Grid {
     if pose.turn == 2 {
         rows.reverse();
     }
-    let height = HEIGHT * scale;
-    let spare = height.saturating_sub(rows.len());
+    let spare = HEIGHT.saturating_sub(rows.len());
     let top = if pose.lifted { 0 } else { spare };
     // Room on the right for the tail.
-    let margin: usize = if large { 5 } else { 1 };
+    let margin: usize = 1;
     let third = rows.len() / 3;
-    let mut canvas = vec![vec![Ink::Empty; WIDTH * scale]; height];
-    for (number, row) in rows.iter().enumerate().take(height - top) {
+    let mut canvas = vec![vec![Ink::Empty; WIDTH]; HEIGHT];
+    for (number, row) in rows.iter().enumerate().take(HEIGHT - top) {
         // A tilt moves the head; the sides of a roll lean the whole cat.
         let lean = match (pose.turn, number / third.max(1)) {
             (1, 0) | (3, 2..) => 1,
@@ -616,17 +610,14 @@ pub(super) fn pixels(pose: Pose, large: bool) -> Grid {
         _ => &[],
     };
     for &(row, column) in tail {
-        for dy in 0..scale {
-            for dx in 0..scale {
-                let x = margin + art_width + column * scale + dx;
-                avatar::dot(&mut canvas, x, row * scale + dy, Ink::Shade);
+        for dy in 0..2 {
+            for dx in 0..2 {
+                let x = margin + art_width + column * 2 + dx;
+                avatar::dot(&mut canvas, x, row * 2 + dy, Ink::Shade);
             }
         }
     }
-    for row in canvas
-        .iter_mut()
-        .take(usize::from(pose.unbuilt) * 2 * scale)
-    {
+    for row in canvas.iter_mut().take(usize::from(pose.unbuilt) * 4) {
         row.fill(Ink::Empty);
     }
     canvas
@@ -710,26 +701,24 @@ mod tests {
 
     #[test]
     fn every_expression_shows_and_leaves_the_outline_alone() {
-        for large in [false, true] {
-            let shown = |face| pixels(eyes(face), large);
-            let open = shown(Eyes::Open);
-            let outline = |grid: &Grid| -> Vec<bool> {
-                grid.iter()
-                    .flatten()
-                    .map(|ink| *ink == Ink::Empty)
-                    .collect()
-            };
-            for face in [
-                Eyes::Shut,
-                Eyes::Left,
-                Eyes::Right,
-                Eyes::Wide,
-                Eyes::Puzzled,
-                Eyes::Happy,
-            ] {
-                assert_ne!(shown(face), open, "{face:?}");
-                assert_eq!(outline(&shown(face)), outline(&open), "{face:?}");
-            }
+        let shown = |face| pixels(eyes(face));
+        let open = shown(Eyes::Open);
+        let outline = |grid: &Grid| -> Vec<bool> {
+            grid.iter()
+                .flatten()
+                .map(|ink| *ink == Ink::Empty)
+                .collect()
+        };
+        for face in [
+            Eyes::Shut,
+            Eyes::Left,
+            Eyes::Right,
+            Eyes::Wide,
+            Eyes::Puzzled,
+            Eyes::Happy,
+        ] {
+            assert_ne!(shown(face), open, "{face:?}");
+            assert_eq!(outline(&shown(face)), outline(&open), "{face:?}");
         }
     }
 
@@ -825,7 +814,7 @@ mod tests {
             assert_eq!(seen.iter().any(|(_, pose)| pose.tilt != 0), !facts.lost);
         }
         // The top of the head moves left; the feet stay where they are.
-        let (upright, tilted) = (pixels(OPEN, false), pixels(TILTED, false));
+        let (upright, tilted) = (pixels(OPEN), pixels(TILTED));
         let edge = |row: &[Ink]| row.iter().position(|ink| *ink != Ink::Empty);
         assert!(edge(&tilted[2]) < edge(&upright[2]), "{tilted:?}");
         assert_eq!(tilted[9], upright[9]);
@@ -931,11 +920,9 @@ mod tests {
     }
 
     fn sized(pose: Pose) {
-        for (large, scale) in [(false, 1), (true, 2)] {
-            let grid = pixels(pose, large);
-            assert_eq!(grid.len(), HEIGHT * scale, "{pose:?}");
-            assert!(grid.iter().all(|r| r.len() == WIDTH * scale), "{pose:?}");
-        }
+        let grid = pixels(pose);
+        assert_eq!(grid.len(), HEIGHT, "{pose:?}");
+        assert!(grid.iter().all(|r| r.len() == WIDTH), "{pose:?}");
         for row in ascii(pose) {
             assert_eq!(row.chars().count(), WIDTH, "{pose:?} {row:?}");
         }

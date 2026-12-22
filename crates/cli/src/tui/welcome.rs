@@ -120,10 +120,11 @@ pub(super) fn draw(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) 
     ];
     let mut lines = Vec::new();
     let mut seat = None;
-    let large = area.width >= 60 && area.height >= 22;
     match figure {
-        Some(figure) if area.height >= 12 && area.width >= 44 => {
-            let mut picture = theme.figure(figure, large);
+        Some(figure)
+            if usize::from(area.height) >= theme.creature_rows() + 7 && area.width >= 48 =>
+        {
+            let mut picture = theme.figure(figure);
             let art = picture.iter().map(Line::width).max().unwrap_or(0);
             seat = Some((art as u16, picture.len() as u16));
             let top = picture.len().saturating_sub(words.len() + 1) / 2;
