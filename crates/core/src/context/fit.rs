@@ -45,13 +45,16 @@ fn excerpt(result: &str, asked: &std::collections::BTreeSet<String>) -> Vec<Stri
             *seen.entry(word).or_default() += 1;
         }
     }
+    let common = (lines.len() / 4).max(KEPT_LINES);
+    seen.retain(|_, count| *count <= common);
     let mut scored: Vec<(usize, usize, &str)> = lines
         .iter()
         .enumerate()
         .map(|(index, (line, found))| {
             let score = found
                 .intersection(asked)
-                .map(|word| 1000 / seen.get(word.as_str()).copied().unwrap_or(1).max(1))
+                .filter_map(|word| seen.get(word.as_str()))
+                .map(|count| 1000 / count)
                 .sum();
             (score, index, *line)
         })
@@ -64,6 +67,15 @@ fn excerpt(result: &str, asked: &std::collections::BTreeSet<String>) -> Vec<Stri
     let best = scored.first().map_or(0, |&(score, ..)| score);
     scored.retain(|&(score, ..)| score * 4 >= best);
     scored.truncate(KEPT_LINES);
+    for line in standing_out(result) {
+        let known = |kept: &(usize, usize, &str)| kept.2.starts_with(line.as_str());
+        if scored.len() < KEPT_LINES
+            && !scored.iter().any(known)
+            && let Some(index) = lines.iter().position(|(l, _)| l.starts_with(line.as_str()))
+        {
+            scored.push((0, index, lines[index].0));
+        }
+    }
     scored.sort_by_key(|&(_, index, _)| index);
     scored
         .iter()

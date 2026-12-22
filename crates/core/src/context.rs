@@ -88,7 +88,8 @@ fn instructions(config: &RunConfig, tools: &[ToolSpec]) -> String {
         text.push_str(
             "\n\nThe user approved this task as an objective with a budget, so keep working \
              until it is met; nobody needs to tell you to continue. First record all \
-             requirements in one `progress` call, and later settle several at once. Read \
+             requirements in one `progress` call, and later settle several at once. Results \
+             leave your view after a few steps, so note what matters as you go. Read \
              only what a requirement needs. Hand independent, clearly scoped parts to other \
              agents with `delegate`, saying what to find and what evidence to return; their \
              reports arrive later as messages, so keep working meanwhile and stop helpers you \
