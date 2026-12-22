@@ -1,5 +1,6 @@
 //! Deterministic shorthand: rewrites `ren "task"` and `ren @name "task"` into `ren run`.
 
+use protocol::RunId;
 use std::ffi::OsString;
 
 /// First words that are always commands, never tasks.
@@ -160,6 +161,12 @@ pub(crate) fn rewrite(arguments: Vec<OsString>) -> Result<Vec<OsString>, String>
             "there is no `{text}` command; to say it to @main, use `ren -- {text}`"
         ));
     }
+    let task_id = |word: &OsString| word.to_str().is_some_and(|w| w.parse::<RunId>().is_ok());
+    if !literal && !named && words.len() == 2 && words.last().is_some_and(task_id) {
+        return Err(format!(
+            "there is no `{text}` command for a task; `ren help` lists them, `ren stop <id>` cancels one"
+        ));
+    }
     options.extend(["run".into(), agent.into(), "--".into()]);
     options.extend(words);
     Ok(options)
@@ -244,5 +251,8 @@ mod tests {
         ] {
             assert!(run(said).is_ok(), "{said:?}");
         }
+        let id = "01a29d80-1c38-73f3-ad4b-3b39f5755612";
+        assert!(run(&["cancel", id]).is_err_and(|error| error.contains("ren stop")));
+        assert!(run(&["--", "cancel", id]).is_ok());
     }
 }
