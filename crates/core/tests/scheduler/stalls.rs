@@ -263,7 +263,7 @@ async fn an_objective_waits_for_a_busy_model_server_without_spending_its_calls()
 #[tokio::test]
 async fn a_pending_requirement_says_when_its_file_was_already_read() -> TestResult {
     let script = json!([
-        { "contains": "r1 [pending, its file was read in c1", "reply": call("p2", "progress",
+        { "contains": "r1 [pending, read in c1]", "reply": call("p2", "progress",
             json!({ "updates": [{ "id": "r1", "state": "done", "evidence": ["c1"] }] })) },
         { "contains": "r1 [pending]", "reply": call("c1", "read_file", json!({ "path": "note.txt" })) },
         { "contains": "r1 [done", "reply": reply("settled") },
@@ -303,5 +303,35 @@ async fn fetching_shortened_results_once_more_is_not_going_in_circles() -> TestR
         Some("compared them all"),
         "{detail:?}"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_long_list_of_settled_requirements_is_kept_short_with_what_was_found() -> TestResult {
+    let all = |state: &str| {
+        let updates: Vec<serde_json::Value> = (0..20)
+            .map(|k| {
+                let mut update = json!({ "id": format!("r{k}"), "state": state,
+                    "text": format!("the long description of requirement number {k}") });
+                if state == "done" {
+                    update["evidence"] = json!(["c1"]);
+                    update["note"] = json!(format!("found {k}"));
+                }
+                update
+            })
+            .collect();
+        json!({ "updates": updates })
+    };
+    let script = json!([
+        { "contains": "Done with evidence: r0 found 0; r1 found 1;", "reply": reply("short") },
+        { "contains": "r0 [pending]", "seen": "heliotrope", "reply": call("p2", "progress", all("done")) },
+        { "contains": "r0 [pending]", "reply": call("c1", "read_file", json!({ "path": "note.txt" })) },
+        { "contains": "No requirements recorded", "reply": call("p1", "progress", all("pending")) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client.start("main", "find them", Some(budget())).await?;
+    let report = client.until(run, stopped).await?;
+    assert_eq!(report.run.result.as_deref(), Some("short"));
     Ok(())
 }

@@ -156,6 +156,9 @@ pub(super) fn status(
             .filter(|r| r.state != RequirementState::Pending)
             .count();
         let read = files_read(tx, root)?;
+        let mut brief = Vec::new();
+        let mut listed = 0;
+        let mut unsettled = 0;
         for r in &view.requirements {
             let known = r
                 .text
@@ -164,7 +167,8 @@ pub(super) fn status(
                 .find_map(|word| read.get(word))
                 .filter(|_| r.state == RequirementState::Pending)
                 .map_or(String::new(), |call| {
-                    format!(", its file was read in {call}: settle it from that")
+                    unsettled += 1;
+                    format!(", read in {call}")
                 });
             let earlier = if r.revision < view.revision {
                 ", earlier revision"
@@ -177,8 +181,23 @@ pub(super) fn status(
                 Some(_) => ", evidenced",
                 None => "",
             };
-            let open = r.state == RequirementState::Pending || settled <= LISTED_WHOLE;
-            let what = if open { MAX_TEXT } else { SETTLED_TEXT };
+            let doubtful = matches!(r.support, Some(Support::Claimed | Support::Disputed));
+            if r.state == RequirementState::Done
+                && settled > LISTED_WHOLE
+                && !doubtful
+                && earlier.is_empty()
+            {
+                let found = r.note.as_deref().unwrap_or(&r.text);
+                let found: String = found.chars().take(SETTLED_TEXT).collect();
+                brief.push(format!("{} {found}", r.id));
+                continue;
+            }
+            listed += usize::from(r.state == RequirementState::Pending);
+            let what = if listed <= LISTED_WHOLE {
+                MAX_TEXT
+            } else {
+                SETTLED_TEXT
+            };
             let note = r.note.as_deref().map_or(String::new(), |note| {
                 format!(" ({})", note.chars().take(what).collect::<String>())
             });
@@ -189,8 +208,16 @@ pub(super) fn status(
                 r.text.chars().take(what).collect::<String>()
             ));
         }
+        if !brief.is_empty() {
+            text.push_str(&format!("Done with evidence: {}\n", brief.join("; ")));
+        }
         let pending = view.requirements.len() - settled;
         text.push_str(&format!("{settled} settled, {pending} pending."));
+        if unsettled > 0 {
+            text.push_str(
+                " Those marked as read need no second look: settle them from what was found.",
+            );
+        }
         if pending > 1 {
             text.push_str(" Settle every one you have evidence for in the same `progress` call.");
         }
