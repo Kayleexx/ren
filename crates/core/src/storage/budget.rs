@@ -54,6 +54,7 @@ pub enum Limit {
     Time,
     Deadline,
     Stalled,
+    Unavailable,
 }
 
 impl Limit {
@@ -63,6 +64,7 @@ impl Limit {
             Self::Calls => "stopped: the task used its model call budget",
             Self::Time => "stopped: the task used its time budget",
             Self::Deadline => "stopped: the deadline passed",
+            Self::Unavailable => "stopped: the model server stayed unavailable",
             Self::Stalled => "stopped: no new information in the last model turns",
         }
     }
@@ -71,6 +73,7 @@ impl Limit {
         match self {
             Self::Deadline => "deadline",
             Self::Stalled => "stalled",
+            Self::Unavailable => "unavailable",
             Self::Tokens | Self::Calls | Self::Time => "budget",
         }
     }

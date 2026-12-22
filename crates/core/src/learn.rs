@@ -5,7 +5,7 @@ use crate::storage::learned_relations::{
 };
 use crate::{
     agent::Inner,
-    model::{FinishReason, Message, ModelProvider, ModelRequest, Role},
+    model::{FinishReason, Message, ModelError, ModelProvider, ModelRequest, Role},
     resource::Pressure,
     secret::{Secret, redact},
     storage::{Candidate, LearnJob, Published, StorageError},
@@ -295,11 +295,8 @@ impl Inner {
     async fn extract(&self, job: &LearnJob) -> Result<Extraction, String> {
         let connected = self.provider(&job.model).await?;
         let key = connected.key.as_ref().map(Secret::expose);
-        let _slot = connected
-            .slots
-            .acquire()
-            .await
-            .map_err(|_| "model queue closed".to_owned())?;
+        let gate = &connected.gate;
+        let _pass = gate.enter(DEADLINE, &mut None, || ()).await?;
         let request = request(job);
         let equivalent_input = request
             .messages
@@ -308,9 +305,16 @@ impl Inner {
             .sum();
         let response = connected
             .provider
-            .generate(&request, &|_| {})
+            .generate(&request, &|_| gate.open())
             .await
-            .map_err(|error| redact(&error.to_string(), key))?;
+            .map_err(|error| {
+                let reason = redact(&error.to_string(), key);
+                if let ModelError::Transient { retry_after, .. } = error {
+                    gate.refuse(&reason, retry_after);
+                }
+                reason
+            })?;
+        gate.open();
         let usage = Some(Usage::new(equivalent_input, response.usage));
         let result = if response.finish_reason == FinishReason::Length {
             Err("the model ran out of output before finishing".to_owned())

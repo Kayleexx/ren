@@ -282,14 +282,7 @@ pub(in crate::storage) fn requirements(
             entry.revision = recorded(recorded_as).unwrap_or(entry.revision);
         }
     }
-    let checks: BTreeMap<String, bool> = tx
-        .query_row(
-            "SELECT checks FROM objectives WHERE run_id = ?1",
-            [root.to_string()],
-            |row| row.get::<_, Option<String>>(0),
-        )?
-        .and_then(|json| serde_json::from_str(&json).ok())
-        .unwrap_or_default();
+    let checks = checks(tx, root)?;
     let completed = run_status(tx, root)? == RunState::Completed;
     let mut views = Vec::new();
     for id in order {
@@ -311,16 +304,36 @@ pub(in crate::storage) fn requirements(
                     };
                 }
             }
+            view.support = Some(support);
             match checks.get(&view.id) {
-                Some(true) => support = Support::Checked,
-                Some(false) => view.note = Some("Ren's check of this did not pass".to_owned()),
+                Some(Some(true)) => view.support = Some(Support::Checked),
+                Some(Some(false)) => {
+                    let check = view.check.as_deref().unwrap_or("what it said");
+                    view.note = Some(format!(
+                        "recorded as done, but Ren's check did not pass: it is not true that \
+                         {check}; look again and record what is really there"
+                    ));
+                    view.state = RequirementState::Pending;
+                    view.support = None;
+                }
+                Some(None) => view.check = None,
                 None => {}
             }
-            view.support = Some(support);
         }
         views.push(view);
     }
     Ok(views)
+}
+
+fn checks(tx: &Tx<'_>, root: RunId) -> Result<BTreeMap<String, Option<bool>>, StorageError> {
+    Ok(tx
+        .query_row(
+            "SELECT checks FROM objectives WHERE run_id = ?1",
+            [root.to_string()],
+            |row| row.get::<_, Option<String>>(0),
+        )?
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default())
 }
 
 pub(in crate::storage) fn outstanding(tx: &Tx<'_>, root: RunId) -> Result<bool, StorageError> {
@@ -440,7 +453,7 @@ impl Database {
                         match check_update(tx, root, &mut known, &update)? {
                             Ok(line) => {
                                 lines.push(line);
-                                done.push(update.id.trim().to_owned());
+                                done.push((update.id.trim().to_owned(), update.check.is_none()));
                             }
                             Err(error) => {
                                 let id = update.id.trim().replace(char::is_control, " ");
@@ -450,11 +463,14 @@ impl Database {
                     }
                 }
             }
-            for id in &done {
+            for (id, unchecked) in &done {
                 tx.execute(
-                    "UPDATE objectives SET checks = json_remove(checks, '$.\"' || ?2 || '\"')
+                    "UPDATE objectives SET checks = CASE
+                         WHEN ?3 AND json_type(checks, '$.\"' || ?2 || '\"') IN ('false', 'null')
+                         THEN json_set(checks, '$.\"' || ?2 || '\"', json('null'))
+                         ELSE json_remove(checks, '$.\"' || ?2 || '\"') END
                      WHERE run_id = ?1 AND checks IS NOT NULL",
-                    params![root.to_string(), id],
+                    params![root.to_string(), id, unchecked],
                 )?;
             }
             let (succeeded, text) = (!done.is_empty(), lines.join("\n"));
@@ -476,12 +492,16 @@ impl Database {
         execution: &Execution,
     ) -> Result<Vec<(String, String, String)>, StorageError> {
         self.write(|tx| {
+            if !super::coordinator(tx, execution.run)? {
+                return Ok(Vec::new());
+            }
+            let withdrawn = checks(tx, execution.run)?;
             let mut statement = tx.prepare_cached(
                 "SELECT o.arguments_json FROM tool_operations o JOIN tasks t ON t.id = o.task_id
                  WHERE t.run_id = ?1 AND o.tool = 'progress' AND o.status = 'succeeded'
                    AND o.superseded = 0 ORDER BY o.rowid",
             )?;
-            let mut checks = BTreeMap::new();
+            let mut wanted = BTreeMap::new();
             for arguments in
                 statement.query_map([execution.run.to_string()], |row| row.get::<_, String>(0))?
             {
@@ -490,12 +510,13 @@ impl Database {
                 };
                 for update in updates(&arguments).unwrap_or_default() {
                     if let Some(check) = update.check {
-                        checks.insert(update.id.trim().to_owned(), (check.path, check.contains));
+                        wanted.insert(update.id.trim().to_owned(), (check.path, check.contains));
                     }
                 }
             }
-            Ok(checks
+            Ok(wanted
                 .into_iter()
+                .filter(|(id, _)| withdrawn.get(id) != Some(&None))
                 .map(|(id, (path, contains))| (id, path, contains))
                 .collect())
         })
@@ -506,10 +527,12 @@ impl Database {
         execution: &Execution,
         results: &[(String, bool)],
     ) -> Result<(), StorageError> {
-        let map: BTreeMap<&str, bool> = results.iter().map(|(id, ok)| (id.as_str(), *ok)).collect();
-        let json = serde_json::to_string(&map)?;
         self.write(|tx| {
             owned(tx, execution)?;
+            let mut all = checks(tx, execution.run)?;
+            all.retain(|_, passed| passed.is_none());
+            all.extend(results.iter().map(|(id, ok)| (id.clone(), Some(*ok))));
+            let json = serde_json::to_string(&all)?;
             tx.execute(
                 "UPDATE objectives SET checks = ?2 WHERE run_id = ?1",
                 params![execution.run.to_string(), json],

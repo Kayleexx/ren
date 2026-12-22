@@ -10,7 +10,7 @@ fn once(mut rule: serde_json::Value) -> serde_json::Value {
     rule
 }
 
-fn budget() -> Budget {
+pub(super) fn budget() -> Budget {
     Budget {
         tokens: 10_000_000,
         calls: Some(80),
@@ -21,7 +21,7 @@ fn budget() -> Budget {
     }
 }
 
-fn stopped(report: &RunReport) -> bool {
+pub(super) fn stopped(report: &RunReport) -> bool {
     report.objective.as_ref().is_some_and(|o| o.stop.is_some())
         || matches!(
             report.run.status,
@@ -333,5 +333,43 @@ async fn a_long_list_of_settled_requirements_is_kept_short_with_what_was_found()
     let run = client.start("main", "find them", Some(budget())).await?;
     let report = client.until(run, stopped).await?;
     assert_eq!(report.run.result.as_deref(), Some("short"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_check_says_what_was_wrong_and_a_correction_is_accepted() -> TestResult {
+    let settle = |id: &str, word: &str, check: bool| {
+        let mut update = json!({ "id": "r1", "state": "done", "evidence": ["c1"], "note": word });
+        if check {
+            update["check"] = json!({ "path": "note.txt", "contains": word });
+        }
+        call(id, "progress", json!({ "updates": [update] }))
+    };
+    let script = json!([
+        { "contains": "r1 [done, evidenced] the word (heliotrope)", "reply": reply("heliotrope") },
+        { "contains": "it is not true that note.txt contains \"violet\"",
+          "reply": settle("p3", "heliotrope", false) },
+        { "contains": "r1 [done, evidenced] the word (violet)", "reply": reply("violet") },
+        { "contains": "r1 [pending", "seen": "heliotrope", "reply": settle("p2", "violet", true) },
+        { "contains": "r1 [pending", "reply": call("c1", "read_file", json!({ "path": "note.txt" })) },
+        { "contains": "No requirements recorded", "reply": call("p1", "progress",
+            json!({ "updates": [{ "id": "r1", "state": "pending", "text": "the word" }] })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client.start("main", "find it", Some(budget())).await?;
+    let report = client.until(run, stopped).await?;
+    assert_eq!(
+        report.run.result.as_deref(),
+        Some("heliotrope"),
+        "{:?}",
+        report.objective
+    );
+    let settled = report.objective.map(|o| o.requirements[0].support);
+    assert_eq!(
+        settled,
+        Some(Some(Support::Current)),
+        "evidenced, never called checked"
+    );
     Ok(())
 }

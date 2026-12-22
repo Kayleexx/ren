@@ -5,6 +5,7 @@
 
 use crate::{
     agent::{Inner, key_for, load_mock, lock},
+    gate::ServerGate,
     harness::{Harness, RunError},
     model::{AnthropicModel, OpenAiModel, Provider},
     resource::Admission,
@@ -21,10 +22,7 @@ use std::{
     },
     time::Duration,
 };
-use tokio::{
-    sync::{Notify, Semaphore},
-    time,
-};
+use tokio::{sync::Notify, time};
 
 const FAILURE_PAUSE: Duration = Duration::from_secs(2);
 
@@ -32,7 +30,7 @@ pub(crate) struct Connected {
     pub provider: Provider,
     pub key: Option<Secret>,
     pub use_tools: bool,
-    pub slots: Arc<Semaphore>,
+    pub gate: Arc<ServerGate>,
     /// A real model on this machine, which shares its memory with everything else.
     pub local: bool,
 }
@@ -263,10 +261,11 @@ impl Inner {
     /// The provider for `model`, and the limit every user of that server shares.
     pub(crate) async fn provider(&self, model: &ModelSettings) -> Result<Connected, String> {
         let key = key_for(model).await?;
-        let (provider, use_tools, endpoint) = match model {
+        let (provider, use_tools, server, name) = match model {
             ModelSettings::Mock { script } => {
                 let mock = load_mock(script)?;
-                (Provider::Mock(mock), true, "mock".to_owned())
+                let name = script.display().to_string();
+                (Provider::Mock(mock), true, "mock".to_owned(), name)
             }
             ModelSettings::OpenaiCompatible {
                 name,
@@ -301,19 +300,17 @@ impl Inner {
                 } else {
                     endpoint.url().to_string()
                 };
-                (provider, *tools, slot)
+                (provider, *tools, slot, name.as_str().to_owned())
             }
         };
-        let model_slots = Arc::clone(
-            lock(&self.model_slots)
-                .entry(endpoint)
-                .or_insert_with(|| Arc::new(Semaphore::new(model.concurrency() as usize))),
-        );
+        let gate = self
+            .gates
+            .of(&server, key.as_ref(), &name, model.concurrency());
         Ok(Connected {
             provider,
             key,
             use_tools,
-            slots: model_slots,
+            gate,
             local: matches!(model, ModelSettings::OpenaiCompatible { .. }) && model.is_local(),
         })
     }
@@ -333,7 +330,7 @@ impl Inner {
             provider: connected.provider,
             key: connected.key,
             sandbox: Sandbox::new(execution.config.root.clone(), self.data_dir.clone()),
-            model_slots: connected.slots,
+            gate: connected.gate,
             use_tools: connected.use_tools,
             governor: Arc::clone(&self.governor),
             local_model: connected.local,

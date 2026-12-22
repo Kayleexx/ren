@@ -201,7 +201,7 @@ pub(crate) struct Admission<'a> {
 }
 
 impl Admission<'_> {
-    fn release(&self) {
+    pub(crate) fn release(&self) {
         if self.held.swap(false, Ordering::SeqCst) {
             self.governor.with_state(|state| state.active -= 1);
             self.governor.freed.notify_waiters();
@@ -211,9 +211,15 @@ impl Admission<'_> {
     pub(crate) async fn rest(&self, pause: Duration) {
         self.release();
         sleep(pause).await;
-        let again = self.governor.admit(|_| {}).await;
-        again.held.store(false, Ordering::SeqCst);
-        self.held.store(true, Ordering::SeqCst);
+        self.regain().await;
+    }
+
+    pub(crate) async fn regain(&self) {
+        if !self.held.load(Ordering::SeqCst) {
+            let again = self.governor.admit(|_| {}).await;
+            again.held.store(false, Ordering::SeqCst);
+            self.held.store(true, Ordering::SeqCst);
+        }
     }
 }
 

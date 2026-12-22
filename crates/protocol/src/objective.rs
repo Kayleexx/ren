@@ -78,6 +78,7 @@ pub enum ObjectiveStop {
     Budget,
     Stalled,
     Deadline,
+    Unavailable,
 }
 
 impl ObjectiveStop {
@@ -87,6 +88,7 @@ impl ObjectiveStop {
             "budget" => Some(Self::Budget),
             "stalled" => Some(Self::Stalled),
             "deadline" => Some(Self::Deadline),
+            "unavailable" => Some(Self::Unavailable),
             _ => None,
         }
     }
@@ -96,6 +98,9 @@ impl ObjectiveStop {
             Self::Paused => "paused by you",
             Self::Budget => "used its approved budget; raise it to continue",
             Self::Stalled => "stopped making progress; resume to try again or revise the goal",
+            Self::Unavailable => {
+                "the model server stayed unavailable; nothing is lost, resume to try again"
+            }
             Self::Deadline => "the deadline passed; raise the budget to continue",
         }
     }

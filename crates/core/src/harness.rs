@@ -3,6 +3,7 @@
 
 use crate::{
     context::{self, Shape},
+    gate::{ServerGate, pause},
     live::Hub,
     model::{
         FinishReason, Message, ModelError, ModelProvider, ModelRequest, ModelResponse, Provider,
@@ -18,12 +19,8 @@ use crate::{
 };
 use protocol::{AgentName, InvocationId, MemoryKind, OperationId, Role, RunId, ToolStatus, Update};
 use sha2::{Digest, Sha256};
-use std::{
-    collections::HashSet,
-    sync::Arc,
-    time::{Duration, Instant},
-};
-use tokio::{sync::Semaphore, task::JoinSet};
+use std::{collections::HashSet, sync::Arc, time::Duration};
+use tokio::task::JoinSet;
 
 const MAX_RETRIES: u32 = 3;
 const MAX_REPEATS: u32 = 4;
@@ -34,10 +31,9 @@ const MAX_TOOL_OUTPUT: usize = 32 * 1024;
 const TOOL_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_TIGHTENING: u32 = 2;
 const MAX_CUTS: u32 = 2;
-const MAX_BUSY: Duration = Duration::from_secs(15 * 60);
-const MAX_DOUBLINGS: u32 = 8;
+const PATIENCE: Duration = Duration::from_secs(2 * 60);
+const PATIENCE_IN_OBJECTIVE: Duration = Duration::from_secs(15 * 60);
 const LONG_ID: usize = 12;
-const MAX_BACKOFF: Duration = Duration::from_secs(60);
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum RunError {
@@ -56,7 +52,7 @@ pub(crate) struct Harness<'a> {
     pub key: Option<Secret>,
     pub sandbox: Sandbox,
     /// Shared by every agent using the same model server.
-    pub model_slots: Arc<Semaphore>,
+    pub gate: Arc<ServerGate>,
     pub use_tools: bool,
     pub governor: Arc<Governor>,
     pub local_model: bool,
@@ -94,6 +90,11 @@ impl Harness<'_> {
                 Generated::Response(invocation, response) => (invocation, response),
                 Generated::Repaired => continue,
                 Generated::Ended => return Ok(()),
+                Generated::Unavailable(reason) => {
+                    return self
+                        .exhaust(execution, Limit::Unavailable, Some(reason))
+                        .await;
+                }
             };
             let origin = execution.config.model.identity();
             for call in &mut response.tool_calls {
@@ -170,23 +171,37 @@ impl Harness<'_> {
         tools: Vec<ToolSpec>,
     ) -> Result<Generated, RunError> {
         self.attach(execution).await?;
+        let patient = self.read(execution, |db, e| db.in_objective(e)).await?;
+        let patience = if patient {
+            PATIENCE_IN_OBJECTIVE
+        } else {
+            PATIENCE
+        };
         let mut retries = 0;
+        let mut broken = 0;
         let mut directly = false;
         let mut cuts = 0;
-        let mut busy_since = None;
+        let mut refused_since = None;
         let mut tight = u32::from(self.local_model && self.governor.pressure() > Pressure::Normal);
         loop {
             let tools = tools.clone();
             let invocation;
             let result = {
-                if self.model_slots.available_permits() == 0 {
+                if self.gate.full() {
                     self.waiting(execution.run, Some("waiting for the model to be free"));
                 }
-                let _slot = self
-                    .model_slots
-                    .acquire()
-                    .await
-                    .map_err(|_| RunError::Failed("model queue closed".to_owned()))?;
+                let refused = || {
+                    let text = "the model server is busy; trying again shortly";
+                    self.waiting(execution.run, Some(text));
+                    self.admission.release();
+                };
+                let entered = self.gate.enter(patience, &mut refused_since, refused).await;
+                let _pass = match entered {
+                    Ok(pass) => pass,
+                    Err(reason) if patient => return Ok(Generated::Unavailable(reason)),
+                    Err(reason) => return failed(reason),
+                };
+                self.admission.regain().await;
                 let _tight = match self.local_model {
                     true => self.governor.local_inference().await,
                     false => None,
@@ -220,15 +235,27 @@ impl Harness<'_> {
                     ask_for_less(&mut request, self.provider.appends());
                 }
                 let draft = |text: &str| {
+                    self.gate.open();
                     let text = text.to_owned();
                     self.hub.publish(execution.run, Update::Draft { text });
                 };
                 match self.provider.generate(&request, &draft).await {
                     Ok(response) => {
+                        self.gate.open();
                         directly |= said_nothing(&response);
                         validate(response, &request)
                     }
-                    Err(error) => Err((error, None)),
+                    Err(error) => {
+                        match &error {
+                            ModelError::Transient { retry_after, .. } => {
+                                self.gate
+                                    .refuse(&self.clean(&error.to_string()), *retry_after);
+                            }
+                            ModelError::Interrupted(_) => {}
+                            _ => self.gate.open(),
+                        }
+                        Err((error, None))
+                    }
                 }
             };
             let (error, usage) = match result {
@@ -248,24 +275,13 @@ impl Harness<'_> {
                 },
             );
             match error {
-                ModelError::Transient { retry_after, .. } if retries < MAX_RETRIES => {
-                    retries += 1;
-                    self.admission.rest(backoff(retries, retry_after)).await;
+                ModelError::Transient { .. } if patient || retries < MAX_RETRIES => retries += 1,
+                ModelError::Interrupted(_) if broken < MAX_RETRIES => {
+                    broken += 1;
+                    self.admission.rest(pause(broken, None)).await;
                 }
-                ModelError::Interrupted(_) if retries < MAX_RETRIES => {
-                    retries += 1;
-                    self.admission.rest(backoff(retries, None)).await;
-                }
-                ModelError::Transient { retry_after, .. }
-                    if busy_since.get_or_insert_with(Instant::now).elapsed() < MAX_BUSY
-                        && self.read(execution, |db, e| db.in_objective(e)).await? =>
-                {
-                    retries = (retries + 1).min(MAX_DOUBLINGS);
-                    let pause = backoff(retries, None).max(retry_after.unwrap_or_default());
-                    let text = "the model server is busy; trying again shortly";
-                    self.waiting(execution.run, Some(text));
-                    self.admission.rest(pause.min(MAX_BACKOFF)).await;
-                    self.waiting(execution.run, None);
+                ModelError::Interrupted(_) if patient => {
+                    return Ok(Generated::Unavailable(reason));
                 }
                 ModelError::Transient { .. } | ModelError::Interrupted(_) => {
                     return failed(format!("{reason} (gave up after {MAX_RETRIES} retries)"));
@@ -673,6 +689,7 @@ enum Generated {
     Response(InvocationId, ModelResponse),
     Repaired,
     Ended,
+    Unavailable(String),
 }
 
 fn changed(sandbox: &Sandbox, keys: &[String], observed: &Observed, limit: usize) -> bool {
@@ -828,15 +845,4 @@ fn shorten_id(id: &mut String) {
             .iter()
             .fold("c".to_owned(), |text, byte| format!("{text}{byte:02x}"));
     }
-}
-
-fn backoff(retry: u32, retry_after: Option<Duration>) -> Duration {
-    let base = Duration::from_millis(250) * 2_u32.saturating_pow(retry);
-    // Clock noise is enough jitter to keep agents from retrying in step.
-    let jitter = std::time::UNIX_EPOCH
-        .elapsed()
-        .map_or(0, |elapsed| u64::from(elapsed.subsec_micros() % 250));
-    retry_after
-        .unwrap_or(base + Duration::from_millis(jitter))
-        .min(MAX_BACKOFF)
 }

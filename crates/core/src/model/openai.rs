@@ -266,6 +266,7 @@ struct Stream {
 
 const THINK: &str = "<think>";
 const THOUGHT: &str = "</think>";
+const LONE_THOUGHT: &str = "\n</think>\n";
 
 impl Stream {
     fn text(&mut self, text: &str, draft: &(dyn Fn(&str) + Send + Sync)) {
@@ -342,6 +343,11 @@ impl Stream {
     fn finish(mut self) -> Result<ModelResponse, ModelError> {
         if !self.answering && self.content.trim_start().starts_with(THINK) {
             self.content.clear();
+        }
+        if let Some((thought, answer)) = self.content.split_once(LONE_THOUGHT)
+            && !thought.contains(THINK)
+        {
+            self.content = answer.trim_start().to_owned();
         }
         let finish = match self.finish.as_deref() {
             None => {
@@ -434,6 +440,11 @@ mod tests {
         );
         assert_eq!(read(&["<think>never closed"], "length")?, "");
         assert_eq!(read(&["a <think> tag"], "stop")?, "a <think> tag");
+        assert_eq!(read(&["never opened\n</think>\n\nyes"], "stop")?, "yes");
+        assert_eq!(
+            read(&["close with `</think>`"], "stop")?,
+            "close with `</think>`"
+        );
         assert_eq!(read(&["<"], "stop")?, "<");
         Ok(())
     }

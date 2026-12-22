@@ -30,6 +30,7 @@ use tokio::time::{Instant, sleep, timeout};
 mod continuity;
 mod learning;
 mod objectives;
+mod outages;
 mod stalls;
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;

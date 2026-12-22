@@ -17,7 +17,7 @@ CREATE TABLE objectives (
     deadline_at INTEGER,
     helpers     INTEGER NOT NULL CHECK (helpers > 0),
     review      INTEGER NOT NULL DEFAULT 0,
-    stop        TEXT CHECK (stop IN ('paused', 'budget', 'stalled', 'deadline')),
+    stop        TEXT CHECK (stop IN ('paused', 'budget', 'stalled', 'deadline', 'unavailable')),
     stop_detail TEXT,
     confirmed   INTEGER NOT NULL DEFAULT 0,
     checks      TEXT,

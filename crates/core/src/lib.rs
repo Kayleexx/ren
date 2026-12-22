@@ -5,6 +5,7 @@ pub mod clock;
 pub mod config;
 mod context;
 pub mod credential;
+mod gate;
 mod harness;
 pub mod id;
 mod learn;

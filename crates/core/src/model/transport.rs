@@ -123,7 +123,12 @@ pub(super) fn classify(
             "model or endpoint not found; install or load the model, or run `ren settings`",
         ),
         StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS => ModelError::Transient {
-            message: format!("the model server is busy or rate limited (HTTP {status})"),
+            message: match refusal_code(body) {
+                Some(code) => {
+                    format!("the model server is busy or rate limited (HTTP {status}, {code})")
+                }
+                None => format!("the model server is busy or rate limited (HTTP {status})"),
+            },
             retry_after,
         },
         status if status.is_server_error() => ModelError::Transient {
@@ -134,6 +139,12 @@ pub(super) fn classify(
     }
 }
 
+fn refusal_code(body: &str) -> Option<&str> {
+    let (_, rest) = body.split_once("\"code\":")?;
+    let code = rest.trim_start().strip_prefix('"')?.split('"').next()?;
+    (!code.is_empty() && code.len() <= 40).then_some(code)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,6 +152,11 @@ mod tests {
     #[test]
     fn failures_are_classified() {
         let kind = |status, body| classify(status, body, None);
+        let body = r#"{"error":{"code":"model_concurrency","message":"at capacity"}}"#;
+        assert_eq!(
+            kind(StatusCode::TOO_MANY_REQUESTS, body).to_string(),
+            "the model server is busy or rate limited (HTTP 429 Too Many Requests, model_concurrency)"
+        );
         for (status, body) in [
             (StatusCode::TOO_MANY_REQUESTS, "rate_limit_exceeded"),
             (StatusCode::from_u16(529).unwrap_or_default(), "overloaded"),

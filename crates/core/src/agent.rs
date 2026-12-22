@@ -3,6 +3,7 @@
 use crate::{
     config::resolve_secret,
     credential,
+    gate::ServerGates,
     live::Hub,
     model::{MockModel, catalog, local, remote},
     resource::{self, Governor, Sample},
@@ -17,12 +18,11 @@ use protocol::{
     WorkspaceId, state::RunState,
 };
 use std::{
-    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
-use tokio::sync::{Semaphore, broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 const DISK_LOW: &str = "less than 100 MiB free where Ren keeps its data; free space and retry";
@@ -50,7 +50,7 @@ pub(crate) struct Inner {
     pub(crate) tasks: TaskTracker,
     pub(crate) shutdown: CancellationToken,
     pub(crate) governor: Arc<Governor>,
-    pub(crate) model_slots: Mutex<HashMap<String, Arc<Semaphore>>>,
+    pub(crate) gates: ServerGates,
     pub(crate) client: reqwest::Client,
     pub(crate) data_dir: PathBuf,
 }
@@ -94,7 +94,7 @@ impl Runtime {
                 tasks: TaskTracker::new(),
                 shutdown,
                 governor: Arc::new(Governor::new(probe)),
-                model_slots: Mutex::default(),
+                gates: ServerGates::default(),
                 client: local::client()?,
                 data_dir,
             }),

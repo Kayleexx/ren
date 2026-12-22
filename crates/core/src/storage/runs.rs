@@ -377,7 +377,7 @@ impl RawRun {
             waiting: self.wait.as_deref().map(|reason| {
                 match reason {
                     "permission" => "waiting for your permission",
-                    "input" => "an action may already have happened; review it",
+                    "input" => "stopped until you decide; open it to see why",
                     "dependency" => "waiting on other agents",
                     _ => "waiting for resources",
                 }

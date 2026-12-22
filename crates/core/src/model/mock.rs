@@ -28,8 +28,10 @@ struct Rule {
 enum Reply {
     Response(ModelResponse),
     TransientError(String),
+    Busy { message: String, retry_after: u64 },
     TerminalError(String),
     ContextOverflow(String),
+    Interrupted(String),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -88,8 +90,16 @@ impl ModelProvider for MockModel {
                 }
                 Ok(response.clone())
             }
+            Reply::Busy {
+                message,
+                retry_after,
+            } => Err(ModelError::Transient {
+                message: message.clone(),
+                retry_after: Some(std::time::Duration::from_secs(*retry_after)),
+            }),
             Reply::TransientError(message) => Err(ModelError::transient(message.clone())),
             Reply::TerminalError(message) => Err(ModelError::Terminal(message.clone())),
+            Reply::Interrupted(message) => Err(ModelError::Interrupted(message.clone())),
             Reply::ContextOverflow(message) => Err(ModelError::ContextOverflow(message.clone())),
         }
     }
