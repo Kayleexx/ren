@@ -192,7 +192,10 @@ impl Plan {
         let mut lines = Vec::new();
         if let Some((goal, kept)) = &self.keeping {
             lines.extend(rows.prose(&format!("new goal: {goal}"), rows.theme.strong));
-            lines.push(rows.muted("Which parts are unchanged? The rest is checked again."));
+            lines.extend(rows.prose(
+                "Which parts are unchanged? The rest is checked again.",
+                rows.theme.muted,
+            ));
             for at in window(self.index, kept.len() + 1, room.saturating_sub(6).max(1)) {
                 let text = match kept.get(at) {
                     Some((id, words, keep)) => {
