@@ -212,17 +212,59 @@ impl Database {
     }
 }
 
+impl Database {
+    pub fn step_aside(&mut self, execution: &Execution) -> Result<bool, StorageError> {
+        self.write(|tx| {
+            owned(tx, execution)?;
+            if !waits_behind(tx, execution)? {
+                return Ok(false);
+            }
+            end_attempt(tx, execution)?;
+            set_task(tx, execution.task, TaskState::Ready)?;
+            tx.execute(
+                "UPDATE tasks SET claimed_by = NULL, lease_until = 0 WHERE id = ?1",
+                [execution.task.to_string()],
+            )?;
+            Ok(true)
+        })
+    }
+
+    pub fn holds_up_the_user(&mut self, execution: &Execution) -> Result<bool, StorageError> {
+        self.write(|tx| waits_behind(tx, execution))
+    }
+}
+
+fn waits_behind(tx: &Tx<'_>, execution: &Execution) -> Result<bool, StorageError> {
+    if !super::objective::asynchronous(tx, execution.run)? {
+        return Ok(false);
+    }
+    Ok(tx
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM runs r INDEXED BY runs_unfinished
+             JOIN sessions s ON s.id = r.session_id
+             WHERE r.status IN ('queued', 'running') AND r.status = 'queued' AND s.delegated = 0
+               AND s.agent_id = (SELECT agent_id FROM sessions WHERE id = ?1)
+               AND NOT EXISTS (SELECT 1 FROM objectives o WHERE o.run_id = r.id))",
+        )?
+        .query_row([execution.session.to_string()], |row| row.get(0))?)
+}
+
+fn end_attempt(tx: &Tx<'_>, execution: &Execution) -> Result<(), StorageError> {
+    let ended = AttemptState::Running.transition(AttemptState::Succeeded)?;
+    tx.execute(
+        "UPDATE attempts SET status = ?2, ended_at = ?3 WHERE id = ?1",
+        params![execution.attempt.to_string(), ended.as_str(), tx.now().0],
+    )?;
+    Ok(())
+}
+
 pub(super) fn park(
     tx: &Tx<'_>,
     execution: &Execution,
     reason: WaitReason,
 ) -> Result<(), StorageError> {
     // The attempt ran as far as it could; resuming starts a new one.
-    let ended = AttemptState::Running.transition(AttemptState::Succeeded)?;
-    tx.execute(
-        "UPDATE attempts SET status = ?2, ended_at = ?3 WHERE id = ?1",
-        params![execution.attempt.to_string(), ended.as_str(), tx.now().0],
-    )?;
+    end_attempt(tx, execution)?;
     set_task(tx, execution.task, TaskState::Waiting(reason))?;
     tx.execute(
         "UPDATE tasks SET claimed_by = NULL, lease_until = NULL WHERE id = ?1",

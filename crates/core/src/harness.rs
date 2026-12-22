@@ -20,7 +20,7 @@ use crate::{
 use protocol::{AgentName, InvocationId, MemoryKind, OperationId, Role, RunId, ToolStatus, Update};
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, sync::Arc, time::Duration};
-use tokio::{task::JoinSet, time::Instant};
+use tokio::{sync::Notify, task::JoinSet, time::Instant};
 
 const MAX_REPEATS: u32 = 4;
 const MAX_CALLS_PER_TURN: usize = 16;
@@ -52,6 +52,7 @@ pub(crate) struct Harness<'a> {
     pub use_tools: bool,
     pub governor: Arc<Governor>,
     pub local_model: bool,
+    pub woken: &'a Notify,
 }
 
 mod model_call;
@@ -71,6 +72,9 @@ impl Harness<'_> {
                     return Ok(());
                 }
                 continue;
+            }
+            if self.read(execution, |db, e| db.step_aside(e)).await? {
+                return Ok(());
             }
             if let Some(reason) = self.read(execution, |db, e| db.stall(e)).await? {
                 return self.exhaust(execution, Limit::Stalled, Some(reason)).await;

@@ -1,7 +1,7 @@
 //! A scripted model. Replies depend only on the request (and per-rule use counts), so a restarted
 //! daemon continues a run the same way.
 
-use super::{ModelError, ModelProvider, ModelRequest, ModelResponse, Role};
+use super::{Message, ModelError, ModelProvider, ModelRequest, ModelResponse, Role, ToolCall};
 use serde::Deserialize;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -57,6 +57,11 @@ impl ModelProvider for MockModel {
         request: &ModelRequest,
         draft: &(dyn Fn(&str) + Send + Sync),
     ) -> Result<ModelResponse, ModelError> {
+        if !results_follow_their_calls(&request.messages) {
+            return Err(ModelError::Terminal(
+                "a tool result does not follow the call it answers".to_owned(),
+            ));
+        }
         let last = request.messages.last();
         let rule = self.rules.iter().find(|rule| {
             last.is_some_and(|message| {
@@ -105,6 +110,19 @@ impl ModelProvider for MockModel {
     }
 }
 
+fn results_follow_their_calls(messages: &[Message]) -> bool {
+    let mut asked: &[ToolCall] = &[];
+    messages.iter().all(|message| match message.role {
+        Role::Tool => asked
+            .iter()
+            .any(|call| Some(&call.id) == message.tool_call_id.as_ref()),
+        _ => {
+            asked = &message.tool_calls;
+            true
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,9 +155,12 @@ mod tests {
             .generate(&ask(Role::User, "Which database?"), &draft)
             .await?;
         assert_eq!(call.finish_reason, FinishReason::ToolCalls);
-        let answer = model
-            .generate(&ask(Role::Tool, "Ren stores state in SQLite."), &draft)
-            .await?;
+        let mut asked = Message::new(Role::Assistant, "");
+        asked.tool_calls = call.tool_calls.clone();
+        let mut result = ask(Role::Tool, "Ren stores state in SQLite.");
+        result.messages[0].tool_call_id = asked.tool_calls.first().map(|c| c.id.clone());
+        result.messages.insert(0, asked);
+        let answer = model.generate(&result, &draft).await?;
         assert_eq!(
             streamed.lock().map(|s| s.clone()).ok(),
             Some(answer.content)

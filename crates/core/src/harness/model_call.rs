@@ -19,18 +19,31 @@ impl Harness<'_> {
         execution: &Execution,
         patient: bool,
         since: &mut Option<Instant>,
-    ) -> Result<Result<Pass<'_>, String>, RunError> {
+    ) -> Result<Result<Option<Pass<'_>>, String>, RunError> {
         if let Some(pass) = self.gate.try_pass() {
-            return Ok(Ok(pass));
+            return Ok(Ok(Some(pass)));
         }
         self.read(execution, |db, e| db.wait_begins(e)).await?;
         self.admission.release();
-        let entered = self.wait_for_place(execution, patient, since).await;
+        let entered = tokio::select! {
+            entered = self.wait_for_place(execution, patient, since) => entered.map(Some),
+            wanted = self.user_waits(execution), if patient => wanted.map(|()| Ok(None))?,
+        };
         self.read(execution, |db, e| db.wait_ends(e)).await?;
-        if entered.is_ok() {
+        if matches!(entered, Ok(Some(_))) {
             self.admission.regain().await;
         }
         Ok(entered)
+    }
+
+    async fn user_waits(&self, execution: &Execution) -> Result<(), RunError> {
+        while !self
+            .read(execution, |db, e| db.holds_up_the_user(e))
+            .await?
+        {
+            self.woken.notified().await;
+        }
+        Ok(())
     }
 
     async fn wait_for_place(
@@ -77,7 +90,11 @@ impl Harness<'_> {
             let invocation;
             let result = {
                 let _pass = match self.enter(execution, patient, &mut refused_since).await? {
-                    Ok(pass) => pass,
+                    Ok(Some(pass)) => pass,
+                    Ok(None) => {
+                        self.read(execution, |db, e| db.step_aside(e)).await?;
+                        return Ok(Generated::Ended);
+                    }
                     Err(reason) if patient => return Ok(Generated::Unavailable(reason)),
                     Err(reason) => return failed(reason),
                 };

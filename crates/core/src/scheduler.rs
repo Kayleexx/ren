@@ -105,7 +105,7 @@ impl Inner {
         while !self.shutdown.is_cancelled() {
             actor.again.store(false, Ordering::SeqCst);
             let outcome = match self.store.call(move |db| db.next_run(agent)).await {
-                Ok(Next::Run(run)) => self.admit_and_execute(run).await,
+                Ok(Next::Run(run)) => self.admit_and_execute(run, &actor.wake).await,
                 Ok(Next::Leased(left)) => {
                     tokio::select! {
                         () = self.shutdown.cancelled() => return,
@@ -135,7 +135,11 @@ impl Inner {
         }
     }
 
-    async fn admit_and_execute(self: &Arc<Self>, run: RunId) -> Result<(), StorageError> {
+    async fn admit_and_execute(
+        self: &Arc<Self>,
+        run: RunId,
+        woken: &Notify,
+    ) -> Result<(), StorageError> {
         // Taken before ownership, so a cancel can never slip between the two.
         let cancel = self.hub.token(run);
         let mut waited = false;
@@ -156,13 +160,14 @@ impl Inner {
         if waited {
             self.hub.publish(run, Update::Waiting { reason: None });
         }
-        self.execute(run, &admission).await
+        self.execute(run, &admission, woken).await
     }
 
     async fn execute(
         self: &Arc<Self>,
         run: RunId,
         admission: &Admission<'_>,
+        woken: &Notify,
     ) -> Result<(), StorageError> {
         let cancel = self.hub.token(run);
         if let Some(execution) = self.store.call(move |db| db.claim(run)).await? {
@@ -175,7 +180,7 @@ impl Inner {
                 }
                 // The claim was lost, so nothing more from this execution may be written.
                 () = self.keep_alive(&execution) => None,
-                result = self.within_time(run, self.drive(&execution, admission)) => match result? {
+                result = self.within_time(run, self.drive(&execution, admission, woken)) => match result? {
                     Some(Ok(()) | Err(RunError::Storage(StorageError::Superseded))) => None,
                     Some(Err(error)) => Some(error.to_string()),
                     None => {
@@ -347,6 +352,7 @@ impl Inner {
         &self,
         execution: &Execution,
         admission: &Admission<'_>,
+        woken: &Notify,
     ) -> Result<(), RunError> {
         let connected = self
             .provider(&execution.config.model)
@@ -363,6 +369,7 @@ impl Inner {
             governor: Arc::clone(&self.governor),
             local_model: connected.local,
             admission,
+            woken,
         };
         harness.drive(execution).await
     }

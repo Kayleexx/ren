@@ -27,6 +27,7 @@ use std::{
 use tempfile::TempDir;
 use tokio::time::{Instant, sleep, timeout};
 
+mod availability;
 mod continuity;
 mod learning;
 mod models;

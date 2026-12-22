@@ -405,7 +405,7 @@ fn call(id: &str, name: &str, arguments: serde_json::Value) -> serde_json::Value
         "tool_calls": [{ "id": id, "name": name, "arguments": arguments }] } })
 }
 
-fn budget(calls: u64) -> Budget {
+pub(super) fn budget(calls: u64) -> Budget {
     Budget {
         tokens: 10_000_000,
         calls: Some(calls),

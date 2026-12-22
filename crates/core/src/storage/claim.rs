@@ -61,9 +61,6 @@ impl Database {
         ids.into_iter().map(parse_id).collect()
     }
 
-    /// Started work first, then delegated work, then the oldest queued task. While one of the
-    /// agent's tasks waits, only delegated work may start: the user's tasks stay in order, and
-    /// two agents waiting on each other can still make progress.
     pub fn next_run(&self, agent: AgentId) -> Result<Next, StorageError> {
         let found: Option<(String, String, Option<i64>)> = self
             .connection
@@ -71,11 +68,10 @@ impl Database {
                 "SELECT r.id, t.status, t.lease_until FROM runs r
                  JOIN sessions s ON s.id = r.session_id JOIN tasks t ON t.run_id = r.id
                  WHERE s.agent_id = ?1 AND r.status IN ('queued', 'running')
-                   AND (r.status = 'running' OR s.delegated = 1 OR NOT EXISTS (
-                        SELECT 1 FROM runs w JOIN sessions ws ON ws.id = w.session_id
-                        WHERE ws.agent_id = ?1 AND w.status = 'waiting'))
-                 ORDER BY r.status = 'running' DESC, s.delegated DESC, r.rowid LIMIT 1",
-                [agent.to_string()],
+                 ORDER BY t.status = 'ready' AND coalesce(t.lease_until, 0) > ?2,
+                     t.status = 'ready' AND t.lease_until IS 0,
+                     r.status = 'running' DESC, s.delegated DESC, r.rowid LIMIT 1",
+                params![agent.to_string(), self.clock.now().0],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;

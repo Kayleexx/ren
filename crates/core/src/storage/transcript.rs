@@ -2,6 +2,7 @@ use super::{Database, Entry, Execution, StorageError, parse_id};
 use crate::model::{Message, Role};
 use protocol::RunId;
 use rusqlite::params;
+use std::collections::{HashMap, HashSet};
 
 const MAX_FOLDED: u32 = 400;
 
@@ -38,26 +39,88 @@ pub(super) fn transcript(
     execution: &Execution,
     max_bytes: usize,
 ) -> Result<Vec<Entry>, StorageError> {
-    let mut statement = connection.prepare(
+    let current = loaded(
+        connection,
+        "INDEXED BY session_messages_by_run",
+        "+m.session_id = ?1 AND m.run_id = ?2",
+        execution,
+        usize::MAX,
+    )?;
+    let spent = current.iter().map(|(_, bytes)| bytes).sum::<usize>();
+    let mut others = match max_bytes.checked_sub(spent) {
+        Some(room) => loaded(
+            connection,
+            "INDEXED BY session_messages_sent",
+            "m.session_id = ?1 AND m.run_id != ?2 AND r.status = 'completed' AND r.withheld = 0",
+            execution,
+            room,
+        )?,
+        None => Vec::new(),
+    };
+    whole_runs(connection, &mut others)?;
+    let mut last: HashMap<RunId, i64> = HashMap::new();
+    for (entry, _) in &others {
+        let seq = last.entry(entry.run).or_insert(entry.seq);
+        *seq = (*seq).max(entry.seq);
+    }
+    others.sort_by_key(|(entry, _)| (last[&entry.run], entry.seq));
+    let mut entries: Vec<Entry> = others
+        .into_iter()
+        .chain(current.into_iter().rev())
+        .map(|(entry, _)| entry)
+        .collect();
+    in_call_order(&mut entries);
+    Ok(entries)
+}
+
+fn whole_runs(
+    connection: &rusqlite::Connection,
+    newest_first: &mut Vec<(Entry, usize)>,
+) -> Result<(), StorageError> {
+    let mut oldest: HashMap<RunId, i64> = HashMap::new();
+    for (entry, _) in newest_first.iter() {
+        oldest.insert(entry.run, entry.seq);
+    }
+    let mut earlier = connection.prepare_cached(
+        "SELECT EXISTS (SELECT 1 FROM session_messages INDEXED BY session_messages_by_run
+         WHERE run_id = ?1 AND superseded = 0 AND folded < 2 AND seq < ?2)",
+    )?;
+    let mut cut = HashSet::new();
+    for (run, seq) in oldest {
+        if earlier.query_row(params![run.to_string(), seq], |row| row.get(0))? {
+            cut.insert(run);
+        }
+    }
+    newest_first.retain(|(entry, _)| !cut.contains(&entry.run));
+    Ok(())
+}
+
+fn loaded(
+    connection: &rusqlite::Connection,
+    index: &str,
+    which: &str,
+    execution: &Execution,
+    max_bytes: usize,
+) -> Result<Vec<(Entry, usize)>, StorageError> {
+    let mut statement = connection.prepare_cached(&format!(
         "SELECT m.run_id, m.role, CASE WHEN r.outdated AND m.role = 'assistant' THEN
                     '[outdated: information behind this answer has changed]' || char(10)
                     ELSE '' END || coalesce(m.shown, m.content),
                 m.tool_calls_json, m.tool_call_id, m.invocation_id, m.seq, m.tokens, m.folded
-         FROM session_messages m INDEXED BY session_messages_sent
+         FROM session_messages m {index}
          CROSS JOIN runs r ON r.id = m.run_id
-         WHERE m.session_id = ?1 AND m.superseded = 0 AND m.folded < 2
-           AND (r.status = 'completed' AND r.withheld = 0 OR r.id = ?2)
-         ORDER BY m.seq DESC",
-    )?;
+         WHERE {which} AND m.superseded = 0 AND m.folded < 2
+         ORDER BY m.seq DESC"
+    ))?;
     let mut rows = statement.query(params![
         execution.session.to_string(),
         execution.run.to_string()
     ])?;
-    let mut entries: Vec<Entry> = Vec::new();
+    let mut entries: Vec<(Entry, usize)> = Vec::new();
     let mut bytes = 0;
     while let Some(row) = rows.next()? {
         let run: RunId = parse_id(row.get(0)?)?;
-        if bytes > max_bytes && entries.last().is_some_and(|e| e.run != run) {
+        if bytes > max_bytes && entries.last().is_some_and(|(e, _)| e.run != run) {
             break;
         }
         let role: String = row.get(1)?;
@@ -65,8 +128,9 @@ pub(super) fn transcript(
         let invocation: Option<String> = row.get(5)?;
         let content: String = row.get(2)?;
         let shortened = row.get::<_, u8>(8)? > 0;
-        bytes += content.len() + calls.as_ref().map_or(0, String::len);
-        entries.push(Entry {
+        let size = content.len() + calls.as_ref().map_or(0, String::len);
+        bytes += size;
+        let entry = Entry {
             run,
             seq: row.get(6)?,
             message: Message {
@@ -84,10 +148,9 @@ pub(super) fn transcript(
                 .filter(|_| run == execution.run && !shortened)
                 .map(|t| t.unsigned_abs() as usize),
             shortened,
-        });
+        };
+        entries.push((entry, size));
     }
-    entries.reverse();
-    in_call_order(&mut entries);
     Ok(entries)
 }
 
