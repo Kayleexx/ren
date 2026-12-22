@@ -68,6 +68,40 @@ async fn work_passes_between_model_servers_only_where_the_user_allowed_it() -> T
 }
 
 #[tokio::test]
+async fn an_agent_without_its_own_model_does_not_follow_a_helpers_model_server() -> TestResult {
+    let workspace = json!([{ "reply": reply("unused") }]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), workspace)?;
+    let client = fixture.start().await?;
+    client.agent("sora").await?;
+    client.agent("kai").await?;
+    client.allow_delegation("sora").await?;
+    let settings = own(
+        &fixture,
+        "sora.json",
+        json!([
+            { "seen": "has not allowed work to pass", "reply": reply("did it alone") },
+            { "contains": "look inside", "reply": reply("kai ran on the other server") },
+            { "seen": "kai ran on the other server", "reply": reply("combined") },
+            { "reply": calls("delegate", json!({ "agent": "kai", "task": "look inside" })) }
+        ]),
+    )?;
+    let model = OwnModel {
+        settings,
+        takes_outside_work: false,
+    };
+    give(&client, "sora", Some(model)).await?;
+    let run = client.submit("sora", "get help").await?;
+    let report = client.finished(run).await?;
+    assert_eq!(
+        report.run.result.as_deref(),
+        Some("did it alone"),
+        "{report:?}"
+    );
+    assert!(report.children.is_empty(), "{report:?}");
+    Ok(())
+}
+
+#[tokio::test]
 async fn an_agents_own_model_outlives_an_edit_and_a_workspace_switch_until_it_is_removed()
 -> TestResult {
     let fixture = Fixture::new(Machine::with(4, 8 * GIB), coordinator())?;

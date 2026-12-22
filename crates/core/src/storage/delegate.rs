@@ -10,8 +10,8 @@ use super::{
 };
 use crate::tool::Tool;
 use protocol::{
-    AgentId, AgentName, ErrorKind, EventKind, MessageId, OperationId, Permission, RequestId, RunId,
-    SessionId, TaskId, TaskText, WorkspaceId,
+    AgentId, AgentName, ErrorKind, EventKind, MessageId, ModelSettings, OperationId, Permission,
+    RequestId, RunId, SessionId, TaskId, TaskText, WorkspaceId,
     state::{AgentState, AttemptState, RunState, TaskState, WaitReason},
 };
 use rusqlite::{OptionalExtension, params};
@@ -249,6 +249,17 @@ fn config_of(tx: &Tx<'_>, run: RunId) -> Result<RunConfig, StorageError> {
     Ok(serde_json::from_str(&pinned)?)
 }
 
+fn workspace_model(tx: &Tx<'_>, agent: &str, version: u32) -> Result<ModelSettings, StorageError> {
+    let json: String = tx.query_row(
+        "SELECT m.model_json FROM agents a JOIN workspace_models m
+             ON m.workspace_id = a.workspace_id AND m.version = ?2
+         WHERE a.id = ?1",
+        params![agent, version],
+        |row| row.get(0),
+    )?;
+    Ok(serde_json::from_str(&json)?)
+}
+
 fn create_child(
     tx: &Tx<'_>,
     parent: &Parent<'_>,
@@ -301,14 +312,18 @@ fn create_child(
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     let own = super::agents::own_model(tx, &target)?;
-    if let Some(own) = &own
-        && !own.takes_outside_work
-        && own.settings.place() != parent.config.model.place()
-    {
+    let (home, open) = match &own {
+        Some(own) => (own.settings.clone(), own.takes_outside_work),
+        None => (
+            workspace_model(tx, &target, parent.config.model_version)?,
+            false,
+        ),
+    };
+    if !open && home.place() != parent.config.model.place() {
         return Ok(Err(format!(
             "@{agent} works with {}, and the user has not allowed work to pass between that and \
              this task's model; do it yourself or ask another agent",
-            own.settings.describe()
+            home.describe()
         )));
     }
     if pending >= MAX_PENDING_RUNS {
