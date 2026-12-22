@@ -191,6 +191,31 @@ impl Database {
         })
     }
 
+    pub fn distinct_ids(
+        &mut self,
+        execution: &Execution,
+        mut ids: Vec<String>,
+    ) -> Result<Vec<String>, StorageError> {
+        self.write(|tx| {
+            let root = super::budget::root_of(tx, execution.run)?.to_string();
+            let mut used = tx.prepare_cached(
+                "WITH RECURSIVE tree (id) AS (SELECT ?1
+                     UNION ALL SELECT r.id FROM runs r JOIN tree t ON r.parent_run = t.id)
+                 SELECT EXISTS (SELECT 1 FROM tree CROSS JOIN tasks t ON t.run_id = tree.id
+                     CROSS JOIN tool_operations o ON o.task_id = t.id AND o.call_id = ?2 AND o.superseded = 0)",
+            )?;
+            for index in 0..ids.len() {
+                let taken = ids[..index].contains(&ids[index])
+                    || used.query_row(params![root, ids[index]], |row| row.get(0))?;
+                if taken || ids[index].is_empty() {
+                    let id = tx.new_id().simple().to_string();
+                    ids[index] = format!("c{}", &id[id.len() - 10..]);
+                }
+            }
+            Ok(ids)
+        })
+    }
+
     /// Records a response that requests tools, together with its session message.
     pub fn record_tool_turn(
         &mut self,

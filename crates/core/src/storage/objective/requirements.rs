@@ -119,6 +119,13 @@ fn needle(quote: &str) -> String {
 }
 
 fn resolve(tx: &Tx<'_>, root: RunId, evidence: &str) -> Result<Option<String>, StorageError> {
+    match found(tx, root, evidence)? {
+        Some(call) if permitted(tx, root, &call)? => Ok(Some(call)),
+        _ => Ok(None),
+    }
+}
+
+fn found(tx: &Tx<'_>, root: RunId, evidence: &str) -> Result<Option<String>, StorageError> {
     if cited(tx, root, evidence)? {
         return Ok(Some(evidence.to_owned()));
     }
@@ -222,6 +229,31 @@ fn cited(tx: &Tx<'_>, root: RunId, call: &str) -> Result<bool, StorageError> {
     )?)
 }
 
+fn permitted(tx: &Tx<'_>, root: RunId, call: &str) -> Result<bool, StorageError> {
+    if !crate::storage::history::any_denied(tx)? {
+        return Ok(true);
+    }
+    Ok(tx.query_row(
+        "WITH RECURSIVE tree (id) AS (SELECT ?1
+             UNION ALL SELECT r.id FROM runs r JOIN tree t ON r.parent_run = t.id),
+         behind (id) AS (
+             SELECT o.id FROM tree CROSS JOIN tasks t ON t.run_id = tree.id
+                 CROSS JOIN tool_operations o ON o.task_id = t.id AND o.call_id = ?2
+                 WHERE o.status = 'succeeded' AND o.superseded = 0
+             UNION SELECT o.id FROM behind b JOIN runs c ON c.parent_operation = b.id
+                 JOIN tasks t ON t.run_id = c.id JOIN tool_operations o ON o.task_id = t.id
+                 WHERE o.status = 'succeeded' AND o.superseded = 0)
+         SELECT NOT EXISTS (
+             SELECT 1 FROM behind b JOIN tool_operations o ON o.id = b.id
+             JOIN tasks t ON t.id = o.task_id JOIN runs r ON r.id = t.run_id
+             JOIN sessions s ON s.id = r.session_id
+             JOIN grants g ON g.agent_id = s.agent_id AND g.tool = o.tool
+             WHERE g.permission = 'deny')",
+        params![root.to_string(), call],
+        |row| row.get(0),
+    )?)
+}
+
 pub(in crate::storage) fn requirements(
     tx: &Tx<'_>,
     root: RunId,
@@ -294,7 +326,7 @@ pub(in crate::storage) fn requirements(
             if !view.evidence.is_empty() {
                 let mut all = true;
                 for call in &view.evidence {
-                    all &= cited(tx, root, call)?;
+                    all &= cited(tx, root, call)? && permitted(tx, root, call)?;
                 }
                 if all {
                     support = if completed {
@@ -305,9 +337,18 @@ pub(in crate::storage) fn requirements(
                 }
             }
             view.support = Some(support);
+            if support == Support::Claimed && !view.evidence.is_empty() && !completed {
+                view.note = Some(
+                    "recorded as done, but what was cited no longer counts; show it again".into(),
+                );
+                view.state = RequirementState::Pending;
+                view.support = None;
+                views.push(view);
+                continue;
+            }
             match checks.get(&view.id) {
-                Some(Some(true)) => view.support = Some(Support::Checked),
-                Some(Some(false)) => {
+                Some(true) => view.support = Some(Support::Checked),
+                Some(false) => {
                     let check = view.check.as_deref().unwrap_or("what it said");
                     view.note = Some(format!(
                         "recorded as done, but Ren's check did not pass: it is not true that \
@@ -316,7 +357,6 @@ pub(in crate::storage) fn requirements(
                     view.state = RequirementState::Pending;
                     view.support = None;
                 }
-                Some(None) => view.check = None,
                 None => {}
             }
         }
@@ -325,7 +365,7 @@ pub(in crate::storage) fn requirements(
     Ok(views)
 }
 
-fn checks(tx: &Tx<'_>, root: RunId) -> Result<BTreeMap<String, Option<bool>>, StorageError> {
+fn checks(tx: &Tx<'_>, root: RunId) -> Result<BTreeMap<String, bool>, StorageError> {
     Ok(tx
         .query_row(
             "SELECT checks FROM objectives WHERE run_id = ?1",
@@ -419,6 +459,16 @@ fn check_update(
             "a check needs a path and the text it must contain".to_owned()
         ));
     }
+    if state == RequirementState::Done
+        && update.check.is_none()
+        && checks(tx, root)?.get(id) == Some(&false)
+    {
+        return Ok(Err(
+            "Ren's last check of it failed; give a new `check` whose path and text match what \
+             you found, or mark it blocked and say why"
+                .to_owned(),
+        ));
+    }
     let revision = revision(tx, root)?;
     let cited = if calls.is_empty() {
         String::new()
@@ -453,7 +503,7 @@ impl Database {
                         match check_update(tx, root, &mut known, &update)? {
                             Ok(line) => {
                                 lines.push(line);
-                                done.push((update.id.trim().to_owned(), update.check.is_none()));
+                                done.push((update.id.trim().to_owned(), update.check.is_some()));
                             }
                             Err(error) => {
                                 let id = update.id.trim().replace(char::is_control, " ");
@@ -463,14 +513,11 @@ impl Database {
                     }
                 }
             }
-            for (id, unchecked) in &done {
+            for (id, _) in done.iter().filter(|(_, checked)| *checked) {
                 tx.execute(
-                    "UPDATE objectives SET checks = CASE
-                         WHEN ?3 AND json_type(checks, '$.\"' || ?2 || '\"') IN ('false', 'null')
-                         THEN json_set(checks, '$.\"' || ?2 || '\"', json('null'))
-                         ELSE json_remove(checks, '$.\"' || ?2 || '\"') END
+                    "UPDATE objectives SET checks = json_remove(checks, '$.\"' || ?2 || '\"')
                      WHERE run_id = ?1 AND checks IS NOT NULL",
-                    params![root.to_string(), id, unchecked],
+                    params![root.to_string(), id],
                 )?;
             }
             let (succeeded, text) = (!done.is_empty(), lines.join("\n"));
@@ -495,7 +542,6 @@ impl Database {
             if !super::coordinator(tx, execution.run)? {
                 return Ok(Vec::new());
             }
-            let withdrawn = checks(tx, execution.run)?;
             let mut statement = tx.prepare_cached(
                 "SELECT o.arguments_json FROM tool_operations o JOIN tasks t ON t.id = o.task_id
                  WHERE t.run_id = ?1 AND o.tool = 'progress' AND o.status = 'succeeded'
@@ -516,7 +562,6 @@ impl Database {
             }
             Ok(wanted
                 .into_iter()
-                .filter(|(id, _)| withdrawn.get(id) != Some(&None))
                 .map(|(id, (path, contains))| (id, path, contains))
                 .collect())
         })
@@ -529,9 +574,8 @@ impl Database {
     ) -> Result<(), StorageError> {
         self.write(|tx| {
             owned(tx, execution)?;
-            let mut all = checks(tx, execution.run)?;
-            all.retain(|_, passed| passed.is_none());
-            all.extend(results.iter().map(|(id, ok)| (id.clone(), Some(*ok))));
+            let all: BTreeMap<&str, bool> =
+                results.iter().map(|(id, ok)| (id.as_str(), *ok)).collect();
             let json = serde_json::to_string(&all)?;
             tx.execute(
                 "UPDATE objectives SET checks = ?2 WHERE run_id = ?1",

@@ -214,15 +214,19 @@ pub(super) fn spent(tx: &Tx<'_>, scope: Scope) -> Result<Spent, StorageError> {
     }
     let now = tx.now().0;
     let mut statement = tx.prepare_cached(&format!(
-        "{scoped} SELECT a.started_at, coalesce(a.ended_at, ?2)
+        "{scoped} SELECT a.started_at, coalesce(a.ended_at, ?2), a.waits
          FROM scoped CROSS JOIN tasks t ON t.run_id = scoped.id
          CROSS JOIN attempts a ON a.task_id = t.id ORDER BY a.started_at"
     ))?;
-    let intervals = statement
-        .query_map(params![root, now], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut intervals = Vec::new();
+    for row in statement.query_map(params![root, now], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get::<_, Option<String>>(2)?))
+    })? {
+        let (start, end, waits) = row?;
+        let waits = waits.map_or(Ok(Vec::new()), |json| serde_json::from_str(&json))?;
+        worked(start, end, &waits, &mut intervals);
+    }
+    intervals.sort_unstable();
     let (active_ms, worker_ms) = elapsed(&intervals);
     let created: i64 = tx.query_row(
         "SELECT created_at FROM runs WHERE id = ?1",
@@ -237,6 +241,16 @@ pub(super) fn spent(tx: &Tx<'_>, scope: Scope) -> Result<Spent, StorageError> {
         worker_ms,
         wall_ms: now.saturating_sub(created).max(0),
     })
+}
+
+fn worked(mut start: i64, end: i64, waits: &[(i64, Option<i64>)], into: &mut Vec<(i64, i64)>) {
+    for &(from, to) in waits {
+        if from > start {
+            into.push((start, from));
+        }
+        start = start.max(to.unwrap_or(end));
+    }
+    into.push((start, end.max(start)));
 }
 
 fn elapsed(intervals: &[(i64, i64)]) -> (i64, i64) {
@@ -293,6 +307,29 @@ impl super::Database {
     pub fn time_left(&mut self, run: RunId) -> Result<std::time::Duration, StorageError> {
         let left = self.write(|tx| time_left(tx, run))?;
         Ok(std::time::Duration::from_millis(left.unsigned_abs()))
+    }
+
+    pub fn wait_begins(&mut self, execution: &super::Execution) -> Result<(), StorageError> {
+        self.write(|tx| {
+            super::execution::owned(tx, execution)?;
+            tx.execute(
+                "UPDATE attempts SET waits = json_insert(coalesce(waits, '[]'), '$[#]',
+                     json_array(?2, NULL)) WHERE id = ?1",
+                params![execution.attempt.to_string(), tx.now().0],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn wait_ends(&mut self, execution: &super::Execution) -> Result<(), StorageError> {
+        self.write(|tx| {
+            super::execution::owned(tx, execution)?;
+            tx.execute(
+                "UPDATE attempts SET waits = json_set(waits, '$[#-1][1]', ?2) WHERE id = ?1",
+                params![execution.attempt.to_string(), tx.now().0],
+            )?;
+            Ok(())
+        })
     }
 
     pub fn out_of_time(&mut self, execution: &super::Execution) -> Result<(), StorageError> {
@@ -352,8 +389,8 @@ pub(super) fn halt(
         Scope::Objective(root) => {
             stop(tx, root, why.stop())?;
             tx.execute(
-                "UPDATE objectives SET stop_detail = ?2 WHERE run_id = ?1",
-                params![root.to_string(), detail],
+                "UPDATE objectives SET stop_detail = ?2 WHERE run_id = ?1 AND stop = ?3",
+                params![root.to_string(), detail, why.stop()],
             )?;
             super::delegate::park(tx, execution, protocol::state::WaitReason::Input)
         }
@@ -363,7 +400,7 @@ pub(super) fn halt(
 
 #[cfg(test)]
 mod tests {
-    use super::elapsed;
+    use super::{elapsed, worked};
 
     #[test]
     fn overlapping_workers_count_once_for_active_time_and_each_for_worker_time() {
@@ -371,5 +408,19 @@ mod tests {
         assert_eq!(elapsed(&[(0, 10), (5, 15), (20, 25)]), (20, 25));
         assert_eq!(elapsed(&[(0, 30), (5, 10)]), (30, 35));
         assert_eq!(elapsed(&[(10, 5)]), (0, 0));
+    }
+
+    #[test]
+    fn waiting_for_a_refusing_server_is_not_working_time() {
+        let mut intervals = Vec::new();
+        worked(
+            0,
+            100,
+            &[(0, Some(10)), (20, Some(50)), (90, None)],
+            &mut intervals,
+        );
+        worked(30, 40, &[], &mut intervals);
+        intervals.sort_unstable();
+        assert_eq!(elapsed(&intervals), (60, 60));
     }
 }

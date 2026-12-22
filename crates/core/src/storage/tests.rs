@@ -164,7 +164,7 @@ fn schema_constraints_match_the_state_machines() -> TestResult {
              INSERT INTO runs (id, session_id, request_id, status, created_at)
                  VALUES ('r', 's', 'q', 'queued', 0);
              INSERT INTO tasks (id, run_id, status, created_at) VALUES ('t', 'r', 'ready', 0);
-             INSERT INTO attempts VALUES ('p', 't', 1, 'running', 0, NULL);
+             INSERT INTO attempts (id, task_id, fencing_token, status, started_at) VALUES ('p', 't', 1, 'running', 0);
              INSERT INTO model_invocations VALUES ('i', 'p', 'intent', '{}', NULL, 0, 0, 0);
              INSERT INTO tool_operations (id, task_id, tool, arguments_json, status, created_at)
                  VALUES ('o', 't', 'hash', '{}', 'intent', 0);",

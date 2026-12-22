@@ -347,6 +347,7 @@ async fn a_failed_check_says_what_was_wrong_and_a_correction_is_accepted() -> Te
     };
     let script = json!([
         { "contains": "r1 [done, evidenced] the word (heliotrope)", "reply": reply("heliotrope") },
+        { "seen": "give a new `check`", "reply": settle("p4", "heliotrope", true) },
         { "contains": "it is not true that note.txt contains \"violet\"",
           "reply": settle("p3", "heliotrope", false) },
         { "contains": "r1 [done, evidenced] the word (violet)", "reply": reply("violet") },
@@ -366,10 +367,129 @@ async fn a_failed_check_says_what_was_wrong_and_a_correction_is_accepted() -> Te
         report.objective
     );
     let settled = report.objective.map(|o| o.requirements[0].support);
-    assert_eq!(
-        settled,
-        Some(Some(Support::Current)),
-        "evidenced, never called checked"
+    assert_eq!(settled, Some(Some(Support::Checked)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_objective_cannot_finish_on_evidence_whose_permission_was_withdrawn() -> TestResult {
+    let script = json!([
+        { "contains": "r1 [done, evidenced]", "reply": calls("delegate", json!({ "agent": "main", "task": "x" })) },
+        { "contains": "r1 [pending", "seen": "heliotrope", "reply": call("p2", "progress",
+            json!({ "updates": [{ "id": "r1", "state": "done", "evidence": ["c1"] }] })) },
+        { "contains": "r1 [pending", "reply": call("c1", "read_file", json!({ "path": "note.txt" })) },
+        { "contains": "r1 [done, no evidence", "reply": reply("cannot show it") },
+        { "contains": "No requirements recorded", "reply": call("p1", "progress",
+            json!({ "updates": [{ "id": "r1", "state": "pending", "text": "the word" }] })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    client.permit("main", "delegate", Permission::Ask).await?;
+    let run = client.start("main", "find it", Some(budget())).await?;
+    let support = |r: &RunReport| {
+        r.objective
+            .as_ref()
+            .and_then(|o| o.requirements.first().and_then(|q| q.support))
+    };
+    let report = client.until(run, |r| !r.approvals.is_empty()).await?;
+    assert_eq!(support(&report), Some(Support::Evidenced));
+    client.permit("main", "read_file", Permission::Deny).await?;
+    let report = client.finished(run).await?;
+    assert_eq!(report.run.status, RunState::Failed);
+    assert!(
+        report
+            .run
+            .error
+            .is_some_and(|e| e.contains("read_file was withdrawn"))
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_call_never_borrows_the_success_of_a_later_call_with_the_same_id() -> TestResult {
+    let script = json!([
+        { "contains": "r1 [done, evidenced]", "reply": reply("wrongly accepted") },
+        { "seen": "not usable as evidence: c1", "reply": reply("cannot show it") },
+        { "contains": "r1 [pending", "seen": "heliotrope", "reply": call("p2", "progress",
+            json!({ "updates": [{ "id": "r1", "state": "done", "evidence": ["c1"] }] })) },
+        { "contains": "r1 [pending", "role": "user", "seen": "error:", "reply": call("c1", "read_file", json!({ "path": "note.txt" })) },
+        { "contains": "r1 [pending", "reply": call("c1", "read_file", json!({ "path": "gone.txt" })) },
+        { "contains": "No requirements recorded", "reply": call("p1", "progress",
+            json!({ "updates": [{ "id": "r1", "state": "pending", "text": "what gone.txt says" }] })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client.start("main", "find it", Some(budget())).await?;
+    let report = client.until(run, stopped).await?;
+    assert_ne!(report.run.result.as_deref(), Some("wrongly accepted"));
+    let requirement = &report.objective.ok_or("no objective")?.requirements[0];
+    assert_eq!(requirement.state, RequirementState::Pending);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_helper_report_stops_counting_when_its_helper_loses_the_permission_behind_it()
+-> TestResult {
+    let script = json!([
+        { "contains": "what was cited no longer counts", "reply": call("p3", "progress",
+            json!({ "updates": [{ "id": "r1", "state": "blocked", "note": "not allowed" }] })) },
+        { "contains": "r1 [done, evidenced]", "seen": "denied", "reply": reply("wrongly accepted") },
+        { "contains": "look inside", "reply": call("h1", "read_file", json!({ "path": "note.txt" })) },
+        { "role": "tool", "contains": "heliotrope", "reply": reply("inside: heliotrope") },
+        { "contains": "r1 [done, evidenced]", "reply": calls("delegate", json!({ "agent": "main", "task": "x" })) },
+        { "contains": "r1 [pending", "seen": "inside: heliotrope", "reply": call("p2", "progress",
+            json!({ "updates": [{ "id": "r1", "state": "done", "evidence": ["h1", "d1"] }] })) },
+        { "contains": "Helpers still working", "reply": reply("waiting") },
+        { "contains": "r1 [pending", "reply": call("d1", "delegate", json!({ "agent": "sora", "task": "look inside" })) },
+        { "contains": "r1 [blocked", "reply": reply("no longer proven") },
+        { "contains": "No requirements recorded", "reply": call("p1", "progress",
+            json!({ "updates": [{ "id": "r1", "state": "pending", "text": "the word" }] })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    client.agent("sora").await?;
+    client.permit("main", "delegate", Permission::Ask).await?;
+    let run = client.start("main", "find it", Some(budget())).await?;
+    let first = client.until(run, |r| !r.approvals.is_empty()).await?;
+    let operation = first.approvals[0].operation;
+    client
+        .call(Request::Decide {
+            operation,
+            decision: Decision::AllowOnce,
+        })
+        .await?;
+    let settled = |r: &RunReport| {
+        r.objective
+            .as_ref()
+            .and_then(|o| o.requirements.first().and_then(|q| q.support))
+    };
+    let asked = |r: &RunReport| {
+        r.approvals
+            .iter()
+            .map(|a| a.operation)
+            .find(|o| *o != operation)
+    };
+    let report = client
+        .until(run, |r| {
+            settled(r) == Some(Support::Evidenced) && asked(r).is_some()
+        })
+        .await?;
+    client.permit("sora", "read_file", Permission::Deny).await?;
+    let operation = asked(&report).ok_or("nothing asked")?;
+    client
+        .call(Request::Decide {
+            operation,
+            decision: Decision::Deny,
+        })
+        .await?;
+    let report = client.until(run, stopped).await?;
+    let objective = report.objective.ok_or("no objective")?;
+    assert_ne!(report.run.result.as_deref(), Some("wrongly accepted"));
+    let requirement = &objective.requirements[0];
+    assert_eq!(
+        (requirement.state, requirement.support),
+        (RequirementState::Blocked, None)
+    );
+    assert_eq!(report.run.result.as_deref(), Some("no longer proven"));
     Ok(())
 }

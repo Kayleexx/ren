@@ -24,6 +24,7 @@ use std::{
 };
 use tokio::{sync::Notify, time};
 
+const CLOCK: Duration = Duration::from_millis(500);
 const FAILURE_PAUSE: Duration = Duration::from_secs(2);
 
 pub(crate) struct Connected {
@@ -165,7 +166,6 @@ impl Inner {
     ) -> Result<(), StorageError> {
         let cancel = self.hub.token(run);
         if let Some(execution) = self.store.call(move |db| db.claim(run)).await? {
-            let left = self.store.call(move |db| db.time_left(run)).await?;
             let failure = tokio::select! {
                 biased;
                 // Whoever cancelled has recorded the outcome; on shutdown the run is resumed.
@@ -175,10 +175,10 @@ impl Inner {
                 }
                 // The claim was lost, so nothing more from this execution may be written.
                 () = self.keep_alive(&execution) => None,
-                result = time::timeout(left, self.drive(&execution, admission)) => match result {
-                    Ok(Ok(())) | Ok(Err(RunError::Storage(StorageError::Superseded))) => None,
-                    Ok(Err(error)) => Some(error.to_string()),
-                    Err(_) => {
+                result = self.within_time(run, self.drive(&execution, admission)) => match result? {
+                    Some(Ok(()) | Err(RunError::Storage(StorageError::Superseded))) => None,
+                    Some(Err(error)) => Some(error.to_string()),
+                    None => {
                         let ended = execution.clone();
                         match self.store.call(move |db| db.out_of_time(&ended)).await {
                             Ok(()) | Err(StorageError::Superseded) => None,
@@ -199,6 +199,23 @@ impl Inner {
             }
         }
         self.settle().await
+    }
+
+    async fn within_time<T>(
+        &self,
+        run: RunId,
+        work: impl Future<Output = T>,
+    ) -> Result<Option<T>, StorageError> {
+        tokio::pin!(work);
+        loop {
+            let left = self.store.call(move |db| db.time_left(run)).await?;
+            if left.is_zero() {
+                return Ok(None);
+            }
+            if let Ok(done) = time::timeout(left.max(CLOCK), &mut work).await {
+                return Ok(Some(done));
+            }
+        }
     }
 
     /// Renews the claim until it can no longer be renewed.

@@ -155,7 +155,8 @@ impl Database {
                 params![task.to_string(), fence, attempt.to_string(), lease_end(tx)],
             )?;
             tx.execute(
-                "INSERT INTO attempts VALUES (?1, ?2, ?3, 'running', ?4, NULL)",
+                "INSERT INTO attempts (id, task_id, fencing_token, status, started_at)
+                 VALUES (?1, ?2, ?3, 'running', ?4)",
                 params![attempt.to_string(), task.to_string(), fence, tx.now().0],
             )?;
             let config: String = tx.query_row(

@@ -296,7 +296,13 @@ impl Inner {
         let connected = self.provider(&job.model).await?;
         let key = connected.key.as_ref().map(Secret::expose);
         let gate = &connected.gate;
-        let _pass = gate.enter(DEADLINE, &mut None, || ()).await?;
+        let mut since = None;
+        let _pass = loop {
+            let turn = gate.ready(DEADLINE, &mut since).await?;
+            if let Some(pass) = gate.pass(turn).await? {
+                break pass;
+            }
+        };
         let request = request(job);
         let equivalent_input = request
             .messages

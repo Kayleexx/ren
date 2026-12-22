@@ -17,8 +17,13 @@ pub(super) async fn exchange(
     key: Option<&Secret>,
     mut line: impl FnMut(&str) -> Result<(), ModelError>,
 ) -> Result<Vec<u8>, ModelError> {
-    let lost = |error: reqwest::Error| unreachable(&error, endpoint);
-    let mut response = call.send().await.map_err(lost)?;
+    let mut response = call
+        .send()
+        .await
+        .map_err(|error| match error.is_connect() {
+            true => unreachable(&error, endpoint),
+            false => ModelError::Interrupted(unreachable(&error, endpoint).to_string()),
+        })?;
     let status = response.status();
     let retry_after = response
         .headers()
