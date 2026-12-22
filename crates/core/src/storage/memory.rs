@@ -609,6 +609,12 @@ impl Database {
             }
             Ok(forgotten.saturating_sub(1))
         })
+        .and_then(|others| {
+            if let Some(path) = self.connection.path() {
+                super::drop_copies(std::path::Path::new(path))?;
+            }
+            Ok(others)
+        })
     }
 }
 

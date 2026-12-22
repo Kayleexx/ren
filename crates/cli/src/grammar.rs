@@ -56,6 +56,39 @@ fn global(arguments: &[OsString], index: usize) -> Option<usize> {
         .then_some(1)
 }
 
+const NOT_COMMANDS: &[&str] = &[
+    "agents",
+    "config",
+    "daemon",
+    "delete",
+    "exit",
+    "forget",
+    "goal",
+    "history",
+    "info",
+    "init",
+    "install",
+    "list",
+    "login",
+    "logs",
+    "model",
+    "models",
+    "pause",
+    "ps",
+    "quit",
+    "remove",
+    "restart",
+    "sessions",
+    "setup",
+    "start",
+    "status",
+    "tasks",
+    "uninstall",
+    "update",
+    "upgrade",
+    "version",
+];
+
 pub(crate) fn rewrite(arguments: Vec<OsString>) -> Result<Vec<OsString>, String> {
     let mut first = 1;
     while let Some(width) = global(&arguments, first) {
@@ -114,6 +147,11 @@ pub(crate) fn rewrite(arguments: Vec<OsString>) -> Result<Vec<OsString>, String>
             return Ok(options);
         }
         return Err("missing task".to_owned());
+    }
+    if !literal && !named && words.len() == 1 && NOT_COMMANDS.contains(&text) {
+        return Err(format!(
+            "there is no `{text}` command; to say it to @main, use `ren -- {text}`"
+        ));
     }
     options.extend(["run".into(), agent.into(), "--".into()]);
     options.extend(words);
@@ -182,5 +220,20 @@ mod tests {
             assert!(run(line).is_err(), "{line:?}");
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_single_word_that_looks_like_a_command_is_not_sent_to_a_model() {
+        for word in ["status", "start", "version"] {
+            assert!(run(&[word]).is_err_and(|error| error.contains("ren -- ")));
+        }
+        for said in [
+            &["--", "status"][..],
+            &["@main", "status"],
+            &["status", "of", "x"],
+            &["hello"],
+        ] {
+            assert!(run(said).is_ok(), "{said:?}");
+        }
     }
 }

@@ -93,6 +93,57 @@ fn upgrade_keeps_data_and_a_failed_upgrade_changes_nothing() -> TestResult {
 }
 
 #[test]
+fn an_upgrade_keeps_a_private_copy_until_something_is_forgotten() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+    let (_temp, lock) = data()?;
+    let path = lock.directory().database_path();
+    let mut older = Connection::open(&path)?;
+    migrate::apply(
+        &mut older,
+        &migrate::MIGRATIONS[..SCHEMA_VERSION as usize - 1],
+    )?;
+    older.execute_batch("INSERT INTO revisions VALUES ('kept', 7);")?;
+    drop(older);
+
+    let (database, migration) = Database::open(&lock)?;
+    let from = SCHEMA_VERSION - 1;
+    assert_eq!(
+        migration,
+        Migration::Upgraded {
+            from,
+            to: SCHEMA_VERSION
+        }
+    );
+    let kept = super::copies(&path);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(
+        std::fs::metadata(&kept[0])?.permissions().mode() & 0o777,
+        0o600
+    );
+    let copy = Connection::open(&kept[0])?;
+    let version: u32 = copy.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let row: i64 = copy.query_row(
+        "SELECT revision FROM revisions WHERE key = 'kept'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!((version, row), (from, 7));
+    drop(database);
+
+    let (_, migration) = Database::open(&lock)?;
+    assert_eq!(
+        migration,
+        Migration::Current {
+            version: SCHEMA_VERSION
+        }
+    );
+    assert_eq!(super::copies(&path), kept, "opening again leaves it alone");
+    super::drop_copies(&path)?;
+    assert!(super::copies(&path).is_empty());
+    Ok(())
+}
+
+#[test]
 fn newer_and_foreign_databases_are_refused_untouched() -> TestResult {
     let cases = [
         (

@@ -188,7 +188,10 @@ impl Database {
         let mut connection = Connection::open(&path)?;
         connection.busy_timeout(BUSY_TIMEOUT)?;
         // Classify before any pragma that would modify a file belonging to something else.
-        migrate::version(&connection)?;
+        let version = migrate::version(&connection)?;
+        if version > 0 && version < SCHEMA_VERSION {
+            keep_copy(&connection, &path, version)?;
+        }
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "synchronous", "FULL")?;
         connection.pragma_update(None, "foreign_keys", true)?;
@@ -271,6 +274,35 @@ impl Database {
 }
 
 /// SQLite gives its WAL and shared-memory files the same mode as the database.
+const COPIES: &str = "before-schema-";
+
+fn copies(path: &Path) -> Vec<PathBuf> {
+    let Some(entries) = path.parent().and_then(|dir| std::fs::read_dir(dir).ok()) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(COPIES))
+        .map(|entry| entry.path())
+        .collect()
+}
+
+fn drop_copies(path: &Path) -> Result<(), StorageError> {
+    for copy in copies(path) {
+        std::fs::remove_file(&copy).map_err(|source| StorageError::File { path: copy, source })?;
+    }
+    Ok(())
+}
+
+fn keep_copy(connection: &Connection, path: &Path, version: u32) -> Result<(), StorageError> {
+    drop_copies(path)?;
+    let copy = path.with_file_name(format!("{COPIES}{SCHEMA_VERSION}-was-{version}.db"));
+    let unfinished = path.with_file_name(format!("{COPIES}unfinished"));
+    create_private(&unfinished)?;
+    connection.execute("VACUUM INTO ?1", [unfinished.to_string_lossy()])?;
+    std::fs::rename(&unfinished, &copy).map_err(|source| StorageError::File { path: copy, source })
+}
+
 fn create_private(path: &Path) -> Result<(), StorageError> {
     let file = |source| StorageError::File {
         path: path.to_owned(),
