@@ -122,8 +122,11 @@ impl Harness<'_> {
                     self.admission.release();
                 }
                 match self.provider.generate(&request, &draft).await {
-                    Ok(response) => {
+                    Ok(mut response) => {
                         self.gate.open();
+                        response.tool_calls.truncate(MAX_CALLS_ACCEPTED);
+                        let (context, _) = execution.config.model.token_limits();
+                        response.usage = plausible(response.usage, context);
                         directly |= said_nothing(&response);
                         validate(response, &request)
                     }
@@ -229,11 +232,15 @@ fn problem(response: &ModelResponse, request: &ModelRequest) -> Option<ModelErro
             "the model requested tools although none were offered".to_owned(),
         ));
     }
-    let ids: HashSet<&str> = response.tool_calls.iter().map(|c| c.id.as_str()).collect();
-    if ids.len() != response.tool_calls.len() || ids.len() > MAX_CALLS_ACCEPTED {
-        return Some(ModelError::transient("the model sent malformed tool calls"));
-    }
     None
+}
+
+fn plausible(usage: Usage, context: u32) -> Usage {
+    let total = usage.input_tokens.saturating_add(usage.output_tokens);
+    if total > u64::from(context) * 4 {
+        return Usage::UNREPORTED;
+    }
+    usage
 }
 
 fn ask_for_less(request: &mut ModelRequest, appends: bool) {

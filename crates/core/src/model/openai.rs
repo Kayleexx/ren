@@ -211,7 +211,7 @@ struct Chunk {
     model: Option<String>,
     #[serde(default)]
     choices: Vec<Choice>,
-    usage: Option<WireUsage>,
+    usage: Option<Value>,
     error: Option<Value>,
 }
 
@@ -320,7 +320,10 @@ impl Stream {
             );
         }
         self.model = chunk.model.or(self.model.take());
-        if let Some(usage) = chunk.usage {
+        if let Some(usage) = chunk
+            .usage
+            .and_then(|usage| serde_json::from_value::<WireUsage>(usage).ok())
+        {
             self.usage = Some(usage.normalize(self.separate_reasoning));
         }
         // Reasoning fields are deliberately ignored: private reasoning is never shown or stored.
@@ -585,6 +588,13 @@ mod tests {
 
         let silent = feed(&[finished])?;
         assert!(silent.usage.unreported);
+        for odd in [
+            r#"{"prompt_tokens":-5}"#,
+            r#"{"prompt_tokens":"many"}"#,
+            "7",
+        ] {
+            assert!(feed(&[finished, &usage(odd)])?.usage.unreported, "{odd}");
+        }
         assert_eq!(silent.usage.input_tokens, 0);
 
         let mut gemini = Stream {

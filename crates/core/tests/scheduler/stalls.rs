@@ -548,3 +548,32 @@ async fn done_needs_something_that_shows_it_or_an_explicit_reason_why_nothing_ca
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn odd_usage_and_repeated_call_ids_cost_neither_the_answer_nor_the_budget() -> TestResult {
+    let twice = json!([
+        { "id": "x", "name": "read_file", "arguments": { "path": "note.txt" } },
+        { "id": "x", "name": "list_files", "arguments": { "path": "." } }
+    ]);
+    let script = json!([
+        { "seen": "heliotrope", "reply": { "response": { "content": "both read", "finish_reason": "stop",
+            "usage": { "input_tokens": 1_000_000_000_000_u64, "output_tokens": 5 } } } },
+        { "reply": { "response": { "finish_reason": "tool_calls", "tool_calls": twice } } }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client.submit("main", "look").await?;
+    let report = client.finished(run).await?;
+    assert_eq!(report.run.result.as_deref(), Some("both read"));
+    assert!(
+        report.steps.iter().all(|s| s.status != "failed"),
+        "{:?}",
+        report.steps
+    );
+    assert_eq!(report.spent.model_calls, 2);
+    assert_eq!(
+        report.spent.unreported_calls, 2,
+        "an impossible figure is not believed"
+    );
+    Ok(())
+}
