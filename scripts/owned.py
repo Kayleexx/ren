@@ -25,8 +25,8 @@ class Owned:
 
     def interrupted(self, number, frame):
         self.stop_all()
-        signal.signal(number, signal.SIG_DFL)
-        os.kill(os.getpid(), number)
+        signal.signal(number, signal.SIG_IGN)
+        raise SystemExit(128 + number)
 
     def spawn(self, *argv, **options):
         child = subprocess.Popen(argv, start_new_session=True, **options)

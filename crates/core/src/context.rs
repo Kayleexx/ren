@@ -9,7 +9,7 @@ use serde::Serialize;
 mod fit;
 
 pub(crate) use fit::Fold;
-use fit::{earlier_steps, evict, fit, shorten};
+use fit::{earlier_steps, evict, fit, retire, shorten};
 
 const MAX_NOTE_TOKENS: usize = 2000;
 const RECORDED_STEPS: usize = 24;
@@ -340,13 +340,14 @@ pub(crate) fn build(
     let fixed = tokens(&system) + schemas + changed + status.as_deref().map_or(0, estimate);
     let digest_room = budget / DIGEST_SHARE;
     let room = (budget - budget / 8).saturating_sub(fixed + digest_room);
-    let folds = evict(
+    let mut folds = retire(&mut history, current, &snapshot.folded);
+    folds.extend(evict(
         &mut history,
         current,
         room,
         &snapshot.cited,
         &mut snapshot.folded,
-    );
+    ));
     let steps = earlier_steps(&snapshot.folded, digest_room);
     if let Some(request) = history.iter_mut().find(|e| e.run == current) {
         request.message.content.push_str(&steps);

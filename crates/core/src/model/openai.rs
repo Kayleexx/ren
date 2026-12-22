@@ -261,9 +261,33 @@ struct Stream {
     usage: Option<Usage>,
     model: Option<String>,
     separate_reasoning: bool,
+    answering: bool,
 }
 
+const THINK: &str = "<think>";
+const THOUGHT: &str = "</think>";
+
 impl Stream {
+    fn text(&mut self, text: &str, draft: &(dyn Fn(&str) + Send + Sync)) {
+        self.content.push_str(text);
+        if self.answering {
+            return draft(text);
+        }
+        let start = self.content.trim_start();
+        if start.starts_with(THINK) {
+            let Some((_, answer)) = start.split_once(THOUGHT) else {
+                return;
+            };
+            self.content = answer.trim_start().to_owned();
+        } else if THINK.starts_with(start) {
+            return;
+        }
+        self.answering = true;
+        if !self.content.is_empty() {
+            draft(&self.content);
+        }
+    }
+
     fn line(&mut self, line: &str, draft: &(dyn Fn(&str) + Send + Sync)) -> Result<(), ModelError> {
         let Some(data) = line.trim_end().strip_prefix("data:").map(str::trim) else {
             return Ok(());
@@ -293,8 +317,7 @@ impl Stream {
         // Reasoning fields are deliberately ignored: private reasoning is never shown or stored.
         for choice in chunk.choices.into_iter().take(1) {
             if let Some(text) = choice.delta.content.filter(|text| !text.is_empty()) {
-                draft(&text);
-                self.content.push_str(&text);
+                self.text(&text, draft);
             }
             for (position, delta) in choice.delta.tool_calls.into_iter().flatten().enumerate() {
                 let call = self
@@ -316,7 +339,10 @@ impl Stream {
         Ok(())
     }
 
-    fn finish(self) -> Result<ModelResponse, ModelError> {
+    fn finish(mut self) -> Result<ModelResponse, ModelError> {
+        if !self.answering && self.content.trim_start().starts_with(THINK) {
+            self.content.clear();
+        }
         let finish = match self.finish.as_deref() {
             None => {
                 return Err(ModelError::Interrupted(
@@ -380,6 +406,36 @@ mod tests {
             stream.line(line, &|_| {})?;
         }
         stream.finish()
+    }
+
+    #[test]
+    fn reasoning_written_into_the_answer_is_neither_shown_nor_kept() -> Result<(), ModelError> {
+        let shown = std::sync::Mutex::new(String::new());
+        let draft = |text: &str| {
+            if let Ok(mut all) = shown.lock() {
+                all.push_str(text);
+            }
+        };
+        let read = |parts: &[&str], finish: &str| {
+            let mut stream = Stream::default();
+            for part in parts {
+                let chunk = json!({ "choices": [{ "delta": { "content": part } }] });
+                stream.line(&format!("data: {chunk}"), &draft)?;
+            }
+            let end = json!({ "choices": [{ "delta": {}, "finish_reason": finish }] });
+            stream.line(&format!("data: {end}"), &draft)?;
+            Ok::<_, ModelError>(stream.finish()?.content)
+        };
+        let parts = ["\n<th", "ink>secret pl", "an</thi", "nk>\n\nThe ", "answer"];
+        assert_eq!(read(&parts, "stop")?, "The answer");
+        assert_eq!(
+            shown.lock().map(|s| s.clone()).unwrap_or_default(),
+            "The answer"
+        );
+        assert_eq!(read(&["<think>never closed"], "length")?, "");
+        assert_eq!(read(&["a <think> tag"], "stop")?, "a <think> tag");
+        assert_eq!(read(&["<"], "stop")?, "<");
+        Ok(())
     }
 
     #[test]

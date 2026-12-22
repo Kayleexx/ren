@@ -179,7 +179,11 @@ pub(super) fn status(
             ));
         }
         let pending = view.requirements.len() - settled;
-        text.push_str(&format!("{settled} settled, {pending} pending.\n"));
+        text.push_str(&format!("{settled} settled, {pending} pending."));
+        if pending > 1 {
+            text.push_str(" Settle every one you have evidence for in the same `progress` call.");
+        }
+        text.push('\n');
     }
     if view.budget.review {
         text.push_str(
@@ -213,6 +217,12 @@ pub(super) fn status(
         view.spent.active_secs / 60,
         view.budget.active_secs / 60
     ));
+    if view.spent.tokens / 4 >= view.budget.tokens / 5 {
+        text.push_str(
+            " Little is left: settle what you already have evidence for in one call, mark the \
+             rest blocked, and answer.",
+        );
+    }
     let cited = view
         .requirements
         .into_iter()
