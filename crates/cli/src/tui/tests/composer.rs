@@ -249,3 +249,23 @@ fn leaving_the_goal_card_gives_the_text_back() -> Result<(), Box<dyn std::error:
     assert!(shown.contains("find the codeword"), "{shown}");
     Ok(())
 }
+
+#[test]
+fn ctrl_u_and_ctrl_w_erase_in_every_single_line_field() -> Result<(), Box<dyn std::error::Error>> {
+    let mut app = app()?;
+    app.overlay = Some(Overlay::YourName("Ada King Lovelace".to_owned()));
+    control(&mut app, 'w');
+    assert!(matches!(&app.overlay, Some(Overlay::YourName(name)) if name == "Ada King "));
+    control(&mut app, 'u');
+    assert!(matches!(&app.overlay, Some(Overlay::YourName(name)) if name.is_empty()));
+    app.overlay = None;
+    app.view = View::Memory;
+    press(&mut app, KeyCode::Char('a'));
+    type_text(&mut app, "naïve words here");
+    control(&mut app, 'w');
+    let typed = |app: &App| app.memory.typing.as_ref().map(|(_, text)| text.clone());
+    assert_eq!(typed(&app).as_deref(), Some("naïve words "));
+    control(&mut app, 'u');
+    assert_eq!(typed(&app).as_deref(), Some(""));
+    Ok(())
+}

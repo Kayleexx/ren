@@ -40,6 +40,17 @@ impl App {
         vec![]
     }
 
+    fn field(&mut self) -> Option<&mut String> {
+        match &mut self.overlay {
+            Some(Overlay::NewAgent(form)) => form.text(),
+            Some(Overlay::YourName(name)) => Some(name),
+            Some(Overlay::Chats(chats)) => chats.renaming.as_mut(),
+            Some(_) => None,
+            None if self.view == View::Memory => self.memory.typing.as_mut().map(|(_, text)| text),
+            None => None,
+        }
+    }
+
     pub(super) fn starter_key(&mut self, code: KeyCode) -> Option<Vec<Effect>> {
         let fresh = self.conversation.is_empty() && self.runs.is_empty();
         if !fresh || !self.composer.is_empty() {
@@ -83,6 +94,15 @@ impl App {
                 return vec![];
             }
             _ => {}
+        }
+        if control
+            && let KeyCode::Char(erase @ ('u' | 'w')) = key.code
+            && let Some(text) = self.field()
+        {
+            let kept = text.trim_end();
+            let word = kept.rfind(char::is_whitespace).map_or(0, |at| at + 1);
+            text.truncate(if erase == 'w' { word } else { 0 });
+            return vec![];
         }
         if self.overlay.is_some() && control && key.code == KeyCode::Char('d') {
             self.quit = true;
