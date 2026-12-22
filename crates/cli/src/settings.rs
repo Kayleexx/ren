@@ -110,7 +110,13 @@ pub(crate) async fn run(context: &Context, args: Args) -> Result<(), ClientError
         for finding in &report.findings {
             eprintln!("· {}", output::line(finding, 200));
         }
-        report.settings
+        let mut verified = report.settings;
+        if let Some(limit) = args.context_tokens
+            && let Some(tokens) = cap(&mut verified, limit)
+        {
+            eprintln!("· limited to the {tokens} tokens you asked for");
+        }
+        verified
     };
     if args.agent.is_some() {
         return own_model(context, &args, Some(model)).await;
@@ -172,6 +178,24 @@ async fn own_model(
         println!("it takes work only from tasks on the same server, or directly from you");
     }
     Ok(())
+}
+
+/// Holds a verified model to a smaller context window the user chose.
+fn cap(model: &mut ModelSettings, limit: u32) -> Option<u32> {
+    let ModelSettings::OpenaiCompatible {
+        context_tokens,
+        max_output_tokens,
+        ..
+    } = model
+    else {
+        return None;
+    };
+    if limit >= *context_tokens {
+        return None;
+    }
+    *context_tokens = limit;
+    *max_output_tokens = (*max_output_tokens).min(limit / 4).max(1);
+    Some(limit)
 }
 
 /// The model the flags describe, if they describe one.
@@ -295,4 +319,23 @@ async fn discover(context: &Context) -> Result<(), ClientError> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_smaller_window_the_user_chose_survives_verification() -> Result<(), ClientError> {
+        let mut model = ModelSettings::openai(
+            ModelName::try_from("m".to_owned()).map_err(invalid)?,
+            Endpoint::try_from("https://models.example.com/v1".to_owned()).map_err(invalid)?,
+            None,
+        );
+        let verified = model.token_limits().0;
+        assert_eq!(cap(&mut model, verified * 2), None);
+        assert_eq!(cap(&mut model, 4_000), Some(4_000));
+        assert_eq!(model.token_limits(), (4_000, 1_000));
+        Ok(())
+    }
 }
