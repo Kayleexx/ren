@@ -34,6 +34,7 @@ def say(text, contains, delay=0):
 
 
 script = [
+    {"role": "user", "contains": "while-blocked", "reply": {"response": {"finish_reason": "stop", "content": "answered meanwhile"}}},
     {
         "role": "user",
         "contains": "ship-the-docs",
@@ -691,8 +692,38 @@ def goal_change_and_needs_you():
     seen = ren("objective", run, "show")
     assert "removed" in seen and "u1" in seen and "you removed r2" in seen, seen
     keys("Escape")
+    send("while-blocked")
+    shows("answered meanwhile")
+    assert "used its approved budget" in ren("objective", run, "show")
     send("/inbox")
     shows("NEEDS YOU")
+    click_on("[ later l ]")
+    shows("LATER")
+    wait(lambda s: "NEEDS YOU" not in s and "objective stopped" not in s, "it to be put off")
+    keys("Escape")
+    detach()
+    start()
+    send("/inbox")
+    shows("LATER")
+    keys("l")
+    shows("NEEDS YOU")
+    keys("Enter")
+    shows("used its approved budget")
+    keys("e")
+    shows("change the goal")
+    keys("Down", "Down", "Down")
+    keys("Enter")
+    tmux("send-keys", "-t", "e", "-l", " again")
+    shows("ship-the-docs again")
+    enter()
+    shows("Which parts are unchanged?")
+    keys("Enter")
+    shows("[x] r1")
+    keys("Down", "Down")
+    keys("Enter")
+    wait(lambda s: "Which parts" not in s, "the new goal to be saved")
+    seen = ren("objective", run, "show")
+    assert "you kept r1" in seen, seen
     keys("Escape")
     ren("stop", run)
     wait(lambda s: "objective stopped" not in s, "a cancelled objective to stop needing you")
