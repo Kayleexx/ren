@@ -209,7 +209,9 @@ impl App {
             }
             Msg::Found(query, scope, Ok(found)) => {
                 match (&mut self.overlay, scope) {
-                    (Some(Overlay::Palette(finder)), SearchScope::Everything) => {
+                    (Some(Overlay::Palette(finder)), SearchScope::Everything)
+                        if self.searching == query =>
+                    {
                         finder.searched = query;
                         finder.found = *found;
                     }
@@ -230,8 +232,10 @@ impl App {
                 }
                 vec![]
             }
-            Msg::Chats(Ok(list)) => {
-                if let Some(Overlay::Chats(chats)) = &mut self.overlay {
+            Msg::Chats(query, archived, Ok(list)) => {
+                if let Some(Overlay::Chats(chats)) = &mut self.overlay
+                    && (chats.query.as_str(), chats.archived) == (query.as_str(), archived)
+                {
                     chats.receive(list);
                 }
                 vec![]
@@ -257,7 +261,7 @@ impl App {
                 vec![]
             }
             Msg::Found(.., Err(error))
-            | Msg::Chats(Err(error))
+            | Msg::Chats(.., Err(error))
             | Msg::Previewed(_, Err(error))
             | Msg::Inspected(Err(error)) => {
                 self.failed(&error);

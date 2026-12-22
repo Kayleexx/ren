@@ -433,7 +433,8 @@ fn perform(
                 change,
             } => {
                 let Some(workspace) = workspace else { return };
-                Msg::Chats(conversations(&client, workspace, query, archived, change).await)
+                let list = conversations(&client, workspace, query.clone(), archived, change).await;
+                Msg::Chats(query, archived, list)
             }
             Effect::Preview(text) => {
                 let Some(workspace) = workspace else { return };

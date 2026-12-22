@@ -244,7 +244,7 @@ pub(in crate::tui) struct Snapshot {
 #[derive(Debug)]
 pub(in crate::tui) enum Msg {
     Found(String, SearchScope, Result<Box<SearchView>, ClientError>),
-    Chats(Result<Vec<SessionView>, ClientError>),
+    Chats(String, bool, Result<Vec<SessionView>, ClientError>),
     Previewed(String, Result<Vec<AttachmentView>, ClientError>),
     Inspected(Result<Box<Inspected>, ClientError>),
     Edited(Result<String, String>),

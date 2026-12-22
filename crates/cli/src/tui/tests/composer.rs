@@ -171,21 +171,64 @@ fn escape_keeps_typed_words_and_only_leaves_the_rename() -> TestResult {
     press(&mut app, KeyCode::Char('/'));
     type_text(&mut app, "sessions");
     press(&mut app, KeyCode::Enter);
-    app.update(Msg::Chats(Ok(vec![SessionView {
-        id: SessionId::new(Uuid::from_u128(3)),
-        agent: AgentName::main(),
-        title: "old title".into(),
-        tasks: 1,
-        updated_at: protocol::Timestamp(0),
-        current: true,
-        archived: false,
-        excerpt: None,
-    }])));
+    app.update(Msg::Chats(
+        String::new(),
+        false,
+        Ok(vec![SessionView {
+            id: SessionId::new(Uuid::from_u128(3)),
+            agent: AgentName::main(),
+            title: "old title".into(),
+            tasks: 1,
+            updated_at: protocol::Timestamp(0),
+            current: true,
+            archived: false,
+            excerpt: None,
+        }]),
+    ));
     control(&mut app, 'e');
     press(&mut app, KeyCode::Esc);
     assert!(screen(&app, 90, 30)?.contains("old title"));
     press(&mut app, KeyCode::Esc);
     assert!(app.overlay.is_none());
+    Ok(())
+}
+
+#[test]
+fn a_late_reply_to_an_earlier_search_does_not_replace_the_current_one() -> TestResult {
+    let session = |title: &str| SessionView {
+        id: SessionId::new(Uuid::from_u128(3)),
+        agent: AgentName::main(),
+        title: title.into(),
+        tasks: 1,
+        updated_at: protocol::Timestamp(0),
+        current: true,
+        archived: false,
+        excerpt: None,
+    };
+    let mut app = app()?;
+    control(&mut app, 'k');
+    type_text(&mut app, "zan");
+    for (query, title) in [("zan", "right words"), ("za", "stale words")] {
+        app.update(Msg::Found(
+            query.into(),
+            protocol::SearchScope::Everything,
+            Ok(Box::new(protocol::SearchView {
+                sessions: vec![session(title)],
+                ..Default::default()
+            })),
+        ));
+    }
+    assert!(screen(&app, 90, 30)?.contains("right words"));
+
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Char('/'));
+    type_text(&mut app, "sessions");
+    press(&mut app, KeyCode::Enter);
+    type_text(&mut app, "ab");
+    for (query, title) in [("ab", "right words"), ("a", "stale words")] {
+        app.update(Msg::Chats(query.into(), false, Ok(vec![session(title)])));
+    }
+    assert!(screen(&app, 90, 30)?.contains("right words"));
     Ok(())
 }
 
