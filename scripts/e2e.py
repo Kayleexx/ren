@@ -696,7 +696,6 @@ def goal_change_and_needs_you():
     keys("Escape")
     ren("stop", run)
     wait(lambda s: "objective stopped" not in s, "a cancelled objective to stop needing you")
-    detach()
 
 
 def mouse_navigation():
@@ -1034,12 +1033,12 @@ def main():
         ren("new", "mori", "Review.")
         start()
         for journey in [
-            switching, mentions, delegation, permissions, concurrency, command_line, connections,
+            switching, mentions, delegation, permissions, concurrency, command_line, goal_change_and_needs_you, connections,
             memory_lifecycle, temporal_evidence, sharing_and_revocation, creatures_and_editing,
             greeting_name, paging_names_and_periods, learning_queue, zero_inference, onboarding, unreachable_model_and_recovery, mouse_navigation,
             journal_and_permissions, graph_by_mouse, private_notes_stay_out_of_other_views,
             graph_lag_and_recovery,
-            graph_dependent_repair, goal_change_and_needs_you,
+            graph_dependent_repair,
         ]:
             if only and journey.__name__ not in only:
                 continue

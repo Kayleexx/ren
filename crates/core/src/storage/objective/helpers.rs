@@ -84,8 +84,10 @@ pub(super) fn stop_working_on(
         said.get(id)
             .is_some_and(|s| s.removed || s.revision == latest)
     };
+    let known = requirements(tx, root)?;
     for (run, _, task) in holders(tx, root)? {
-        let ids = named(&task);
+        let mut ids = named(&task);
+        ids.retain(|id| known.iter().any(|r| r.id == *id));
         if !ids.is_empty()
             && ids.iter().all(gone)
             && !crate::storage::is_terminal(crate::storage::execution::run_status(tx, run)?)

@@ -691,8 +691,10 @@ impl Database {
                     }
                 }
             }
+            let kept = requirements(tx, execution.run)?;
             Ok(wanted
                 .into_iter()
+                .filter(|(id, _)| kept.iter().any(|r| r.id == *id && r.check.is_some()))
                 .map(|(id, (path, contains))| (id, path, contains))
                 .collect())
         })

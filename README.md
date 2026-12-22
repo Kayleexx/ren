@@ -110,10 +110,17 @@ ren objective <id> show                    # requirements, helpers, budget, time
 ren objective <id> pause                   # stops at the next step; resume carries on
 ren objective <id> raise --tokens 8000000  # only you can raise a budget
 ren objective <id> revise "a new goal"
+ren objective <id> add "one more requirement"
+ren objective <id> change r2 "what it should say instead"
+ren objective <id> remove r3              # left out, not counted as done
 ren objective <id> confirm
 ```
 
 An objective has no turn limit. It stops for the user only when it is done, paused, out of its approved tokens, model calls, working time or deadline, waiting for a permission, or when it stops getting anywhere: it keeps repeating steps or answers it already gave, or many turns in a row add no new evidence (new thinking is given more room, and more still after steady progress). The reason is shown, and you can resume it. The budget is shared by the agent and every helper it starts: before each model call Ren sets aside what the call could cost, so helpers working at once cannot overspend, and a call cut off after it started stays charged. Working time counts only while something runs; waiting for you, for a permission or after a pause does not count.
+
+You can change a goal while it is being worked on, from the commands above or with `e` on its task page. Changing or removing one requirement keeps the work on the others, stops a helper that was only working on it, and makes the agent write its answer again. A reply written for an earlier version is not accepted. Earlier wording is kept and shown. A new goal text makes every requirement need recording again.
+
+An objective that stopped on its budget, deadline, a lack of progress or an unavailable model is listed with permission requests under what needs you (`ctrl+a`, `/inbox`). `settings` can make finished work quiet, so only failures and things that need you are announced. Choosing to always allow a tool also answers the other requests waiting for that tool from the same agent.
 
 The agent lists requirements with the `progress` tool and marks each done only by citing the tool calls or helper reports that show it. Ren shows how far each is supported: said done with nothing cited, evidence cited, evidence still current when the answer was accepted, or checked by Ren itself (a file must contain a given text). The objective cannot finish while a requirement is pending, a check fails or a helper is still working. Helpers' reports arrive as messages while the agent keeps working, and a helper can ask its own helper the same way; it can stop a helper it no longer needs. Asking a helper the same thing again reuses its report while nothing it relied on has changed. Model agreement is never shown as verification. If you ask for a review (`tab` on the card, `--review`), another agent checks the requirements against the cited evidence before the objective finishes; its report is shown as advice and paid from the same budget.
 

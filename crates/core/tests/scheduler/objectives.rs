@@ -680,13 +680,13 @@ async fn changing_one_requirement_keeps_the_others_and_redoes_the_answer() -> Te
 #[tokio::test]
 async fn a_requirement_has_one_helper_at_a_time_and_removing_it_stops_that_helper() -> TestResult {
     let script = json!([
-        { "contains": "r1: look", "role": "user", "delay_ms": 5000, "reply": reply("found") },
+        { "contains": "and r1: look", "role": "user", "delay_ms": 5000, "reply": reply("found") },
         { "contains": "Removed by the user, leave out: r1", "reply": reply("finished without it") },
         { "seen": "already assigned to @sora", "reply": reply("waiting") },
         { "seen": "as d1", "contains": "r1 [pending",
           "reply": call("d2", "delegate", json!({ "agent": "max", "task": "r1: check it too" })) },
         { "contains": "r1 [pending",
-          "reply": call("d1", "delegate", json!({ "agent": "sora", "task": "r1: look" })) },
+          "reply": call("d1", "delegate", json!({ "agent": "sora", "task": "and r1: look" })) },
         { "reply": call("p1", "progress", json!({ "id": "r1", "text": "look", "state": "pending" })) }
     ]);
     let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
@@ -808,6 +808,50 @@ async fn an_answered_question_does_not_wait_for_a_busy_helper() -> TestResult {
             .any(|c| c.status != RunState::Completed),
         "{:?}",
         report.children
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn rewording_a_requirement_drops_the_check_written_for_the_old_wording() -> TestResult {
+    let script = json!([
+        { "contains": "r1 [done", "reply": reply("finished") },
+        { "contains": "changed it while you worked", "reply": call("p2", "progress", json!({ "id": "r1",
+            "state": "done", "evidence": ["none"], "note": "a judgement now" })) },
+        { "contains": "r1 [pending", "delay_ms": 800, "reply": reply("not yet") },
+        { "reply": call("p1", "progress", json!({ "id": "r1", "text": "the note says violet", "state": "done",
+            "evidence": ["none"], "note": "checked",
+            "check": { "path": "note.txt", "contains": "violet" } })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client.start("main", "read", Some(budget(20))).await?;
+    client
+        .until(run, |r| {
+            r.objective.as_ref().is_some_and(|o| {
+                o.requirements.iter().any(|q| {
+                    q.note
+                        .as_deref()
+                        .is_some_and(|n| n.contains("check did not pass"))
+                })
+            })
+        })
+        .await?;
+    client
+        .objective(
+            run,
+            ObjectiveAction::Reword {
+                id: "r1".to_owned(),
+                text: "say whether the note is short".to_owned(),
+            },
+        )
+        .await?;
+    let report = client.finished(run).await?;
+    let objective = report.objective.ok_or("no objective")?;
+    assert_eq!(
+        objective.requirements[0].state,
+        RequirementState::Done,
+        "{objective:?}"
     );
     Ok(())
 }
