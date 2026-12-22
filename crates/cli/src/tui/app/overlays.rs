@@ -316,21 +316,35 @@ impl App {
                 })]
             }
             Overlay::Inbox { mut index } => {
-                let needed = attention::needed(self);
-                let items = self.attention.items();
-                let rows = needed.len() + items.len();
-                let chosen = needed.get(index).map(|(_, needed)| *needed).or_else(|| {
-                    let item = items.get(index - needed.len().min(index))?;
-                    Some(attention::Needed::Decide(item.run.id))
-                });
-                match key.code {
-                    KeyCode::Up => index = index.saturating_sub(1),
-                    KeyCode::Down => index = (index + 1).min(rows.saturating_sub(1)),
-                    _ => {}
+                if key.code == KeyCode::Esc {
+                    return vec![];
                 }
+                let mut rows = attention::rows(self);
+                let last = rows.len().saturating_sub(1);
+                index = match key.code {
+                    KeyCode::Up => index.saturating_sub(1),
+                    KeyCode::Down => index + 1,
+                    _ => index,
+                }
+                .min(last);
                 self.overlay = Some(Overlay::Inbox { index });
-                match chosen {
-                    Some(needed) if key.code == KeyCode::Enter => self.attend(needed),
+                if index >= rows.len() {
+                    return vec![];
+                }
+                match (rows.swap_remove(index), key.code) {
+                    (attention::Row::Need(needed), KeyCode::Enter) => self.attend(needed),
+                    (attention::Row::Need(needed), KeyCode::Char('l')) => {
+                        self.attention.postpone(needed);
+                        vec![]
+                    }
+                    (attention::Row::News(news), KeyCode::Enter) => {
+                        let run = self.attention.items()[news.at].run.id;
+                        self.open(run, false)
+                    }
+                    (attention::Row::News(news), KeyCode::Char('x')) => {
+                        self.attention.dismiss(&news.runs);
+                        vec![]
+                    }
                     _ => vec![],
                 }
             }

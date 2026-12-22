@@ -364,11 +364,8 @@ impl App {
 
     pub(super) fn next_need(&mut self) -> Vec<Effect> {
         match attention::needed(self).first() {
-            Some((_, needed)) if self.attention.approvals().is_empty() => self.attend(*needed),
-            _ => {
-                self.question(None);
-                vec![]
-            }
+            Some((_, needed)) => self.attend(*needed),
+            None => Vec::new(),
         }
     }
 

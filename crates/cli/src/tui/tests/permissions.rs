@@ -341,3 +341,76 @@ fn quiet_hides_finished_work_but_never_what_needs_the_user() -> TestResult {
     assert_eq!(app.attention.needs(), 1);
     Ok(())
 }
+
+#[test]
+fn something_put_off_stays_listed_survives_a_restart_and_is_never_answered() -> TestResult {
+    let data = tempfile::tempdir()?;
+    let workspace = protocol::WorkspaceId::new(Uuid::from_u128(9));
+    let question = protocol::ApprovalView {
+        operation: protocol::OperationId::new(Uuid::from_u128(3)),
+        run: RunId::new(Uuid::from_u128(1)),
+        agent: AgentName::main(),
+        tool: "read_file".into(),
+        arguments: "{}".into(),
+        kind: protocol::ApprovalKind::Permission,
+    };
+    let done = |n: u128| protocol::ActivityItem {
+        kind: protocol::ActivityKind::Completed,
+        run: protocol::RunView {
+            id: RunId::new(Uuid::from_u128(10 + n)),
+            agent: AgentName::main(),
+            input: format!("tidy {n}"),
+            status: RunState::Completed,
+            result: None,
+            error: None,
+            created_at: protocol::Timestamp(0),
+            parent: None,
+            waiting: None,
+        },
+    };
+    let view = |approvals| protocol::ActivityView {
+        cursor: protocol::EventCursor(1),
+        approvals,
+        stopped: Vec::new(),
+        items: vec![done(1), done(2), done(3)],
+        proposals: 0,
+    };
+    let mut app = app()?;
+    app.attention.load(data.path(), workspace);
+    app.attention.apply(Some(view(vec![question.clone()])));
+    app.act("inbox", "/inbox");
+    let shown = screen(&app, 100, 30)?;
+    assert!(shown.contains("3 tasks"), "{shown}");
+    let effects = press(&mut app, KeyCode::Char('l'));
+    assert!(effects.is_empty(), "{effects:?}");
+    let shown = screen(&app, 100, 30)?;
+    assert!(
+        shown.contains("LATER") && !shown.contains("NEEDS YOU"),
+        "{shown}"
+    );
+    assert_eq!(app.attention.needs(), 0);
+
+    let mut reopened = self::app()?;
+    reopened.attention.load(data.path(), workspace);
+    reopened.attention.apply(Some(view(vec![question.clone()])));
+    assert_eq!(reopened.attention.needs(), 0);
+    reopened.act("inbox", "/inbox");
+    let effects = press(&mut reopened, KeyCode::Char('l'));
+    assert!(effects.is_empty(), "{effects:?}");
+    assert_eq!(reopened.attention.needs(), 1);
+    press(&mut reopened, KeyCode::Down);
+    assert!(press(&mut reopened, KeyCode::Char('x')).is_empty());
+    assert!(reopened.attention.items().is_empty());
+    assert_eq!(reopened.attention.approvals().len(), 1);
+
+    press(&mut reopened, KeyCode::Up);
+    press(&mut reopened, KeyCode::Char('l'));
+    reopened.attention.apply(Some(view(Vec::new())));
+    reopened.attention.apply(Some(view(vec![question])));
+    assert_eq!(
+        reopened.attention.needs(),
+        1,
+        "a question that left is not still put off"
+    );
+    Ok(())
+}

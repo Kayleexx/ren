@@ -419,7 +419,23 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
                 lines.push(rows.muted("nothing new since your last visit"));
             } else {
                 lines.push(Line::default());
-                lines.push(rows.muted("enter open    esc back"));
+                let listed = attention::rows(app);
+                use ratatui::crossterm::event::KeyCode;
+                let mut shown = vec![("open", KeyCode::Enter)];
+                match listed.get(*index) {
+                    Some(attention::Row::Need(needed)) if app.attention.postponed(*needed) => {
+                        shown.push(("restore l", KeyCode::Char('l')));
+                    }
+                    Some(attention::Row::Need(_)) => shown.push(("later l", KeyCode::Char('l'))),
+                    Some(attention::Row::News(_)) => {
+                        shown.push(("dismiss x", KeyCode::Char('x')));
+                    }
+                    None => {}
+                }
+                shown.push(("back", KeyCode::Esc));
+                let (line, found) = super::objective::buttons(&rows, &shown);
+                lines.push(line);
+                spots = found;
             }
             ("inbox", lines)
         }

@@ -53,6 +53,14 @@ async fn an_agent_with_blocked_work_answers_something_new_and_the_old_work_stays
             decision: Decision::Deny,
         })
         .await?;
+    let again = client
+        .call(Request::Decide {
+            operation: question.operation,
+            decision: Decision::AllowOnce,
+        })
+        .await;
+    let refused = format!("{again:?}");
+    assert!(refused.contains("already answered"), "{refused}");
     assert_eq!(
         client.finished(asking).await?.run.result.as_deref(),
         Some("did it myself")

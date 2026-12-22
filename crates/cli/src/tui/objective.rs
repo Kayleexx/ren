@@ -250,7 +250,7 @@ impl Plan {
     }
 }
 
-fn buttons(
+pub(super) fn buttons(
     rows: &Rows<'_>,
     shown: &[(&str, KeyCode)],
 ) -> (Line<'static>, Vec<(u16, u16, KeyCode)>) {

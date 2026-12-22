@@ -1,5 +1,6 @@
 use super::{
     app::{App, Click, Effect, Overlay, View, elapsed},
+    attention::Needed,
     inline::Asked,
     permissions::explained,
     tasks,
@@ -47,6 +48,9 @@ fn quoted(text: &str) -> String {
 pub(super) fn entries(app: &App) -> Vec<Entry> {
     let mut found = Vec::new();
     for approval in app.attention.approvals() {
+        if app.attention.postponed(Needed::Answer(approval.operation)) {
+            continue;
+        }
         let (name, _) = explained(&approval.tool);
         found.push(Entry {
             mark: Mark::Needs,
@@ -60,6 +64,9 @@ pub(super) fn entries(app: &App) -> Vec<Entry> {
     let mut told: HashSet<RunId> = HashSet::new();
     for held in app.attention.stopped() {
         told.insert(held.run);
+        if app.attention.postponed(Needed::Decide(held.run)) {
+            continue;
+        }
         found.push(Entry {
             mark: Mark::Needs,
             age: None,
