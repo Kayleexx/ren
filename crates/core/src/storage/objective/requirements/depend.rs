@@ -19,9 +19,19 @@ const fn failed(state: RequirementState) -> bool {
 }
 
 impl Batch {
-    pub(super) fn of(views: Vec<RequirementView>) -> Self {
+    pub(super) fn of(views: Vec<RequirementView>, goal: u32) -> Self {
         Self {
-            state: views.iter().map(|r| (r.id.clone(), r.state)).collect(),
+            state: views
+                .iter()
+                .map(|r| {
+                    let state = if r.revision < goal && r.state == RequirementState::Done {
+                        RequirementState::Pending
+                    } else {
+                        r.state
+                    };
+                    (r.id.clone(), state)
+                })
+                .collect(),
             after: views.into_iter().map(|r| (r.id, r.after)).collect(),
             coming: Vec::new(),
         }

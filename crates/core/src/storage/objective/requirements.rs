@@ -677,7 +677,8 @@ impl Database {
             match updates(arguments) {
                 Err(error) => lines.push(format!("error: {error}")),
                 Ok(updates) => {
-                    let mut batch = depend::Batch::of(requirements(tx, root)?);
+                    let goal = super::edits::goal_revision(&super::edits::edits(tx, root)?);
+                    let mut batch = depend::Batch::of(requirements(tx, root)?, goal);
                     batch.coming = updates
                         .iter()
                         .filter(|update| update.text.is_some())

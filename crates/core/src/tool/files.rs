@@ -227,7 +227,10 @@ impl Sandbox {
         let (found, note) = self.locate(path)?;
         let file = self.open(&found)?;
         let before = file.metadata().map_err(|e| e.to_string())?;
-        if byte.is_some() || before.is_file() && before.len() > MAX_FILE_BYTES {
+        if !before.is_file() {
+            return Err("not a regular file".to_owned());
+        }
+        if byte.is_some() || before.len() > MAX_FILE_BYTES {
             let from = byte.map_or_else(
                 || stream::From::Line(offset.unwrap_or(1).max(1)),
                 stream::From::Byte,
