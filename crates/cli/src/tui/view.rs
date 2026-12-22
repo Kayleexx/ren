@@ -590,12 +590,7 @@ fn draw_work(
 }
 
 pub(super) fn status(app: &App, theme: &Theme, agent: &AgentView) -> (&'static str, Style) {
-    if app
-        .attention
-        .approvals()
-        .iter()
-        .any(|a| a.agent == agent.name)
-    {
+    if app.attention.waits_on(&agent.name) {
         return ("needs you", theme.attention);
     }
     match (app.current_run(&agent.name), app.mood(agent)) {

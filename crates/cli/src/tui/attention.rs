@@ -6,8 +6,8 @@ use super::{
     theme::{Theme, fit, window, wrap},
 };
 use protocol::{
-    ActivityKind, ActivityView, ApprovalKind, ApprovalView, Decision, EventCursor, OperationId,
-    RunId, StoppedView, WorkspaceId, state::RunState,
+    ActivityKind, ActivityView, ApprovalKind, ApprovalView, Decision, EventCursor, ObjectiveStop,
+    OperationId, RunId, StoppedView, WorkspaceId, state::RunState,
 };
 use ratatui::{
     crossterm::event::KeyCode,
@@ -98,6 +98,11 @@ impl Attention {
 
     pub(super) fn stopped(&self) -> &[StoppedView] {
         self.activity.as_ref().map_or(&[], |a| &a.stopped)
+    }
+
+    pub(super) fn waits_on(&self, agent: &protocol::AgentName) -> bool {
+        self.approvals().iter().any(|a| a.agent == *agent)
+            || self.stopped().iter().any(|held| held.agent == *agent)
     }
 
     pub(super) fn needs(&self) -> usize {
@@ -252,10 +257,20 @@ pub(super) fn needed(app: &App) -> Vec<(String, Needed)> {
         (label, Needed::Answer(approval.operation))
     });
     let stopped = app.attention.stopped().iter().map(|held| {
-        let label = format!("@{} {}: {}", held.agent, held.stop.explain(), held.goal);
+        let label = format!("@{} {}: {}", held.agent, briefly(held.stop), held.goal);
         (label, Needed::Decide(held.run))
     });
     approvals.chain(stopped).collect()
+}
+
+pub(super) const fn briefly(stop: ObjectiveStop) -> &'static str {
+    match stop {
+        ObjectiveStop::Budget => "is out of budget",
+        ObjectiveStop::Deadline => "passed its deadline",
+        ObjectiveStop::Stalled => "stopped progressing",
+        ObjectiveStop::Unavailable => "cannot reach its model",
+        ObjectiveStop::Paused => "is paused",
+    }
 }
 
 #[derive(Clone, Copy)]

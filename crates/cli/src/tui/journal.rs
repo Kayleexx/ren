@@ -64,7 +64,11 @@ pub(super) fn entries(app: &App) -> Vec<Entry> {
             mark: Mark::Needs,
             age: None,
             who: format!("@{}", held.agent),
-            what: format!("{}: {}", held.stop.explain(), quoted(&held.goal)),
+            what: format!(
+                "{}: {}",
+                super::attention::briefly(held.stop),
+                quoted(&held.goal)
+            ),
             link: "decide",
             click: Click::Run(held.run),
         });

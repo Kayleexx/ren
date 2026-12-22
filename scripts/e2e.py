@@ -682,7 +682,7 @@ def goal_change_and_needs_you():
     shows("removed by you")
     keys("e")
     shows("+ add a requirement")
-    click_on("[ next ]")
+    click_on("[ down ]")
     click_on("[ change ]")
     tmux("send-keys", "-t", "e", "-l", "check the licence")
     shows("> check the licence")

@@ -154,10 +154,10 @@ impl Plan {
                 "Changing one part keeps the work on the others."
             };
             lines.push(rows.muted(note));
-            buttons.extend([("change", KeyCode::Enter), ("previous", KeyCode::Up)]);
-            buttons.push(("next", KeyCode::Down));
+            buttons.extend([("change", KeyCode::Enter), ("up", KeyCode::Up)]);
+            buttons.push(("down", KeyCode::Down));
             if self.index < add {
-                buttons.push(("remove x", KeyCode::Char('x')));
+                buttons.push(("remove", KeyCode::Char('x')));
             }
             buttons.push(("back", KeyCode::Esc));
         }

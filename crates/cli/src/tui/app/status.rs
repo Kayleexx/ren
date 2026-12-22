@@ -83,12 +83,7 @@ impl App {
     }
 
     pub(in crate::tui) fn mood(&self, agent: &AgentView) -> Mood {
-        if self
-            .attention
-            .approvals()
-            .iter()
-            .any(|a| a.agent == agent.name)
-        {
+        if self.attention.waits_on(&agent.name) {
             return Mood::Waiting;
         }
         if let Some(run) = self.current_run(&agent.name) {
