@@ -219,6 +219,7 @@ cargo test --release -p cli --test agents performance -- --ignored --nocapture
 cargo build --release --workspace && scripts/e2e.py                  # real terminal, needs tmux
 scripts/bench.py target/release                                      # what the workspace costs while open
 scripts/toolbench.py target/release                                  # tool batches, many agents, recovery
+scripts/chaos.py target/release                                      # kill the daemon at every model request
 scripts/toolcalls.py target/release                                  # how well a local model calls tools
 REN_REAL_MODEL=qwen3.5:4b cargo test --release -p cli --test agents real_model -- --ignored --nocapture
 cargo test --release -p runtime tool_commits_under_mixed_load -- --ignored --nocapture
