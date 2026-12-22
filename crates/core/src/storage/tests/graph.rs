@@ -194,7 +194,7 @@ fn graph_history_rebuild_and_forget_follow_the_source() -> Outcome {
 
 fn graph_context(db: &mut Database, execution: &Execution) -> Outcome<(InvocationId, Snapshot)> {
     match db.begin_invocation(execution, usize::MAX, |snapshot| {
-        Ok((snapshot, "{}".to_owned(), Vec::new()))
+        Ok((snapshot, "{}".to_owned(), Vec::new(), Vec::new()))
     })? {
         Begin::Ready(invocation, snapshot) => Ok((invocation, snapshot)),
         _ => Err("expected a prepared call".into()),

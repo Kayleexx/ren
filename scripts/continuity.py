@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import json
+import os
 import pathlib
 import signal
 import socket
@@ -16,7 +17,7 @@ from owned import Owned
 
 GOAL = "GOAL-7Q: collect every requirement value and keep the constraint ORCHID"
 CODES = ["OSPREY", "QUARTZ", "MAGNET", "JUNIPER", "COBALT", "WALNUT", "PEBBLE", "SAFFRON", "HARBOR", "LANTERN", "MEADOW", "TUNDRA", "CINDER", "BASALT", "ORIOLE", "FENNEL", "GRANITE", "IVORY", "KESTREL", "LICHEN", "MARBLE", "NUTMEG", "ONYX", "PAPRIKA", "QUINCE"]
-CODES += [f"{word}{number}" for number in (2, 3) for word in CODES][: 60 - len(CODES)]
+CODES += [f"{word}{number}" for number in (2, 3, 4) for word in CODES][: 100 - len(CODES)]
 
 log = []
 plan = [lambda messages, agent: say("done")]
@@ -77,8 +78,8 @@ class Server(BaseHTTPRequestHandler):
 
 
 class Lab:
-    def __init__(self, bindir, owned, base, settings):
-        self.bindir, self.owned, self.base = bindir, owned, base
+    def __init__(self, bindir, owned, base, settings, key=None, budget=()):
+        self.bindir, self.owned, self.base, self.budget = bindir, owned, base, list(budget)
         self.work, self.data = base / "work", base / "data"
         self.work.mkdir(parents=True)
         for index, code in enumerate(CODES):
@@ -86,6 +87,9 @@ class Lab:
             (self.work / f"req{index}.txt").write_text(f"requirement {index}\n{filler}value: {code}\n")
         (self.work / "notes.txt").write_text("unrelated notes\n")
         self.environment = {"PATH": "/usr/bin:/bin", "HOME": str(base), "REN_DATA_DIR": str(self.data), "XDG_CONFIG_HOME": str(base / "config")}
+        self.secret = os.environ[key] if key else None
+        if key:
+            self.environment[key] = self.secret
         self.start()
         self.ren("settings", *settings)
         self.ren("memory", "learning", "off")
@@ -139,6 +143,10 @@ class Lab:
             client.sendall((json.dumps(envelope) + "\n").encode())
             answer = client.makefile().readline()
         assert '"ok"' in answer, answer
+
+    def leaked(self):
+        found = [path.name for path in self.base.rglob("*") if path.is_file() and self.secret and self.secret.encode() in path.read_bytes()]
+        assert not found, f"the key was written to {found}"
 
     def peak_rss(self):
         for line in pathlib.Path(f"/proc/{self.daemon.pid}/status").read_text().splitlines():
@@ -387,7 +395,7 @@ def goal(count, helpers=False, one=False):
                 lab.ren("new", name, "Reads files and reports exactly what they say.")
             lab.ren("permissions", "main", "delegate", "allow")
             prompt += " Split the files between @h1 and @h2 and ask each for the words in its files."
-        run = lab.ren("run", "main", "--goal", "--budget", "standard", "--detach", "--", prompt).strip()
+        run = lab.ren("run", "main", "--goal", "--budget", "standard", *lab.budget, "--detach", "--", prompt).strip()
         return answered(lab, run, CODES[:count])
     case.__name__ = f"goal{count}" + ("_helpers" if helpers else "") + ("_one" if one else "")
     return case
@@ -395,7 +403,7 @@ def goal(count, helpers=False, one=False):
 
 def goal_killed(lab):
     prompt = task(24) + " Call read_file for exactly one file in each reply."
-    run = lab.ren("run", "main", "--goal", "--budget", "standard", "--detach", "--", prompt).strip()
+    run = lab.ren("run", "main", "--goal", "--budget", "standard", *lab.budget, "--detach", "--", prompt).strip()
     finished = "SELECT arguments_json FROM tool_operations WHERE tool = 'read_file' AND status = 'succeeded'"
     deadline = time.monotonic() + 1800
     while len(lab.rows(finished)) < 6 and time.monotonic() < deadline:
@@ -411,7 +419,7 @@ def goal_killed(lab):
     return {**result, "reads_before_kill": len(before), "reread_after_kill": sum(after.count(path) > 1 for path in before)}
 
 
-SIZES = [goal_killed, files(16), files(24), files(48), goal(16), goal(24), goal(48), goal(48, one=True), goal(48, helpers=True)]
+SIZES = [goal_killed, files(16), files(24), files(48), goal(16), goal(24), goal(48), goal(48, one=True), goal(48, helpers=True), goal(24, one=True), goal(100)]
 
 REAL = [several_requirements, near_budget, past_turn_limit, turn_limit_then_continue, stopped_then_continue, unrelated_after_stop, three_positions]
 
@@ -421,6 +429,10 @@ def main():
     parser.add_argument("bindir", type=pathlib.Path)
     parser.add_argument("--model")
     parser.add_argument("--endpoint")
+    parser.add_argument("--key-env", help="environment variable holding the key of a hosted endpoint")
+    parser.add_argument("--context-tokens", type=int)
+    parser.add_argument("--max-output-tokens", type=int)
+    parser.add_argument("--tokens", type=int, help="token budget of each objective")
     parser.add_argument("--trials", type=int, default=1)
     parser.add_argument("--case", action="append")
     options = parser.parse_args()
@@ -432,6 +444,9 @@ def main():
         cases, settings = REAL + SIZES, ["--model", options.model]
         if options.endpoint:
             settings += ["--endpoint", options.endpoint]
+        for flag, value in (("--api-key-env", options.key_env), ("--context-tokens", options.context_tokens), ("--max-output-tokens", options.max_output_tokens)):
+            if value:
+                settings += [flag, str(value)]
     else:
         cases = SCENARIOS
         settings = ["--model", "scripted", "--endpoint", f"http://127.0.0.1:{server.server_port}/v1", "--context-tokens", "8192", "--max-output-tokens", "1024", "--no-verify", "--no-stream"]
@@ -442,11 +457,12 @@ def main():
                     continue
                 for trial in range(options.trials):
                     log.clear()
-                    lab = Lab(bindir, owned, pathlib.Path(temporary) / f"{case.__name__}{trial}", settings)
+                    lab = Lab(bindir, owned, pathlib.Path(temporary) / f"{case.__name__}{trial}", settings, options.key_env, ["--tokens", str(options.tokens)] if options.tokens else [])
                     started = time.monotonic()
                     result = case(lab)
                     print(json.dumps({"case": case.__name__, **result, "seconds": round(time.monotonic() - started, 1), "rend_peak_kib": lab.peak_rss()}), flush=True)
                     owned.stop(lab.daemon.pid)
+                    lab.leaked()
         finally:
             owned.stop_all()
             server.shutdown()

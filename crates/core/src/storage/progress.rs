@@ -3,11 +3,13 @@ use std::collections::BTreeSet;
 pub(super) const LOOKBACK: u32 = 64;
 const PATIENCE: usize = 8;
 const REPEATS: usize = 5;
+const FAILURES: u32 = 6;
 const COMPARED: usize = 20;
 
 pub(super) struct Turn {
     pub new_results: u32,
     pub calls: u32,
+    pub failures: u32,
     pub text: String,
 }
 
@@ -30,6 +32,10 @@ pub(super) fn stalled(turns: &[Turn]) -> Option<String> {
     let streak = turns.iter().take_while(|t| t.new_results == 0).count();
     if streak == 0 {
         return None;
+    }
+    let failing: Vec<u32> = turns[..streak].iter().map(|t| t.failures).collect();
+    if failing.iter().sum::<u32>() >= FAILURES && failing.iter().filter(|f| **f > 0).count() > 1 {
+        return Some("stopped after repeated invalid or failing tool calls".to_owned());
     }
     let progressed = turns.iter().filter(|t| t.new_results > 0).count();
     let said: Vec<BTreeSet<String>> = turns.iter().map(|t| words(&t.text)).collect();
@@ -68,6 +74,7 @@ mod tests {
         Turn {
             new_results,
             calls,
+            failures: 0,
             text: text.to_owned(),
         }
     }

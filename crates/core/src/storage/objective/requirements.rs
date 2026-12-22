@@ -39,6 +39,32 @@ fn listed<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<String>, D::E
     })
 }
 
+fn updates(arguments: &serde_json::Value) -> Result<Vec<Progress>, String> {
+    let wrong = |error: serde_json::Error| format!("invalid arguments: {error}");
+    let given = match arguments.get("updates") {
+        None => {
+            return Ok(vec![
+                serde_json::from_value(arguments.clone()).map_err(wrong)?,
+            ]);
+        }
+        Some(serde_json::Value::String(text)) => serde_json::from_str(text).map_err(wrong)?,
+        Some(list) => list.clone(),
+    };
+    let found: Vec<Progress> = serde_json::from_value(given).map_err(wrong)?;
+    if found.is_empty() {
+        return Err("give at least one update".to_owned());
+    }
+    Ok(found)
+}
+
+fn line_of<'a>(outcome: &'a str, id: &str) -> Option<&'a str> {
+    outcome.lines().find(|line| {
+        line.strip_prefix("recorded ")
+            .and_then(|rest| rest.strip_prefix(id))
+            .is_some_and(|rest| rest.starts_with(": "))
+    })
+}
+
 const MIN_QUOTE: usize = 8;
 const LISTED_CALLS: u32 = 8;
 
@@ -83,6 +109,8 @@ fn citable(tx: &Tx<'_>, root: RunId) -> Result<String, StorageError> {
 
 fn needle(quote: &str) -> String {
     quote
+        .trim()
+        .trim_matches(|c| "\"'`“”‘’".contains(c))
         .chars()
         .filter(|c| !c.is_whitespace())
         .flat_map(char::to_lowercase)
@@ -123,7 +151,7 @@ fn resolve(tx: &Tx<'_>, root: RunId, evidence: &str) -> Result<Option<String>, S
     }
     let flat = |column: &str| {
         format!(
-            "replace(replace(replace(replace(lower({column}), ' ', ''), '\\n', ''), char(10), ''), '\\t', '')"
+            "replace(replace(replace(replace(lower({column}), ' ', ''), char(13), ''), char(10), ''), char(9), '')"
         )
     };
     let call: Option<String> = tx
@@ -139,7 +167,7 @@ fn resolve(tx: &Tx<'_>, root: RunId, evidence: &str) -> Result<Option<String>, S
                    AND (instr({}, ?2) > 0
                         OR (c.status = 'completed' AND c.outdated = 0 AND instr({}, ?2) > 0))
                  ORDER BY o.rowid DESC LIMIT 1",
-                flat("o.outcome_json"),
+                flat("json_extract(o.outcome_json, '$')"),
                 flat("c.result")
             ),
             params![root.to_string(), needle],
@@ -187,40 +215,47 @@ pub(in crate::storage) fn requirements(
     let mut order = Vec::new();
     let mut found: BTreeMap<String, RequirementView> = BTreeMap::new();
     for (arguments, outcome) in rows {
-        let Ok(update) = serde_json::from_str::<Progress>(&arguments) else {
+        let Ok(arguments) = serde_json::from_str(&arguments) else {
             continue;
         };
-        let Some(state) = RequirementState::parse(&update.state) else {
-            continue;
-        };
-        let entry = found.entry(update.id.clone()).or_insert_with(|| {
-            order.push(update.id.clone());
-            RequirementView {
-                id: update.id.clone(),
-                text: String::new(),
-                state,
-                support: None,
-                evidence: Vec::new(),
-                note: None,
-                revision: 1,
-                check: None,
+        let outcome: String = serde_json::from_str(&outcome).unwrap_or(outcome);
+        for update in updates(&arguments).unwrap_or_default() {
+            let id = update.id.trim();
+            let (Some(state), Some(recorded_as)) = (
+                RequirementState::parse(&update.state),
+                line_of(&outcome, id),
+            ) else {
+                continue;
+            };
+            let entry = found.entry(id.to_owned()).or_insert_with(|| {
+                order.push(id.to_owned());
+                RequirementView {
+                    id: id.to_owned(),
+                    text: String::new(),
+                    state,
+                    support: None,
+                    evidence: Vec::new(),
+                    note: None,
+                    revision: 1,
+                    check: None,
+                }
+            });
+            if let Some(text) = update.text {
+                entry.text = text;
             }
-        });
-        if let Some(text) = update.text {
-            entry.text = text;
+            entry.state = state;
+            if state != RequirementState::Done {
+                entry.evidence.clear();
+            }
+            entry.note = update.note.or(entry.note.take());
+            if let Some(check) = update.check {
+                entry.check = Some(format!("{} contains {:?}", check.path, check.contains));
+            }
+            if let Some(calls) = resolved(recorded_as) {
+                entry.evidence = calls;
+            }
+            entry.revision = recorded(recorded_as).unwrap_or(entry.revision);
         }
-        entry.state = state;
-        if !update.evidence.is_empty() || state != RequirementState::Done {
-            entry.evidence = update.evidence;
-        }
-        entry.note = update.note;
-        if let Some(check) = update.check {
-            entry.check = Some(format!("{} contains {:?}", check.path, check.contains));
-        }
-        if let Some(calls) = resolved(&outcome) {
-            entry.evidence = calls;
-        }
-        entry.revision = recorded(&outcome).unwrap_or(entry.revision);
     }
     let checks: BTreeMap<String, bool> = tx
         .query_row(
@@ -277,6 +312,7 @@ pub(in crate::storage) fn outstanding(tx: &Tx<'_>, root: RunId) -> Result<bool, 
 fn check_update(
     tx: &Tx<'_>,
     root: RunId,
+    known: &mut Vec<String>,
     update: &Progress,
 ) -> Result<Result<String, String>, StorageError> {
     let Some(state) = RequirementState::parse(&update.state) else {
@@ -285,19 +321,23 @@ fn check_update(
         ));
     };
     let id = update.id.trim();
-    if id.is_empty() || id.len() > 40 || update.text.as_ref().is_some_and(|t| t.len() > MAX_TEXT) {
+    if id.is_empty()
+        || id.len() > 40
+        || id.contains(char::is_control)
+        || update.text.as_ref().is_some_and(|t| t.len() > MAX_TEXT)
+    {
         return Ok(Err(format!(
             "give a short id and at most {MAX_TEXT} characters of text"
         )));
     }
-    let known = requirements(tx, root)?;
-    if !known.iter().any(|r| r.id == id) {
+    if !known.iter().any(|r| r == id) {
         if update.text.as_deref().is_none_or(|t| t.trim().is_empty()) {
             return Ok(Err(format!("`{id}` is new; describe it in `text`")));
         }
         if known.len() >= MAX_REQUIREMENTS {
             return Ok(Err(format!("at most {MAX_REQUIREMENTS} requirements")));
         }
+        known.push(id.to_owned());
     }
     let mut missing = Vec::new();
     let mut calls = Vec::new();
@@ -346,23 +386,35 @@ impl Database {
         self.write(|tx| {
             owned(tx, execution)?;
             let root = execution.run;
-            let output = match serde_json::from_value::<Progress>(arguments.clone()) {
-                Err(error) => Err(format!("invalid arguments: {error}")),
-                Ok(update) => check_update(tx, root, &update)?,
-            };
-            if output.is_ok()
-                && let Some(id) = arguments["id"].as_str()
-            {
+            let mut lines = Vec::new();
+            let mut done = Vec::new();
+            match updates(arguments) {
+                Err(error) => lines.push(format!("error: {error}")),
+                Ok(updates) => {
+                    let mut known: Vec<String> =
+                        requirements(tx, root)?.into_iter().map(|r| r.id).collect();
+                    for update in updates {
+                        match check_update(tx, root, &mut known, &update)? {
+                            Ok(line) => {
+                                lines.push(line);
+                                done.push(update.id.trim().to_owned());
+                            }
+                            Err(error) => {
+                                let id = update.id.trim().replace(char::is_control, " ");
+                                lines.push(format!("error: {id} not recorded: {error}"));
+                            }
+                        }
+                    }
+                }
+            }
+            for id in &done {
                 tx.execute(
                     "UPDATE objectives SET checks = json_remove(checks, '$.\"' || ?2 || '\"')
                      WHERE run_id = ?1 AND checks IS NOT NULL",
-                    params![root.to_string(), id.trim()],
+                    params![root.to_string(), id],
                 )?;
             }
-            let (succeeded, text) = match output {
-                Ok(text) => (true, text),
-                Err(error) => (false, format!("error: {error}")),
-            };
+            let (succeeded, text) = (!done.is_empty(), lines.join("\n"));
             let session = execution.session.to_string();
             crate::storage::finish::answer_call(
                 tx,
@@ -390,10 +442,13 @@ impl Database {
             for arguments in
                 statement.query_map([execution.run.to_string()], |row| row.get::<_, String>(0))?
             {
-                if let Ok(update) = serde_json::from_str::<Progress>(&arguments?)
-                    && let Some(check) = update.check
-                {
-                    checks.insert(update.id, (check.path, check.contains));
+                let Ok(arguments) = serde_json::from_str(&arguments?) else {
+                    continue;
+                };
+                for update in updates(&arguments).unwrap_or_default() {
+                    if let Some(check) = update.check {
+                        checks.insert(update.id.trim().to_owned(), (check.path, check.contains));
+                    }
                 }
             }
             Ok(checks
@@ -438,6 +493,13 @@ mod tests {
             super::resolved("\"recorded r1: done (revision 4); evidence c1 c2\""),
             Some(vec!["c1".to_owned(), "c2".to_owned()])
         );
+        assert_eq!(
+            super::needle("\"value: OSPREY\""),
+            super::needle("value:OSPREY")
+        );
+        let batch = "recorded r1: done (revision 2); evidence c1\nerror: r2 not recorded: no\nrecorded r10: pending (revision 2)";
+        assert_eq!(super::line_of(batch, "r2"), None);
+        assert!(super::line_of(batch, "r1").is_some_and(|l| l.ends_with("c1")));
         assert_eq!(
             super::needle("req0.txt:92: Value:  OSPREY"),
             "req0.txt:92:value:osprey"

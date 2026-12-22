@@ -8,9 +8,9 @@ use super::{
     graph, history, objective,
     policy::enforce_in,
     recall::{held, recall},
-    transcript::transcript,
+    transcript::{folded, transcript},
 };
-use crate::model::Role;
+use crate::{context::Fold, model::Role};
 use protocol::{ErrorKind, InvocationId, RunId, state::WaitReason};
 use rusqlite::{OptionalExtension, params};
 
@@ -35,6 +35,7 @@ pub struct Snapshot {
     pub connections: Vec<Recalled>,
     pub cited: Vec<String>,
     pub objective: Option<String>,
+    pub folded: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -127,10 +128,11 @@ fn gather(
         "SELECT r.read_seq IS NOT NULL,
              EXISTS (SELECT 1 FROM session_messages m
                  WHERE m.run_id = r.id AND m.role = 'assistant' AND m.superseded = 0),
-             (SELECT coalesce(max(seq), 0) FROM session_messages m
-                 WHERE m.run_id = r.id AND m.superseded = 0)
+             coalesce((SELECT m.seq FROM session_messages m
+                 WHERE m.session_id = ?2 AND +m.run_id = r.id AND m.superseded = 0
+                 ORDER BY m.seq DESC LIMIT 1), 0)
          FROM runs r WHERE r.id = ?1",
-        [run.to_string()],
+        [run.to_string(), execution.session.to_string()],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
     let mut continuing = read && turns;
@@ -252,6 +254,7 @@ fn gather(
         connections,
         cited: Vec::new(),
         objective: None,
+        folded: folded(tx, run)?,
     }))))
 }
 
@@ -283,7 +286,7 @@ impl Database {
         &mut self,
         execution: &Execution,
         history_bytes: usize,
-        prepare: impl FnOnce(Snapshot) -> Result<(T, String, Vec<Block>), String>,
+        prepare: impl FnOnce(Snapshot) -> Result<(T, String, Vec<Block>, Vec<Fold>), String>,
     ) -> Result<Begin<T>, StorageError> {
         self.write(|tx| {
             owned(tx, execution)?;
@@ -306,16 +309,12 @@ impl Database {
                 Some(Gathered::Ready(snapshot)) => *snapshot,
             };
             if coordinating {
-                snapshot.objective = objective::status(tx, execution.run)?;
-                snapshot.cited = objective::requirements(tx, execution.run)?
-                    .into_iter()
-                    .flat_map(|r| r.evidence)
-                    .collect();
+                (snapshot.objective, snapshot.cited) = objective::status(tx, execution.run)?;
             }
             let mut used = seen(&snapshot);
             used.reports = freshness::current_reports(tx, &session)?;
             let recalled = serde_json::to_string(&used)?;
-            let (request, record, blocks) = prepare(snapshot)
+            let (request, record, blocks, folds) = prepare(snapshot)
                 .map_err(|reason| StorageError::rejected(ErrorKind::InvalidInput, reason))?;
             let input: usize = blocks.iter().map(|block| block.tokens).sum();
             let reserve = input as u64 + u64::from(execution.config.model.token_limits().1);
@@ -364,6 +363,14 @@ impl Database {
                 ])?;
             }
             drop(insert);
+            let mut fold = tx.prepare_cached(
+                "UPDATE session_messages SET folded = ?3, shown = ?4
+                 WHERE session_id = ?1 AND seq = ?2",
+            )?;
+            for Fold { seq, gone, shown } in folds {
+                fold.execute(params![session, seq, if gone { 2 } else { 1 }, shown])?;
+            }
+            drop(fold);
             tx.execute(
                 "UPDATE runs SET read_seq = ?2, recalled = ?3 WHERE id = ?1",
                 params![run, freshness::log_position(tx)?, recalled],

@@ -63,6 +63,7 @@ pub struct Entry {
     pub message: Message,
     pub invocation: Option<InvocationId>,
     pub tokens: Option<usize>,
+    pub shortened: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -88,75 +89,66 @@ pub enum Gate {
     Asked,
     Outdated(&'static str),
     Revoked,
-    Repeated,
-}
-
-/// Consumption so far, for budget checks.
-#[derive(Clone, Debug)]
-pub struct Usage {
-    pub tool_failures: u32,
-    pub failing_turns: u32,
-    pub stall: Option<String>,
 }
 
 impl Database {
-    pub fn usage(&self, execution: &Execution) -> Result<Usage, StorageError> {
-        let mut statement = self.connection.prepare_cached(
-            "WITH turns AS (
-                 SELECT m.invocation_id AS id FROM session_messages m
+    pub fn stall(&mut self, execution: &Execution) -> Result<Option<String>, StorageError> {
+        self.write(|tx| {
+            if super::objective::asynchronous(tx, execution.run)?
+                && super::objective::undelivered(tx, execution.run)?
+            {
+                return Ok(None);
+            }
+            let mut statement = tx.prepare_cached(
+                "WITH recent AS (
+                 SELECT m.invocation_id AS id, m.seq AS seq, m.content AS text
+                 FROM session_messages m
                  WHERE m.session_id = ?3 AND +m.run_id = ?4 AND m.role = 'assistant'
                    AND m.superseded = 0 AND m.invocation_id IS NOT NULL
-                 ORDER BY m.seq DESC LIMIT ?2)
+                   AND m.seq > coalesce((SELECT resumed FROM objectives WHERE run_id = ?4), 0)
+                 ORDER BY m.seq DESC LIMIT ?2),
+             turns AS (SELECT id, seq, text,
+                 lag(seq, 1, 9223372036854775807) OVER (ORDER BY seq DESC) AS until FROM recent)
              SELECT
                  (SELECT count(*) FROM tool_operations o
                   WHERE o.invocation_id = t.id AND o.status = 'succeeded' AND o.superseded = 0
                     AND NOT EXISTS (
                         SELECT 1 FROM tool_operations p
-                        WHERE p.task_id = o.task_id AND p.status = 'succeeded'
+                        WHERE p.task_id = ?1 AND p.status = 'succeeded'
                           AND p.superseded = 0 AND p.rowid < o.rowid
                           AND length(p.outcome_json) = length(o.outcome_json)
                           AND substr(p.outcome_json, 1, 160) = substr(o.outcome_json, 1, 160)
-                          AND p.outcome_json = o.outcome_json)),
+                          AND p.outcome_json = o.outcome_json))
+                 + (SELECT count(*) FROM runs c WHERE c.parent_run = ?4
+                    AND c.delivered > t.seq AND c.delivered < t.until),
                  (SELECT count(*) FROM tool_operations o
                   WHERE o.invocation_id = t.id AND o.superseded = 0),
-                 coalesce((SELECT group_concat(m.content, ' ') FROM session_messages m
-                  WHERE m.invocation_id = t.id AND m.role = 'assistant' AND m.superseded = 0), '')
-             FROM turns t",
-        )?;
-        let turns = statement
-            .query_map(
-                params![
-                    execution.task.to_string(),
-                    progress::LOOKBACK,
-                    execution.session.to_string(),
-                    execution.run.to_string()
-                ],
-                |row| {
-                    Ok(progress::Turn {
-                        new_results: row.get(0)?,
-                        calls: row.get(1)?,
-                        text: row.get(2)?,
-                    })
-                },
-            )?
-            .collect::<Result<Vec<_>, _>>()?;
-        let stall = progress::stalled(&turns);
-        let tool_failures = self.connection.query_row(
-            "SELECT count(*) FROM tool_operations WHERE task_id = ?1 AND status = 'failed'
-             AND instr(coalesce(outcome_json, ''), ?2) != 2",
-            params![execution.task.to_string(), format!("error: {EXCESS_CALLS}")],
-            |row| row.get(0),
-        )?;
-        let failing_turns = self.connection.query_row(
-            "SELECT count(DISTINCT invocation_id) FROM tool_operations
-             WHERE task_id = ?1 AND status = 'failed'",
-            [execution.task.to_string()],
-            |row| row.get(0),
-        )?;
-        Ok(Usage {
-            tool_failures,
-            failing_turns,
-            stall,
+                 (SELECT count(*) FROM tool_operations o
+                  WHERE o.invocation_id = t.id AND o.superseded = 0 AND o.status = 'failed'
+                    AND instr(coalesce(o.outcome_json, ''), ?5) != 2),
+                 t.text
+             FROM turns t ORDER BY t.seq DESC",
+            )?;
+            let turns = statement
+                .query_map(
+                    params![
+                        execution.task.to_string(),
+                        progress::LOOKBACK,
+                        execution.session.to_string(),
+                        execution.run.to_string(),
+                        format!("error: {EXCESS_CALLS}")
+                    ],
+                    |row| {
+                        Ok(progress::Turn {
+                            new_results: row.get(0)?,
+                            calls: row.get(1)?,
+                            failures: row.get(2)?,
+                            text: row.get(3)?,
+                        })
+                    },
+                )?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(progress::stalled(&turns))
         })
     }
 
@@ -239,6 +231,12 @@ impl Database {
                 super::delegate::park(tx, execution, WaitReason::Dependency)?;
                 return Ok(Committed::Ended);
             }
+            if super::objective::asynchronous(tx, execution.run)?
+                && super::objective::undelivered(tx, execution.run)?
+            {
+                accept_response(tx, execution, invocation, response)?;
+                return Ok(Committed::Continue);
+            }
             if super::objective::coordinator(tx, execution.run)?
                 && (super::objective::outstanding(tx, execution.run)?
                     || super::objective::review_pending(tx, execution)?)
@@ -294,7 +292,12 @@ impl Database {
                     refuse(tx, execution, record.id, &request.call.id, &refusal)?;
                     Gate::Refused
                 } else if repeats(tx, execution, &request.call)? > max_repeats {
-                    Gate::Repeated
+                    let refusal = format!(
+                        "this exact call was already made {max_repeats} times in this task; use \
+                         what it returned or take a different step"
+                    );
+                    refuse(tx, execution, record.id, &request.call.id, &refusal)?;
+                    Gate::Refused
                 } else if let Some(tool) = request.tool {
                     match authorize_in(tx, execution, record.id, tool)? {
                         Authorization::Allowed => Gate::Run(record.id),
@@ -311,7 +314,7 @@ impl Database {
                     Gate::Run(record.id)
                 };
                 gates.push(gate);
-                if matches!(gate, Gate::Outdated(_) | Gate::Revoked | Gate::Repeated) {
+                if matches!(gate, Gate::Outdated(_) | Gate::Revoked) {
                     break;
                 }
             }
@@ -338,6 +341,9 @@ impl Database {
     pub fn fail(&mut self, execution: &Execution, reason: &str) -> Result<(), StorageError> {
         self.write(|tx| {
             owned(tx, execution)?;
+            if super::objective::coordinator(tx, execution.run)? {
+                return super::budget::halt(tx, execution, super::Limit::Stalled, Some(reason));
+            }
             finish(tx, execution.run, RunState::Failed, None, Some(reason))
         })
     }
@@ -400,11 +406,14 @@ fn repeats(tx: &Tx<'_>, execution: &Execution, call: &ToolCall) -> Result<u32, S
         "SELECT count(*) FROM tool_operations o
          WHERE o.task_id = ?1 AND o.tool = ?2 AND substr(o.arguments_json, 1, 160) = substr(?3, 1, 160)
          AND o.arguments_json = ?3 AND o.superseded = 0 AND NOT EXISTS (SELECT 1 FROM session_messages m
-             WHERE m.invocation_id = o.invocation_id AND m.superseded = 1)",
+             WHERE m.invocation_id = o.invocation_id AND (m.superseded = 1
+                 OR (m.folded > 0 AND m.tool_call_id = o.call_id)
+                 OR m.seq <= coalesce((SELECT resumed FROM objectives WHERE run_id = ?4), 0)))",
         params![
             execution.task.to_string(),
             call.name,
-            call.arguments.to_string()
+            call.arguments.to_string(),
+            execution.run.to_string()
         ],
         |row| row.get(0),
     )?)

@@ -75,6 +75,17 @@ pub(in crate::storage) fn deliver(tx: &Tx<'_>, execution: &Execution) -> Result<
     Ok(())
 }
 
+pub(in crate::storage) fn undelivered(tx: &Tx<'_>, run: RunId) -> Result<bool, StorageError> {
+    Ok(tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM runs c JOIN tool_operations o ON o.id = c.parent_operation
+             WHERE c.parent_run = ?1 AND c.delivered = 0
+               AND o.status = 'succeeded' AND o.superseded = 0
+               AND c.status IN ('completed', 'failed', 'cancelled'))",
+        [run.to_string()],
+        |row| row.get(0),
+    )?)
+}
+
 pub(in crate::storage) fn wake(tx: &Tx<'_>, run: RunId) -> Result<(), StorageError> {
     if run_status(tx, run)? != RunState::Waiting || budget::stopped(tx, run)?.is_some() {
         return Ok(());
@@ -123,6 +134,30 @@ fn words(text: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
         .to_lowercase()
+}
+
+pub(in crate::storage) fn same_work(
+    tx: &Tx<'_>,
+    parent: RunId,
+    agent: &AgentName,
+    task: &str,
+) -> Result<Option<String>, StorageError> {
+    let mut statement = tx.prepare_cached(
+        "SELECT c.input, o.call_id FROM runs c JOIN tool_operations o ON o.id = c.parent_operation
+         JOIN sessions s ON s.id = c.session_id JOIN agents a ON a.id = s.agent_id
+         WHERE c.parent_run = ?1 AND a.name = ?2 AND o.superseded = 0
+           AND c.status IN ('queued', 'running', 'waiting')",
+    )?;
+    let working = statement
+        .query_map(params![parent.to_string(), agent.as_str()], |row| {
+            Ok((row.get::<_, String>(0)?, row.get(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let wanted = words(task);
+    Ok(working
+        .into_iter()
+        .find(|(input, _)| words(input) == wanted)
+        .map(|(_, call)| call))
 }
 
 fn reusable(

@@ -81,7 +81,7 @@ fn an_asked_report_carries_graph_reads_into_a_later_model_call() -> Outcome {
     let child = db.inspect_run(report)?.children[0].id;
     let helper = db.claim(child)?.ok_or("helper not claimed")?;
     let Begin::Ready(invocation, snapshot) = db.begin_invocation(&helper, 32_768, |snapshot| {
-        Ok((snapshot, "{}".to_owned(), Vec::new()))
+        Ok((snapshot, "{}".to_owned(), Vec::new(), Vec::new()))
     })?
     else {
         return Err("helper did not start".into());
@@ -102,7 +102,7 @@ fn an_asked_report_carries_graph_reads_into_a_later_model_call() -> Outcome {
     )?;
     assert!(outdated(finish_with(&mut db, &next, invocation)?));
     let Begin::Ready(_, snapshot) = db.begin_invocation(&next, 32_768, |snapshot| {
-        Ok((snapshot, "{}".to_owned(), Vec::new()))
+        Ok((snapshot, "{}".to_owned(), Vec::new(), Vec::new()))
     })?
     else {
         return Err("repair did not start".into());

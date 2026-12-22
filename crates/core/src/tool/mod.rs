@@ -157,20 +157,23 @@ impl Tool {
             ),
             Self::SharedMemory => ("", json!({}), json!([])),
             Self::Progress => (
-                "Record one requirement of the objective and its state. List every requirement \
-                 first, then mark each done with the ids of the tool calls or helper reports that \
-                 show it, or exact quotes from their results, or blocked or dropped with a note. Add a check when a file must contain \
-                 a text once the requirement is met.",
-                json!({ "id": { "type": "string", "description": "short key such as r1" },
-                        "text": { "type": "string", "description": "what must be true" },
+                "Record requirements of the objective and their state, any number in one call. List \
+                 every requirement first, then mark each done with evidence, or blocked or dropped \
+                 with a note. Put what you found in the note: it stays in view when older results \
+                 are shortened. Add a check when a file must contain a text once the requirement \
+                 is met.",
+                json!({ "updates": { "type": "array", "items": { "type": "object", "properties": {
+                        "id": { "type": "string", "description": "short key such as r1" },
+                        "text": { "type": "string", "description": "what must be true; needed once" },
                         "state": { "type": "string", "enum": ["pending", "done", "blocked", "dropped"] },
                         "evidence": { "type": "array", "items": { "type": "string" },
                                       "description": "ids of calls or reports, or exact quotes from their results" },
-                        "note": { "type": "string" },
+                        "note": { "type": "string", "description": "what was found, in a few words" },
                         "check": { "type": "object", "properties": {
                             "path": { "type": "string" }, "contains": { "type": "string" } },
-                            "required": ["path", "contains"], "additionalProperties": false } }),
-                json!(["id", "state"]),
+                            "required": ["path", "contains"], "additionalProperties": false } },
+                    "required": ["id", "state"], "additionalProperties": false } } }),
+                json!(["updates"]),
             ),
             Self::StopHelper => (
                 "Stop a helper whose work is no longer needed.",

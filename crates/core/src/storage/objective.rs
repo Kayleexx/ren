@@ -32,10 +32,14 @@ type Row = (
 mod helpers;
 mod requirements;
 
-pub(super) use helpers::{active_helpers, assigned, deliver, parked, review_pending, wake};
+pub(super) use helpers::{
+    active_helpers, assigned, deliver, parked, review_pending, same_work, undelivered, wake,
+};
 pub(super) use requirements::{outstanding, requirements};
 
 const MAX_TEXT: usize = 300;
+const LISTED_WHOLE: usize = 12;
+const SETTLED_TEXT: usize = 60;
 
 pub(super) fn create(
     tx: &Tx<'_>,
@@ -126,9 +130,12 @@ fn revision(tx: &Tx<'_>, root: RunId) -> Result<u32, StorageError> {
     )?)
 }
 
-pub(super) fn status(tx: &Tx<'_>, root: RunId) -> Result<Option<String>, StorageError> {
+pub(super) fn status(
+    tx: &Tx<'_>,
+    root: RunId,
+) -> Result<(Option<String>, Vec<String>), StorageError> {
     let Some(view) = view(tx, root, false)? else {
-        return Ok(None);
+        return Ok((None, Vec::new()));
     };
     let mut text = format!("Objective (revision {}): {}\n", view.revision, view.goal);
     if view.revision > 1 {
@@ -136,32 +143,40 @@ pub(super) fn status(tx: &Tx<'_>, root: RunId) -> Result<Option<String>, Storage
     }
     if view.requirements.is_empty() {
         text.push_str(
-            "No requirements recorded yet. Record them with `progress` before working.\n",
+            "No requirements recorded yet. Record them all in one `progress` call before working.\n",
         );
     } else {
         text.push_str("Requirements:\n");
+        let settled = view
+            .requirements
+            .iter()
+            .filter(|r| r.state != RequirementState::Pending)
+            .count();
         for r in &view.requirements {
             let earlier = if r.revision < view.revision {
                 ", earlier revision"
             } else {
                 ""
             };
-            let cited = if r.evidence.is_empty() {
-                String::new()
-            } else {
-                format!(", evidence {}", r.evidence.join(" "))
+            let support = match r.support {
+                Some(Support::Claimed) => ", no evidence cited",
+                Some(_) => ", evidenced",
+                None => "",
             };
-            let note = r
-                .note
-                .as_deref()
-                .map_or(String::new(), |note| format!(" ({note})"));
+            let open = r.state == RequirementState::Pending || settled <= LISTED_WHOLE;
+            let what = if open { MAX_TEXT } else { SETTLED_TEXT };
+            let note = r.note.as_deref().map_or(String::new(), |note| {
+                format!(" ({})", note.chars().take(what).collect::<String>())
+            });
             text.push_str(&format!(
-                "- {} [{}{cited}{earlier}] {}{note}\n",
+                "- {} [{}{support}{earlier}] {}{note}\n",
                 r.id,
                 r.state.as_str(),
-                r.text
+                r.text.chars().take(what).collect::<String>()
             ));
         }
+        let pending = view.requirements.len() - settled;
+        text.push_str(&format!("{settled} settled, {pending} pending.\n"));
     }
     if view.budget.review {
         text.push_str(
@@ -179,7 +194,9 @@ pub(super) fn status(tx: &Tx<'_>, root: RunId) -> Result<Option<String>, Storage
         .collect();
     if !working.is_empty() {
         text.push_str(&format!(
-            "Helpers still working: {}. Their reports arrive as messages; you need not wait idle.\n",
+            "Helpers still working: {}. Their reports arrive as messages. Do other useful work \
+             meanwhile; if there is none, reply briefly without tools and you are woken when a \
+             report arrives.\n",
             working.join(", ")
         ));
     }
@@ -193,7 +210,12 @@ pub(super) fn status(tx: &Tx<'_>, root: RunId) -> Result<Option<String>, Storage
         view.spent.active_secs / 60,
         view.budget.active_secs / 60
     ));
-    Ok(Some(text))
+    let cited = view
+        .requirements
+        .into_iter()
+        .flat_map(|r| r.evidence)
+        .collect();
+    Ok((Some(text), cited))
 }
 
 fn view(tx: &Tx<'_>, root: RunId, detailed: bool) -> Result<Option<ObjectiveView>, StorageError> {
@@ -316,6 +338,15 @@ fn view(tx: &Tx<'_>, root: RunId, detailed: bool) -> Result<Option<ObjectiveView
     }))
 }
 
+fn forget_stall(tx: &Tx<'_>, root: RunId) -> Result<(), StorageError> {
+    tx.execute(
+        "UPDATE objectives SET resumed = (SELECT coalesce(max(m.seq), 0) FROM session_messages m
+             JOIN runs r ON r.session_id = m.session_id WHERE r.id = ?1) WHERE run_id = ?1",
+        [root.to_string()],
+    )?;
+    Ok(())
+}
+
 impl Database {
     pub fn model_of(&self, run: RunId) -> Result<Option<protocol::ModelSettings>, StorageError> {
         let config: Option<String> = self.connection.query_row(
@@ -390,6 +421,7 @@ impl Database {
                         "UPDATE objectives SET stop = NULL, stop_detail = NULL WHERE run_id = ?1",
                         [&id],
                     )?;
+                    forget_stall(tx, root)?;
                 }
                 ObjectiveAction::Raise { budget } => {
                     budget.validate().map_err(&refuse)?;
@@ -420,6 +452,7 @@ impl Database {
                          WHERE run_id = ?1",
                         params![id, goal, tx.now().0],
                     )?;
+                    forget_stall(tx, root)?;
                 }
             }
             if !finished {

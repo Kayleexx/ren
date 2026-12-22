@@ -8,10 +8,12 @@ use serde::Serialize;
 
 mod fit;
 
-use fit::{evict, fit, shorten};
+pub(crate) use fit::Fold;
+use fit::{earlier_steps, evict, fit, shorten};
 
 const MAX_NOTE_TOKENS: usize = 2000;
 const RECORDED_STEPS: usize = 24;
+const DIGEST_SHARE: usize = 8;
 const CLIP_ASKED: usize = 120;
 const CLIP_ANSWERED: usize = 200;
 const DATED: &str = "Earlier answers in this conversation were true when given and may be out \
@@ -81,13 +83,13 @@ fn instructions(config: &RunConfig, tools: &[ToolSpec]) -> String {
     if tools.iter().any(|tool| tool.name == Tool::Progress.name()) {
         text.push_str(
             "\n\nThe user approved this task as an objective with a budget, so keep working \
-             until it is met; nobody needs to tell you to continue. First record every \
-             requirement with `progress`. Prefer searching to reading whole files, and read \
+             until it is met; nobody needs to tell you to continue. First record all \
+             requirements in one `progress` call, and later settle several at once. Prefer searching to reading whole files, and read \
              only what a requirement needs. Hand independent, clearly scoped parts to other \
              agents with `delegate`, saying what to find and what evidence to return; their \
              reports arrive later as messages, so keep working meanwhile and stop helpers you \
              no longer need. Mark a requirement done only with the ids of the calls or reports \
-             that show it, or exact quotes from what they returned. Answer only when every \
+             that show it, or exact quotes from what they returned, and note what you found. Answer only when every \
              requirement is done, blocked or dropped.",
         );
     }
@@ -277,13 +279,15 @@ fn portable(history: Vec<Entry>, current: RunId, identity: &str) -> Vec<Entry> {
     kept
 }
 
+type Built = (ModelRequest, ContextRecord, Vec<Block>, Vec<Fold>);
+
 pub(crate) fn build(
     config: &RunConfig,
     current: RunId,
     mut snapshot: Snapshot,
     tools: Vec<ToolSpec>,
     shape: Shape,
-) -> Result<(ModelRequest, ContextRecord, Vec<Block>), String> {
+) -> Result<Built, String> {
     let (context_tokens, max_output_tokens) = config.model.token_limits();
     let budget = context_tokens.saturating_sub(max_output_tokens) as usize;
     let base = instructions(config, &tools);
@@ -332,9 +336,20 @@ pub(crate) fn build(
         .sum();
     let status = snapshot.objective.take();
     let fixed = tokens(&system) + schemas + changed + status.as_deref().map_or(0, estimate);
-    let room = (budget - budget / 8).saturating_sub(fixed);
-    evict(&mut history, current, room, &snapshot.cited);
-    fit(&mut history, current, room);
+    let digest_room = budget / DIGEST_SHARE;
+    let room = (budget - budget / 8).saturating_sub(fixed + digest_room);
+    let folds = evict(
+        &mut history,
+        current,
+        room,
+        &snapshot.cited,
+        &mut snapshot.folded,
+    );
+    let steps = earlier_steps(&snapshot.folded, digest_room);
+    if let Some(request) = history.iter_mut().find(|e| e.run == current) {
+        request.message.content.push_str(&steps);
+    }
+    fit(&mut history, current, room + digest_room);
     let own: usize = history
         .iter()
         .filter(|e| e.run == current)
@@ -540,7 +555,7 @@ pub(crate) fn build(
         terse_json: false,
         answer_directly: false,
     };
-    Ok((request, record, blocks))
+    Ok((request, record, blocks, folds))
 }
 
 #[cfg(test)]
@@ -558,6 +573,7 @@ mod tests {
             message: Message::new(Role::User, text),
             invocation: None,
             tokens: None,
+            shortened: false,
         }
     }
 
@@ -624,7 +640,7 @@ mod tests {
             entry(4, "now"),
         ];
         let run = history[3].run;
-        let (request, _, blocks) = build(&config(), run, with(&history), Vec::new(), ROOMY)?;
+        let (request, _, blocks, _) = build(&config(), run, with(&history), Vec::new(), ROOMY)?;
         let kept: Vec<usize> = request.messages[1..]
             .iter()
             .map(|m| m.content.len())
@@ -666,7 +682,7 @@ mod tests {
             recall: recall.clone(),
             ..with(&history)
         };
-        let (request, record, blocks) = build(&config(), run, snapshot, Vec::new(), ROOMY)?;
+        let (request, record, blocks, _) = build(&config(), run, snapshot, Vec::new(), ROOMY)?;
         assert!(
             request.messages[0]
                 .content

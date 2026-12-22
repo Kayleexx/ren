@@ -85,7 +85,7 @@ pub(super) fn call_model(
                 after_seq,
             })
             .collect();
-        Ok((shown, "{}".to_owned(), blocks))
+        Ok((shown, "{}".to_owned(), blocks, Vec::new()))
     })?;
     match begun {
         Begin::Ready(id, shown) => Ok((id, shown)),
@@ -388,7 +388,7 @@ fn an_outdated_run_does_not_act_and_never_repeats_an_outside_action() -> Outcome
     db.finish_tool(&execution, sent.id, &send.id, true, "sent")?;
     note(&mut db, ws, "Never save twice", Urgency::Knowledge, 3)?;
     let begun = db.begin_invocation(&execution, usize::MAX, |_| {
-        Ok(((), "{}".to_owned(), Vec::new()))
+        Ok(((), "{}".to_owned(), Vec::new(), Vec::new()))
     })?;
     assert!(matches!(begun, Begin::Ended));
     let report = db.inspect_run(execution.run)?;
@@ -494,7 +494,7 @@ fn a_decision_arriving_mid_batch_is_sent_after_every_result_in_call_order() -> O
             appends: true,
         };
         let config = &execution.config;
-        let (request, record, blocks) =
+        let (request, record, blocks, folds) =
             crate::context::build(config, execution.run, snapshot, Vec::new(), shape)?;
         sent = request
             .messages
@@ -502,7 +502,7 @@ fn a_decision_arriving_mid_batch_is_sent_after_every_result_in_call_order() -> O
             .map(|m| m.tool_call_id.clone().unwrap_or(format!("{:?}", m.role)))
             .collect();
         let record = serde_json::to_string(&record).map_err(|e| e.to_string())?;
-        Ok(((), record, blocks))
+        Ok(((), record, blocks, folds))
     })?;
     assert_eq!(
         sent,

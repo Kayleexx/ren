@@ -5,8 +5,8 @@ use crate::{
     context::{self, Shape},
     live::Hub,
     model::{
-        FinishReason, ModelError, ModelProvider, ModelRequest, ModelResponse, Provider, ToolCall,
-        ToolSpec, Usage,
+        FinishReason, Message, ModelError, ModelProvider, ModelRequest, ModelResponse, Provider,
+        ToolCall, ToolSpec, Usage,
     },
     resource::{Admission, Governor, Pressure},
     secret::{Secret, redact},
@@ -17,11 +17,11 @@ use crate::{
     tool::{self, Effect, Sandbox, Tool},
 };
 use protocol::{AgentName, InvocationId, MemoryKind, OperationId, Role, RunId, ToolStatus, Update};
+use sha2::{Digest, Sha256};
 use std::{collections::HashSet, sync::Arc, time::Duration};
 use tokio::{sync::Semaphore, task::JoinSet};
 
 const MAX_RETRIES: u32 = 3;
-const MAX_TOOL_FAILURES: u32 = 6;
 const MAX_REPEATS: u32 = 4;
 const MAX_CALLS_PER_TURN: usize = 16;
 const MAX_CALLS_ACCEPTED: usize = 64;
@@ -29,6 +29,8 @@ const MAX_ANSWER_BYTES: usize = 256 * 1024;
 const MAX_TOOL_OUTPUT: usize = 32 * 1024;
 const TOOL_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_TIGHTENING: u32 = 2;
+const MAX_CUTS: u32 = 2;
+const LONG_ID: usize = 12;
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
 
 #[derive(Debug, thiserror::Error)]
@@ -69,12 +71,7 @@ impl Harness<'_> {
                 }
                 continue;
             }
-            let usage = self.read(execution, |db, e| db.usage(e)).await?;
-            if let Some(reason) = usage.stall.clone() {
-                return self.exhaust(execution, Limit::Stalled, Some(reason)).await;
-            }
-            if usage.tool_failures >= MAX_TOOL_FAILURES && usage.failing_turns > 1 {
-                let reason = "stopped after repeated invalid or failing tool calls".to_owned();
+            if let Some(reason) = self.read(execution, |db, e| db.stall(e)).await? {
                 return self.exhaust(execution, Limit::Stalled, Some(reason)).await;
             }
             // Read every turn, so a changed permission applies from the next call.
@@ -95,6 +92,7 @@ impl Harness<'_> {
             let origin = execution.config.model.identity();
             for call in &mut response.tool_calls {
                 call.origin = Some(origin.clone());
+                shorten_id(&mut call.id);
             }
             if response.tool_calls.is_empty() {
                 let stale = self.stale_observations(execution).await?;
@@ -168,6 +166,7 @@ impl Harness<'_> {
         self.attach(execution).await?;
         let mut retries = 0;
         let mut directly = false;
+        let mut cuts = 0;
         let mut tight = u32::from(self.local_model && self.governor.pressure() > Pressure::Normal);
         loop {
             let tools = tools.clone();
@@ -194,11 +193,11 @@ impl Harness<'_> {
                 let begun = self
                     .read(execution, move |db, e| {
                         db.begin_invocation(e, limit, |snapshot| {
-                            let (request, record, blocks) =
+                            let (request, record, blocks, folds) =
                                 context::build(&e.config, e.run, snapshot, tools, shape)?;
                             let record = serde_json::to_string(&record)
                                 .map_err(|error| error.to_string())?;
-                            Ok((request, record, blocks))
+                            Ok((request, record, blocks, folds))
                         })
                     })
                     .await?;
@@ -210,6 +209,9 @@ impl Harness<'_> {
                 };
                 invocation = begun;
                 request.answer_directly = directly;
+                if cuts > 0 {
+                    ask_for_less(&mut request, self.provider.appends());
+                }
                 let draft = |text: &str| {
                     let text = text.to_owned();
                     self.hub.publish(execution.run, Update::Draft { text });
@@ -251,7 +253,13 @@ impl Harness<'_> {
                     return failed(format!("{reason} (gave up after {MAX_RETRIES} retries)"));
                 }
                 ModelError::ContextOverflow(_) if tight < MAX_TIGHTENING => tight += 1,
-                ModelError::Terminal(_) | ModelError::ContextOverflow(_) => return failed(reason),
+                ModelError::CutOff(_) if cuts < MAX_CUTS => {
+                    cuts += 1;
+                    directly = true;
+                }
+                ModelError::Terminal(_)
+                | ModelError::ContextOverflow(_)
+                | ModelError::CutOff(_) => return failed(reason),
             }
         }
     }
@@ -314,13 +322,6 @@ impl Harness<'_> {
                     return Ok(false);
                 }
                 Gate::Revoked => return Err(StorageError::Superseded.into()),
-                Gate::Repeated => {
-                    let summary = pending.call.summary();
-                    let reason = format!("the model kept repeating `{summary}`");
-                    self.exhaust(execution, Limit::Stalled, Some(reason))
-                        .await?;
-                    return Err(StorageError::Superseded.into());
-                }
             }
         }
         match ready.first().map(|(_, call)| Tool::named(&call.name)) {
@@ -757,7 +758,7 @@ fn said_nothing(response: &ModelResponse) -> bool {
 
 fn problem(response: &ModelResponse, request: &ModelRequest) -> Option<ModelError> {
     if response.finish_reason == FinishReason::Length {
-        return Some(ModelError::Terminal(format!(
+        return Some(ModelError::CutOff(format!(
             "the model hit its output limit of {} tokens before finishing; \
              raise max_output_tokens or the server's context length",
             request.max_output_tokens
@@ -784,6 +785,31 @@ fn problem(response: &ModelResponse, request: &ModelRequest) -> Option<ModelErro
         return Some(ModelError::transient("the model sent malformed tool calls"));
     }
     None
+}
+
+fn ask_for_less(request: &mut ModelRequest, appends: bool) {
+    let limit = request.max_output_tokens;
+    let text = format!(
+        "Your last reply was cut off at {limit} tokens, so none of it was used. Do less in this \
+         reply: a few tool calls or a shorter answer, without repeating yourself. You can go on \
+         in the next one."
+    );
+    match request.messages.last_mut() {
+        Some(last) if last.role == Role::User || !appends => {
+            last.content.push_str("\n\n");
+            last.content.push_str(&text);
+        }
+        _ => request.messages.push(Message::new(Role::User, text)),
+    }
+}
+
+fn shorten_id(id: &mut String) {
+    if id.len() > LONG_ID {
+        let digest = Sha256::digest(id.as_bytes());
+        *id = digest[..4]
+            .iter()
+            .fold("c".to_owned(), |text, byte| format!("{text}{byte:02x}"));
+    }
 }
 
 fn backoff(retry: u32, retry_after: Option<Duration>) -> Duration {

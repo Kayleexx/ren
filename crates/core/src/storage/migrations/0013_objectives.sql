@@ -3,6 +3,8 @@ ALTER TABLE attempts ADD COLUMN ended_at INTEGER;
 ALTER TABLE runs ADD COLUMN delivered INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE runs ADD COLUMN continues TEXT REFERENCES runs (id);
 ALTER TABLE session_messages ADD COLUMN tokens INTEGER;
+ALTER TABLE session_messages ADD COLUMN folded INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE session_messages ADD COLUMN shown TEXT;
 
 CREATE TABLE objectives (
     run_id      TEXT PRIMARY KEY REFERENCES runs (id),
@@ -19,6 +21,7 @@ CREATE TABLE objectives (
     confirmed   INTEGER NOT NULL DEFAULT 0,
     checks      TEXT,
     revised_at  INTEGER,
+    resumed     INTEGER NOT NULL DEFAULT 0,
     created_at  INTEGER NOT NULL
 ) STRICT;
 
@@ -47,3 +50,11 @@ CREATE INDEX tool_operations_repeats ON tool_operations
     (task_id, tool, substr(arguments_json, 1, 160)) WHERE superseded = 0;
 CREATE INDEX tool_operations_failed ON tool_operations (task_id, invocation_id)
     WHERE status = 'failed';
+CREATE INDEX session_messages_sent ON session_messages (session_id, seq)
+    WHERE superseded = 0 AND folded < 2;
+CREATE INDEX session_messages_folded ON session_messages (run_id, seq)
+    WHERE superseded = 0 AND folded = 2 AND shown IS NOT NULL;
+DROP INDEX tool_operations_by_task;
+CREATE INDEX tool_operations_by_task ON tool_operations (task_id, call_id);
+DROP INDEX model_invocations_by_attempt;
+CREATE INDEX model_invocations_by_attempt ON model_invocations (attempt_id, status, reserved);

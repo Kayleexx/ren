@@ -29,10 +29,6 @@ pub(super) fn charge(tx: &Tx<'_>, invocation: &str) -> Result<(), StorageError> 
     Ok(())
 }
 
-const UNCERTAIN: &str = "CASE WHEN i.status IN ('intent', 'interrupted')
-    OR (i.status = 'failed' AND json_extract(i.request_json, '$.rejected') IS NULL)
-    THEN i.reserved ELSE 0 END";
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Limits {
     pub tokens: u64,
@@ -177,17 +173,41 @@ pub(super) fn spent(tx: &Tx<'_>, scope: Scope) -> Result<Spent, StorageError> {
         Scope::Run(_) => "WITH scoped (id) AS (SELECT ?1)",
     };
     let root = scope.root().to_string();
-    let (tokens, uncertain, calls): (i64, i64, i64) = tx.query_row(
-        &format!(
-            "{scoped} SELECT coalesce(sum({SPEND}), 0),
-                 coalesce(sum({UNCERTAIN}), 0), count(i.id)
-             FROM scoped CROSS JOIN tasks t ON t.run_id = scoped.id
+    let from = "FROM scoped CROSS JOIN tasks t ON t.run_id = scoped.id
              CROSS JOIN attempts a ON a.task_id = t.id
-             CROSS JOIN model_invocations i ON i.attempt_id = a.id"
-        ),
-        [&root],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    )?;
+             CROSS JOIN model_invocations i ON i.attempt_id = a.id";
+    let mut totals = tx.prepare_cached(&format!(
+        "{scoped} SELECT coalesce(sum(i.reserved), 0), coalesce(sum(CASE
+             WHEN i.status IN ('intent', 'interrupted') THEN i.reserved ELSE 0 END), 0),
+             count(*), coalesce(sum(i.reserved = 0), 0), coalesce(sum(i.status = 'failed'), 0) {from}"
+    ))?;
+    let (mut tokens, mut uncertain, calls, unpriced, failed): (i64, i64, i64, i64, i64) = totals
+        .query_row([&root], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        })?;
+    if unpriced > 0 {
+        tokens += tx.query_row(
+            &format!("{scoped} SELECT coalesce(sum({SPEND}), 0) {from} WHERE i.reserved = 0"),
+            [&root],
+            |row| row.get::<_, i64>(0),
+        )?;
+    }
+    if failed > 0 {
+        uncertain += tx.query_row(
+            &format!(
+                "{scoped} SELECT coalesce(sum(i.reserved), 0) {from}
+                 WHERE i.status = 'failed' AND json_extract(i.request_json, '$.rejected') IS NULL"
+            ),
+            [&root],
+            |row| row.get::<_, i64>(0),
+        )?;
+    }
     let now = tx.now().0;
     let mut statement = tx.prepare_cached(&format!(
         "{scoped} SELECT a.started_at, coalesce(a.ended_at, ?2)
@@ -296,24 +316,44 @@ impl super::Database {
     ) -> Result<(), StorageError> {
         self.write(|tx| {
             super::execution::owned(tx, execution)?;
-            match scope(tx, execution.run)? {
-                Scope::Objective(root) => {
-                    stop(tx, root, why.stop())?;
-                    tx.execute(
-                        "UPDATE objectives SET stop_detail = ?2 WHERE run_id = ?1",
-                        params![root.to_string(), detail],
-                    )?;
-                    super::delegate::park(tx, execution, protocol::state::WaitReason::Input)
+            if why == Limit::Stalled {
+                if super::objective::asynchronous(tx, execution.run)?
+                    && !super::finish::unfinished_children(tx, execution.run)?.is_empty()
+                {
+                    let waiting = protocol::state::WaitReason::Dependency;
+                    return super::delegate::park(tx, execution, waiting);
                 }
-                Scope::Run(run) => super::finish::finish(
-                    tx,
-                    run,
-                    protocol::state::RunState::Failed,
-                    None,
-                    Some(detail.unwrap_or(why.reason())),
-                ),
+                if !super::objective::coordinator(tx, execution.run)? {
+                    return give_up(tx, execution.run, why, detail);
+                }
             }
+            halt(tx, execution, why, detail)
         })
+    }
+}
+
+fn give_up(tx: &Tx<'_>, run: RunId, why: Limit, detail: Option<&str>) -> Result<(), StorageError> {
+    let failed = protocol::state::RunState::Failed;
+    let reason = detail.unwrap_or(why.reason());
+    super::finish::finish(tx, run, failed, None, Some(reason))
+}
+
+pub(super) fn halt(
+    tx: &Tx<'_>,
+    execution: &super::Execution,
+    why: Limit,
+    detail: Option<&str>,
+) -> Result<(), StorageError> {
+    match scope(tx, execution.run)? {
+        Scope::Objective(root) => {
+            stop(tx, root, why.stop())?;
+            tx.execute(
+                "UPDATE objectives SET stop_detail = ?2 WHERE run_id = ?1",
+                params![root.to_string(), detail],
+            )?;
+            super::delegate::park(tx, execution, protocol::state::WaitReason::Input)
+        }
+        Scope::Run(run) => give_up(tx, run, why, detail),
     }
 }
 

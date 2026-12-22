@@ -59,7 +59,7 @@ pub(super) fn recalled(database: &mut Database, execution: &Execution) -> Outcom
             .chain(&snapshot.recall.notes)
             .map(|note| note.text.as_str())
             .collect();
-        Ok((texts.join("\n"), "{}".to_owned(), Vec::new()))
+        Ok((texts.join("\n"), "{}".to_owned(), Vec::new(), Vec::new()))
     })?;
     match begun {
         Begin::Ready(_, text) => Ok(text),

@@ -327,7 +327,7 @@ fn call_model_after_repair(
     execution: &Execution,
 ) -> Outcome<(Option<InvocationId>, ())> {
     let begun = db.begin_invocation(execution, usize::MAX, |_| {
-        Ok(((), "{}".to_owned(), Vec::new()))
+        Ok(((), "{}".to_owned(), Vec::new(), Vec::new()))
     })?;
     Ok((
         match begun {
@@ -670,7 +670,7 @@ fn a_call_without_reported_usage_counts_as_unknown_and_still_fills_the_budget() 
             why: "the request",
             after_seq: None,
         };
-        Ok(((), "{}".to_owned(), vec![block]))
+        Ok(((), "{}".to_owned(), vec![block], Vec::new()))
     })?;
     let Begin::Ready(invocation, ()) = begun else {
         return Err("not ready".into());

@@ -196,7 +196,9 @@ impl Database {
             )?;
             let reason = if asked {
                 WaitReason::Permission
-            } else if !unfinished_children(tx, execution.run)?.is_empty() {
+            } else if !super::objective::asynchronous(tx, execution.run)?
+                && !unfinished_children(tx, execution.run)?.is_empty()
+            {
                 WaitReason::Dependency
             } else {
                 return Ok(false);
@@ -264,6 +266,12 @@ fn create_child(
     )?;
     let coordinating = super::objective::asynchronous(tx, parent.run)?;
     if coordinating {
+        if let Some(call) = super::objective::same_work(tx, parent.run, agent, task.as_str())? {
+            return Ok(Err(format!(
+                "@{agent} is already working on exactly this (assigned in {call}); its report \
+                 arrives as a message"
+            )));
+        }
         let root = super::budget::root_of(tx, parent.run)?;
         let (active, allowed) = super::objective::active_helpers(tx, root)?;
         if active >= allowed {

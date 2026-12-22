@@ -148,6 +148,8 @@ pub enum ModelError {
     ContextOverflow(String),
     #[error("{0}")]
     Interrupted(String),
+    #[error("{0}")]
+    CutOff(String),
 }
 
 impl ModelError {

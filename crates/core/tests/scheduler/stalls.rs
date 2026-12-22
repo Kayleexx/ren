@@ -1,0 +1,206 @@
+use super::*;
+
+fn call(id: &str, name: &str, arguments: serde_json::Value) -> serde_json::Value {
+    json!({ "response": { "finish_reason": "tool_calls",
+        "tool_calls": [{ "id": id, "name": name, "arguments": arguments }] } })
+}
+
+fn once(mut rule: serde_json::Value) -> serde_json::Value {
+    rule["times"] = json!(1);
+    rule
+}
+
+fn budget() -> Budget {
+    Budget {
+        tokens: 10_000_000,
+        calls: Some(80),
+        active_secs: 3600,
+        deadline: None,
+        helpers: 2,
+        review: false,
+    }
+}
+
+fn stopped(report: &RunReport) -> bool {
+    report.objective.as_ref().is_some_and(|o| o.stop.is_some())
+        || matches!(
+            report.run.status,
+            RunState::Completed | RunState::Failed | RunState::Cancelled
+        )
+}
+
+#[tokio::test]
+async fn failures_between_useful_steps_do_not_add_up_to_a_stop() -> TestResult {
+    let mut script = Vec::new();
+    for k in 0..9 {
+        script.push(once(json!({ "reply": call(&format!("bad{k}"), "read_file", json!({ "path": format!("missing{k}.txt") })) })));
+        script.push(once(json!({ "reply": call(&format!("good{k}"), "read_file", json!({ "path": format!("p{k}.txt") })) })));
+    }
+    script.push(json!({ "reply": reply("all nine pages read") }));
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), json!(script))?;
+    for k in 0..9 {
+        std::fs::write(
+            fixture.temp.path().join(format!("work/p{k}.txt")),
+            format!("page {k}"),
+        )?;
+    }
+    let client = fixture.start().await?;
+    let run = client.start("main", "read it", Some(budget())).await?;
+    let report = client.until(run, stopped).await?;
+    assert_eq!(
+        report.run.result.as_deref(),
+        Some("all nine pages read"),
+        "{:?}",
+        report.objective.map(|o| o.stop_detail)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_stalled_objective_gets_room_again_when_the_user_resumes_it() -> TestResult {
+    let script = json!([
+        { "seen": "cobalt", "reply": reply("cobalt") },
+        { "reply": calls("read_file", json!({ "path": "note.txt" })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client.start("main", "find it", Some(budget())).await?;
+    let report = client.until(run, stopped).await?;
+    assert_eq!(
+        report.objective.and_then(|o| o.stop),
+        Some(ObjectiveStop::Stalled)
+    );
+    std::fs::write(fixture.temp.path().join("work/note.txt"), "cobalt")?;
+    client.objective(run, ObjectiveAction::Resume).await?;
+    let report = client.until(run, stopped).await?;
+    assert_eq!(
+        report.run.result.as_deref(),
+        Some("cobalt"),
+        "{:?}",
+        report.objective.map(|o| o.stop_detail)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_stalled_helper_is_reported_and_does_not_stop_the_objective() -> TestResult {
+    let script = json!([
+        { "seen": "@sora did not finish", "reply": reply("done without sora") },
+        { "contains": "Helpers still working", "reply": reply("waiting") },
+        { "contains": "Budget used", "reply": call("d1", "delegate", json!({ "agent": "sora", "task": "loop" })) },
+        { "reply": calls("read_file", json!({ "path": "note.txt" })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    client.agent("sora").await?;
+    client.allow_delegation("main").await?;
+    let run = client.start("main", "coordinate", Some(budget())).await?;
+    let report = client.until(run, stopped).await?;
+    assert_eq!(
+        report.run.result.as_deref(),
+        Some("done without sora"),
+        "{:?}",
+        report.objective.map(|o| o.stop_detail)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_reply_cut_by_the_output_limit_is_asked_for_in_smaller_steps() -> TestResult {
+    let cut = json!({ "response": { "content": "a very long", "finish_reason": "length",
+        "usage": { "input_tokens": 100, "output_tokens": 50 } } });
+    let script = json!([
+        { "contains": "cut off", "reply": reply("short answer") },
+        { "reply": cut }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client.start("main", "explain", Some(budget())).await?;
+    let report = client.until(run, stopped).await?;
+    assert_eq!(
+        report.run.result.as_deref(),
+        Some("short answer"),
+        "{:?}",
+        report.run.error
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_coordinator_with_nothing_new_to_do_waits_for_its_helpers() -> TestResult {
+    let script = json!([
+        { "seen": "Report from @sora", "reply": reply("sora says cobalt") },
+        { "contains": "Budget used", "seen": "assigned to @sora",
+          "reply": calls("read_file", json!({ "path": "note.txt" })) },
+        { "contains": "Budget used", "reply": call("d1", "delegate", json!({ "agent": "sora", "task": "name a metal" })) },
+        { "delay_ms": 1500, "reply": reply("cobalt") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    client.agent("sora").await?;
+    client.allow_delegation("main").await?;
+    let run = client.start("main", "coordinate", Some(budget())).await?;
+    let report = client.until(run, stopped).await?;
+    assert_eq!(
+        report.run.result.as_deref(),
+        Some("sora says cobalt"),
+        "{:?}",
+        report.objective.map(|o| o.stop_detail)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn work_a_helper_is_already_doing_is_not_assigned_again() -> TestResult {
+    let script = json!([
+        { "seen": "Report from @sora", "reply": reply("sora says cobalt") },
+        { "seen": "is already working on exactly this", "reply": reply("waiting") },
+        { "seen": "assigned to @sora",
+          "reply": call("d2", "delegate", json!({ "agent": "sora", "task": "Name  a metal" })) },
+        { "contains": "Budget used", "reply": call("d1", "delegate", json!({ "agent": "sora", "task": "name a metal" })) },
+        { "delay_ms": 800, "reply": reply("cobalt") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    client.agent("sora").await?;
+    client.allow_delegation("main").await?;
+    let run = client.start("main", "coordinate", Some(budget())).await?;
+    let report = client.until(run, stopped).await?;
+    assert_eq!(report.run.result.as_deref(), Some("sora says cobalt"));
+    assert_eq!(report.objective.map(|o| o.helpers.len()), Some(1));
+    Ok(())
+}
+
+#[tokio::test]
+async fn no_report_is_lost_when_helpers_finish_while_the_coordinator_answers() -> TestResult {
+    let names = ["sora", "mori", "yuki", "hana"];
+    let assign: Vec<serde_json::Value> = names
+        .iter()
+        .map(|name| {
+            json!({ "id": name, "name": "delegate",
+            "arguments": { "agent": name, "task": format!("part of {name}") } })
+        })
+        .collect();
+    let mut script = vec![
+        json!({ "contains": "Helpers still working", "reply": reply("waiting") }),
+        json!({ "contains": "Budget used", "seen": "Report from @", "reply": reply("all four reported") }),
+        json!({ "contains": "Budget used", "reply": { "response": {
+            "finish_reason": "tool_calls", "tool_calls": assign } } }),
+    ];
+    for (k, name) in names.iter().enumerate() {
+        script.push(json!({ "contains": format!("part of {name}"),
+            "delay_ms": 300 + 250 * k, "reply": reply("done") }));
+    }
+    let fixture = Fixture::new(Machine::with(8, 16 * GIB), json!(script))?;
+    let client = fixture.start().await?;
+    for name in names {
+        client.agent(name).await?;
+    }
+    client.allow_delegation("main").await?;
+    let mut allowed = budget();
+    allowed.helpers = 4;
+    let run = client.start("main", "coordinate", Some(allowed)).await?;
+    let report = client.until(run, stopped).await?;
+    assert_eq!(report.run.result.as_deref(), Some("all four reported"));
+    Ok(())
+}

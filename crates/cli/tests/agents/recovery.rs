@@ -260,7 +260,7 @@ fn a_killed_daemon_resumes_an_objective_and_its_helper_without_repeating_finishe
     fs::write(
         &script,
         json!([
-            { "contains": "[done, evidence d1", "reply": reply("SQLite, says sora") },
+            { "contains": "[done, evidenced", "reply": reply("SQLite, says sora") },
             { "contains": "Helpers still working", "reply": reply("waiting") },
             { "contains": "r1 [pending]", "seen": "Report from @sora",
               "reply": call("p2", "progress", json!({ "id": "r1", "state": "done", "evidence": ["d1"] })) },

@@ -30,6 +30,7 @@ use tokio::time::{Instant, sleep, timeout};
 mod continuity;
 mod learning;
 mod objectives;
+mod stalls;
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 const GIB: u64 = 1 << 30;

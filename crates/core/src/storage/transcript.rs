@@ -3,6 +3,8 @@ use crate::model::{Message, Role};
 use protocol::RunId;
 use rusqlite::params;
 
+const MAX_FOLDED: u32 = 400;
+
 impl Database {
     pub fn latest_turn(&self, execution: &Execution) -> Result<Vec<Entry>, StorageError> {
         let mut entries = entries(
@@ -39,10 +41,11 @@ pub(super) fn transcript(
     let mut statement = connection.prepare(
         "SELECT m.run_id, m.role, CASE WHEN r.outdated AND m.role = 'assistant' THEN
                     '[outdated: information behind this answer has changed]' || char(10)
-                    ELSE '' END || m.content,
-                m.tool_calls_json, m.tool_call_id, m.invocation_id, m.seq, m.tokens
-         FROM session_messages m JOIN runs r ON r.id = m.run_id
-         WHERE m.session_id = ?1 AND m.superseded = 0
+                    ELSE '' END || coalesce(m.shown, m.content),
+                m.tool_calls_json, m.tool_call_id, m.invocation_id, m.seq, m.tokens, m.folded
+         FROM session_messages m INDEXED BY session_messages_sent
+         CROSS JOIN runs r ON r.id = m.run_id
+         WHERE m.session_id = ?1 AND m.superseded = 0 AND m.folded < 2
            AND (r.status = 'completed' AND r.withheld = 0 OR r.id = ?2)
          ORDER BY m.seq DESC",
     )?;
@@ -61,6 +64,7 @@ pub(super) fn transcript(
         let calls: Option<String> = row.get(3)?;
         let invocation: Option<String> = row.get(5)?;
         let content: String = row.get(2)?;
+        let shortened = row.get::<_, u8>(8)? > 0;
         bytes += content.len() + calls.as_ref().map_or(0, String::len);
         entries.push(Entry {
             run,
@@ -77,13 +81,27 @@ pub(super) fn transcript(
             invocation: invocation.map(parse_id).transpose()?,
             tokens: row
                 .get::<_, Option<i64>>(7)?
-                .filter(|_| run == execution.run)
+                .filter(|_| run == execution.run && !shortened)
                 .map(|t| t.unsigned_abs() as usize),
+            shortened,
         });
     }
     entries.reverse();
     in_call_order(&mut entries);
     Ok(entries)
+}
+
+pub(super) fn folded(tx: &super::Tx<'_>, run: RunId) -> Result<Vec<String>, StorageError> {
+    let mut statement = tx.prepare_cached(
+        "SELECT shown FROM session_messages INDEXED BY session_messages_folded
+         WHERE run_id = ?1 AND superseded = 0 AND folded = 2 AND shown IS NOT NULL
+         ORDER BY seq DESC LIMIT ?2",
+    )?;
+    let mut lines = statement
+        .query_map(params![run.to_string(), MAX_FOLDED], |row| row.get(0))?
+        .collect::<Result<Vec<String>, _>>()?;
+    lines.reverse();
+    Ok(lines)
 }
 
 fn entries(
@@ -124,6 +142,7 @@ fn entries(
             },
             invocation: invocation.map(parse_id).transpose()?,
             tokens: tokens.map(|t| t.unsigned_abs() as usize),
+            shortened: false,
         });
     }
     Ok(entries)

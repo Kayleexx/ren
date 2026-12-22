@@ -162,7 +162,7 @@ fn an_objective_is_started_inspected_and_a_failed_task_continued_from_the_comman
             { "contains": "did not pass",
               "reply": call("p3", "progress", json!({ "id": "r1", "state": "done", "evidence": ["c2"],
                   "check": { "path": "storage.toml", "contains": "SQLite" } })) },
-            { "contains": "[done, evidence c2", "reply": reply("SQLite, read from storage.toml") },
+            { "contains": "[done, evidenced", "reply": reply("SQLite, read from storage.toml") },
             { "contains": "r1 [pending]", "seen": "SQLite",
               "reply": call("p2", "progress", json!({ "id": "r1", "state": "done", "evidence": ["c2"],
                   "check": { "path": "storage.toml", "contains": "sqlite" } })) },

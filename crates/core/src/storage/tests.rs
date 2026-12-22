@@ -261,7 +261,7 @@ fn begin(
     execution: &Execution,
 ) -> Result<Option<InvocationId>, StorageError> {
     let begun = database.begin_invocation(execution, usize::MAX, |_| {
-        Ok(((), "{}".to_owned(), Vec::new()))
+        Ok(((), "{}".to_owned(), Vec::new(), Vec::new()))
     })?;
     Ok(match begun {
         Begin::Ready(id, ()) => Some(id),

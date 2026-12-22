@@ -4,7 +4,7 @@ use super::*;
 async fn an_objective_keeps_working_while_a_helper_reports_and_finishes_only_with_evidence()
 -> TestResult {
     let script = json!([
-        { "contains": "[done, evidence d1", "reply": reply("the word is heliotrope, from @sora") },
+        { "contains": "[done, evidenced", "reply": reply("the word is heliotrope, from @sora") },
         { "contains": "Helpers still working", "reply": reply("waiting for @sora") },
         { "contains": "r1 [pending]", "seen": "Report from @sora",
           "reply": call("p2", "progress", json!({ "id": "r1", "state": "done", "evidence": ["d1"] })) },
@@ -127,7 +127,7 @@ async fn an_identical_assignment_reuses_a_report_only_while_what_it_read_is_unch
             "change {change}: {report:?}"
         );
         let helpers = report.objective.ok_or("no objective")?.helpers.len();
-        assert_eq!(helpers, if change { 2 } else { 1 }, "change: {change}");
+        assert_eq!(helpers > 1, change, "{helpers} helpers");
     }
     Ok(())
 }
@@ -139,13 +139,36 @@ async fn an_objective_runs_a_thousand_turns_with_a_bounded_prompt() -> TestResul
         .ok()
         .and_then(|t| t.parse().ok())
         .unwrap_or(1000);
+    let settled: usize = std::env::var("REN_STRESS_REQUIREMENTS")
+        .ok()
+        .and_then(|t| t.parse().ok())
+        .unwrap_or(0);
+    let read = |k: usize| calls("read_file", json!({ "path": format!("p/{k}.txt") }));
     let mut rules =
         vec![json!({ "seen": format!("page {turns}."), "reply": reply("read the whole book") })];
     for k in (0..turns).rev() {
-        rules.push(json!({ "seen": format!("page {k}."),
-            "reply": calls("read_file", json!({ "path": format!("p/{}.txt", k + 1) })) }));
+        let mut next = read(k + 1);
+        if k < settled {
+            let done = json!({ "updates": [{ "id": format!("r{k}"), "state": "done",
+                "evidence": [format!("page {k}. words to fill")], "note": format!("page {k} read") }] });
+            next["response"]["tool_calls"]
+                .as_array_mut()
+                .ok_or("no calls")?
+                .insert(
+                    0,
+                    json!({ "id": format!("s{k}"), "name": "progress", "arguments": done }),
+                );
+        }
+        rules.push(json!({ "seen": format!("page {k}."), "reply": next }));
     }
-    rules.push(json!({ "reply": calls("read_file", json!({ "path": "p/0.txt" })) }));
+    if settled > 0 {
+        let all: Vec<serde_json::Value> = (0..settled)
+            .map(|k| json!({ "id": format!("r{k}"), "text": format!("page {k} is read"), "state": "pending" }))
+            .collect();
+        rules.push(json!({ "contains": "No requirements recorded",
+            "reply": calls("progress", json!({ "updates": all })) }));
+    }
+    rules.push(json!({ "reply": read(0) }));
     let fixture = Fixture::new(Machine::with(4, 8 * GIB), json!(rules))?;
     std::fs::create_dir(fixture.temp.path().join("work/p"))?;
     for k in 0..=turns {
@@ -277,7 +300,7 @@ async fn helpers_working_at_once_never_spend_past_the_shared_budget() -> TestRes
 async fn an_objective_interrupted_while_its_helper_works_finishes_once_after_restart() -> TestResult
 {
     let script = json!([
-        { "contains": "[done, evidence d1", "reply": reply("done after restart") },
+        { "contains": "[done, evidenced", "reply": reply("done after restart") },
         { "contains": "Helpers still working", "reply": reply("waiting") },
         { "contains": "r1 [pending]", "seen": "Report from @sora",
           "reply": call("p2", "progress", json!({ "id": "r1", "state": "done", "evidence": ["d1"] })) },
@@ -434,7 +457,7 @@ async fn a_requested_review_by_another_agent_comes_before_the_answer_and_is_only
 async fn a_helper_can_ask_its_own_helper_without_blocking_and_reports_once_it_has_the_answer()
 -> TestResult {
     let script = json!([
-        { "contains": "[done, evidence d1", "reply": reply("cobalt, via sora and mori") },
+        { "contains": "[done, evidenced", "reply": reply("cobalt, via sora and mori") },
         { "contains": "Helpers still working", "reply": reply("waiting") },
         { "contains": "r1 [pending]", "seen": "Report from @sora",
           "reply": call("p2", "progress", json!({ "id": "r1", "state": "done", "evidence": ["d1"] })) },
@@ -472,7 +495,7 @@ async fn a_helper_can_ask_its_own_helper_without_blocking_and_reports_once_it_ha
 #[tokio::test]
 async fn a_requirement_may_cite_a_quote_from_a_result_instead_of_its_call_id() -> TestResult {
     let script = json!([
-        { "contains": "[done, evidence c1", "reply": reply("heliotrope") },
+        { "contains": "[done, evidenced", "reply": reply("heliotrope") },
         { "contains": "r1 [pending]", "seen": "c1 = read_file",
           "reply": call("p3", "progress", json!({ "id": "r1", "state": "done", "evidence": ["HELIO trope"] })) },
         { "contains": "r1 [pending]", "seen": "heliotrope",
