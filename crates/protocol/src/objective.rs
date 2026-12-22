@@ -233,6 +233,36 @@ impl ObjectiveView {
             .count()
     }
 
+    pub fn shortfall(&self) -> Option<String> {
+        if self.requirements.is_empty() {
+            return Some("answered, but no requirements were recorded to check it against".into());
+        }
+        let count = |wanted: &dyn Fn(&RequirementView) -> bool| {
+            self.requirements.iter().filter(|r| wanted(r)).count()
+        };
+        let parts: Vec<String> = [
+            (count(&|r| r.state == RequirementState::Pending), "open"),
+            (count(&|r| r.state == RequirementState::Blocked), "blocked"),
+            (count(&|r| r.state == RequirementState::Dropped), "dropped"),
+            (
+                count(&|r| r.support == Some(Support::Claimed)),
+                "not proven",
+            ),
+            (count(&|r| r.support == Some(Support::Disputed)), "disputed"),
+        ]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, what)| format!("{count} {what}"))
+        .collect();
+        (!parts.is_empty()).then(|| {
+            format!(
+                "finished in part: {} of {}",
+                parts.join(", "),
+                self.requirements.len()
+            )
+        })
+    }
+
     pub fn active_helpers(&self) -> usize {
         self.helpers.iter().filter(|h| !h.done).count()
     }

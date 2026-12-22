@@ -161,7 +161,7 @@ pub(crate) fn block_state(state: BlockState) -> &'static str {
     }
 }
 
-pub(crate) fn objective_lines(view: &protocol::ObjectiveView) -> Vec<String> {
+pub(crate) fn objective_lines(view: &protocol::ObjectiveView, completed: bool) -> Vec<String> {
     let mut lines = vec![format!(
         "objective (revision {}): {}",
         view.revision,
@@ -169,6 +169,9 @@ pub(crate) fn objective_lines(view: &protocol::ObjectiveView) -> Vec<String> {
     )];
     if let Some(stop) = view.stop {
         lines.push(format!("  stopped: {}", stop.explain()));
+    }
+    if completed && let Some(shortfall) = view.shortfall() {
+        lines.push(format!("  {shortfall}"));
     }
     if let Some(detail) = &view.stop_detail {
         lines.push(format!("  why: {}", line(detail, 200)));

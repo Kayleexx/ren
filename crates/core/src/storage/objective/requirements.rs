@@ -1,6 +1,8 @@
 use super::*;
 
 const MAX_NOTED: usize = 80;
+const UNPROVEN: &str = "; nothing can show it";
+const MIN_FOUND: usize = 3;
 const MAX_REQUIREMENTS: usize = 100;
 
 #[derive(Debug, Deserialize)]
@@ -230,6 +232,39 @@ fn cited(tx: &Tx<'_>, root: RunId, call: &str) -> Result<bool, StorageError> {
     )?)
 }
 
+fn implied(
+    tx: &Tx<'_>,
+    root: RunId,
+    text: &str,
+    note: &str,
+) -> Result<Option<String>, StorageError> {
+    let read = super::files_read(tx, root)?;
+    let words = |text: &str| -> Vec<String> {
+        text.split(|c: char| c.is_whitespace() || "`'\",;:()[]".contains(c))
+            .map(|word| word.trim_end_matches('.').to_owned())
+            .filter(|word| word.chars().count() >= MIN_FOUND)
+            .collect()
+    };
+    let asked = words(text);
+    let Some(call) = asked.iter().find_map(|word| read.get(word)) else {
+        return Ok(None);
+    };
+    let found: Vec<String> = words(note)
+        .into_iter()
+        .filter(|word| !asked.contains(word))
+        .collect();
+    let result: String = tx.query_row(
+        "SELECT coalesce(outcome_json, '') FROM tool_operations
+         WHERE task_id = (SELECT id FROM tasks WHERE run_id = ?1) AND call_id = ?2
+           AND status = 'succeeded' AND superseded = 0",
+        params![root.to_string(), call],
+        |row| row.get(0),
+    )?;
+    let result = words(&result.replace("\\n", " "));
+    let shown = !found.is_empty() && found.iter().all(|word| result.contains(word));
+    Ok((shown && permitted(tx, root, call)?).then(|| call.clone()))
+}
+
 fn permitted(tx: &Tx<'_>, root: RunId, call: &str) -> Result<bool, StorageError> {
     if !crate::storage::history::any_denied(tx)? {
         return Ok(true);
@@ -311,6 +346,8 @@ pub(in crate::storage) fn requirements(
             }
             if let Some(calls) = resolved(recorded_as) {
                 entry.evidence = calls;
+            } else if recorded_as.ends_with(UNPROVEN) {
+                entry.evidence.clear();
             }
             entry.revision = recorded(recorded_as).unwrap_or(entry.revision);
         }
@@ -438,7 +475,37 @@ fn check_update(
     }
     let mut missing = Vec::new();
     let mut calls = Vec::new();
-    for evidence in &update.evidence {
+    let waived = matches!(update.evidence.as_slice(), [only] if only.eq_ignore_ascii_case("none"));
+    if state == RequirementState::Done && (waived || update.evidence.is_empty()) {
+        let earlier = requirements(tx, root)?.into_iter().find(|r| r.id == id);
+        let shown = earlier
+            .as_ref()
+            .is_some_and(|r| r.state == RequirementState::Done && !r.evidence.is_empty());
+        let reason = update.note.as_deref().unwrap_or_default().trim();
+        if waived && reason.is_empty() {
+            return Ok(Err("say in `note` why nothing can show it".to_owned()));
+        }
+        if !waived && !shown {
+            let text = update
+                .text
+                .as_deref()
+                .or(earlier.as_ref().map(|r| r.text.as_str()))
+                .unwrap_or_default();
+            match implied(tx, root, text, reason)? {
+                Some(call) => calls.push(call),
+                None => {
+                    return Ok(Err(format!(
+                        "nothing shows it is done; cite the call or report that does, or quote \
+                         it ({}). If it is a judgement or writing that nothing can show, give \
+                         `evidence: [\"none\"]` and the reason in `note`",
+                        citable(tx, root)?
+                    )));
+                }
+            }
+        }
+    }
+    let cited = if waived { &[][..] } else { &update.evidence };
+    for evidence in cited {
         match resolve(tx, root, evidence)? {
             Some(call) if !calls.contains(&call) => calls.push(call),
             Some(_) => {}
@@ -480,7 +547,9 @@ fn check_update(
         ));
     }
     let revision = revision(tx, root)?;
-    let cited = if calls.is_empty() {
+    let cited = if waived {
+        UNPROVEN.to_owned()
+    } else if calls.is_empty() {
         String::new()
     } else {
         format!("; evidence {}", calls.join(" "))

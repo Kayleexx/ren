@@ -49,7 +49,10 @@ pub(super) fn lines(
         (_, RunState::Completed) if objective.confirmed => {
             ("done, confirmed by you".to_owned(), theme.accent)
         }
-        (_, RunState::Completed) => ("done".to_owned(), theme.accent),
+        (_, RunState::Completed) => match objective.shortfall() {
+            Some(shortfall) => (shortfall, theme.attention),
+            None => ("done".to_owned(), theme.accent),
+        },
         (Some(stop), _) => (stop.explain().to_owned(), theme.attention),
         _ if objective.active_helpers() > 0 => (
             format!("working with {} helper(s)", objective.active_helpers()),

@@ -493,3 +493,58 @@ async fn a_helper_report_stops_counting_when_its_helper_loses_the_permission_beh
     assert_eq!(report.run.result.as_deref(), Some("no longer proven"));
     Ok(())
 }
+
+#[tokio::test]
+async fn done_needs_something_that_shows_it_or_an_explicit_reason_why_nothing_can() -> TestResult {
+    let update = |id: &str, more: serde_json::Value| {
+        let mut update = json!({ "id": id, "state": "done" });
+        if let (Some(update), Some(more)) = (update.as_object_mut(), more.as_object()) {
+            update.extend(more.clone());
+        }
+        update
+    };
+    let script = json!([
+        { "contains": "r1 [done, evidenced]", "seen": "nothing shows it is done", "reply": reply("three settled") },
+        { "contains": "r2 [pending]", "seen": "nothing shows it is done", "reply": call("p3", "progress", json!({ "updates": [
+            update("r1", json!({ "note": "heliotrope" })),
+            update("r2", json!({ "evidence": ["none"], "note": "a matter of taste" })),
+            update("r3", json!({ "evidence": ["c1"] })) ] })) },
+        { "seen": "heliotrope", "reply": call("p2", "progress", json!({ "updates": [
+            update("r1", json!({ "note": "violet" })), update("r2", json!({})),
+            update("r3", json!({ "evidence": ["c999"] })) ] })) },
+        { "contains": "r1 [pending]", "reply": call("c1", "read_file", json!({ "path": "note.txt" })) },
+        { "contains": "No requirements recorded", "reply": call("p1", "progress", json!({ "updates": [
+            { "id": "r1", "state": "pending", "text": "the word in note.txt" },
+            { "id": "r2", "state": "pending", "text": "say whether it is a nice word" },
+            { "id": "r3", "state": "pending", "text": "read the note" } ] })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client.start("main", "find it", Some(budget())).await?;
+    let report = client.until(run, stopped).await?;
+    assert_eq!(
+        report.run.result.as_deref(),
+        Some("three settled"),
+        "{report:?}"
+    );
+    let objective = report.objective.ok_or("no objective")?;
+    let support: Vec<_> = objective
+        .requirements
+        .iter()
+        .filter_map(|r| r.support)
+        .collect();
+    assert_eq!(
+        support,
+        [Support::Current, Support::Claimed, Support::Current]
+    );
+    assert_eq!(
+        objective.requirements[0].evidence,
+        ["c1"],
+        "linked because the note is in it"
+    );
+    assert_eq!(
+        objective.shortfall().as_deref(),
+        Some("finished in part: 1 not proven of 3")
+    );
+    Ok(())
+}

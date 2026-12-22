@@ -108,7 +108,7 @@ pub(crate) async fn inspect(context: &Context, run: String) -> Result<(), Client
         println!("{}", question(approval));
     }
     if let Some(objective) = &report.objective {
-        for line in output::objective_lines(objective) {
+        for line in output::objective_lines(objective, report.run.status == RunState::Completed) {
             println!("{line}");
         }
     }

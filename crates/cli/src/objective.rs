@@ -118,7 +118,9 @@ pub(crate) async fn run(
     command: ObjectiveCommand,
 ) -> Result<u8, ClientError> {
     let run = crate::control::run_id(run)?;
-    let current = expect_reply!(context.client.call(Request::Inspect { run }).await, Report)?
+    let report = expect_reply!(context.client.call(Request::Inspect { run }).await, Report)?;
+    let completed = report.run.status == protocol::state::RunState::Completed;
+    let current = report
         .objective
         .ok_or_else(|| usage("that task is not an objective"))?;
     let action = match command {
@@ -154,7 +156,7 @@ pub(crate) async fn run(
     if context.cli.json {
         output::json("objective", &view);
     } else {
-        for line in output::objective_lines(&view) {
+        for line in output::objective_lines(&view, completed) {
             println!("{line}");
         }
     }

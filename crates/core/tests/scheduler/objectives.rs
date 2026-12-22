@@ -360,7 +360,7 @@ async fn an_objective_may_think_for_many_turns_but_not_repeat_itself_forever() -
         rules.push(json!({ "contains": "r1 [pending]", "times": 1, "reply": reply(thought) }));
     }
     rules.push(json!({ "contains": "r1 [pending]",
-        "reply": call("p2", "progress", json!({ "id": "r1", "state": "done", "note": "reasoned from the notes" })) }));
+        "reply": call("p2", "progress", json!({ "id": "r1", "state": "done", "evidence": ["none"], "note": "reasoned from the notes" })) }));
     let fixture = Fixture::new(Machine::with(4, 8 * GIB), json!(rules))?;
     let client = fixture.start().await?;
     let run = client

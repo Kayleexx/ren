@@ -167,7 +167,7 @@ impl Tool {
                         "text": { "type": "string", "description": "what must be true; needed once" },
                         "state": { "type": "string", "enum": ["pending", "done", "blocked", "dropped"] },
                         "evidence": { "type": "array", "items": { "type": "string" },
-                                      "description": "ids of calls or reports, or exact quotes from their results" },
+                                      "description": "ids of calls or reports, or exact quotes from their results; [\"none\"] only for a judgement or writing that nothing can show, with the reason in note" },
                         "note": { "type": "string", "description": "what was found, in a few words" },
                         "check": { "type": "object", "properties": {
                             "path": { "type": "string" }, "contains": { "type": "string" } },
