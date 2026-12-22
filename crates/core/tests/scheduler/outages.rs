@@ -147,6 +147,28 @@ async fn replies_that_keep_breaking_off_stop_an_objective_resumably() -> TestRes
 }
 
 #[tokio::test]
+async fn a_call_still_in_progress_is_not_counted_as_cut_off() -> TestResult {
+    let script = json!([{ "delay_ms": 60_000, "reply": reply("never") }]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client.start("main", "work", Some(budget())).await?;
+    let spent = |report: &RunReport| report.objective.as_ref().map(|o| o.spent);
+    let report = client
+        .until(run, |report| spent(report).is_some_and(|s| s.tokens > 0))
+        .await?;
+    let spent = spent(&report).ok_or("no objective")?;
+    assert_eq!(spent.uncertain_tokens, 0, "{spent:?}");
+    client.call(Request::Cancel { run }).await?;
+    let report = client.finished(run).await?;
+    let objective = report.objective.ok_or("no objective")?;
+    assert!(
+        objective.spent.uncertain_tokens > 0,
+        "a cancelled call may still be charged"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn runs_leaving_an_outage_and_runs_just_arriving_never_block_each_other() -> TestResult {
     let script = json!([
         { "times": 1, "contains": "early", "reply": busy(1) },

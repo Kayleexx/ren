@@ -181,7 +181,7 @@ pub(super) fn spent(tx: &Tx<'_>, scope: Scope) -> Result<Spent, StorageError> {
              CROSS JOIN model_invocations i ON i.attempt_id = a.id";
     let mut totals = tx.prepare_cached(&format!(
         "{scoped} SELECT coalesce(sum(i.reserved), 0), coalesce(sum(CASE
-             WHEN i.status IN ('intent', 'interrupted') THEN i.reserved ELSE 0 END), 0),
+             WHEN i.status = 'interrupted' THEN i.reserved ELSE 0 END), 0),
              coalesce(sum(i.status != 'failed' OR i.reserved > 0), 0),
              coalesce(sum(i.reserved = 0), 0), coalesce(sum(i.status = 'failed'), 0) {from}"
     ))?;
