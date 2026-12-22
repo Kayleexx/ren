@@ -347,9 +347,15 @@ pub(crate) fn omit_middle(text: &mut String, limit: usize) {
             .trim_end_matches('\n')
             .matches('\n')
             .count();
+    let recover = if text[head..tail].contains('\n') {
+        format!(
+            "lines {first}-{last} of this result; read_file with offset and limit shows any part"
+        )
+    } else {
+        format!("inside line {first} of this result; a line range cannot show only that part")
+    };
     let marker = format!(
-        "\n[truncated: {} of {total} bytes left out here, lines {first}-{last} of this result; \
-         read_file with offset and limit shows any part]\n",
+        "\n[truncated: {} of {total} bytes left out here, {recover}]\n",
         tail - head
     );
     text.replace_range(head..tail, &marker);

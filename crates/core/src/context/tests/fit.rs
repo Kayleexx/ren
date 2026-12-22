@@ -30,6 +30,14 @@ fn a_cut_result_keeps_both_ends_and_says_what_is_missing() {
 }
 
 #[test]
+fn a_cut_inside_one_long_line_does_not_promise_that_a_line_range_shows_it() {
+    let mut text = "x".repeat(20_000);
+    shorten(&mut text, 1_000);
+    assert!(text.contains("[truncated: ") && text.contains("inside line 1"));
+    assert!(!text.contains("read_file with offset"), "{text}");
+}
+
+#[test]
 fn results_are_cut_only_when_they_do_not_fit_and_largest_first() {
     let run = RunId::new(Uuid::from_u128(1));
     let result = |len: usize| {
