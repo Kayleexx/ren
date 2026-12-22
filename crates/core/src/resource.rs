@@ -22,6 +22,7 @@ use tokio::{
 const MIB: u64 = 1024 * 1024;
 /// Below this not even a single run is started.
 const FLOOR: u64 = 128 * MIB;
+const SMALLEST_FLOOR: u64 = 16 * MIB;
 /// Counted for every admitted run, whose buffers may not be allocated yet.
 const RUN_RESERVE: u64 = 64 * MIB;
 const MIN_DISK: u64 = 100 * MIB;
@@ -60,15 +61,21 @@ pub enum Pressure {
     Critical,
 }
 
+fn floor(total: u64) -> u64 {
+    (total / 4).clamp(SMALLEST_FLOOR, FLOOR)
+}
+
 impl Pressure {
     fn of(sample: &Sample, available: Option<u64>) -> Self {
         let (Some(total), Some(available)) = (sample.memory_total, available) else {
             return Self::Constrained;
         };
         let stalled = |value: Option<f32>, limit| value.is_some_and(|v| v > limit);
-        if available < (total / 20).max(64 * MIB) || stalled(sample.stall_full, 10.0) {
+        if available < (total / 20).max(floor(total) / 2) || stalled(sample.stall_full, 10.0) {
             Self::Critical
-        } else if available < (total / 100 * 15).max(FLOOR) || stalled(sample.stall_some, 20.0) {
+        } else if available < (total / 100 * 15).max(floor(total))
+            || stalled(sample.stall_some, 20.0)
+        {
             Self::Constrained
         } else {
             Self::Normal
@@ -320,7 +327,7 @@ impl Governor {
                 (Some(available), Some(total)) => {
                     let headroom = (total / 10).clamp(256 * MIB, 2048 * MIB);
                     let needed = match active {
-                        0 => FLOOR,
+                        0 => floor(total),
                         n => headroom + (n as u64 + 1) * RUN_RESERVE,
                     };
                     if available < needed {
@@ -496,6 +503,28 @@ mod tests {
             set(&available, Some(free));
             assert_eq!(admitted(&low), expected, "{free}");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn small_limits_run_one_task_at_a_time_instead_of_none_forever() {
+        for total in [48 * MIB, 64 * MIB, 128 * MIB, 256 * MIB] {
+            let free = total - 22 * MIB;
+            let small = Governor::new(move || Sample {
+                cpus: 4,
+                memory_total: Some(total),
+                memory_available: Some(free),
+                ..Sample::default()
+            });
+            assert_eq!(admitted(&small), 1, "{total}");
+            assert_eq!(small.pressure(), Pressure::Normal, "{total}");
+        }
+        let full = Governor::new(|| Sample {
+            cpus: 4,
+            memory_total: Some(128 * MIB),
+            memory_available: Some(20 * MIB),
+            ..Sample::default()
+        });
+        assert_eq!(admitted(&full), 0);
     }
 
     #[tokio::test(start_paused = true)]
