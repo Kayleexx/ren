@@ -439,6 +439,7 @@ fn check_update(
     root: RunId,
     known: &mut Vec<String>,
     update: &Progress,
+    asked: Option<u32>,
 ) -> Result<Result<String, String>, StorageError> {
     let Some(state) = RequirementState::parse(&update.state) else {
         return Ok(Err(
@@ -546,7 +547,10 @@ fn check_update(
                 .to_owned(),
         ));
     }
-    let revision = revision(tx, root)?;
+    let revision = match asked {
+        Some(seen) => seen,
+        None => revision(tx, root)?,
+    };
     let cited = if waived {
         UNPROVEN.to_owned()
     } else if calls.is_empty() {
@@ -573,13 +577,22 @@ impl Database {
             let root = execution.run;
             let mut lines = Vec::new();
             let mut done = Vec::new();
+            let asked = tx
+                .query_row(
+                    "SELECT b.revision FROM tool_operations o JOIN context_blocks b
+                         ON b.invocation_id = o.invocation_id AND b.kind = 'objective'
+                     WHERE o.id = ?1",
+                    [operation.to_string()],
+                    |row| row.get(0),
+                )
+                .optional()?;
             match updates(arguments) {
                 Err(error) => lines.push(format!("error: {error}")),
                 Ok(updates) => {
                     let mut known: Vec<String> =
                         requirements(tx, root)?.into_iter().map(|r| r.id).collect();
                     for update in updates {
-                        match check_update(tx, root, &mut known, &update)? {
+                        match check_update(tx, root, &mut known, &update, asked)? {
                             Ok(line) => {
                                 lines.push(line);
                                 done.push((update.id.trim().to_owned(), update.check.is_some()));

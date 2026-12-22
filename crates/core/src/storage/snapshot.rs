@@ -319,7 +319,7 @@ impl Database {
             let mut used = seen(&snapshot);
             used.reports = freshness::current_reports(tx, &session)?;
             let recalled = serde_json::to_string(&used)?;
-            let (request, record, blocks, folds) = prepare(snapshot)
+            let (request, record, mut blocks, folds) = prepare(snapshot)
                 .map_err(|reason| StorageError::rejected(ErrorKind::InvalidInput, reason))?;
             let input: usize = blocks.iter().map(|block| block.tokens).sum();
             let reserve = input as u64 + u64::from(execution.config.model.token_limits().1);
@@ -332,6 +332,12 @@ impl Database {
                     }
                     budget::Scope::Run(_) => Ok(Begin::Stopped(limit.reason())),
                 };
+            }
+            if coordinating {
+                let revision = objective::revision(tx, execution.run)?;
+                for block in blocks.iter_mut().filter(|block| block.kind == "objective") {
+                    block.revision = revision;
+                }
             }
             let id = InvocationId::new(tx.new_id());
             let run = execution.run.to_string();

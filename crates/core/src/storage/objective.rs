@@ -125,7 +125,21 @@ pub(super) fn coordinator(tx: &Tx<'_>, run: RunId) -> Result<bool, StorageError>
     )?)
 }
 
-fn revision(tx: &Tx<'_>, root: RunId) -> Result<u32, StorageError> {
+pub(super) fn outdated(tx: &Tx<'_>, root: RunId, invocation: &str) -> Result<bool, StorageError> {
+    Ok(asked_under(tx, invocation)?.is_some_and(|seen| seen < revision(tx, root).unwrap_or(seen)))
+}
+
+fn asked_under(tx: &Tx<'_>, invocation: &str) -> Result<Option<u32>, StorageError> {
+    Ok(tx
+        .query_row(
+            "SELECT revision FROM context_blocks WHERE invocation_id = ?1 AND kind = 'objective'",
+            [invocation],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+pub(super) fn revision(tx: &Tx<'_>, root: RunId) -> Result<u32, StorageError> {
     Ok(tx.query_row(
         "SELECT revision FROM objectives WHERE run_id = ?1",
         [root.to_string()],

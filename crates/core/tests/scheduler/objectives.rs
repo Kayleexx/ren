@@ -546,3 +546,67 @@ async fn an_objective_repeating_one_call_stops_recoverably_with_the_reason() -> 
     assert!(objective.stop_detail.is_some_and(|d| d.contains("repeat")));
     Ok(())
 }
+
+#[tokio::test]
+async fn an_answer_written_for_an_earlier_goal_does_not_finish_a_revised_objective() -> TestResult {
+    let script = json!([
+        { "contains": "Objective (revision 2)", "reply": reply("the colour is violet") },
+        { "contains": "r1 [done", "delay_ms": 800, "reply": reply("the word is heliotrope") },
+        { "reply": call("p1", "progress", json!({ "id": "r1", "text": "name it", "state": "done",
+            "evidence": ["none"], "note": "a judgement" })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client
+        .start("main", "find the word", Some(budget(20)))
+        .await?;
+    client
+        .until(run, |r| {
+            r.objective.as_ref().is_some_and(|o| {
+                o.requirements
+                    .iter()
+                    .any(|q| q.state == RequirementState::Done)
+            })
+        })
+        .await?;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    client
+        .objective(
+            run,
+            ObjectiveAction::Revise {
+                goal: "find the colour instead".to_owned(),
+            },
+        )
+        .await?;
+    let report = client.finished(run).await?;
+    assert_eq!(report.run.result.as_deref(), Some("the colour is violet"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_requirement_recorded_for_an_earlier_goal_is_not_counted_for_the_new_one() -> TestResult {
+    let script = json!([
+        { "contains": "Objective (revision 2)", "reply": reply("the colour is violet") },
+        { "delay_ms": 800, "reply": call("p1", "progress", json!({ "id": "r1", "text": "name the word",
+            "state": "done", "evidence": ["none"], "note": "a judgement" })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client
+        .start("main", "find the word", Some(budget(20)))
+        .await?;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    client
+        .objective(
+            run,
+            ObjectiveAction::Revise {
+                goal: "find the colour instead".to_owned(),
+            },
+        )
+        .await?;
+    let report = client.finished(run).await?;
+    let objective = report.objective.ok_or("no objective")?;
+    assert_eq!(objective.revision, 2);
+    assert_eq!(objective.requirements[0].revision, 1);
+    Ok(())
+}
