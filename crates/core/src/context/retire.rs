@@ -1,5 +1,5 @@
 use super::{
-    fit::{Fold, reconstructible, remembered, stub, words},
+    fit::{Fold, reconstructible, remembered, stub},
     tokens,
 };
 use crate::{
@@ -16,6 +16,7 @@ const RETIRED_TOGETHER: usize = 4_000;
 pub(super) fn retire(
     history: &mut Vec<Entry>,
     current: RunId,
+    asked: &std::collections::BTreeSet<String>,
     steps: &mut Vec<String>,
 ) -> Vec<Fold> {
     let calls: std::collections::HashMap<String, (usize, ToolCall)> = history
@@ -70,16 +71,11 @@ pub(super) fn retire(
     if together < RETIRED_TOGETHER {
         return Vec::new();
     }
-    let asked = history
-        .iter()
-        .find(|e| e.run == current)
-        .map(|e| words(&e.message.content))
-        .unwrap_or_default();
     let mut folds: Vec<Fold> = used
         .into_iter()
         .map(|(index, call)| {
             let entry = &mut history[index];
-            let text = stub(call, &entry.message.content, &asked);
+            let text = stub(call, &entry.message.content, asked);
             entry.message.content.clone_from(&text);
             entry.shortened = true;
             entry.tokens = None;
@@ -99,7 +95,7 @@ pub(super) fn retire(
         let shown = remembered(
             call.and_then(|c| calls.get(c)).map(|(_, c)| c),
             entry,
-            &asked,
+            asked,
         );
         steps.extend(shown.clone());
         folds.retain(|fold| fold.seq != entry.seq);

@@ -5,7 +5,7 @@ use tokio::time::sleep;
 async fn enter<'a>(gate: &'a ServerGate, since: &mut Option<Instant>) -> Result<Pass<'a>, String> {
     loop {
         let turn = gate.ready(PATIENCE, since).await?;
-        if let Some(pass) = gate.pass(turn).await? {
+        if let Some(pass) = gate.pass(turn, true).await? {
             return Ok(pass);
         }
     }
@@ -14,7 +14,7 @@ async fn enter<'a>(gate: &'a ServerGate, since: &mut Option<Instant>) -> Result<
 const PATIENCE: Duration = Duration::from_secs(900);
 
 fn gate(limit: usize) -> Arc<ServerGate> {
-    Arc::new(ServerGate::new(Arc::new(Semaphore::new(limit))))
+    Arc::new(ServerGate::new("m".to_owned(), Arc::new(Pool::new(limit))))
 }
 
 #[tokio::test(start_paused = true)]
@@ -111,33 +111,41 @@ async fn a_cancelled_try_passes_the_turn_on_and_an_answer_lets_everyone_in() {
     gate.open();
     let beside = enter(&gate, &mut None).await;
     assert!(answering.is_ok() && beside.is_ok());
-    assert!(gate.full());
+    assert!(gate.try_pass().is_none());
 }
 
 #[test]
 fn accounts_have_their_own_places_and_models_their_own_refusals() {
     let gates = ServerGates::default();
     let key = |text: &str| Some(Secret::new(text.to_owned()));
-    let busy = gates.of("https://a", key("one").as_ref(), "large", 1, false);
+    let busy = gates
+        .of("https://a", key("one").as_ref(), "large", 1, false)
+        .0;
     busy.refuse("busy", None);
-    let same = gates.of("https://a", key("one").as_ref(), "large", 1, false);
+    let same = gates
+        .of("https://a", key("one").as_ref(), "large", 1, false)
+        .0;
     assert!(same.current().is_some());
-    let sibling = gates.of("https://a", key("one").as_ref(), "small", 1, false);
+    let sibling = gates
+        .of("https://a", key("one").as_ref(), "small", 1, false)
+        .0;
     assert!(sibling.current().is_none());
-    assert!(Arc::ptr_eq(&busy.slots, &sibling.slots));
-    let other = gates.of("https://a", key("two").as_ref(), "large", 1, false);
-    assert!(other.current().is_none() && !Arc::ptr_eq(&busy.slots, &other.slots));
+    assert!(Arc::ptr_eq(&busy.pool, &sibling.pool));
+    let other = gates
+        .of("https://a", key("two").as_ref(), "large", 1, false)
+        .0;
+    assert!(other.current().is_none() && !Arc::ptr_eq(&busy.pool, &other.pool));
 }
 
 #[test]
 fn servers_on_this_machine_share_places_but_never_each_others_refusals() {
     let gates = ServerGates::default();
     let key = Some(Secret::new("one".to_owned()));
-    let dead = gates.of("http://localhost:1", None, "m", 1, true);
+    let dead = gates.of("http://localhost:1", None, "m", 1, true).0;
     dead.refuse("down", None);
-    let healthy = gates.of("http://localhost:2", key.as_ref(), "m", 1, true);
+    let healthy = gates.of("http://localhost:2", key.as_ref(), "m", 1, true).0;
     assert!(healthy.current().is_none());
-    assert!(Arc::ptr_eq(&dead.slots, &healthy.slots));
+    assert!(Arc::ptr_eq(&dead.pool, &healthy.pool));
 }
 
 #[test]
@@ -156,4 +164,38 @@ async fn absurd_waits_asked_by_a_server_are_survived() {
         gate.refuse("busy", Some(asked));
         assert!(gate.current().is_some());
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn someone_waiting_in_person_never_queues_behind_background_work() {
+    let gate = gate(1);
+    let served = Arc::new(Mutex::new(Vec::new()));
+    let holding = gate.try_pass();
+    let mut waiting = Vec::new();
+    for n in 0..200 {
+        let (gate, served) = (Arc::clone(&gate), Arc::clone(&served));
+        waiting.push(tokio::spawn(async move {
+            let _pass = gate.pass(None, true).await;
+            sleep(Duration::from_secs(1)).await;
+            crate::agent::lock(&served).push(n);
+        }));
+    }
+    sleep(Duration::from_millis(1)).await;
+    let (mine, log) = (Arc::clone(&gate), Arc::clone(&served));
+    let person = tokio::spawn(async move {
+        let _pass = mine.pass(None, false).await;
+        crate::agent::lock(&log).len()
+    });
+    sleep(Duration::from_millis(1)).await;
+    drop(holding);
+    assert!(person.await.is_ok_and(|ahead| ahead <= 1));
+    for task in waiting {
+        assert!(task.await.is_ok());
+    }
+    let served = crate::agent::lock(&served);
+    assert_eq!(
+        *served,
+        (0..200).collect::<Vec<_>>(),
+        "background work goes in turn"
+    );
 }

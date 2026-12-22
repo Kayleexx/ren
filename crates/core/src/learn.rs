@@ -299,7 +299,7 @@ impl Inner {
         let mut since = None;
         let _pass = loop {
             let turn = gate.ready(DEADLINE, &mut since).await?;
-            if let Some(pass) = gate.pass(turn).await? {
+            if let Some(pass) = gate.pass(turn, true).await? {
                 break pass;
             }
         };

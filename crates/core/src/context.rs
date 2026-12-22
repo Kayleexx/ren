@@ -10,7 +10,7 @@ mod fit;
 mod retire;
 
 pub(crate) use fit::Fold;
-use fit::{earlier_steps, evict, fit, shorten};
+use fit::{earlier_steps, evict, fit, shorten, words};
 use retire::retire;
 
 const MAX_NOTE_TOKENS: usize = 2000;
@@ -342,12 +342,17 @@ pub(crate) fn build(
     let fixed = tokens(&system) + schemas + changed + status.as_deref().map_or(0, estimate);
     let digest_room = budget / DIGEST_SHARE;
     let room = (budget - budget / 8).saturating_sub(fixed + digest_room);
-    let mut folds = retire(&mut history, current, &mut snapshot.folded);
+    let mut asked = words(status.as_deref().unwrap_or_default());
+    if let Some(request) = history.iter().find(|e| e.run == current) {
+        asked.extend(words(&request.message.content));
+    }
+    let mut folds = retire(&mut history, current, &asked, &mut snapshot.folded);
     folds.extend(evict(
         &mut history,
         current,
         room,
         &snapshot.cited,
+        &asked,
         &mut snapshot.folded,
     ));
     let steps = earlier_steps(&snapshot.folded, digest_room);

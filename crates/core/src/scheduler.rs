@@ -324,9 +324,16 @@ impl Inner {
         };
         // Every server on this machine shares its memory, so they share one limit.
         let shared = model.is_local();
-        let gate = self
-            .gates
-            .of(&server, key.as_ref(), &name, model.concurrency(), shared);
+        let (gate, fresh) =
+            self.gates
+                .of(&server, key.as_ref(), &name, model.concurrency(), shared);
+        if fresh {
+            let id = gate.id.clone();
+            let refused = self.store.call(move |db| db.refusal(&id)).await;
+            if let Some((reason, left)) = refused.map_err(|error| error.to_string())? {
+                gate.restore(&reason, left);
+            }
+        }
         Ok(Connected {
             provider,
             key,

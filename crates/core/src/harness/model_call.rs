@@ -17,30 +17,43 @@ impl Harness<'_> {
     async fn enter(
         &self,
         execution: &Execution,
-        patience: Duration,
+        patient: bool,
         since: &mut Option<Instant>,
     ) -> Result<Result<Pass<'_>, String>, RunError> {
-        loop {
-            let refused = self.gate.refusing();
-            if refused {
-                let text = "the model server is busy; trying again shortly";
-                self.waiting(execution.run, Some(text));
-                self.read(execution, |db, e| db.wait_begins(e)).await?;
-                self.admission.release();
-            }
-            let turn = self.gate.ready(patience, since).await;
-            if refused {
-                self.read(execution, |db, e| db.wait_ends(e)).await?;
-            }
-            let turn = match turn {
-                Ok(turn) => turn,
-                Err(reason) => return Ok(Err(reason)),
-            };
+        if let Some(pass) = self.gate.try_pass() {
+            return Ok(Ok(pass));
+        }
+        self.read(execution, |db, e| db.wait_begins(e)).await?;
+        self.admission.release();
+        let entered = self.wait_for_place(execution, patient, since).await;
+        self.read(execution, |db, e| db.wait_ends(e)).await?;
+        if entered.is_ok() {
             self.admission.regain().await;
-            match self.gate.pass(turn).await {
-                Ok(Some(pass)) => return Ok(Ok(pass)),
-                Ok(None) => {}
-                Err(reason) => return Ok(Err(reason)),
+        }
+        Ok(entered)
+    }
+
+    async fn wait_for_place(
+        &self,
+        execution: &Execution,
+        patient: bool,
+        since: &mut Option<Instant>,
+    ) -> Result<Pass<'_>, String> {
+        let patience = if patient {
+            PATIENCE_IN_OBJECTIVE
+        } else {
+            PATIENCE
+        };
+        loop {
+            let text = if self.gate.refusing() {
+                "the model server is busy; trying again shortly"
+            } else {
+                "waiting for the model to be free"
+            };
+            self.waiting(execution.run, Some(text));
+            let turn = self.gate.ready(patience, since).await?;
+            if let Some(pass) = self.gate.pass(turn, patient).await? {
+                return Ok(pass);
             }
         }
     }
@@ -53,11 +66,6 @@ impl Harness<'_> {
     ) -> Result<Generated, RunError> {
         self.attach(execution).await?;
         let patient = self.read(execution, |db, e| db.in_objective(e)).await?;
-        let patience = if patient {
-            PATIENCE_IN_OBJECTIVE
-        } else {
-            PATIENCE
-        };
         let mut retries = 0;
         let mut broken = 0;
         let mut directly = false;
@@ -68,10 +76,7 @@ impl Harness<'_> {
             let tools = tools.clone();
             let invocation;
             let result = {
-                if self.gate.full() {
-                    self.waiting(execution.run, Some("waiting for the model to be free"));
-                }
-                let _pass = match self.enter(execution, patience, &mut refused_since).await? {
+                let _pass = match self.enter(execution, patient, &mut refused_since).await? {
                     Ok(pass) => pass,
                     Err(reason) if patient => return Ok(Generated::Unavailable(reason)),
                     Err(reason) => return failed(reason),
@@ -113,6 +118,9 @@ impl Harness<'_> {
                     let text = text.to_owned();
                     self.hub.publish(execution.run, Update::Draft { text });
                 };
+                if !self.local_model {
+                    self.admission.release();
+                }
                 match self.provider.generate(&request, &draft).await {
                     Ok(response) => {
                         self.gate.open();
@@ -122,8 +130,14 @@ impl Harness<'_> {
                     Err(error) => {
                         match &error {
                             ModelError::Transient { retry_after, .. } => {
-                                self.gate
-                                    .refuse(&self.clean(&error.to_string()), *retry_after);
+                                let reason = self.clean(&error.to_string());
+                                self.gate.refuse(&reason, *retry_after);
+                                if let Some(asked) = retry_after.filter(|a| !a.is_zero()) {
+                                    let server = self.gate.id.clone();
+                                    self.store
+                                        .call(move |db| db.refused(&server, &reason, asked))
+                                        .await?;
+                                }
                             }
                             ModelError::Interrupted(_) => {}
                             _ => self.gate.open(),
@@ -132,6 +146,7 @@ impl Harness<'_> {
                     }
                 }
             };
+            self.admission.regain().await;
             let (error, usage) = match result {
                 Ok(response) => return Ok(Generated::Response(invocation, response)),
                 Err(rejected) => rejected,

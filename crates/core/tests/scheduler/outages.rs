@@ -24,7 +24,7 @@ async fn use_script(client: &Client, fixture: &Fixture, script: serde_json::Valu
 async fn an_unavailable_server_stops_an_objective_resumably_and_nothing_is_read_twice() -> TestResult
 {
     let script = json!([
-        { "seen": "heliotrope", "reply": busy(80_000) },
+        { "seen": "heliotrope", "reply": json!({ "interrupted": "the reply broke off" }) },
         { "reply": calls("read_file", json!({ "path": "note.txt" })) }
     ]);
     let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
@@ -33,12 +33,11 @@ async fn an_unavailable_server_stops_an_objective_resumably_and_nothing_is_read_
     let report = client.until(run, stopped).await?;
     let objective = report.objective.ok_or("no objective")?;
     assert_eq!(objective.stop, Some(ObjectiveStop::Unavailable));
-    let detail = objective.stop_detail.unwrap_or_default();
-    assert!(detail.starts_with("at capacity; next try in"), "{detail}");
     assert_eq!(
-        (objective.spent.uncertain_tokens, objective.spent.calls),
-        (0, 1)
+        objective.stop_detail.as_deref(),
+        Some("the reply broke off")
     );
+    assert_eq!(objective.spent.calls, 5);
 
     client.runtime.shutdown().await;
     drop(client);
@@ -55,7 +54,7 @@ async fn an_unavailable_server_stops_an_objective_resumably_and_nothing_is_read_
         .count();
     assert_eq!(
         (reads, report.spent.model_calls),
-        (1, 3),
+        (1, 6),
         "{:?}",
         report.steps
     );
@@ -204,7 +203,7 @@ async fn waiting_out_an_outage_does_not_use_up_working_time() -> TestResult {
 #[tokio::test]
 async fn an_outage_met_by_a_helper_stops_and_resumes_the_whole_objective() -> TestResult {
     let script = json!([
-        { "contains": "look inside", "reply": busy(80_000) },
+        { "contains": "look inside", "reply": json!({ "interrupted": "the reply broke off" }) },
         { "seen": "inside: heliotrope", "reply": reply("all of it") },
         { "contains": "Helpers still working", "reply": reply("waiting") },
         { "reply": calls("delegate", json!({ "agent": "sora", "task": "look inside" })) }
@@ -239,4 +238,97 @@ async fn an_outage_met_by_a_helper_stops_and_resumes_the_whole_objective() -> Te
     assert_eq!(after.0, before.0, "the helper was resumed, not hired again");
     assert_eq!(after.1, before.1 + 2);
     Ok(())
+}
+
+#[tokio::test]
+async fn a_wait_the_server_asked_for_survives_a_restart() -> TestResult {
+    let script = json!([{ "reply": busy(30) }]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client.start("main", "work", Some(budget())).await?;
+    client.until(run, |r| r.spent.model_calls > 0).await?;
+    client.runtime.shutdown().await;
+    drop(client);
+    let client = fixture.start().await?;
+    sleep(Duration::from_secs(2)).await;
+    let report = client.inspect(run).await?;
+    assert_eq!(report.spent.model_calls, 1, "it asked again too early");
+    assert!(!stopped(&report));
+    client.call(Request::Cancel { run }).await?;
+    client.all_rest().await
+}
+
+#[tokio::test]
+async fn runs_queued_for_a_full_server_hold_no_place_and_spend_no_working_time() -> TestResult {
+    let script = json!([{ "delay_ms": 700, "reply": reply("slow") }]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let mut runs = Vec::new();
+    for n in 0..6 {
+        client.agent(&format!("a{n}")).await?;
+        let mut short = budget();
+        short.active_secs = 3;
+        runs.push(client.start(&format!("a{n}"), "work", Some(short)).await?);
+    }
+    client.until(runs[5], |r| r.attempts == 1).await?;
+    let first = client.inspect(runs[1]).await?;
+    assert_eq!(
+        first.run.status,
+        RunState::Running,
+        "claimed although one is being served"
+    );
+    for run in runs {
+        let report = client.until(run, stopped).await?;
+        assert_eq!(
+            report.run.result.as_deref(),
+            Some("slow"),
+            "{:?}",
+            report.objective
+        );
+        assert!(report.objective.is_some_and(|o| o.spent.active_secs < 3));
+    }
+    client.all_rest().await
+}
+
+#[tokio::test]
+async fn resuming_before_the_server_allows_it_stops_again_without_asking() -> TestResult {
+    let script = json!([{ "reply": busy(80_000) }]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let mut client = fixture.start().await?;
+    let run = client.start("main", "work", Some(budget())).await?;
+    for restart in [false, true] {
+        if restart {
+            client.runtime.shutdown().await;
+            drop(client);
+            client = fixture.start().await?;
+            client.objective(run, ObjectiveAction::Resume).await?;
+        }
+        let report = client.until(run, stopped).await?;
+        let objective = report.objective.ok_or("no objective")?;
+        assert_eq!(objective.stop, Some(ObjectiveStop::Unavailable));
+        let detail = objective.stop_detail.unwrap_or_default();
+        assert!(detail.starts_with("at capacity; next try in"), "{detail}");
+        assert_eq!(report.spent.model_calls, 1);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn slow_replies_from_one_server_leave_places_for_another() -> TestResult {
+    let script = json!([{ "delay_ms": 4000, "reply": reply("late") }]);
+    let fixture = Fixture::new(Machine::with(1, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let slow = client.submit("main", "work").await?;
+    client.until(slow, |r| r.steps.len() == 1).await?;
+    client.agent("sora").await?;
+    let begun = Instant::now();
+    let note = client.submit("sora", "a question").await?;
+    client.until(note, |r| r.attempts == 1).await?;
+    assert!(
+        begun.elapsed() < Duration::from_secs(2),
+        "it waited for a place"
+    );
+    client.finished(slow).await?;
+    client.finished(note).await?;
+    client.all_rest().await
 }

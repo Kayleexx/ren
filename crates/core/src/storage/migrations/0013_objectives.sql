@@ -27,6 +27,13 @@ CREATE TABLE objectives (
     created_at  INTEGER NOT NULL
 ) STRICT;
 
+CREATE TABLE refusals (
+    server   TEXT PRIMARY KEY,
+    reason   TEXT NOT NULL,
+    asked_ms INTEGER NOT NULL CHECK (asked_ms > 0),
+    until    INTEGER NOT NULL
+) STRICT;
+
 CREATE TABLE context_blocks_next (
     invocation_id TEXT NOT NULL REFERENCES model_invocations (id),
     position      INTEGER NOT NULL,

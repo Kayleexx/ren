@@ -309,6 +309,48 @@ impl super::Database {
         Ok(std::time::Duration::from_millis(left.unsigned_abs()))
     }
 
+    pub fn refused(
+        &mut self,
+        server: &str,
+        reason: &str,
+        asked: std::time::Duration,
+    ) -> Result<(), StorageError> {
+        let Ok(asked) = i64::try_from(asked.as_millis()) else {
+            return Ok(());
+        };
+        self.write(|tx| {
+            let now = tx.now().0;
+            tx.execute("DELETE FROM refusals WHERE until <= ?1", [now])?;
+            tx.execute(
+                "INSERT INTO refusals VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (server) DO UPDATE SET reason = excluded.reason,
+                     asked_ms = excluded.asked_ms, until = excluded.until",
+                params![server, reason, asked, now.saturating_add(asked)],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn refusal(
+        &mut self,
+        server: &str,
+    ) -> Result<Option<(String, std::time::Duration)>, StorageError> {
+        self.write(|tx| {
+            let now = tx.now().0;
+            let found: Option<(String, i64, i64)> = tx
+                .query_row(
+                    "SELECT reason, asked_ms, until FROM refusals WHERE server = ?1 AND until > ?2",
+                    params![server, now],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()?;
+            Ok(found.map(|(reason, asked, until)| {
+                let left = (until - now).min(asked).unsigned_abs();
+                (reason, std::time::Duration::from_millis(left))
+            }))
+        })
+    }
+
     pub fn wait_begins(&mut self, execution: &super::Execution) -> Result<(), StorageError> {
         self.write(|tx| {
             super::execution::owned(tx, execution)?;

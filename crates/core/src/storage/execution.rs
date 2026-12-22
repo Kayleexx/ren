@@ -436,14 +436,17 @@ fn repeats(tx: &Tx<'_>, execution: &Execution, call: &ToolCall) -> Result<u32, S
     Ok(tx.query_row(
         "SELECT count(*) FROM tool_operations o
          WHERE o.task_id = ?1 AND o.tool = ?2 AND substr(o.arguments_json, 1, 160) = substr(?3, 1, 160)
-         AND o.arguments_json = ?3 AND o.superseded = 0 AND o.folded = 0 AND NOT EXISTS (SELECT 1 FROM session_messages m
+         AND o.arguments_json = ?3 AND o.superseded = 0 AND o.folded = 0
+         AND instr(coalesce(o.outcome_json, ''), ?5) != 2
+         AND NOT EXISTS (SELECT 1 FROM session_messages m
              WHERE m.invocation_id = o.invocation_id AND (m.superseded = 1
                  OR m.seq <= coalesce((SELECT resumed FROM objectives WHERE run_id = ?4), 0)))",
         params![
             execution.task.to_string(),
             call.name,
             call.arguments.to_string(),
-            execution.run.to_string()
+            execution.run.to_string(),
+            format!("error: {EXCESS_CALLS}")
         ],
         |row| row.get(0),
     )?)

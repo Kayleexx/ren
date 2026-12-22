@@ -273,6 +273,8 @@ impl Harness<'_> {
     ) -> Result<(), RunError> {
         let mut waiting = calls.into_iter();
         let mut running = JoinSet::new();
+        let room = turn_room(execution);
+        let mut shown = 0;
         loop {
             while running.len() < self.governor.tool_width() {
                 let Some((operation, call)) = waiting.next() else {
@@ -295,6 +297,13 @@ impl Harness<'_> {
             };
             let (operation, call, outcome) =
                 done.map_err(|error| RunError::Failed(format!("tool crashed: {error}")))?;
+            let outcome = outcome.and_then(|output| {
+                if shown > 0 && shown + output.len() > room {
+                    return Err(overfull());
+                }
+                shown += output.len();
+                Ok(output)
+            });
             let succeeded = outcome.is_ok();
             let output = self.clean(&outcome.unwrap_or_else(|error| format!("error: {error}")));
             let call_id = call.id.clone();
@@ -628,6 +637,18 @@ fn independent(pending: &Pending) -> bool {
                     | Tool::StopHelper
             )
         )
+}
+
+fn turn_room(execution: &Execution) -> usize {
+    let (context, output) = execution.config.model.token_limits();
+    context.saturating_sub(output) as usize * 3 / 2
+}
+
+fn overfull() -> String {
+    format!(
+        "{EXCESS_CALLS}: this result does not fit beside the others from this step; use those \
+         first, then ask again for this one"
+    )
 }
 
 fn excess() -> String {

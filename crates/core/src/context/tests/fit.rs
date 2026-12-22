@@ -96,7 +96,14 @@ fn eviction_comes_in_batches_and_never_changes_what_was_already_decided() {
             .filter(|e| e.shortened)
             .map(|e| (e.seq, e.message.content.clone()))
             .collect();
-        let folds = evict(&mut history, run, room, &keep, &mut steps);
+        let folds = evict(
+            &mut history,
+            run,
+            room,
+            &keep,
+            &words("read every file"),
+            &mut steps,
+        );
         batches += usize::from(!folds.is_empty());
         let total: usize = history.iter().map(|e| tokens(&e.message)).sum();
         assert!(total <= room, "{turn}: {total}");
@@ -133,7 +140,14 @@ fn evidence_cited_for_many_requirements_cannot_fill_the_context() {
     let run = RunId::new(Uuid::from_u128(1));
     let mut history = reads(60);
     let keep: Vec<String> = (0..60).map(|turn| format!("c{turn}")).collect();
-    let folds = evict(&mut history, run, 12_000, &keep, &mut Vec::new());
+    let folds = evict(
+        &mut history,
+        run,
+        12_000,
+        &keep,
+        &words("read every file"),
+        &mut Vec::new(),
+    );
     let total: usize = history.iter().map(|e| tokens(&e.message)).sum();
     assert!(total <= 12_000 && !folds.is_empty(), "{total}");
 }
@@ -155,7 +169,14 @@ fn an_evicted_result_keeps_the_lines_the_request_asks_about() {
     let shortened = stub(&call, &result, &asked);
     assert!(shortened.contains("value: JUNIPER"), "{shortened}");
     assert!(shortened.len() < 700, "{shortened}");
-    assert!(stub(&call, "nothing relevant", &asked).starts_with("[result omitted"));
+    assert!(stub(&call, "", &asked).starts_with("[result omitted"));
+    let blind = words("remember what matters");
+    let log = "INFO tick 1\n".repeat(80) + "ERROR disk 7 failed\n" + &"INFO tick 2\n".repeat(80);
+    assert!(stub(&call, &log, &blind).contains("ERROR disk 7 failed"));
+    let kept = stub(&call, &format!("{result}\n"), &blind);
+    assert!(kept.contains("value: "), "{kept}");
+    let prose = "First line says why.\nThen how it is done.\nAnd at last who did it.";
+    assert!(stub(&call, prose, &blind).contains("First line says why."));
 }
 
 #[test]
@@ -188,7 +209,14 @@ fn any_number_of_helper_reports_fits_and_what_the_user_said_stays() {
             history.push(next);
         }
         let run = history[0].run;
-        evict(&mut history, run, 6_000, &[], &mut steps);
+        evict(
+            &mut history,
+            run,
+            6_000,
+            &[],
+            &words("coordinate"),
+            &mut steps,
+        );
         let size: usize = history.iter().map(|e| tokens(&e.message)).sum();
         assert!(size <= 6_000, "{size} after {n}");
     }

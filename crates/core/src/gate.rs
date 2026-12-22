@@ -12,7 +12,7 @@ use tokio::{
 
 const LONGEST: Duration = Duration::from_secs(60);
 const DOUBLINGS: u32 = 8;
-const FARTHEST: Duration = Duration::from_secs(24 * 60 * 60);
+const FARTHEST: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 #[derive(Clone, Debug)]
 struct Refusal {
@@ -29,8 +29,24 @@ impl Refusal {
 }
 
 #[derive(Debug)]
+struct Pool {
+    places: Semaphore,
+    background: tokio::sync::Mutex<()>,
+}
+
+impl Pool {
+    fn new(places: usize) -> Self {
+        Self {
+            places: Semaphore::new(places),
+            background: tokio::sync::Mutex::new(()),
+        }
+    }
+}
+
+#[derive(Debug)]
 pub(crate) struct ServerGate {
-    slots: Arc<Semaphore>,
+    pub(crate) id: String,
+    pool: Arc<Pool>,
     refusal: watch::Sender<Option<Refusal>>,
     turn: tokio::sync::Mutex<()>,
 }
@@ -45,8 +61,8 @@ pub(crate) struct Pass<'a> {
 
 #[derive(Debug, Default)]
 pub(crate) struct ServerGates {
-    slots: Mutex<HashMap<String, Arc<Semaphore>>>,
-    models: Mutex<HashMap<(String, String), Arc<ServerGate>>>,
+    pools: Mutex<HashMap<String, Arc<Pool>>>,
+    models: Mutex<HashMap<String, Arc<ServerGate>>>,
 }
 
 impl ServerGates {
@@ -57,40 +73,43 @@ impl ServerGates {
         model: &str,
         limit: u32,
         shared: bool,
-    ) -> Arc<ServerGate> {
-        let account = key.map_or_else(String::new, |key| {
-            format!("{:?}", Sha256::digest(key.expose()))
-        });
+    ) -> (Arc<ServerGate>, bool) {
+        let digest = |text: &str| {
+            Sha256::digest(text)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        };
+        let account = key.map_or_else(String::new, |key| digest(key.expose()));
         let account = format!("{server} {account}");
-        let pool = if shared {
+        let id = digest(&format!("{account} {model}"));
+        let place = if shared {
             "this machine".to_owned()
         } else {
             account.clone()
         };
-        let slots = Arc::clone(
-            crate::agent::lock(&self.slots)
-                .entry(pool)
-                .or_insert_with(|| Arc::new(Semaphore::new(limit as usize))),
+        let pool = Arc::clone(
+            crate::agent::lock(&self.pools)
+                .entry(place)
+                .or_insert_with(|| Arc::new(Pool::new(limit as usize))),
         );
-        Arc::clone(
-            crate::agent::lock(&self.models)
-                .entry((account, model.to_owned()))
-                .or_insert_with(|| Arc::new(ServerGate::new(slots))),
-        )
+        let mut models = crate::agent::lock(&self.models);
+        let fresh = !models.contains_key(&id);
+        let gate = models
+            .entry(id.clone())
+            .or_insert_with(|| Arc::new(ServerGate::new(id, pool)));
+        (Arc::clone(gate), fresh)
     }
 }
 
 impl ServerGate {
-    fn new(slots: Arc<Semaphore>) -> Self {
+    fn new(id: String, pool: Arc<Pool>) -> Self {
         Self {
-            slots,
+            id,
+            pool,
             refusal: watch::Sender::new(None),
             turn: tokio::sync::Mutex::new(()),
         }
-    }
-
-    pub(crate) fn full(&self) -> bool {
-        self.slots.available_permits() == 0
     }
 
     pub(crate) fn refusing(&self) -> bool {
@@ -132,12 +151,28 @@ impl ServerGate {
         }
     }
 
+    pub(crate) fn try_pass(&self) -> Option<Pass<'_>> {
+        if self.current().is_some() {
+            return None;
+        }
+        self.pool.places.try_acquire().ok().map(|slot| Pass {
+            _slot: slot,
+            _turn: None,
+        })
+    }
+
     pub(crate) async fn pass<'a>(
         &'a self,
         turn: Option<Turn<'a>>,
+        background: bool,
     ) -> Result<Option<Pass<'a>>, String> {
+        let _lane = match background {
+            true => Some(self.pool.background.lock().await),
+            false => None,
+        };
         let slot = self
-            .slots
+            .pool
+            .places
             .acquire()
             .await
             .map_err(|_| "model queue closed".to_owned())?;
@@ -167,6 +202,21 @@ impl ServerGate {
         });
     }
 
+    pub(crate) fn restore(&self, reason: &str, left: Duration) {
+        let until = Instant::now() + left;
+        self.refusal.send_if_modified(|refusal| {
+            let unknown = refusal.is_none();
+            if unknown {
+                *refusal = Some(Refusal {
+                    until,
+                    count: 1,
+                    reason: reason.to_owned(),
+                });
+            }
+            unknown
+        });
+    }
+
     pub(crate) fn open(&self) {
         self.refusal
             .send_if_modified(|refusal| refusal.take().is_some());
@@ -179,7 +229,11 @@ impl ServerGate {
 
 pub(crate) fn pause(count: u32, retry_after: Option<Duration>) -> Duration {
     let grown = (Duration::from_millis(250) * 2_u32.saturating_pow(count)).min(LONGEST);
-    let wait = grown.max(retry_after.unwrap_or_default().min(FARTHEST));
+    let wait = grown.max(
+        retry_after
+            .filter(|asked| *asked <= FARTHEST)
+            .unwrap_or_default(),
+    );
     let noise = std::time::UNIX_EPOCH
         .elapsed()
         .map_or(0, |elapsed| elapsed.subsec_micros() % 256);

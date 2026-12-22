@@ -58,6 +58,9 @@ fn excerpt(result: &str, asked: &std::collections::BTreeSet<String>) -> Vec<Stri
         .filter(|(score, ..)| *score > 0)
         .collect();
     scored.sort_by_key(|&(score, index, _)| (std::cmp::Reverse(score), index));
+    if scored.is_empty() {
+        return standing_out(result);
+    }
     let best = scored.first().map_or(0, |&(score, ..)| score);
     scored.retain(|&(score, ..)| score * 4 >= best);
     scored.truncate(KEPT_LINES);
@@ -65,6 +68,32 @@ fn excerpt(result: &str, asked: &std::collections::BTreeSet<String>) -> Vec<Stri
     scored
         .iter()
         .map(|(_, _, line)| line.chars().take(KEPT_LINE_CHARS).collect())
+        .collect()
+}
+
+fn standing_out(result: &str) -> Vec<String> {
+    let shape = |line: &str| line.replace(|c: char| c.is_ascii_digit(), "#");
+    let lines: Vec<&str> = result.lines().filter(|l| !l.trim().is_empty()).collect();
+    let mut seen: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    for line in &lines {
+        *seen.entry(shape(line)).or_default() += 1;
+    }
+    let repetitive = seen.len() * 2 < lines.len();
+    let kept: Vec<&&str> = lines
+        .iter()
+        .filter(|line| !repetitive || seen.get(&shape(line)) == Some(&1))
+        .collect();
+    let last = if repetitive { kept.last() } else { None };
+    let first = kept.iter().take(KEPT_LINES - 1);
+    let mut chosen: Vec<&str> = first.map(|line| **line).collect();
+    if let Some(last) = last
+        && !chosen.contains(last)
+    {
+        chosen.push(last);
+    }
+    chosen
+        .iter()
+        .map(|line| line.chars().take(KEPT_LINE_CHARS).collect())
         .collect()
 }
 
@@ -79,7 +108,7 @@ pub(super) fn stub(
         return format!("[result omitted to save room; call `{summary}` again if you need it]");
     }
     format!(
-        "{SHORTENED}; the lines that match the request:\n{}\ncall again only if you need more than this]",
+        "{SHORTENED}; the lines most likely to matter:\n{}\ncall again only if you need more than this]",
         kept.join("\n")
     )
 }
@@ -146,6 +175,7 @@ pub(super) fn evict(
     current: RunId,
     room: usize,
     keep: &[String],
+    asked: &std::collections::BTreeSet<String>,
     steps: &mut Vec<String>,
 ) -> Vec<Fold> {
     let own: Vec<usize> = (0..history.len())
@@ -169,10 +199,6 @@ pub(super) fn evict(
         .flat_map(|&i| history[i].message.tool_calls.iter())
         .map(|call| (call.id.clone(), call.clone()))
         .collect();
-    let asked = own
-        .first()
-        .map(|&i| words(&history[i].message.content))
-        .unwrap_or_default();
     let newest = own
         .iter()
         .rposition(|&i| history[i].message.role == Role::Assistant)
@@ -203,7 +229,7 @@ pub(super) fn evict(
             .as_ref()
             .and_then(|id| calls.get(id))
         {
-            Some(call) => stub(call, &entry.message.content, &asked),
+            Some(call) => stub(call, &entry.message.content, asked),
             None => {
                 let mut text = std::mem::take(&mut entry.message.content);
                 text.truncate(text.floor_char_boundary(REPORT_BYTES));
@@ -240,7 +266,7 @@ pub(super) fn evict(
                     dropped[q] = true;
                     total = total.saturating_sub(size[q]);
                     let entry = &history[own[q]];
-                    let shown = remembered(named(entry).map(|(call, _)| call), entry, &asked);
+                    let shown = remembered(named(entry).map(|(call, _)| call), entry, asked);
                     steps.extend(shown.clone());
                     folds.push(Fold {
                         seq: entry.seq,
@@ -263,7 +289,7 @@ pub(super) fn evict(
             }
             dropped[p] = true;
             total = total.saturating_sub(size[p]);
-            let shown = remembered(None, entry, &asked);
+            let shown = remembered(None, entry, asked);
             steps.extend(shown.clone());
             folds.push(Fold {
                 seq: entry.seq,

@@ -25,12 +25,9 @@ pub(super) async fn exchange(
             false => ModelError::Interrupted(unreachable(&error, endpoint).to_string()),
         })?;
     let status = response.status();
-    let retry_after = response
-        .headers()
-        .get(header::RETRY_AFTER)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse().ok())
-        .map(Duration::from_secs);
+    let named = |name| response.headers().get(name).and_then(|v| v.to_str().ok());
+    let retry_after =
+        named(header::RETRY_AFTER).and_then(|asked| wait_asked(asked, named(header::DATE)));
     let mut whole = Vec::new();
     let mut pending = Vec::new();
     let cut = |error: reqwest::Error| match status.is_success() {
@@ -61,6 +58,61 @@ pub(super) async fn exchange(
         return Err(classify(status, &body, retry_after));
     }
     Ok(whole)
+}
+
+fn wait_asked(asked: &str, sent: Option<&str>) -> Option<Duration> {
+    if let Ok(seconds) = asked.trim().parse() {
+        return Some(Duration::from_secs(seconds));
+    }
+    let until = http_date(asked)?;
+    let now = sent.and_then(http_date).or_else(|| {
+        let now = std::time::UNIX_EPOCH.elapsed().ok()?;
+        Some(now.as_secs())
+    })?;
+    Some(Duration::from_secs(until.saturating_sub(now)))
+}
+
+fn http_date(text: &str) -> Option<u64> {
+    const MONTHS: &str = "janfebmaraprmayjunjulaugsepoctnovdec";
+    let mut month = None;
+    let mut clock = None;
+    let mut numbers = Vec::new();
+    for word in text
+        .split([' ', ',', '-'])
+        .skip(1)
+        .filter(|word| !word.is_empty())
+    {
+        if let Some((hour, rest)) = word.split_once(':') {
+            let (minute, second) = rest.split_once(':')?;
+            let part = |text: &str, below: u64| text.parse::<u64>().ok().filter(|n| *n < below);
+            clock = Some(part(hour, 24)? * 3600 + part(minute, 60)? * 60 + part(second, 61)?);
+        } else if let Ok(number) = word.parse::<u64>() {
+            numbers.push(number);
+        } else if word.len() == 3 && month.is_none() {
+            let at = MONTHS.find(&word.to_ascii_lowercase())?;
+            month = (at % 3 == 0).then_some(at as u64 / 3 + 1);
+        }
+    }
+    let (&[day, year], month) = (numbers.as_slice(), month?) else {
+        return None;
+    };
+    let year = match year {
+        0..70 => year + 2000,
+        70..100 => year + 1900,
+        1970..10_000 => year,
+        _ => return None,
+    };
+    if !(1..=31).contains(&day) {
+        return None;
+    }
+    let shifted = if month > 2 { year } else { year - 1 };
+    let from_march = (month + 9) % 12;
+    let days = 365 * shifted + shifted / 4 - shifted / 100
+        + shifted / 400
+        + (153 * from_march + 2) / 5
+        + day
+        - 1;
+    (days.checked_sub(719_468)? * 86_400).checked_add(clock?)
 }
 
 fn unreachable(error: &reqwest::Error, endpoint: &Endpoint) -> ModelError {
@@ -153,6 +205,41 @@ fn refusal_code(body: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wait_is_read_as_seconds_or_any_http_date_by_the_servers_own_clock() {
+        for date in [
+            "Sun, 06 Nov 1994 08:49:37 GMT",
+            "Sunday, 06-Nov-94 08:49:37 GMT",
+            "Sun Nov  6 08:49:37 1994",
+        ] {
+            assert_eq!(http_date(date), Some(784_111_777), "{date}");
+        }
+        assert_eq!(
+            http_date("Thu, 29 Feb 2024 00:00:00 GMT"),
+            Some(1_709_164_800)
+        );
+        assert_eq!(http_date("Thu, 01 Jan 1970 00:00:00 GMT"), Some(0));
+        let sent = Some("Sun, 06 Nov 1994 08:49:07 GMT");
+        let asked = |text| wait_asked(text, sent).map(|wait| wait.as_secs());
+        assert_eq!(asked("Sun, 06 Nov 1994 08:49:37 GMT"), Some(30));
+        assert_eq!(asked("Sun, 06 Nov 1994 08:00:00 GMT"), Some(0));
+        assert_eq!(asked(" 120 "), Some(120));
+        for wrong in [
+            "",
+            "soon",
+            "-5",
+            "1.5",
+            "99999999999999999999999",
+            "Sun, 06 Nov 1994 25:00:00 GMT",
+            "Sun, 41 Nov 1994 08:49:37 GMT",
+            "Sun, 06 Foo 1994 08:49:37 GMT",
+            "Sun, 06 Nov 99999999999999 08:49:37 GMT",
+        ] {
+            assert_eq!(asked(wrong), None, "{wrong}");
+        }
+        assert!(wait_asked("Sun, 06 Nov 1994 08:49:37 GMT", None).is_some());
+    }
 
     #[test]
     fn failures_are_classified() {

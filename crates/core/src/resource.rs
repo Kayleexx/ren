@@ -216,7 +216,7 @@ impl Admission<'_> {
 
     pub(crate) async fn regain(&self) {
         if !self.held.load(Ordering::SeqCst) {
-            let again = self.governor.admit(|_| {}).await;
+            let again = self.governor.readmit().await;
             again.held.store(false, Ordering::SeqCst);
             self.held.store(true, Ordering::SeqCst);
         }
@@ -336,8 +336,16 @@ impl Governor {
     }
 
     /// Waits for a place. `blocked` hears each new reason for waiting.
-    pub(crate) async fn admit(&self, mut blocked: impl FnMut(&'static str)) -> Admission<'_> {
+    pub(crate) async fn admit(&self, blocked: impl FnMut(&'static str)) -> Admission<'_> {
         let _turn = self.turn.lock().await;
+        self.place(blocked).await
+    }
+
+    async fn readmit(&self) -> Admission<'_> {
+        self.place(|_| {}).await
+    }
+
+    async fn place(&self, mut blocked: impl FnMut(&'static str)) -> Admission<'_> {
         let mut told = None;
         loop {
             let freed = self.freed.notified();
