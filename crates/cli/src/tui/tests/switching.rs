@@ -21,6 +21,25 @@ fn the_lounge_shows_every_agent_and_opens_the_chosen_one() -> TestResult {
 }
 
 #[test]
+fn the_journal_stays_visible_beside_the_creatures_at_every_height() -> TestResult {
+    let mut app = app()?;
+    app.runs = vec![task(1, "sora", RunState::Completed)?];
+    app.home = true;
+    let theme = unicode(&app);
+    for crowd in [0, 5] {
+        for n in 0..crowd {
+            app.agents.push(agent(&format!("agent{n}"))?);
+        }
+        for height in 24..50 {
+            let shown = drawn(&app, &theme, 90, height)?;
+            assert!(shown.contains("today"), "{height}\n{shown}");
+            assert!(height < 30 || shown.contains('▀'), "{height}\n{shown}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn another_agent_finishing_is_announced_without_switching() -> TestResult {
     let mut app = app()?;
     app.runs = vec![task(1, "sora", RunState::Running)?];

@@ -115,7 +115,7 @@ pub(super) fn draw(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) 
     let bottom = area.bottom();
     let row = |y: u16| Rect::new(x, y.min(bottom), width, u16::from(y < bottom));
     let ellipsis = theme.glyphs.ellipsis;
-    let mut y = area.y + u16::from(area.height >= 20) + area.height.saturating_sub(24) / 2;
+    let mut y = area.y + u16::from(area.height >= 24) + area.height.saturating_sub(24) / 2;
 
     let working = app
         .runs
@@ -154,8 +154,10 @@ pub(super) fn draw(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) 
 
     let chosen = app.chosen_tile();
     let columns = usize::from(width / TILE).max(1);
-    let art =
-        app.prefs.mascot && usize::from(area.height) >= theme.creature_rows() + 9 && width >= TILE;
+    let journal = 11 + usize::from(app.agents.len() > columns);
+    let art = app.prefs.mascot
+        && usize::from(area.height) >= theme.creature_rows() + journal
+        && width >= TILE;
     let above = if art { theme.creature_rows() as u16 } else { 0 };
     let tall = above + 4;
     let shown = window(chosen, app.agents.len(), columns);
