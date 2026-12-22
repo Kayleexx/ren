@@ -287,6 +287,35 @@ struct Parent<'a> {
     config: &'a RunConfig,
 }
 
+pub(super) fn crossing(tx: &Tx<'_>, run: RunId) -> Result<Option<String>, StorageError> {
+    let found: Option<(String, String, String)> = tx
+        .prepare_cached(
+            "SELECT c.config_json, p.config_json, s.agent_id FROM runs c
+             JOIN runs p ON p.id = c.parent_run JOIN sessions s ON s.id = c.session_id
+             WHERE c.id = ?1 AND c.config_json IS NOT NULL AND p.config_json IS NOT NULL",
+        )?
+        .query_row([run.to_string()], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .optional()?;
+    let Some((child, parent, agent)) = found else {
+        return Ok(None);
+    };
+    let child: RunConfig = serde_json::from_str(&child)?;
+    let parent: RunConfig = serde_json::from_str(&parent)?;
+    if child.model.place() == parent.model.place()
+        || super::agents::own_model(tx, &agent)?.is_some_and(|own| own.takes_outside_work)
+    {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "permission to pass work between {} and {} was withdrawn; nothing more is sent, and what \
+         was already sent cannot be taken back",
+        parent.model.describe(),
+        child.model.describe()
+    )))
+}
+
 fn config_of(tx: &Tx<'_>, run: RunId) -> Result<RunConfig, StorageError> {
     let pinned: String = tx.query_row(
         "SELECT config_json FROM runs WHERE id = ?1",

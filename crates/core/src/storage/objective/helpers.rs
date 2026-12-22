@@ -141,7 +141,10 @@ pub(in crate::storage) fn deliver(tx: &Tx<'_>, execution: &Execution) -> Result<
             },
         )?
         .collect::<Result<Vec<_>, _>>()?;
-    for (child, agent, status, mut text, call) in finished {
+    for (child, agent, mut status, mut text, call) in finished {
+        if let Some(reason) = crate::storage::delegate::crossing(tx, parse_id(child.clone())?)? {
+            (status, text) = ("failed".to_owned(), reason);
+        }
         crate::storage::runs::truncate(&mut text, MAX_REPORT);
         let body = match status.as_str() {
             "completed" => format!("Report from @{agent} (cite it as {call}):\n{text}"),
@@ -323,6 +326,7 @@ fn reusable(
         )?;
         if pinned == Some(current.unsigned_abs())
             && !crate::storage::history::barred(tx, &owner, child)?
+            && crate::storage::delegate::crossing(tx, child)?.is_none()
             && crate::storage::freshness::completed_holds(tx, child)?
         {
             return Ok(Some(child));

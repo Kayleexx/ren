@@ -187,3 +187,53 @@ async fn learning_never_shows_a_conversation_to_a_model_that_did_not_have_it() -
     assert_eq!(client.learning(None).await?.last_error, None);
     Ok(())
 }
+
+#[tokio::test]
+async fn withdrawing_outside_work_stops_a_helper_that_was_already_working() -> TestResult {
+    let mut script = coordinator();
+    let rules = script.as_array_mut().ok_or("no rules")?;
+    rules.insert(
+        0,
+        json!({ "seen": "was withdrawn", "reply": reply("finished without it") }),
+    );
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    client.agent("sora").await?;
+    client.allow_delegation("main").await?;
+    let settings = own(
+        &fixture,
+        "sora.json",
+        json!([{ "delay_ms": 1500, "reply": reply("from the other model") }]),
+    )?;
+    let allowed = |takes_outside_work| {
+        Some(OwnModel {
+            settings: settings.clone(),
+            takes_outside_work,
+        })
+    };
+    give(&client, "sora", allowed(true)).await?;
+    let run = client.start("main", "coordinate", Some(budget())).await?;
+    client
+        .until(run, |r| {
+            r.children.iter().any(|c| c.status == RunState::Running)
+        })
+        .await?;
+    give(&client, "sora", allowed(false)).await?;
+    let report = client.until(run, stopped).await?;
+    assert_eq!(
+        report.run.result.as_deref(),
+        Some("finished without it"),
+        "{report:?}"
+    );
+    let helper = report.children.first().ok_or("no helper")?;
+    assert_eq!(helper.status, RunState::Failed, "{helper:?}");
+    assert!(
+        helper
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("cannot be taken back")),
+        "{helper:?}"
+    );
+    assert_eq!(helper.result, None);
+    Ok(())
+}

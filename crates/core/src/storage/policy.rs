@@ -65,6 +65,10 @@ pub(super) fn enforce_in(tx: &Tx<'_>, run: RunId) -> Result<bool, StorageError> 
     if super::is_terminal(run_status(tx, run)?) {
         return Ok(true);
     }
+    if let Some(reason) = super::delegate::crossing(tx, run)? {
+        finish(tx, run, RunState::Failed, None, Some(&reason))?;
+        return Ok(true);
+    }
     let changed = notice::changed(tx, run)?;
     if changed.is_empty() {
         return Ok(false);
