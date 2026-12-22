@@ -113,13 +113,14 @@ impl Database {
                  (SELECT count(*) FROM tool_operations o
                   WHERE o.invocation_id = t.id AND o.status = 'succeeded' AND o.superseded = 0
                     AND 2 > (
-                        SELECT coalesce(sum(CASE WHEN p.folded > 0 THEN 1 ELSE 2 END), 0)
+                        SELECT coalesce(sum(e.weight), 0) FROM (
+                        SELECT CASE WHEN p.folded > 0 THEN 1 ELSE 2 END AS weight
                         FROM tool_operations p
                         WHERE p.task_id = ?1 AND p.status = 'succeeded'
                           AND p.superseded = 0 AND p.rowid < o.rowid
                           AND length(p.outcome_json) = length(o.outcome_json)
                           AND substr(p.outcome_json, 1, 160) = substr(o.outcome_json, 1, 160)
-                          AND p.outcome_json = o.outcome_json))
+                          AND p.outcome_json = o.outcome_json LIMIT 2) e))
                  + (SELECT count(*) FROM runs c WHERE c.parent_run = ?4
                     AND c.delivered > t.seq AND c.delivered < t.until),
                  (SELECT count(*) FROM tool_operations o

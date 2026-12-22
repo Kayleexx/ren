@@ -395,8 +395,9 @@ fn view(tx: &Tx<'_>, root: RunId, detailed: bool) -> Result<Option<ObjectiveView
 
 fn files_read(tx: &Tx<'_>, root: RunId) -> Result<BTreeMap<String, String>, StorageError> {
     let mut statement = tx.prepare_cached(
-        "SELECT json_extract(o.arguments_json, '$.path'), o.call_id FROM tool_operations o
-         WHERE +o.task_id = (SELECT id FROM tasks WHERE run_id = ?1) AND o.tool = 'read_file'
+        "SELECT json_extract(o.arguments_json, '$.path'), o.call_id
+         FROM tool_operations o INDEXED BY tool_operations_reads
+         WHERE o.task_id = (SELECT id FROM tasks WHERE run_id = ?1) AND o.tool = 'read_file'
            AND o.status = 'succeeded' AND o.superseded = 0
          ORDER BY o.rowid DESC LIMIT ?2",
     )?;

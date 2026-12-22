@@ -55,6 +55,8 @@ CREATE INDEX session_messages_sent ON session_messages (session_id, seq)
     WHERE superseded = 0 AND folded < 2;
 CREATE INDEX session_messages_folded ON session_messages (run_id, seq)
     WHERE superseded = 0 AND folded = 2 AND shown IS NOT NULL;
+CREATE INDEX tool_operations_reads ON tool_operations (task_id)
+    WHERE tool = 'read_file' AND status = 'succeeded' AND superseded = 0;
 DROP INDEX tool_operations_by_task;
 CREATE INDEX tool_operations_by_task ON tool_operations (task_id, call_id);
 DROP INDEX model_invocations_by_attempt;

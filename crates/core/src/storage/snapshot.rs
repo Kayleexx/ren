@@ -368,12 +368,15 @@ impl Database {
                  WHERE session_id = ?1 AND seq = ?2",
             )?;
             let mut called = tx.prepare_cached(
-                "UPDATE tool_operations SET folded = 1 WHERE task_id = ?1 AND call_id =
-                     (SELECT tool_call_id FROM session_messages WHERE session_id = ?2 AND seq = ?3)",
+                "UPDATE tool_operations SET folded = 1 WHERE superseded = 0 AND invocation_id =
+                     (SELECT invocation_id FROM session_messages WHERE session_id = ?1 AND seq < ?2
+                          AND role = 'assistant' ORDER BY seq DESC LIMIT 1)
+                   AND call_id =
+                     (SELECT tool_call_id FROM session_messages WHERE session_id = ?1 AND seq = ?2)",
             )?;
             for Fold { seq, gone, shown } in folds {
                 fold.execute(params![session, seq, if gone { 2 } else { 1 }, shown])?;
-                called.execute(params![execution.task.to_string(), session, seq])?;
+                called.execute(params![session, seq])?;
             }
             drop((fold, called));
             tx.execute(
