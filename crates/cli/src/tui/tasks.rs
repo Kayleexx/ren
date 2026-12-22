@@ -187,6 +187,11 @@ pub(super) fn described(label: &str) -> String {
         "delegate" => format!("asked @{} for help", of("agent")),
         "recall_memory" => format!("searched memory for \"{}\"", of("query")),
         "remember" => format!("noted: {}", of("content")),
+        "progress" => match arguments["updates"].as_array().map_or(0, Vec::len) {
+            0 | 1 => "recorded progress".to_owned(),
+            n => format!("recorded progress on {n} requirements"),
+        },
+        "stop_helper" => "stopped a helper".to_owned(),
         _ => label.to_owned(),
     }
 }

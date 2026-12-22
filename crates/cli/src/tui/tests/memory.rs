@@ -167,7 +167,7 @@ fn typing_a_name_asks_once_at_a_time_and_enter_follows_the_suggestion() -> TestR
     assert_eq!(asked(&late), ["sq"]);
     assert!(app.memory.suggestions().is_empty());
     assert!(app.update(Msg::Names("sq".into(), Ok(found))).is_empty());
-    assert!(screen(&app, 120, 30)?.contains("SQLite · private"));
+    assert!(screen(&app, 120, 30)?.contains("SQLite - private"));
     let followed = press(&mut app, KeyCode::Enter);
     assert!(followed.iter().any(|e| matches!(e, Effect::Memory(ask)
         if matches!(&ask.graph, Some((_, query)) if query.entity.as_deref() == Some("sqlite")))));

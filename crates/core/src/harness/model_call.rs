@@ -3,7 +3,7 @@ use super::*;
 const MAX_RETRIES: u32 = 3;
 const MAX_TIGHTENING: u32 = 2;
 const MAX_CUTS: u32 = 2;
-const PATIENCE: Duration = Duration::from_secs(60);
+const PATIENCE: Duration = Duration::from_secs(2 * 60);
 const PATIENCE_IN_OBJECTIVE: Duration = Duration::from_secs(6 * 60 * 60);
 
 pub(super) enum Generated {

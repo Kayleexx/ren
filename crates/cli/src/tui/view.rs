@@ -41,9 +41,38 @@ pub(super) fn draw(app: &App, theme: &Theme, frame: &mut Frame<'_>) {
     // Setup is a screen of its own: nothing of the workspace shows behind it.
     if let Some(Overlay::Setup(setup)) = &app.overlay {
         setup_view::draw(app, setup, theme, frame);
-        return;
+    } else {
+        draw_workspace(app, theme, frame);
     }
-    draw_workspace(app, theme, frame);
+    if !theme.unicode {
+        for cell in &mut frame.buffer_mut().content {
+            if let Some(plain) = plain(cell.symbol()) {
+                cell.set_symbol(plain);
+            }
+        }
+    }
+}
+
+fn plain(symbol: &str) -> Option<&'static str> {
+    Some(match symbol {
+        "·" => "-",
+        "…" => "~",
+        "↑" | "▴" => "^",
+        "↓" | "▾" => "v",
+        "→" | "▸" | "›" | "❯" | "»" => ">",
+        "←" | "‹" => "<",
+        "↩" | "⏎" => "<",
+        "“" | "”" => "\"",
+        "’" | "‘" => "'",
+        "✓" => "+",
+        "✗" | "×" => "x",
+        "●" | "◆" | "■" => "*",
+        "○" | "◇" | "□" => "o",
+        "▲" => "!",
+        "│" | "┤" | "├" | "▎" | "▌" | "█" => "|",
+        "─" | "━" | "└" | "┘" | "┌" | "┐" | "╰" | "╭" | "╮" | "╯" => "-",
+        _ => return None,
+    })
 }
 
 fn draw_workspace(app: &App, theme: &Theme, frame: &mut Frame<'_>) {

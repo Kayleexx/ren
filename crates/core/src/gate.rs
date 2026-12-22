@@ -234,10 +234,11 @@ pub(crate) fn pause(count: u32, retry_after: Option<Duration>) -> Duration {
             .filter(|asked| *asked <= FARTHEST)
             .unwrap_or_default(),
     );
+    let spread = if wait > grown { LONGEST / 8 } else { LONGEST };
     let noise = std::time::UNIX_EPOCH
         .elapsed()
         .map_or(0, |elapsed| elapsed.subsec_micros() % 256);
-    wait.saturating_add(wait.min(LONGEST) * noise / 1024)
+    wait.saturating_add(wait.min(spread) * noise / 1024)
 }
 
 #[cfg(test)]

@@ -533,8 +533,10 @@ fn detail(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
                 ));
                 if index == page.graph_index {
                     let valid = match (claim.valid_from, claim.valid_until) {
-                        (Some(start), Some(end)) => format!("valid {} to {}", start.0, end.0),
-                        (Some(start), None) => format!("valid from {}", start.0),
+                        (Some(start), Some(end)) => {
+                            format!("valid {} to {}", moment(start.0), moment(end.0))
+                        }
+                        (Some(start), None) => format!("valid from {}", moment(start.0)),
                         _ => "valid dates unknown".to_owned(),
                     };
                     lines.push(Line::styled(
@@ -592,10 +594,11 @@ fn detail(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
                 lines.push(Line::styled(status, theme.muted));
             }
         }
-        lines.push(Line::styled(
-            "/ search · ↑/↓ choose · enter follow · esc back · t time · h all periods · g source",
-            theme.muted,
-        ));
+        let keys =
+            "/ search · ↑/↓ choose · enter follow · esc back · t time · h all periods · g source";
+        for line in wrap(keys, width) {
+            lines.push(Line::styled(line, theme.muted));
+        }
     }
     if !page.graph_focused() {
         match found {
@@ -898,9 +901,41 @@ fn note(
     sheet.lines
 }
 
+fn moment(ms: i64) -> String {
+    let (days, rest) = (
+        ms.div_euclid(86_400_000),
+        ms.rem_euclid(86_400_000) / 60_000,
+    );
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let of_era = shifted.rem_euclid(146_097);
+    let year = (of_era - of_era / 1_460 + of_era / 36_524 - of_era / 146_096) / 365;
+    let of_year = of_era - (365 * year + year / 4 - year / 100);
+    let shifted_month = (5 * of_year + 2) / 153;
+    let day = of_year - (153 * shifted_month + 2) / 5 + 1;
+    let month = (shifted_month + 2) % 12 + 1;
+    let year = year + era * 400 + i64::from(month <= 2);
+    match rest {
+        0 => format!("{year}-{month:02}-{day:02}"),
+        _ => format!(
+            "{year}-{month:02}-{day:02} {:02}:{:02} UTC",
+            rest / 60,
+            rest % 60
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moments_read_as_dates() {
+        assert_eq!(moment(0), "1970-01-01");
+        assert_eq!(moment(1_709_164_800_000), "2024-02-29");
+        assert_eq!(moment(1_700_000_000_000), "2023-11-14 22:13 UTC");
+        assert_eq!(moment(-86_400_000), "1969-12-31");
+    }
 
     #[test]
     fn a_title_is_the_first_clause_and_is_cut_between_words() {

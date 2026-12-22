@@ -122,12 +122,18 @@ pub(super) fn build(
             spans.push(Span::styled(text, style(i)));
             at += width;
         }
-        let joint = if row == mid { bar } else { rail };
-        spans.push(Span::styled(joint, theme.border));
+        let joint = |links: &[usize]| match (links.is_empty(), row == mid) {
+            (true, _) => " ",
+            (false, true) => bar,
+            (false, false) => rail,
+        };
+        spans.push(Span::styled(joint(&incoming), theme.border));
         at += 1;
         if row == mid {
             let boxed = if theme.unicode {
-                format!("┤ {centre} ├")
+                let from = if incoming.is_empty() { "│" } else { "┤" };
+                let to = if outgoing.is_empty() { "│" } else { "├" };
+                format!("{from} {centre} {to}")
             } else {
                 format!("[ {centre} ]")
             };
@@ -138,7 +144,7 @@ pub(super) fn build(
             at += box_width;
             spans.push(Span::raw(gap));
         }
-        spans.push(Span::styled(joint, theme.border));
+        spans.push(Span::styled(joint(&outgoing), theme.border));
         at += 1;
         if let Some(i) = right {
             let claim = &claims[i];
