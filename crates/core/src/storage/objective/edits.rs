@@ -13,6 +13,8 @@ pub(super) struct Edit {
 pub(super) enum Change {
     Goal {
         was: String,
+        #[serde(default)]
+        kept: Vec<String>,
     },
     Add {
         id: String,
@@ -74,7 +76,14 @@ pub(super) fn said(edits: &[Edit]) -> BTreeMap<&str, Said> {
 pub(super) fn described(edit: &Edit) -> String {
     let short = |text: &str| text.chars().take(MAX_TEXT).collect::<String>();
     let what = match &edit.change {
-        Change::Goal { was } => format!("goal changed; it was \"{}\"", short(was)),
+        Change::Goal { was, kept } if kept.is_empty() => {
+            format!("goal changed; it was \"{}\"", short(was))
+        }
+        Change::Goal { was, kept } => format!(
+            "goal changed; it was \"{}\"; you kept {}",
+            short(was),
+            kept.join(", ")
+        ),
         Change::Add { id, text } => format!("you added {id} \"{}\"", short(text)),
         Change::Reword { id, was, .. } => format!("you changed {id}; it was \"{}\"", short(was)),
         Change::Remove { id, was } => format!("you removed {id} \"{}\"", short(was)),
@@ -122,10 +131,19 @@ pub(super) fn edit(tx: &Tx<'_>, root: RunId, action: &ObjectiveAction) -> Result
             was: held(id)?,
             id: id.clone(),
         },
-        ObjectiveAction::Revise { goal } => {
+        ObjectiveAction::Revise { goal, keep } => {
             let goal = goal.trim();
             if goal.is_empty() || goal.len() > protocol::MAX_TASK_BYTES {
                 return Err(refuse("the goal is empty or too long"));
+            }
+            let since = goal_revision(&edits(tx, root)?);
+            for id in keep {
+                if !current
+                    .iter()
+                    .any(|r| &r.id == id && !r.removed && r.revision >= since)
+                {
+                    return Err(refuse("only a current requirement can be kept"));
+                }
             }
             let was = tx.query_row(
                 "SELECT goal FROM objectives WHERE run_id = ?1",
@@ -136,7 +154,10 @@ pub(super) fn edit(tx: &Tx<'_>, root: RunId, action: &ObjectiveAction) -> Result
                 "UPDATE objectives SET goal = ?2, revised_at = ?3 WHERE run_id = ?1",
                 params![root.to_string(), goal, tx.now().0],
             )?;
-            Change::Goal { was }
+            Change::Goal {
+                was,
+                kept: keep.clone(),
+            }
         }
         _ => return Ok(()),
     };
@@ -153,12 +174,19 @@ pub(super) fn edit(tx: &Tx<'_>, root: RunId, action: &ObjectiveAction) -> Result
          WHERE run_id = ?1",
         params![root.to_string(), revision, serde_json::to_string(&history)?],
     )?;
-    if let Some(id) = changed {
+    if let Some(id) = &changed {
         tx.execute(
             "UPDATE objectives SET checks = json_remove(checks, '$.\"' || ?2 || '\"')
              WHERE run_id = ?1 AND checks IS NOT NULL",
             params![root.to_string(), id],
         )?;
+    }
+    if changed.is_some()
+        || matches!(
+            history.last().map(|edit| &edit.change),
+            Some(Change::Goal { .. })
+        )
+    {
         helpers::stop_working_on(tx, root, &history)?;
     }
     super::forget_stall(tx, root)

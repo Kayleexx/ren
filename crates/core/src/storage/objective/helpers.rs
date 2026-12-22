@@ -18,55 +18,67 @@ pub(in crate::storage) fn active_helpers(
     )?)
 }
 
-pub(super) fn named(task: &str) -> Vec<&str> {
-    task.split_once(':').map_or_else(Vec::new, |(ids, _)| {
-        ids.split([',', ' ']).filter(|id| !id.is_empty()).collect()
-    })
-}
-
 pub(super) fn holders(
     tx: &Tx<'_>,
     root: RunId,
-) -> Result<Vec<(RunId, String, String)>, StorageError> {
+) -> Result<Vec<(RunId, String, Vec<String>)>, StorageError> {
     let mut statement = tx.prepare_cached(
         "WITH RECURSIVE tree (id) AS (SELECT ?1
              UNION ALL SELECT r.id FROM runs r JOIN tree t ON r.parent_run = t.id)
-         SELECT r.id, a.name, r.input FROM tree JOIN runs r ON r.id = tree.id
+         SELECT r.id, a.name, o.arguments_json FROM tree JOIN runs r ON r.id = tree.id
          JOIN sessions s ON s.id = r.session_id JOIN agents a ON a.id = s.agent_id
+         JOIN tool_operations o ON o.id = r.parent_operation
          WHERE r.id != ?1 AND r.status IN ('queued', 'running', 'waiting') ORDER BY r.rowid",
     )?;
     let rows = statement
         .query_map([root.to_string()], |row| {
-            Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get(1)?,
+                row.get::<_, String>(2)?,
+            ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
     rows.into_iter()
-        .map(|(run, agent, task)| Ok((parse_id(run)?, agent, task)))
+        .map(|(run, agent, arguments)| {
+            let ids = serde_json::from_str::<Delegation>(&arguments)
+                .map(|given| given.requirements)
+                .unwrap_or_default();
+            Ok((parse_id(run)?, agent, ids))
+        })
         .collect()
 }
 
 pub(in crate::storage) fn taken(
     tx: &Tx<'_>,
     parent: RunId,
-    task: &str,
+    wanted: &[String],
 ) -> Result<Option<String>, StorageError> {
-    let wanted = named(task);
     if wanted.is_empty() || !super::coordinator(tx, parent)? {
         return Ok(None);
     }
     let known = requirements(tx, parent)?;
     let held = holders(tx, parent)?;
-    for r in known.iter().filter(|r| wanted.contains(&r.id.as_str())) {
-        if r.removed {
-            return Ok(Some(format!("the user removed {}; do not assign it", r.id)));
-        }
-        if let Some((_, agent, _)) = held
-            .iter()
-            .find(|(_, _, task)| named(task).contains(&r.id.as_str()))
-        {
+    for id in wanted {
+        let Some(r) = known.iter().find(|r| r.id == *id) else {
+            let ids: Vec<&str> = known.iter().map(|r| r.id.as_str()).collect();
             return Ok(Some(format!(
-                "{} is already assigned to @{agent}; wait for its report or stop it first",
-                r.id
+                "there is no requirement {id}; recorded ids: {}",
+                ids.join(", ")
+            )));
+        };
+        if r.removed {
+            return Ok(Some(format!("the user removed {id}; do not assign it")));
+        }
+        if let Some(first) = r.waits.iter().find(|first| !wanted.contains(first)) {
+            return Ok(Some(format!(
+                "do not assign {id} yet: it waits for {first}; finish that first or assign both \
+                 to one helper"
+            )));
+        }
+        if let Some((_, agent, _)) = held.iter().find(|(_, _, ids)| ids.contains(id)) {
+            return Ok(Some(format!(
+                "{id} is already assigned to @{agent}; wait for its report or stop it first"
             )));
         }
     }
@@ -79,15 +91,14 @@ pub(super) fn stop_working_on(
     history: &[super::edits::Edit],
 ) -> Result<(), StorageError> {
     let said = super::edits::said(history);
-    let latest = history.last().map_or(0, |edit| edit.revision);
-    let gone = |id: &&str| {
-        said.get(id)
-            .is_some_and(|s| s.removed || s.revision == latest)
+    let latest = history.last();
+    let gone = |id: &String| match latest.map(|edit| &edit.change) {
+        Some(super::edits::Change::Goal { kept, .. }) => !kept.contains(id),
+        _ => said
+            .get(id.as_str())
+            .is_some_and(|s| s.removed || latest.is_some_and(|edit| s.revision == edit.revision)),
     };
-    let known = requirements(tx, root)?;
-    for (run, _, task) in holders(tx, root)? {
-        let mut ids = named(&task);
-        ids.retain(|id| known.iter().any(|r| r.id == *id));
+    for (run, _, ids) in holders(tx, root)? {
         if !ids.is_empty()
             && ids.iter().all(gone)
             && !crate::storage::is_terminal(crate::storage::execution::run_status(tx, run)?)

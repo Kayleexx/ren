@@ -82,9 +82,10 @@ impl Harness<'_> {
             // Read every turn, so a changed permission applies from the next call.
             let tools = if self.use_tools {
                 let (tools, delegates) = self.read(execution, |db, e| db.offered(e)).await?;
+                let coordinates = tools.contains(&Tool::Progress);
                 tools
                     .into_iter()
-                    .map(|tool| spec(tool, &delegates))
+                    .map(|tool| spec(tool, &delegates, coordinates))
                     .collect()
             } else {
                 Vec::new()
@@ -480,10 +481,8 @@ impl Harness<'_> {
                 return Ok(());
             }
             Ok(request) => {
-                self.read(execution, move |db, e| {
-                    db.delegate(e, operation, &request.agent, &request.task)
-                })
-                .await?
+                self.read(execution, move |db, e| db.delegate(e, operation, &request))
+                    .await?
             }
             Err(error) => Err(error),
         };
@@ -586,8 +585,13 @@ fn changed(sandbox: &Sandbox, keys: &[String], observed: &Observed, limit: usize
 }
 
 /// Delegation lists exactly the agents that can be asked.
-fn spec(tool: Tool, delegates: &[AgentName]) -> ToolSpec {
+fn spec(tool: Tool, delegates: &[AgentName], coordinates: bool) -> ToolSpec {
     let mut spec = tool.spec();
+    if tool == Tool::Delegate && coordinates {
+        spec.parameters["properties"]["requirements"] = serde_json::json!({
+            "type": "array", "items": { "type": "string" },
+            "description": "ids of the requirements the helper takes on" });
+    }
     if tool == Tool::Delegate {
         let names: Vec<&str> = delegates
             .iter()

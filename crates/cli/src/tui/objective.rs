@@ -38,6 +38,8 @@ pub(super) fn steer(
     }
 }
 
+type Kept = (String, String, bool);
+
 #[derive(Debug)]
 pub(super) struct Plan {
     pub run: protocol::RunId,
@@ -46,6 +48,8 @@ pub(super) struct Plan {
     index: usize,
     typing: Option<String>,
     removing: bool,
+    keeping: Option<(String, Vec<Kept>)>,
+    current: Vec<String>,
 }
 
 pub(super) enum Planned {
@@ -68,6 +72,13 @@ impl Plan {
             index: 0,
             typing: None,
             removing: false,
+            keeping: None,
+            current: objective
+                .requirements
+                .iter()
+                .filter(|r| !r.removed && r.revision >= objective.goal_revision)
+                .map(|r| r.id.clone())
+                .collect(),
         }
     }
 
@@ -79,6 +90,9 @@ impl Plan {
 
     pub(super) fn key(&mut self, code: KeyCode) -> Planned {
         use protocol::ObjectiveAction::{Add, Remove, Revise, Reword};
+        if self.keeping.is_some() {
+            return self.keep_key(code);
+        }
         let removing = std::mem::take(&mut self.removing);
         let add = self.requirements.len();
         let chosen = self.requirements.get(self.index);
@@ -91,13 +105,28 @@ impl Plan {
                 KeyCode::Esc => self.typing = None,
                 KeyCode::Enter if !typing.trim().is_empty() => {
                     let text = typing.trim().to_owned();
+                    if chosen.is_none() && self.index != add && !self.current.is_empty() {
+                        let kept = self
+                            .requirements
+                            .iter()
+                            .filter(|(id, _)| self.current.contains(id))
+                            .map(|(id, words)| (id.clone(), words.clone(), false))
+                            .collect();
+                        self.keeping = Some((text, kept));
+                        self.typing = None;
+                        self.index = 0;
+                        return Planned::Stay;
+                    }
                     return Planned::Send(match chosen {
                         Some((id, _)) => Reword {
                             id: id.clone(),
                             text,
                         },
                         None if self.index == add => Add { text },
-                        None => Revise { goal: text },
+                        None => Revise {
+                            goal: text,
+                            keep: Vec::new(),
+                        },
                     });
                 }
                 _ => {}
@@ -125,6 +154,35 @@ impl Plan {
         Planned::Stay
     }
 
+    fn keep_key(&mut self, code: KeyCode) -> Planned {
+        let Some((goal, rows)) = &mut self.keeping else {
+            return Planned::Stay;
+        };
+        match code {
+            KeyCode::Esc => {
+                self.keeping = None;
+                self.index = 0;
+            }
+            KeyCode::Up => self.index = self.index.saturating_sub(1),
+            KeyCode::Down => self.index = (self.index + 1).min(rows.len()),
+            KeyCode::Enter => match rows.get_mut(self.index) {
+                Some(row) => row.2 = !row.2,
+                None => {
+                    return Planned::Send(protocol::ObjectiveAction::Revise {
+                        goal: goal.clone(),
+                        keep: rows
+                            .iter()
+                            .filter(|row| row.2)
+                            .map(|row| row.0.clone())
+                            .collect(),
+                    });
+                }
+            },
+            _ => {}
+        }
+        Planned::Stay
+    }
+
     pub(super) fn draw(
         &self,
         rows: &Rows<'_>,
@@ -132,6 +190,31 @@ impl Plan {
     ) -> (Vec<Line<'static>>, Vec<(u16, u16, KeyCode)>) {
         let add = self.requirements.len();
         let mut lines = Vec::new();
+        if let Some((goal, kept)) = &self.keeping {
+            lines.extend(rows.prose(&format!("new goal: {goal}"), rows.theme.strong));
+            lines.push(rows.muted("Which parts are unchanged? The rest is checked again."));
+            for at in window(self.index, kept.len() + 1, room.saturating_sub(6).max(1)) {
+                let text = match kept.get(at) {
+                    Some((id, words, keep)) => {
+                        format!("[{}] {id}  {words}", if *keep { "x" } else { " " })
+                    }
+                    None => "change the goal".to_owned(),
+                };
+                lines.push(rows.row(at == self.index, &text));
+            }
+            lines.push(Line::default());
+            let (line, spots) = buttons(
+                rows,
+                &[
+                    ("choose", KeyCode::Enter),
+                    ("up", KeyCode::Up),
+                    ("down", KeyCode::Down),
+                    ("back", KeyCode::Esc),
+                ],
+            );
+            lines.push(line);
+            return (lines, spots);
+        }
         for at in window(self.index, add + 2, room.saturating_sub(5).max(1)) {
             let text = match self.requirements.get(at) {
                 Some((id, text)) => format!("{id}  {text}"),
@@ -141,12 +224,12 @@ impl Plan {
             lines.push(rows.row(at == self.index, &text));
         }
         lines.push(Line::default());
-        let mut buttons: Vec<(&str, KeyCode)> = Vec::new();
+        let mut shown: Vec<(&str, KeyCode)> = Vec::new();
         if let Some(typing) = &self.typing {
-            let shown: Vec<char> = typing.chars().collect();
-            let tail: String = shown[shown.len().saturating_sub(400)..].iter().collect();
+            let typed: Vec<char> = typing.chars().collect();
+            let tail: String = typed[typed.len().saturating_sub(400)..].iter().collect();
             lines.extend(rows.prose(&format!("> {tail}_"), rows.theme.strong));
-            buttons.extend([("save", KeyCode::Enter), ("cancel", KeyCode::Esc)]);
+            shown.extend([("save", KeyCode::Enter), ("cancel", KeyCode::Esc)]);
         } else {
             let note = if self.removing {
                 "remove it? press x again. It will not count as done."
@@ -154,27 +237,35 @@ impl Plan {
                 "Changing one part keeps the work on the others."
             };
             lines.push(rows.muted(note));
-            buttons.extend([("change", KeyCode::Enter), ("up", KeyCode::Up)]);
-            buttons.push(("down", KeyCode::Down));
+            shown.extend([("change", KeyCode::Enter), ("up", KeyCode::Up)]);
+            shown.push(("down", KeyCode::Down));
             if self.index < add {
-                buttons.push(("remove", KeyCode::Char('x')));
+                shown.push(("remove", KeyCode::Char('x')));
             }
-            buttons.push(("back", KeyCode::Esc));
+            shown.push(("back", KeyCode::Esc));
         }
-        let mut spans = Vec::new();
-        let mut spots = Vec::new();
-        let mut at = 0u16;
-        for (label, key) in buttons {
-            let text = format!("[ {label} ]");
-            let width = text.chars().count() as u16;
-            spots.push((at, width, key));
-            spans.push(Span::styled(text, rows.theme.accent));
-            spans.push(Span::raw(" "));
-            at += width + 1;
-        }
-        lines.push(Line::from(spans));
+        let (line, spots) = buttons(rows, &shown);
+        lines.push(line);
         (lines, spots)
     }
+}
+
+fn buttons(
+    rows: &Rows<'_>,
+    shown: &[(&str, KeyCode)],
+) -> (Line<'static>, Vec<(u16, u16, KeyCode)>) {
+    let mut spans = Vec::new();
+    let mut spots = Vec::new();
+    let mut at = 0u16;
+    for (label, key) in shown {
+        let text = format!("[ {label} ]");
+        let width = text.chars().count() as u16;
+        spots.push((at, width, *key));
+        spans.push(Span::styled(text, rows.theme.accent));
+        spans.push(Span::raw(" "));
+        at += width + 1;
+    }
+    (Line::from(spans), spots)
 }
 
 pub(super) fn lines(
@@ -231,6 +322,11 @@ pub(super) fn lines(
             (None, Some(support)) => support.label().to_owned(),
             (None, None) => r.state.as_str().to_owned(),
         };
+        if !r.waits.is_empty() {
+            how = format!("waits for {}", r.waits.join(", "));
+        } else if !r.after.is_empty() {
+            how.push_str(&format!(", after {}", r.after.join(", ")));
+        }
         if r.revision < objective.goal_revision && !r.removed {
             how.push_str(", earlier goal");
         }

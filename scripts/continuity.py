@@ -172,7 +172,7 @@ class Lab:
 
     def new_session(self):
         workspace = self.rows("SELECT id FROM workspaces")[0][0]
-        envelope = {"version": 18, "request_id": str(uuid.uuid4()), "request": {"type": "new_session", "workspace": workspace, "agent": "main"}}
+        envelope = {"version": 19, "request_id": str(uuid.uuid4()), "request": {"type": "new_session", "workspace": workspace, "agent": "main"}}
         with socket.socket(socket.AF_UNIX) as client:
             client.connect(str(self.data / "rend.sock"))
             client.sendall((json.dumps(envelope) + "\n").encode())

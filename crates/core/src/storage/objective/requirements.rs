@@ -1,4 +1,7 @@
 use super::*;
+use crate::tool::listed;
+
+mod depend;
 
 const MAX_NOTED: usize = 80;
 const UNPROVEN: &str = "; nothing can show it";
@@ -20,26 +23,10 @@ struct Progress {
     state: String,
     #[serde(default, deserialize_with = "listed")]
     evidence: Vec<String>,
+    #[serde(default, deserialize_with = "listed")]
+    after: Vec<String>,
     note: Option<String>,
     check: Option<Check>,
-}
-
-fn listed<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<String>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Given {
-        Many(Vec<String>),
-        One(String),
-    }
-    Ok(match Given::deserialize(from)? {
-        Given::Many(items) => items,
-        Given::One(text) => serde_json::from_str::<Vec<String>>(&text).unwrap_or_else(|_| {
-            text.split(',')
-                .map(|part| part.trim().to_owned())
-                .filter(|part| !part.is_empty())
-                .collect()
-        }),
-    })
 }
 
 fn updates(arguments: &serde_json::Value) -> Result<Vec<Progress>, String> {
@@ -319,25 +306,39 @@ pub(in crate::storage) fn requirements(
         revision: 1,
         check: None,
         removed: false,
+        after: Vec::new(),
+        waits: Vec::new(),
         assignee: None,
     };
+    let mut streaks: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    let mut at = 0;
     for (arguments, outcome) in rows {
         let Ok(arguments) = serde_json::from_str(&arguments) else {
             continue;
         };
         let outcome: String = serde_json::from_str(&outcome).unwrap_or(outcome);
-        for update in updates(&arguments).unwrap_or_default() {
+        let given = updates(&arguments).unwrap_or_default();
+        let lines: Vec<&str> = outcome.lines().collect();
+        let paired = lines.len() == given.len();
+        for (place, update) in given.into_iter().enumerate() {
             let id = update.id.trim();
-            let (Some(state), Some(recorded_as)) = (
-                RequirementState::parse(&update.state),
-                line_of(&outcome, id),
-            ) else {
+            let line = if paired {
+                line_of(lines[place], id)
+            } else {
+                line_of(&outcome, id)
+            };
+            let (Some(state), Some(recorded_as)) = (RequirementState::parse(&update.state), line)
+            else {
                 continue;
             };
             let entry = found.entry(id.to_owned()).or_insert_with(|| {
                 order.push(id.to_owned());
                 blank(id)
             });
+            at += 1;
+            if !update.after.is_empty() {
+                entry.after = prerequisites(&update.after);
+            }
             let asked = recorded(recorded_as).unwrap_or(entry.revision);
             let user = said.get(id);
             if user.is_some_and(|user| user.removed || asked < user.revision) {
@@ -347,6 +348,12 @@ pub(in crate::storage) fn requirements(
                 entry.text = text;
             }
             entry.state = state;
+            let streak = streaks.entry(id.to_owned()).or_default();
+            if state == RequirementState::Done {
+                streak.push(at);
+            } else {
+                streak.clear();
+            }
             if state != RequirementState::Done {
                 entry.evidence.clear();
             }
@@ -373,10 +380,20 @@ pub(in crate::storage) fn requirements(
         if user.removed {
             entry.state = RequirementState::Dropped;
             entry.removed = true;
+            streaks.remove(*id);
             entry.evidence.clear();
             entry.note = None;
         }
         entry.revision = entry.revision.max(user.revision);
+    }
+    for edit in &history {
+        if let super::edits::Change::Goal { kept, .. } = &edit.change {
+            for id in kept {
+                if let Some(entry) = found.get_mut(id) {
+                    entry.revision = entry.revision.max(edit.revision);
+                }
+            }
+        }
     }
     let holding = if found.is_empty() {
         Vec::new()
@@ -386,7 +403,7 @@ pub(in crate::storage) fn requirements(
     for view in found.values_mut() {
         view.assignee = holding
             .iter()
-            .find(|(_, _, task)| super::helpers::named(task).contains(&view.id.as_str()))
+            .find(|(_, _, ids)| ids.contains(&view.id))
             .and_then(|(_, agent, _)| AgentName::try_from(agent.clone()).ok());
     }
     let checks = checks(tx, root)?;
@@ -439,7 +456,21 @@ pub(in crate::storage) fn requirements(
         }
         views.push(view);
     }
+    depend::settle(
+        &mut views,
+        &streaks,
+        super::edits::goal_revision(&history),
+        &said,
+    );
     Ok(views)
+}
+
+fn prerequisites(given: &[String]) -> Vec<String> {
+    given
+        .iter()
+        .map(|id| id.trim().to_owned())
+        .filter(|id| !id.is_empty() && id != "none")
+        .collect()
 }
 
 fn noted(note: Option<String>) -> String {
@@ -474,7 +505,7 @@ pub(in crate::storage) fn outstanding(tx: &Tx<'_>, root: RunId) -> Result<bool, 
 fn check_update(
     tx: &Tx<'_>,
     root: RunId,
-    known: &mut Vec<String>,
+    batch: &mut depend::Batch,
     update: &Progress,
     asked: Option<u32>,
 ) -> Result<Result<String, String>, StorageError> {
@@ -493,9 +524,14 @@ fn check_update(
             "give a short id and at most {MAX_TEXT} characters of text"
         )));
     }
-    if !known.iter().any(|r| r == id) {
+    if !batch.state.contains_key(id) {
         if update.text.as_deref().is_none_or(|t| t.trim().is_empty()) {
-            let ids: Vec<&str> = known.iter().map(String::as_str).take(LISTED_IDS).collect();
+            let ids: Vec<&str> = batch
+                .state
+                .keys()
+                .map(String::as_str)
+                .take(LISTED_IDS)
+                .collect();
             return Ok(Err(if ids.is_empty() {
                 format!("`{id}` is new; describe it in `text`")
             } else {
@@ -506,16 +542,23 @@ fn check_update(
                 )
             }));
         }
-        if known.len() >= MAX_REQUIREMENTS {
+        if batch.state.len() >= MAX_REQUIREMENTS {
             return Ok(Err(format!("at most {MAX_REQUIREMENTS} requirements")));
         }
-        known.push(id.to_owned());
     }
     if super::edits::said(&super::edits::edits(tx, root)?)
         .get(id)
         .is_some_and(|user| user.removed)
     {
         return Ok(Err(format!("the user removed {id}; leave it out")));
+    }
+    let after = if update.after.is_empty() {
+        batch.after.get(id).cloned().unwrap_or_default()
+    } else {
+        prerequisites(&update.after)
+    };
+    if let Err(refusal) = batch.admits(id, state, &after) {
+        return Ok(Err(refusal));
     }
     let mut missing = Vec::new();
     let mut calls = Vec::new();
@@ -601,6 +644,8 @@ fn check_update(
     } else {
         format!("; evidence {}", calls.join(" "))
     };
+    batch.state.insert(id.to_owned(), state);
+    batch.after.insert(id.to_owned(), after);
     Ok(Ok(format!(
         "recorded {id}: {} (revision {revision}){cited}",
         state.as_str()
@@ -632,10 +677,14 @@ impl Database {
             match updates(arguments) {
                 Err(error) => lines.push(format!("error: {error}")),
                 Ok(updates) => {
-                    let mut known: Vec<String> =
-                        requirements(tx, root)?.into_iter().map(|r| r.id).collect();
+                    let mut batch = depend::Batch::of(requirements(tx, root)?);
+                    batch.coming = updates
+                        .iter()
+                        .filter(|update| update.text.is_some())
+                        .map(|update| update.id.trim().to_owned())
+                        .collect();
                     for update in updates {
-                        match check_update(tx, root, &mut known, &update, asked)? {
+                        match check_update(tx, root, &mut batch, &update, asked)? {
                             Ok(line) => {
                                 lines.push(line);
                                 done.push((update.id.trim().to_owned(), update.check.is_some()));
@@ -654,6 +703,9 @@ impl Database {
                      WHERE run_id = ?1 AND checks IS NOT NULL",
                     params![root.to_string(), id],
                 )?;
+            }
+            for line in &mut lines {
+                *line = line.replace(char::is_control, " ");
             }
             let (succeeded, text) = (!done.is_empty(), lines.join("\n"));
             let session = execution.session.to_string();

@@ -420,6 +420,8 @@ fn the_budget_card_and_an_objective_page_fit_every_size_and_say_what_they_mean()
             revision: 1,
             check: None,
             removed: false,
+            after: vec!["r0".to_owned()],
+            waits: Vec::new(),
             assignee: None,
         }],
         helpers: Vec::new(),

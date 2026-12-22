@@ -4,8 +4,9 @@
 use protocol::{
     ActivityView, AgentName, Budget, Decision, EventCursor, EventKind, LearningView, MemoryDraft,
     MemoryKind, MemoryStatus, MemoryView, ModelSettings, ObjectiveAction, ObjectiveStop,
-    ObjectiveView, Permission, Purpose, Request, RequestId, RequirementState, Response, RunId,
-    RunReport, StepAction, Support, TaskText, Urgency, WorkspaceId, state::RunState,
+    ObjectiveView, Permission, Purpose, Request, RequestId, RequirementState, RequirementView,
+    Response, RunId, RunReport, StepAction, Support, TaskText, Urgency, WorkspaceId,
+    state::RunState,
 };
 use runtime::{
     agent::Runtime,

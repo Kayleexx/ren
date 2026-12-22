@@ -169,6 +169,8 @@ impl Tool {
                         "evidence": { "type": "array", "items": { "type": "string" },
                                       "description": "ids of calls or reports, or exact quotes from their results; [\"none\"] only for a judgement or writing that nothing can show, with the reason in note" },
                         "note": { "type": "string", "description": "what was found, in a few words" },
+                        "after": { "type": "array", "items": { "type": "string" },
+                                   "description": "ids that must be done first; end one with ? if it may fail" },
                         "check": { "type": "object", "properties": {
                             "path": { "type": "string" }, "contains": { "type": "string" } },
                             "required": ["path", "contains"], "additionalProperties": false } },
@@ -205,6 +207,26 @@ impl Tool {
 pub struct Delegation {
     pub agent: String,
     pub task: String,
+    #[serde(default, deserialize_with = "listed")]
+    pub requirements: Vec<String>,
+}
+
+pub fn listed<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Given {
+        Many(Vec<String>),
+        One(String),
+    }
+    Ok(match Given::deserialize(from)? {
+        Given::Many(items) => items,
+        Given::One(text) => serde_json::from_str::<Vec<String>>(&text).unwrap_or_else(|_| {
+            text.split(',')
+                .map(|part| part.trim().to_owned())
+                .filter(|part| !part.is_empty())
+                .collect()
+        }),
+    })
 }
 
 pub fn delegation(call: &ToolCall) -> Result<Delegation, String> {

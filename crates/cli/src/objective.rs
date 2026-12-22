@@ -107,7 +107,15 @@ pub(crate) enum ObjectiveCommand {
         minutes: Option<u64>,
     },
     #[command(about = "Change what it works toward")]
-    Revise { goal: Vec<String> },
+    Revise {
+        goal: Vec<String>,
+        #[arg(
+            long,
+            value_delimiter = ',',
+            help = "Requirements the new goal leaves unchanged"
+        )]
+        keep: Vec<String>,
+    },
     #[command(about = "Add one requirement")]
     Add { text: Vec<String> },
     #[command(about = "Change one requirement; the others are kept")]
@@ -142,8 +150,9 @@ pub(crate) async fn run(
         }),
         ObjectiveCommand::Remove { id } => Some(ObjectiveAction::Remove { id }),
         ObjectiveCommand::Confirm => Some(ObjectiveAction::Confirm),
-        ObjectiveCommand::Revise { goal } => Some(ObjectiveAction::Revise {
+        ObjectiveCommand::Revise { goal, keep } => Some(ObjectiveAction::Revise {
             goal: goal.join(" "),
+            keep,
         }),
         ObjectiveCommand::Raise {
             tokens,

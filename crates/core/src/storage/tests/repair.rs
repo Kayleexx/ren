@@ -88,7 +88,7 @@ fn workload_with(db: &mut Database, ws: WorkspaceId, graph: bool) -> Outcome<Wor
             db.authorize(&execution, *operation, "delegate")?,
             Authorization::Allowed
         );
-        db.delegate(&execution, *operation, agent, task)??;
+        db.delegate(&execution, *operation, &to_helper(agent, task))??;
     }
     assert!(db.suspend(&execution)?);
     answered_branches(db, parent)?;
@@ -183,7 +183,7 @@ fn only_the_branch_whose_knowledge_changed_is_redone() -> Outcome {
         db.authorize(&resumed, redo.id, "delegate")?,
         Authorization::Allowed
     );
-    db.delegate(&resumed, redo.id, "sora", "document storage")??;
+    db.delegate(&resumed, redo.id, &to_helper("sora", "document storage"))??;
     assert!(db.suspend(&resumed)?);
     assert_eq!(children(&db, w.parent)?, 4);
     let fresh: Vec<_> = db
@@ -215,7 +215,11 @@ fn a_branch_that_read_a_changed_note_is_found_through_its_own_helper() -> Outcom
     let outer = call("delegate", serde_json::json!({}));
     let (execution, operations) =
         turn(&mut db, parent, &[(&outer, Effect::Internal)]).map_err(|e| e.to_string())?;
-    db.delegate(&execution, operations[0], "sora", "ask mori the limit")??;
+    db.delegate(
+        &execution,
+        operations[0],
+        &to_helper("sora", "ask mori the limit"),
+    )??;
     db.suspend(&execution)?;
     let middle = db.inspect_run(parent)?.children[0].id;
 
@@ -224,7 +228,11 @@ fn a_branch_that_read_a_changed_note_is_found_through_its_own_helper() -> Outcom
     let inner = call("delegate", serde_json::json!({}));
     db.record_tool_turn(&helper, invocation, &answer("", vec![inner.clone()]))?;
     let inner_operation = db.begin_tool(&helper, invocation, &inner, Effect::Internal)?;
-    db.delegate(&helper, inner_operation.id, "mori", "what is the limit")??;
+    db.delegate(
+        &helper,
+        inner_operation.id,
+        &to_helper("mori", "what is the limit"),
+    )??;
     db.suspend(&helper)?;
     let grandchild = db.inspect_run(middle)?.children[0].id;
     let leaf = db.claim(grandchild)?.ok_or("no leaf")?;
@@ -413,7 +421,11 @@ fn a_redone_call_keeps_a_once_only_approval_unless_the_tool_is_now_denied() -> O
         db.authorize(&execution, operations[0], "delegate")?,
         Authorization::Allowed
     );
-    db.delegate(&execution, operations[0], "sora", "what is the limit")??;
+    db.delegate(
+        &execution,
+        operations[0],
+        &to_helper("sora", "what is the limit"),
+    )??;
     db.suspend(&execution)?;
     answered_branches(&mut db, parent)?;
 

@@ -575,6 +575,7 @@ async fn an_answer_written_for_an_earlier_goal_does_not_finish_a_revised_objecti
             run,
             ObjectiveAction::Revise {
                 goal: "find the colour instead".to_owned(),
+                keep: Vec::new(),
             },
         )
         .await?;
@@ -601,6 +602,7 @@ async fn a_requirement_recorded_for_an_earlier_goal_is_not_counted_for_the_new_o
             run,
             ObjectiveAction::Revise {
                 goal: "find the colour instead".to_owned(),
+                keep: Vec::new(),
             },
         )
         .await?;
@@ -684,9 +686,9 @@ async fn a_requirement_has_one_helper_at_a_time_and_removing_it_stops_that_helpe
         { "contains": "Removed by the user, leave out: r1", "reply": reply("finished without it") },
         { "seen": "already assigned to @sora", "reply": reply("waiting") },
         { "seen": "as d1", "contains": "r1 [pending",
-          "reply": call("d2", "delegate", json!({ "agent": "max", "task": "r1: check it too" })) },
+          "reply": call("d2", "delegate", json!({ "agent": "max", "task": "check it too", "requirements": ["r1"] })) },
         { "contains": "r1 [pending",
-          "reply": call("d1", "delegate", json!({ "agent": "sora", "task": "and r1: look" })) },
+          "reply": call("d1", "delegate", json!({ "agent": "sora", "task": "and r1: look", "requirements": ["r1"] })) },
         { "reply": call("p1", "progress", json!({ "id": "r1", "text": "look", "state": "pending" })) }
     ]);
     let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
@@ -923,5 +925,110 @@ async fn what_needs_the_user_survives_a_restart_and_takes_one_answer() -> TestRe
         view.approvals.is_empty() && view.stopped.len() == 11,
         "{view:?}"
     );
+    Ok(())
+}
+
+fn done(id: &str) -> serde_json::Value {
+    json!({ "id": id, "state": "done", "evidence": ["none"], "note": "judged" })
+}
+
+fn pending(id: &str, after: &[&str]) -> serde_json::Value {
+    json!({ "id": id, "text": format!("part {id}"), "state": "pending", "after": after })
+}
+
+fn requirement<'a>(view: &'a ObjectiveView, id: &str) -> TestResult<&'a RequirementView> {
+    Ok(view
+        .requirements
+        .iter()
+        .find(|r| r.id == id)
+        .ok_or("no such requirement")?)
+}
+
+#[tokio::test]
+async fn a_requirement_is_neither_finished_nor_assigned_before_what_it_needs() -> TestResult {
+    let script = json!([
+        { "seen": "recorded r2: done", "reply": reply("finished") },
+        { "seen": "there is no requirement zz", "reply": call("p3", "progress",
+            json!({ "updates": [done("r1"), done("r2")] })) },
+        { "seen": "do not assign r2 yet", "reply": call("d2", "delegate",
+            json!({ "agent": "sora", "task": "do it", "requirements": ["zz"] })) },
+        { "seen": "not recorded: r2 waits for r1", "reply": call("d1", "delegate",
+            json!({ "agent": "sora", "task": "do it", "requirements": ["r2"] })) },
+        { "seen": "would make a cycle", "reply": call("p2", "progress",
+            json!({ "updates": [done("r2")] })) },
+        { "reply": call("p1", "progress", json!({ "updates": [
+            pending("r1", &[]), pending("r2", &["r1"]),
+            { "id": "r1", "state": "pending", "after": ["r2"] } ] })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    client.agent("sora").await?;
+    client.allow_delegation("main").await?;
+    let run = client.start("main", "two steps", Some(budget(20))).await?;
+    let report = client.finished(run).await?;
+    assert_eq!(report.run.result.as_deref(), Some("finished"), "{report:?}");
+    assert!(report.children.is_empty(), "{report:?}");
+    let objective = report.objective.ok_or("no objective")?;
+    assert_eq!(requirement(&objective, "r2")?.after, ["r1"]);
+    assert_eq!(requirement(&objective, "r2")?.state, RequirementState::Done);
+    assert!(requirement(&objective, "r1")?.after.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn changing_what_something_needs_reopens_it_and_a_rewrite_keeps_what_the_user_keeps()
+-> TestResult {
+    let script = json!([
+        { "reply": call("p1", "progress", json!({ "updates": [
+            pending("r1", &[]), pending("r2", &["r1"]), pending("r3", &["r4?"]), pending("r4", &[]),
+            done("r1"), done("r2"),
+            { "id": "r4", "state": "blocked", "note": "no access" }, done("r3") ] })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client.start("main", "four parts", Some(budget(1))).await?;
+    let stopped = client
+        .until(run, |r| r.run.status == RunState::Waiting)
+        .await?
+        .objective
+        .ok_or("no objective")?;
+    for id in ["r1", "r2", "r3"] {
+        assert_eq!(
+            requirement(&stopped, id)?.state,
+            RequirementState::Done,
+            "{id}"
+        );
+    }
+
+    let reworded = client
+        .objective(
+            run,
+            ObjectiveAction::Reword {
+                id: "r1".into(),
+                text: "something else".into(),
+            },
+        )
+        .await?;
+    let second = requirement(&reworded, "r2")?;
+    assert_eq!(second.state, RequirementState::Pending);
+    assert_eq!(second.waits, ["r1"]);
+    assert_eq!(requirement(&reworded, "r3")?.state, RequirementState::Done);
+
+    let rewritten = client
+        .objective(
+            run,
+            ObjectiveAction::Revise {
+                goal: "another goal".into(),
+                keep: vec!["r3".into()],
+            },
+        )
+        .await?;
+    assert_eq!(
+        requirement(&rewritten, "r3")?.revision,
+        rewritten.goal_revision
+    );
+    assert!(requirement(&rewritten, "r4")?.revision < rewritten.goal_revision);
+    let history = rewritten.history.last().ok_or("no history")?;
+    assert!(history.contains("kept r3"), "{history}");
     Ok(())
 }

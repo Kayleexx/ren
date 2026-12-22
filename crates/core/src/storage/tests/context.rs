@@ -412,7 +412,11 @@ fn a_helpers_answer_stops_holding_when_what_it_read_changes() -> Outcome {
     let ask = call("delegate", serde_json::json!({}));
     let (execution, operations) =
         turn(&mut db, parent, &[(&ask, Effect::Internal)]).map_err(|e| e.to_string())?;
-    db.delegate(&execution, operations[0], "sora", "what is the limit")??;
+    db.delegate(
+        &execution,
+        operations[0],
+        &to_helper("sora", "what is the limit"),
+    )??;
     db.suspend(&execution)?;
     let child = db.inspect_run(parent)?.children[0].id;
     let helper = db.claim(child)?.ok_or("no child")?;

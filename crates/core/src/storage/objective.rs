@@ -4,7 +4,10 @@ use super::{
     finish::finish,
     parse_id,
 };
-use crate::model::{Message, Role};
+use crate::{
+    model::{Message, Role},
+    tool::Delegation,
+};
 use protocol::{
     AgentId, AgentName, Budget, ErrorKind, EventKind, HelperView, ObjectiveAction, ObjectiveStop,
     ObjectiveView, OperationId, RequirementState, RequirementView, RunId, SessionId, Spent,
@@ -230,8 +233,13 @@ pub(super) fn status(
             let note = r.note.as_deref().map_or(String::new(), |note| {
                 format!(" ({})", note.chars().take(what).collect::<String>())
             });
+            let waits = if r.waits.is_empty() {
+                String::new()
+            } else {
+                format!(", waits for {}", r.waits.join(" "))
+            };
             text.push_str(&format!(
-                "- {} [{}{known}{support}{earlier}] {}{note}\n",
+                "- {} [{}{waits}{known}{support}{earlier}] {}{note}\n",
                 r.id,
                 r.state.as_str(),
                 r.text.chars().take(what).collect::<String>()
@@ -248,7 +256,7 @@ pub(super) fn status(
             );
         }
         if pending > 1 {
-            text.push_str(" Settle every one you have evidence for in the same `progress` call. Start a helper's task with the ids it covers and a colon.");
+            text.push_str(" Settle every one you have evidence for in the same `progress` call. Name the ids a helper takes on in `requirements`.");
         }
         text.push('\n');
     }

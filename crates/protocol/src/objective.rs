@@ -66,11 +66,24 @@ impl Budget {
 pub enum ObjectiveAction {
     Pause,
     Resume,
-    Raise { budget: Budget },
-    Revise { goal: String },
-    Add { text: String },
-    Reword { id: String, text: String },
-    Remove { id: String },
+    Raise {
+        budget: Budget,
+    },
+    Revise {
+        goal: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        keep: Vec<String>,
+    },
+    Add {
+        text: String,
+    },
+    Reword {
+        id: String,
+        text: String,
+    },
+    Remove {
+        id: String,
+    },
     Confirm,
 }
 
@@ -175,6 +188,10 @@ pub struct RequirementView {
     pub check: Option<String>,
     #[serde(default)]
     pub removed: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waits: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assignee: Option<AgentName>,
 }

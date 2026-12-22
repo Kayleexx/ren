@@ -710,12 +710,12 @@ fn delegation_waits_releases_the_claim_and_returns_the_answer_once() -> TestResu
         Authorization::Allowed
     );
     assert_eq!(
-        database.delegate(&execution, operations[0], "sora", "part")?,
+        database.delegate(&execution, operations[0], &to_helper("sora", "part"))?,
         Ok(())
     );
     // A retry after a crash finds the same child instead of making another.
     assert_eq!(
-        database.delegate(&execution, operations[0], "sora", "part")?,
+        database.delegate(&execution, operations[0], &to_helper("sora", "part"))?,
         Ok(())
     );
     assert!(database.suspend(&execution)?);
@@ -760,20 +760,23 @@ fn delegation_is_bounded_acyclic_and_cancelled_with_its_parent() -> TestResult {
     // Itself, and an unknown name.
     assert!(
         database
-            .delegate(&execution, operations[0], "main", "x")?
+            .delegate(&execution, operations[0], &to_helper("main", "x"))?
             .is_err()
     );
     assert!(
         database
-            .delegate(&execution, operations[0], "nobody", "x")?
+            .delegate(&execution, operations[0], &to_helper("nobody", "x"))?
             .is_err()
     );
     for operation in &operations[..4] {
-        assert_eq!(database.delegate(&execution, *operation, "a", "x")?, Ok(()));
+        assert_eq!(
+            database.delegate(&execution, *operation, &to_helper("a", "x"))?,
+            Ok(())
+        );
     }
     assert!(
         database
-            .delegate(&execution, operations[4], "b", "x")?
+            .delegate(&execution, operations[4], &to_helper("b", "x"))?
             .is_err(),
         "fan-out"
     );
@@ -784,11 +787,11 @@ fn delegation_is_bounded_acyclic_and_cancelled_with_its_parent() -> TestResult {
     // Waiting agents upstream would never answer.
     assert!(
         database
-            .delegate(&execution, operations[0], "main", "x")?
+            .delegate(&execution, operations[0], &to_helper("main", "x"))?
             .is_err()
     );
     assert_eq!(
-        database.delegate(&execution, operations[0], "b", "y")?,
+        database.delegate(&execution, operations[0], &to_helper("b", "y"))?,
         Ok(())
     );
     assert!(database.suspend(&execution)?);
@@ -822,7 +825,7 @@ fn agents_waiting_on_each_other_still_take_delegated_work() -> TestResult {
         let ask = call("delegate", serde_json::json!({}));
         let (execution, operations) = turn(&mut database, run, &[(&ask, Effect::Internal)])?;
         assert_eq!(
-            database.delegate(&execution, operations[0], other, "help")?,
+            database.delegate(&execution, operations[0], &to_helper(other, "help"))?,
             Ok(())
         );
         assert!(database.suspend(&execution)?);
@@ -1059,7 +1062,7 @@ fn delegation_to_an_agent_with_a_full_queue_is_refused_plainly() -> TestResult {
     let (run, _) = database.submit(workspace, &AgentName::main(), &task("a")?, request(2000))?;
     let ask = call("delegate", serde_json::json!({}));
     let (execution, operations) = turn(&mut database, run, &[(&ask, Effect::Internal)])?;
-    let refused = database.delegate(&execution, operations[0], "sora", "more")?;
+    let refused = database.delegate(&execution, operations[0], &to_helper("sora", "more"))?;
     assert_eq!(
         refused,
         Err("@sora has too much unfinished work".to_owned())
@@ -1135,4 +1138,12 @@ fn each_new_agent_gets_its_own_stored_look() -> TestResult {
         again.avatar
     );
     Ok(())
+}
+
+fn to_helper(agent: &str, task: &str) -> crate::tool::Delegation {
+    crate::tool::Delegation {
+        agent: agent.to_owned(),
+        task: task.to_owned(),
+        requirements: Vec::new(),
+    }
 }

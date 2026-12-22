@@ -8,7 +8,7 @@ use super::{
     parse_id,
     policy::permission_of,
 };
-use crate::tool::Tool;
+use crate::tool::{Delegation, Tool};
 use protocol::{
     AgentId, AgentName, ErrorKind, EventKind, MessageId, ModelSettings, OperationId, Permission,
     RequestId, RunId, SessionId, TaskId, TaskText, WorkspaceId,
@@ -58,9 +58,9 @@ impl Database {
         &mut self,
         execution: &Execution,
         operation: OperationId,
-        agent: &str,
-        task: &str,
+        request: &Delegation,
     ) -> Result<Result<(), String>, StorageError> {
+        let (agent, task) = (request.agent.as_str(), request.task.as_str());
         let allowed = self.delegates(execution)?;
         let Some(agent) = allowed
             .into_iter()
@@ -86,7 +86,9 @@ impl Database {
             if exists.is_some() {
                 return Ok(Ok(()));
             }
-            if let Some(refusal) = super::objective::taken(tx, execution.run, task.as_str())? {
+            if let Some(refusal) =
+                super::objective::taken(tx, execution.run, &request.requirements)?
+            {
                 return Ok(Err(refusal));
             }
             let parent = Parent {
