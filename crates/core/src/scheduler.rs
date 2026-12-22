@@ -39,6 +39,7 @@ pub(crate) struct Connected {
 #[derive(Debug, Default)]
 pub(crate) struct Actor {
     wake: Notify,
+    asked: Notify,
     /// Set by every wake-up, so one arriving while the actor decides to rest is not lost.
     again: AtomicBool,
 }
@@ -72,6 +73,12 @@ impl Registry {
         true
     }
 
+    fn asked(&self, agent: AgentId) {
+        if let Some(actor) = lock(&self.0).get(&agent) {
+            actor.asked.notify_one();
+        }
+    }
+
     fn remove(&self, agent: AgentId) {
         lock(&self.0).remove(&agent);
     }
@@ -82,6 +89,11 @@ impl Registry {
 }
 
 impl Inner {
+    pub(crate) fn asked(self: &Arc<Self>, agent: AgentId) {
+        self.wake(agent);
+        self.actors.asked(agent);
+    }
+
     pub(crate) fn wake(self: &Arc<Self>, agent: AgentId) {
         let Some(actor) = self.actors.wake(agent) else {
             return;
@@ -105,7 +117,7 @@ impl Inner {
         while !self.shutdown.is_cancelled() {
             actor.again.store(false, Ordering::SeqCst);
             let outcome = match self.store.call(move |db| db.next_run(agent)).await {
-                Ok(Next::Run(run)) => self.admit_and_execute(run, &actor.wake).await,
+                Ok(Next::Run(run)) => self.admit_and_execute(run, &actor.asked).await,
                 Ok(Next::Leased(left)) => {
                     tokio::select! {
                         () = self.shutdown.cancelled() => return,

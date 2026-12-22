@@ -300,7 +300,7 @@ impl Runtime {
                     })
                     .await
                     .map_err(storage_error)?;
-                self.inner.wake(agent);
+                self.inner.asked(agent);
                 Response::Accepted(run)
             }
             Request::Continue { run } => {
@@ -311,7 +311,7 @@ impl Runtime {
                     .call(move |db| db.continue_run(run, request_id))
                     .await
                     .map_err(storage_error)?;
-                self.inner.wake(agent);
+                self.inner.asked(agent);
                 Response::Accepted(run)
             }
             Request::Objective { run, action } => {
