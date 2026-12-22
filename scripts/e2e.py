@@ -695,6 +695,8 @@ def goal_change_and_needs_you():
     send("while-blocked")
     shows("answered meanwhile")
     assert "used its approved budget" in ren("objective", run, "show")
+    spent = lambda: (ren("objective", run, "show").split("model calls")[0].split()[-3:], len(runs()))
+    before = spent()
     send("/inbox")
     shows("NEEDS YOU")
     click_on("[ later l ]")
@@ -709,6 +711,7 @@ def goal_change_and_needs_you():
     shows("NEEDS YOU")
     keys("Enter")
     shows("used its approved budget")
+    assert spent() == before, "looking, putting off and restoring must not call the model"
     keys("e")
     shows("change the goal")
     keys("Down", "Down", "Down")

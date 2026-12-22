@@ -972,6 +972,10 @@ async fn a_requirement_is_neither_finished_nor_assigned_before_what_it_needs() -
     assert_eq!(requirement(&objective, "r2")?.after, ["r1"]);
     assert_eq!(requirement(&objective, "r2")?.state, RequirementState::Done);
     assert!(requirement(&objective, "r1")?.after.is_empty());
+    client.runtime.shutdown().await;
+    let client = fixture.start().await?;
+    let kept = client.inspect(run).await?.objective.ok_or("no objective")?;
+    assert_eq!(kept.requirements, objective.requirements);
     Ok(())
 }
 
