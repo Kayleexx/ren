@@ -35,6 +35,14 @@ pub struct AgentView {
     pub avatar: Avatar,
     #[serde(default)]
     pub version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<OwnModel>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnModel {
+    pub settings: crate::ModelSettings,
+    pub takes_outside_work: bool,
 }
 
 /// How an agent is drawn. Cosmetic only: it never reaches a prompt or a permission.

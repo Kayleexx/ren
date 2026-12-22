@@ -77,6 +77,17 @@ pub enum Published {
 fn model_of(
     connection: &Connection,
     workspace: &str,
+    agent: &str,
+) -> Result<Option<ModelSettings>, StorageError> {
+    if let Some(own) = super::agents::own_model(connection, agent)? {
+        return Ok(Some(own.settings));
+    }
+    workspace_model(connection, workspace)
+}
+
+fn workspace_model(
+    connection: &Connection,
+    workspace: &str,
 ) -> Result<Option<ModelSettings>, StorageError> {
     let json: Option<String> = connection
         .query_row(
@@ -90,7 +101,11 @@ fn model_of(
 }
 
 // Unless the user chose, only a real model on this machine learns by itself.
-fn enabled(connection: &Connection, workspace: &str) -> Result<bool, StorageError> {
+fn enabled(
+    connection: &Connection,
+    workspace: &str,
+    model: Option<ModelSettings>,
+) -> Result<bool, StorageError> {
     let chosen: Option<bool> = connection.query_row(
         "SELECT learning FROM workspaces WHERE id = ?1",
         [workspace],
@@ -99,7 +114,7 @@ fn enabled(connection: &Connection, workspace: &str) -> Result<bool, StorageErro
     if let Some(chosen) = chosen {
         return Ok(chosen);
     }
-    Ok(model_of(connection, workspace)?.is_some_and(|model| {
+    Ok(model.is_some_and(|model| {
         matches!(model, ModelSettings::OpenaiCompatible { .. }) && model.is_local()
     }))
 }
@@ -113,8 +128,8 @@ fn worth_learning(input: &str) -> bool {
 /// Queues the finished turn, as part of accepting it.
 pub(super) fn enqueue(tx: &Tx<'_>, run: RunId, session: SessionId) -> Result<(), StorageError> {
     let run = run.to_string();
-    let found: (String, String, bool, bool) = tx.query_row(
-        "SELECT a.workspace_id, r.input,
+    let found: (String, String, String, bool, bool) = tx.query_row(
+        "SELECT a.workspace_id, a.id, r.input,
              r.withheld = 0,
              r.parent_run IS NULL AND NOT EXISTS (
                  SELECT 1 FROM tool_operations o JOIN tasks t ON t.id = o.task_id
@@ -122,11 +137,19 @@ pub(super) fn enqueue(tx: &Tx<'_>, run: RunId, session: SessionId) -> Result<(),
          FROM runs r JOIN sessions s ON s.id = r.session_id JOIN agents a ON a.id = s.agent_id
          WHERE r.id = ?1",
         [&run],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        },
     )?;
-    let (workspace, input, eligible, model_job) = found;
+    let (workspace, agent, input, eligible, model_job) = found;
     if !eligible
-        || !enabled(tx, &workspace)?
+        || !enabled(tx, &workspace, model_of(tx, &workspace, &agent)?)?
         || super::graph::used(tx, super::parse_id(run.clone())?)?
     {
         return Ok(());
@@ -201,7 +224,11 @@ impl Database {
             )
             .optional()?;
         Ok(LearningView {
-            enabled: enabled(&self.connection, &workspace)?,
+            enabled: enabled(
+                &self.connection,
+                &workspace,
+                workspace_model(&self.connection, &workspace)?,
+            )?,
             pending,
             agents,
             last_error,
@@ -262,7 +289,7 @@ impl Database {
             let Some((session, done, upto, workspace, agent)) = found else {
                 return Ok(None);
             };
-            let Some(model) = model_of(tx, &workspace)? else {
+            let Some(model) = model_of(tx, &workspace, &agent)? else {
                 return Ok(None);
             };
             let mut statement = tx.prepare_cached(
@@ -270,7 +297,7 @@ impl Database {
                     r.parent_run IS NULL AND NOT EXISTS (
                         SELECT 1 FROM tasks t JOIN tool_operations o ON o.task_id = t.id
                         WHERE t.run_id = r.id AND o.tool = 'remember' AND o.status = 'succeeded' AND NOT o.superseded),
-                    ({SOURCE_ELIGIBLE})
+                    ({SOURCE_ELIGIBLE}), json_extract(r.config_json, '$.model')
                  FROM session_messages m
                  JOIN runs r ON r.id = m.run_id
                  WHERE m.session_id = ?1 AND m.seq > ?2 AND m.seq <= ?3
@@ -293,7 +320,11 @@ impl Database {
                     continue;
                 }
                 if !runs.iter().any(|(id, _)| *id == run) {
-                    if super::graph::used(tx, super::parse_id(run.clone())?)? {
+                    let told: Option<String> = row.get(7)?;
+                    let told: Option<ModelSettings> =
+                        told.map(|json| serde_json::from_str(&json)).transpose()?;
+                    let elsewhere = told.is_some_and(|told| told.place() != model.place());
+                    if elsewhere || super::graph::used(tx, super::parse_id(run.clone())?)? {
                         excluded.insert(run);
                         continue;
                     }
@@ -413,8 +444,8 @@ impl Database {
                 |row| row.get(0),
             )?;
             let shared = permission_of(tx, &job.agent, Tool::SharedMemory.name())? == Permission::Allow;
-            if done != job.done || !enabled(tx, &job.workspace)? || shared != job.shared
-                || model_of(tx, &job.workspace)?.as_ref() != Some(&job.model) {
+            if done != job.done || !enabled(tx, &job.workspace, Some(job.model.clone()))? || shared != job.shared
+                || model_of(tx, &job.workspace, &job.agent)?.as_ref() != Some(&job.model) {
                 return Ok(Published::Stale);
             }
             for (run, _) in &job.runs {

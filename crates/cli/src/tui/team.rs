@@ -281,12 +281,13 @@ fn draw_agent(
         width
     };
     if let Some(workspace) = &app.workspace {
+        let settings = app.model_of(&agent.name).unwrap_or(&workspace.model);
         let model = if app.model_details {
-            workspace.model.describe()
+            settings.describe()
         } else {
-            model_name(&workspace.model)
+            model_name(settings)
         };
-        let place = if workspace.model.is_local() {
+        let place = if settings.is_local() {
             "runs on this machine"
         } else {
             "hosted"

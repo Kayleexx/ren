@@ -529,7 +529,8 @@ pub(super) fn run_status(tx: &Tx<'_>, run: RunId) -> Result<RunState, StorageErr
 /// Records the model, workspace and instructions the run will use.
 pub(super) fn pin_config(tx: &Tx<'_>, run: RunId) -> Result<(), StorageError> {
     let config = tx.query_row(
-        "SELECT m.model_json, m.version, w.root, a.name, c.purpose, c.version
+        "SELECT coalesce(json_extract(c.config_json, '$.model.settings'), m.model_json),
+             m.version, w.root, a.name, c.purpose, c.version
          FROM runs r JOIN sessions s ON s.id = r.session_id
          JOIN agents a ON a.id = s.agent_id
          JOIN workspaces w ON w.id = a.workspace_id

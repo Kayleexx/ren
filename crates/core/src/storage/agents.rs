@@ -1,11 +1,12 @@
 use super::{Database, StorageError, parse_id, workspaces::insert_agent};
 use protocol::{
-    AgentName, AgentView, Avatar, ErrorKind, EventKind, Purpose, RequestId, WorkspaceId,
+    AgentName, AgentView, Avatar, ErrorKind, EventKind, OwnModel, Purpose, RequestId, WorkspaceId,
     state::AgentState,
 };
 use rusqlite::{OptionalExtension, params};
 
-const SELECT: &str = "SELECT a.id, a.name, c.purpose, a.status, a.avatar, c.version FROM agents a
+const SELECT: &str = "SELECT a.id, a.name, c.purpose, a.status, a.avatar, c.version, c.config_json
+    FROM agents a
     JOIN agent_config_versions c ON c.agent_id = a.id AND c.version =
         (SELECT max(version) FROM agent_config_versions WHERE agent_id = a.id)
     WHERE a.workspace_id = ?1";
@@ -13,6 +14,47 @@ const SELECT: &str = "SELECT a.id, a.name, c.purpose, a.status, a.avatar, c.vers
 const LISTED_PURPOSE_BYTES: usize = 400 * 1024;
 
 impl Database {
+    pub fn set_agent_model(
+        &mut self,
+        workspace: WorkspaceId,
+        name: &AgentName,
+        model: Option<&OwnModel>,
+    ) -> Result<AgentView, StorageError> {
+        let agent = self.agent(workspace, name)?;
+        if name.is_main() {
+            return Err(StorageError::rejected(
+                ErrorKind::InvalidInput,
+                "`main` uses the workspace model; change that instead",
+            ));
+        }
+        if let Some(model) = model {
+            model
+                .settings
+                .validate()
+                .map_err(|reason| StorageError::rejected(ErrorKind::InvalidInput, reason))?;
+        }
+        if agent.model.as_ref() != model {
+            self.write(|tx| {
+                tx.execute(
+                    "INSERT INTO agent_config_versions
+                     SELECT agent_id, version + 1, purpose,
+                         CASE WHEN ?2 IS NULL THEN json_remove(config_json, '$.model')
+                              ELSE json_set(config_json, '$.model', json(?2)) END, ?3
+                     FROM agent_config_versions WHERE agent_id = ?1
+                     ORDER BY version DESC LIMIT 1",
+                    params![
+                        agent.id.to_string(),
+                        model.map(serde_json::to_string).transpose()?,
+                        tx.now().0
+                    ],
+                )?;
+                tx.event(EventKind::AgentEdited { agent: agent.id })?;
+                Ok(())
+            })?;
+        }
+        self.agent(workspace, name)
+    }
+
     /// Creates an agent. Repeating the same request returns the agent it already created.
     pub fn create_agent(
         &mut self,
@@ -120,7 +162,8 @@ impl Database {
             }
             if let Some(purpose) = purpose {
                 tx.execute(
-                    "INSERT INTO agent_config_versions VALUES (?1, ?2, ?3, '{}', ?4)",
+                    "INSERT INTO agent_config_versions VALUES (?1, ?2, ?3, (SELECT config_json FROM agent_config_versions
+                         WHERE agent_id = ?1 AND version = ?2 - 1), ?4)",
                     params![id, version + 1, purpose.as_str(), tx.now().0],
                 )?;
             }
@@ -195,10 +238,33 @@ impl Database {
                 status: AgentState::parse(&status).ok_or(StorageError::Value(status))?,
                 avatar,
                 version: row.get(5)?,
+                model: own(&row.get::<_, String>(6)?)?,
             });
         }
         Ok(agents)
     }
+}
+
+fn own(config: &str) -> Result<Option<OwnModel>, StorageError> {
+    let mut config: serde_json::Value = serde_json::from_str(config)?;
+    match config["model"].take() {
+        serde_json::Value::Null => Ok(None),
+        model => Ok(Some(serde_json::from_value(model)?)),
+    }
+}
+
+pub(super) fn own_model(
+    connection: &rusqlite::Connection,
+    agent: &str,
+) -> Result<Option<OwnModel>, StorageError> {
+    let config: Option<String> = connection
+        .prepare_cached(
+            "SELECT config_json FROM agent_config_versions WHERE agent_id = ?1
+             ORDER BY version DESC LIMIT 1",
+        )?
+        .query_row([agent], |row| row.get(0))
+        .optional()?;
+    config.as_deref().map_or(Ok(None), own)
 }
 
 fn usable(avatar: Option<Avatar>) -> Result<(), StorageError> {

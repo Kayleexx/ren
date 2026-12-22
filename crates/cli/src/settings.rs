@@ -6,8 +6,8 @@ use crate::{
     output, tui,
 };
 use protocol::{
-    Endpoint, EnvVarName, ErrorBody, ErrorKind, LocalServer, ModelName, ModelSettings, Request,
-    ServerKind,
+    AgentName, Endpoint, EnvVarName, ErrorBody, ErrorKind, LocalServer, ModelName, ModelSettings,
+    OwnModel, Request, ServerKind,
 };
 use runtime::config::Config;
 use std::path::PathBuf;
@@ -44,6 +44,25 @@ pub(crate) struct Args {
     no_tools: bool,
     #[arg(long, requires = "model")]
     no_stream: bool,
+    #[arg(
+        long,
+        help = "Give this agent its own model instead of the workspace's",
+        conflicts_with = "default"
+    )]
+    agent: Option<String>,
+    #[arg(
+        long,
+        requires = "agent",
+        conflicts_with_all = ["model", "script", "from_config"],
+        help = "Make the agent use the workspace model again"
+    )]
+    inherit: bool,
+    #[arg(
+        long,
+        requires = "agent",
+        help = "Let tasks and reports pass between this agent's model server and others"
+    )]
+    takes_outside_work: bool,
     /// Use this workspace when no other one matches
     #[arg(long)]
     default: bool,
@@ -64,6 +83,9 @@ pub(crate) async fn run(context: &Context, args: Args) -> Result<(), ClientError
         return discover(context).await;
     }
     let (directory, _) = context.directory()?;
+    if args.inherit {
+        return own_model(context, &args, None).await;
+    }
     let model = match requested(context, &args).await? {
         Some(model) => model,
         None if context.interactive() => {
@@ -90,6 +112,9 @@ pub(crate) async fn run(context: &Context, args: Args) -> Result<(), ClientError
         }
         report.settings
     };
+    if args.agent.is_some() {
+        return own_model(context, &args, Some(model)).await;
+    }
     let request = Request::Setup {
         root: directory,
         model,
@@ -107,6 +132,44 @@ pub(crate) async fn run(context: &Context, args: Args) -> Result<(), ClientError
         if !workspace.model.is_local() {
             println!("prompts and file contents the agent reads are sent to that server");
         }
+    }
+    Ok(())
+}
+
+async fn own_model(
+    context: &Context,
+    args: &Args,
+    model: Option<ModelSettings>,
+) -> Result<(), ClientError> {
+    let name = args.agent.clone().unwrap_or_default();
+    let name = AgentName::try_from(name.trim_start_matches('@').to_owned()).map_err(invalid)?;
+    let model = model.map(|settings| OwnModel {
+        settings,
+        takes_outside_work: args.takes_outside_work,
+    });
+    let workspace = context.workspace().await?;
+    let request = Request::AgentModel {
+        workspace: workspace.id,
+        name,
+        model,
+    };
+    let agent = expect_reply!(context.client.call(request).await, Agent)?;
+    if context.cli.json {
+        output::json("agent", &agent);
+        return Ok(());
+    }
+    let Some(own) = &agent.model else {
+        println!("@{} uses the workspace model again", agent.name);
+        return Ok(());
+    };
+    println!("@{} uses {}", agent.name, own.settings.describe());
+    if !own.settings.is_local() {
+        println!("what it is asked, its notes and the files it reads are sent to that server");
+    }
+    if own.takes_outside_work {
+        println!("agents on other servers may hand it work, and its reports go back to them");
+    } else {
+        println!("it takes work only from tasks on the same server, or directly from you");
     }
     Ok(())
 }

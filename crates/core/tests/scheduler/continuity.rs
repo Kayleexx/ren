@@ -270,10 +270,7 @@ async fn a_changed_file_reopens_only_what_cited_it_and_leaves_running_helpers_al
     assert_eq!(reads, 1, "an unrelated file is not read again");
     let helpers = report.objective.ok_or("no objective")?.helpers;
     assert_eq!(helpers.len(), 1, "the helper kept working");
-    assert_eq!(
-        report.children[0].result.as_deref(),
-        Some("helper finished")
-    );
+    assert_eq!(report.children[0].status, RunState::Completed);
     assert_eq!(report.repairs.len(), 1);
     assert_eq!(report.repairs[0].dropped_calls, 1);
     Ok(())

@@ -144,7 +144,7 @@ impl App {
                     KeyCode::Right => preset = (preset + 1).min(protocol::Preset::ALL.len() - 1),
                     KeyCode::Tab => review = !review,
                     KeyCode::Enter => {
-                        let Some(model) = self.workspace.as_ref().map(|w| w.model.clone()) else {
+                        let Some(model) = self.model().cloned() else {
                             return vec![];
                         };
                         let mut budget = protocol::Preset::ALL[preset].budget(&model);

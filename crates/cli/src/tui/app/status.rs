@@ -21,10 +21,21 @@ impl App {
         }
     }
 
+    pub(in crate::tui) fn model_of(&self, agent: &AgentName) -> Option<&ModelSettings> {
+        let own = self.agents.iter().find(|a| a.name == *agent);
+        own.and_then(|a| a.model.as_ref())
+            .map(|own| &own.settings)
+            .or(self.workspace.as_ref().map(|w| &w.model))
+    }
+
+    pub(in crate::tui) fn model(&self) -> Option<&ModelSettings> {
+        self.model_of(&self.selected)
+    }
+
     /// Why the local model looks unable to keep up with the shown task, from what was observed.
     pub(in crate::tui) fn struggling(&self) -> Option<&'static str> {
-        let local = self.workspace.as_ref().is_some_and(|w| {
-            matches!(w.model, ModelSettings::OpenaiCompatible { .. }) && w.model.is_local()
+        let local = self.model().is_some_and(|model| {
+            matches!(model, ModelSettings::OpenaiCompatible { .. }) && model.is_local()
         });
         let run = self
             .active_run()

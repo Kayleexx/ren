@@ -342,6 +342,12 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
                     "privacy      prompts, notes and files go to the provider"
                 };
                 lines.push(rows.muted(privacy));
+                for agent in &app.agents {
+                    if let Some(own) = &agent.model {
+                        let line = format!("@{:<12}{}", agent.name, own.settings.describe());
+                        lines.push(rows.muted(&line));
+                    }
+                }
             }
             lines.push(rows.muted("enter change    esc close"));
             ("settings", lines)

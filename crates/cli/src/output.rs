@@ -217,6 +217,19 @@ pub(crate) fn objective_lines(view: &protocol::ObjectiveView, completed: bool) -
         s.active_secs / 60,
         b.active_secs / 60
     ));
+    if view.models.len() > 1 {
+        for model in &view.models {
+            let place = if model.hosted {
+                "hosted"
+            } else {
+                "this machine"
+            };
+            lines.push(format!(
+                "  model    {} ({place}): {} tokens, {} calls",
+                model.model, model.tokens, model.calls
+            ));
+        }
+    }
     lines.push(match view.cost_ceiling() {
         Some((_, 0.0)) => "  cost     none".to_owned(),
         Some((spent, cap)) => format!(

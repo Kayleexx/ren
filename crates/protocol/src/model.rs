@@ -127,6 +127,13 @@ impl ModelSettings {
         Ok(())
     }
 
+    pub fn place(&self) -> String {
+        match self {
+            Self::Mock { script } => script.display().to_string(),
+            Self::OpenaiCompatible { endpoint, .. } => endpoint.url().to_string(),
+        }
+    }
+
     /// Names the model that produced a conversation turn, to tell whether it can be replayed.
     pub fn identity(&self) -> String {
         match self {

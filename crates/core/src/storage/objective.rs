@@ -385,7 +385,7 @@ fn view(tx: &Tx<'_>, root: RunId, detailed: bool) -> Result<Option<ObjectiveView
         requirements,
         helpers: helpers_view,
         confirmed,
-        price: protocol::Price::Unknown,
+        models: Vec::new(),
         review: review
             .then(|| review::review_report(tx, root))
             .transpose()?
@@ -423,6 +423,49 @@ fn forget_stall(tx: &Tx<'_>, root: RunId) -> Result<(), StorageError> {
 }
 
 impl Database {
+    pub fn models_of(
+        &self,
+        run: RunId,
+    ) -> Result<Vec<(protocol::ModelSettings, u64, u64)>, StorageError> {
+        let mut statement = self.connection.prepare_cached(
+            "WITH RECURSIVE tree (id) AS (SELECT ?1
+                 UNION ALL SELECT r.id FROM runs r JOIN tree t ON r.parent_run = t.id)
+             SELECT json_extract(r.config_json, '$.model'), sum(coalesce(i.reserved, 0)),
+                 count(i.id) FILTER (WHERE i.status != 'failed' OR i.reserved > 0)
+             FROM tree JOIN runs r ON r.id = tree.id JOIN tasks t ON t.run_id = r.id
+             LEFT JOIN attempts a ON a.task_id = t.id
+             LEFT JOIN model_invocations i ON i.attempt_id = a.id
+             WHERE r.config_json IS NOT NULL GROUP BY 1 ORDER BY min(r.rowid)",
+        )?;
+        let rows = statement.query_map([run.to_string()], |row| {
+            Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?))
+        })?;
+        let mut found: Vec<(protocol::ModelSettings, u64, u64)> = Vec::new();
+        for row in rows {
+            let (json, tokens, calls): (String, i64, i64) = row?;
+            let model = serde_json::from_str(&json)?;
+            found.push((model, tokens.unsigned_abs(), calls.unsigned_abs()));
+        }
+        let mut helpers = self.connection.prepare_cached(
+            "SELECT json_extract(c.config_json, '$.model') FROM agents a
+             JOIN agent_config_versions c ON c.agent_id = a.id AND c.version =
+                 (SELECT max(version) FROM agent_config_versions WHERE agent_id = a.id)
+             WHERE json_type(c.config_json, '$.model') = 'object' AND a.status != 'disabled'
+               AND a.workspace_id = (SELECT o.workspace_id FROM runs r
+                   JOIN sessions s ON s.id = r.session_id JOIN agents o ON o.id = s.agent_id
+                   WHERE r.id = ?1)",
+        )?;
+        let main = found.first().map(|(model, ..)| model.place());
+        for json in helpers.query_map([run.to_string()], |row| row.get::<_, String>(0))? {
+            let own: protocol::OwnModel = serde_json::from_str(&json?)?;
+            let reachable = own.takes_outside_work || Some(own.settings.place()) == main;
+            if reachable && !found.iter().any(|(known, ..)| *known == own.settings) {
+                found.push((own.settings, 0, 0));
+            }
+        }
+        Ok(found)
+    }
+
     pub fn model_of(&self, run: RunId) -> Result<Option<protocol::ModelSettings>, StorageError> {
         let config: Option<String> = self.connection.query_row(
             "SELECT config_json FROM runs WHERE id = ?1",

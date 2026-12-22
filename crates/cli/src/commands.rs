@@ -282,6 +282,9 @@ async fn team(context: &Context) -> Result<(), ClientError> {
             agent.status.as_str(),
             output::line(&agent.purpose, 60)
         );
+        if let Some(own) = &agent.model {
+            println!("{:<14}{}", "", own.settings.describe());
+        }
     }
     Ok(())
 }

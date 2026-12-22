@@ -53,6 +53,11 @@ pub enum Request {
         #[serde(default)]
         avatar: Option<Avatar>,
     },
+    AgentModel {
+        workspace: WorkspaceId,
+        name: AgentName,
+        model: Option<crate::OwnModel>,
+    },
     EditAgent {
         workspace: WorkspaceId,
         name: AgentName,
@@ -219,7 +224,7 @@ pub enum Response {
     Pulling(PullProgress),
     Probed(ModelReport),
     Workspace(WorkspaceView),
-    Agent(AgentView),
+    Agent(Box<AgentView>),
     Agents(Vec<AgentView>),
     /// The run is durably queued; it has not necessarily started.
     Accepted(RunId),

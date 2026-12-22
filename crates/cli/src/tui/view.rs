@@ -165,7 +165,7 @@ fn draw_header(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect, show
         _ if app.offline => (g.offline, "offline", theme.error),
         None if app.exploring => (g.offline, "no model yet", theme.attention),
         None => (g.offline, "connecting", theme.muted),
-        Some(w) => match &w.model {
+        Some(w) => match app.model().unwrap_or(&w.model) {
             ModelSettings::Mock { .. } => (g.online, "mock (not a live model)", theme.attention),
             model if model.is_local() => (g.online, "local", theme.accent),
             ModelSettings::OpenaiCompatible { .. } => (g.online, "cloud", theme.attention),
@@ -179,7 +179,7 @@ fn draw_header(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect, show
     let room = usize::from(area.width).saturating_sub(used + label.len() + 14);
     let mut right = Vec::new();
     if let Some(workspace) = app.workspace.as_ref().filter(|_| room >= 12) {
-        let model = match &workspace.model {
+        let model = match app.model().unwrap_or(&workspace.model) {
             ModelSettings::OpenaiCompatible { name, .. } if area.width >= 110 => {
                 format!("{}   ", name.as_str())
             }
@@ -606,12 +606,9 @@ fn draw_composer(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect, in
         };
         let about = match &app.workspace {
             Some(w) if area.width >= 72 => {
-                let place = if w.model.is_local() {
-                    "local"
-                } else {
-                    "hosted"
-                };
-                format!("{} {sep} {place} {sep} read-only", model_name(&w.model))
+                let model = app.model().unwrap_or(&w.model);
+                let place = if model.is_local() { "local" } else { "hosted" };
+                format!("{} {sep} {place} {sep} read-only", model_name(model))
             }
             _ => "read-only".to_owned(),
         };
@@ -694,7 +691,7 @@ pub(super) fn company(app: &App, theme: &Theme, inline: bool) -> Vec<Line<'stati
 pub(super) fn remark(app: &App) -> Option<&str> {
     let facts = app.pet_facts();
     let slow = facts.slow.then(|| {
-        if app.workspace.as_ref().is_some_and(|w| w.model.is_local()) {
+        if app.model().is_some_and(ModelSettings::is_local) {
             "the gpu is having a moment."
         } else {
             "still thinking out there."

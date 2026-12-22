@@ -420,7 +420,7 @@ fn the_budget_card_and_an_objective_page_fit_every_size_and_say_what_they_mean()
         }],
         helpers: Vec::new(),
         confirmed: false,
-        price: protocol::Price::Unknown,
+        models: Vec::new(),
         review: Some("supported by c4".to_owned()),
     });
     app.overlay = Some(Overlay::Task(crate::tui::tasks::TaskPage::new(opened)));

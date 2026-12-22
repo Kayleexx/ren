@@ -108,6 +108,7 @@ mod tests {
         let mut agents = Vec::new();
         for name in ["main", "ma", "sora"] {
             agents.push(AgentView {
+                model: None,
                 id: AgentId::new(Default::default()),
                 name: AgentName::try_from(name.to_owned())?,
                 purpose: "x".into(),

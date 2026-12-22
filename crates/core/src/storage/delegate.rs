@@ -300,6 +300,17 @@ fn create_child(
         params![parent.session.to_string(), agent.as_str()],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
+    let own = super::agents::own_model(tx, &target)?;
+    if let Some(own) = &own
+        && !own.takes_outside_work
+        && own.settings.place() != parent.config.model.place()
+    {
+        return Ok(Err(format!(
+            "@{agent} works with {}, and the user has not allowed work to pass between that and \
+             this task's model; do it yourself or ask another agent",
+            own.settings.describe()
+        )));
+    }
     if pending >= MAX_PENDING_RUNS {
         return Ok(Err(format!("@{agent} has too much unfinished work")));
     }
@@ -344,8 +355,10 @@ fn create_child(
     pin_config(tx, run)?;
     // The child uses its parent's model, so a switch in between cannot move the work.
     let mut config = config_of(tx, run)?;
-    config.model = parent.config.model.clone();
-    config.model_version = parent.config.model_version;
+    if own.is_none() {
+        config.model = parent.config.model.clone();
+        config.model_version = parent.config.model_version;
+    }
     config.root = parent.config.root.clone();
     tx.execute(
         "UPDATE runs SET config_json = ?2 WHERE id = ?1",

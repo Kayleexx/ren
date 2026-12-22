@@ -14,8 +14,8 @@ use crate::{
 };
 use protocol::{
     AgentName, AttachmentView, Endpoint, EnvVarName, ErrorBody, ErrorKind, ModelSettings,
-    Permission, Request, RequestId, Response, RunId, RunView, SearchScope, SearchView, Update,
-    WorkspaceId, state::RunState,
+    ModelSpend, OwnModel, Permission, Request, RequestId, Response, RunId, RunView, SearchScope,
+    SearchView, Update, WorkspaceId, state::RunState,
 };
 use std::{
     fs,
@@ -229,28 +229,47 @@ impl Runtime {
                 name,
                 purpose,
                 avatar,
-            } => Response::Agent(
+            } => Response::Agent(Box::new(
                 store
                     .call(move |db| {
                         db.create_agent_as(workspace, &name, &purpose, avatar, request_id)
                     })
                     .await
                     .map_err(storage_error)?,
-            ),
+            )),
+            Request::AgentModel {
+                workspace,
+                name,
+                model,
+            } => {
+                if let Some(OwnModel {
+                    settings: ModelSettings::Mock { script },
+                    ..
+                }) = &model
+                {
+                    load_mock(script).map_err(|e| refuse(ErrorKind::InvalidInput, e))?;
+                }
+                Response::Agent(Box::new(
+                    store
+                        .call(move |db| db.set_agent_model(workspace, &name, model.as_ref()))
+                        .await
+                        .map_err(storage_error)?,
+                ))
+            }
             Request::EditAgent {
                 workspace,
                 name,
                 purpose,
                 expected,
                 avatar,
-            } => Response::Agent(
+            } => Response::Agent(Box::new(
                 store
                     .call(move |db| {
                         db.edit_agent(workspace, &name, purpose.as_ref(), expected, avatar)
                     })
                     .await
                     .map_err(storage_error)?,
-            ),
+            )),
             Request::ListAgents { workspace } => Response::Agents(
                 store
                     .call(move |db| db.list_agents(workspace))
@@ -296,13 +315,11 @@ impl Runtime {
                 Response::Accepted(run)
             }
             Request::Objective { run, action } => {
-                let (mut view, model) = store
-                    .call(move |db| Ok((db.change_objective(run, &action)?, db.model_of(run)?)))
+                let (mut view, models) = store
+                    .call(move |db| Ok((db.change_objective(run, &action)?, db.models_of(run)?)))
                     .await
                     .map_err(storage_error)?;
-                if let Some(model) = model {
-                    view.price = self.price(&model);
-                }
+                view.models = self.priced(models);
                 self.settle().await?;
                 Response::Objective(Box::new(view))
             }
@@ -383,14 +400,17 @@ impl Runtime {
                     .call(move |db| {
                         let mut report = db.inspect_run(run)?;
                         report.objective = db.objective(run)?.filter(|o| o.run == run);
-                        let model = db.model_of(run)?;
-                        Ok((report, model))
+                        let models = match report.objective {
+                            Some(_) => db.models_of(run)?,
+                            None => Vec::new(),
+                        };
+                        Ok((report, models))
                     })
                     .await
                     .map_err(storage_error)?;
-                let (mut report, model) = report;
-                if let (Some(objective), Some(model)) = (report.objective.as_mut(), model) {
-                    objective.price = self.price(&model);
+                let (mut report, models) = report;
+                if let Some(objective) = report.objective.as_mut() {
+                    objective.models = self.priced(models);
                 }
                 self.explain_wait(&mut report.run);
                 Response::Report(Box::new(report))
@@ -707,6 +727,19 @@ impl Runtime {
         })
         .await
         .map_err(|e| refuse(ErrorKind::Storage, e.to_string()))
+    }
+
+    fn priced(&self, models: Vec<(protocol::ModelSettings, u64, u64)>) -> Vec<ModelSpend> {
+        models
+            .into_iter()
+            .map(|(model, tokens, calls)| ModelSpend {
+                price: self.price(&model),
+                hosted: !model.is_local(),
+                model: model.describe(),
+                tokens,
+                calls,
+            })
+            .collect()
     }
 
     /// Adds the live reason a run has not started, which storage does not keep.

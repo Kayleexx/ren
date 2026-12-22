@@ -34,6 +34,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 fn agent(name: &str) -> Result<AgentView, &'static str> {
     Ok(AgentView {
+        model: None,
         id: AgentId::new(Uuid::nil()),
         name: AgentName::try_from(name.to_owned())?,
         purpose: "General assistant.".into(),

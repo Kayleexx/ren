@@ -44,13 +44,13 @@ pub use memory::{
 };
 pub use model::{Endpoint, EnvVarName, ModelName, ModelSettings, ServerKind};
 pub use objective::{
-    Budget, HelperView, ObjectiveAction, ObjectiveStop, ObjectiveView, Preset, RequirementState,
-    RequirementView, Spent, Support,
+    Budget, HelperView, ModelSpend, ObjectiveAction, ObjectiveStop, ObjectiveView, Preset,
+    RequirementState, RequirementView, Spent, Support,
 };
 pub use request::{Request, Response};
 pub use view::{
     ActivityItem, ActivityKind, ActivityView, AgentView, ApprovalKind, ApprovalView, Avatar,
-    BlockState, BlockView, ContextView, DaemonStatus, Decision, MessageView, Permission,
+    BlockState, BlockView, ContextView, DaemonStatus, Decision, MessageView, OwnModel, Permission,
     PermissionView, RepairStep, RepairView, ReportView, Role, RunReport, RunStep, RunView, Spend,
     StepAction, ToolStatus, Update, WorkspaceView,
 };

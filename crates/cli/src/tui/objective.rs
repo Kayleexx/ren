@@ -133,6 +133,22 @@ pub(super) fn lines(
             g.sep, spent.unreported_calls
         ));
     }
+    if objective.models.len() > 1 {
+        for model in &objective.models {
+            let place = if model.hosted {
+                "hosted"
+            } else {
+                "on this machine"
+            };
+            let line = format!(
+                "{} ({place}): {} tokens, {} calls",
+                model.model, model.tokens, model.calls
+            );
+            for line in wrap(&line, width) {
+                lines.push(Line::styled(line, theme.muted));
+            }
+        }
+    }
     if let Some(review) = &objective.review {
         let text = format!("review by another agent (advice, not proof): {review}");
         for line in wrap(&text, width) {
@@ -163,7 +179,7 @@ pub(super) fn card(
 ) -> Vec<Line<'static>> {
     let mut lines = rows.prose(goal, Style::new());
     lines.push(Line::default());
-    let Some(model) = app.workspace.as_ref().map(|w| &w.model) else {
+    let Some(model) = app.model() else {
         return lines;
     };
     let mut choices = Vec::new();
@@ -210,6 +226,19 @@ pub(super) fn card(
         ),
         rows.theme.muted,
     ));
+    for agent in &app.agents {
+        if let Some(own) = &agent.model
+            && agent.name != app.selected
+            && (own.takes_outside_work || own.settings.place() == model.place())
+        {
+            let line = format!(
+                "@{} may help, using {}",
+                agent.name,
+                own.settings.describe()
+            );
+            lines.extend(rows.prose(&line, rows.theme.muted));
+        }
+    }
     lines.push(Line::default());
     lines.push(rows.muted("left/right budget    tab review    enter start    esc back"));
     lines

@@ -377,9 +377,9 @@ fn perform(
             Effect::Submit { id, request } => {
                 Msg::Submitted(expect_reply!(client.call_as(id, request).await, Accepted))
             }
-            Effect::Create { id, request } => {
-                Msg::Created(expect_reply!(client.call_as(id, request).await, Agent))
-            }
+            Effect::Create { id, request } => Msg::Created(
+                expect_reply!(client.call_as(id, request).await, Agent).map(|agent| *agent),
+            ),
             Effect::Follow(run) => return follow(&client, run, &messages).await,
             Effect::Send(request) => Msg::Sent(client.call(request).await.map(|_| ())),
             Effect::Discover { refresh } => Msg::Discovered(expect_reply!(

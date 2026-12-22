@@ -206,22 +206,35 @@ pub struct ObjectiveView {
     pub helpers: Vec<HelperView>,
     pub confirmed: bool,
     #[serde(default)]
-    pub price: crate::Price,
+    pub models: Vec<ModelSpend>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelSpend {
+    pub model: String,
+    pub hosted: bool,
+    pub tokens: u64,
+    pub calls: u64,
+    pub price: crate::Price,
+}
+
 impl ObjectiveView {
     pub fn cost_ceiling(&self) -> Option<(f64, f64)> {
-        let per_token = match self.price {
-            crate::Price::Free => 0.0,
-            crate::Price::Paid { input, output } => input.max(output) as f64 / 1e12,
-            crate::Price::Unknown => return None,
-        };
-        Some((
-            self.spent.tokens as f64 * per_token,
-            self.budget.tokens as f64 * per_token,
-        ))
+        let mut spent = 0.0;
+        let mut dearest = 0.0_f64;
+        for model in &self.models {
+            let per_token = match model.price {
+                crate::Price::Free => 0.0,
+                crate::Price::Paid { input, output } => input.max(output) as f64 / 1e12,
+                crate::Price::Unknown => return None,
+            };
+            spent += model.tokens as f64 * per_token;
+            dearest = dearest.max(per_token);
+        }
+        let left = self.budget.tokens.saturating_sub(self.spent.tokens);
+        (!self.models.is_empty()).then_some((spent, spent + left as f64 * dearest))
     }
 }
 
