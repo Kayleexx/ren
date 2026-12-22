@@ -209,6 +209,16 @@ impl Database {
         Ok((tools, delegates))
     }
 
+    pub fn is_busy(&self, run: RunId) -> Result<bool, StorageError> {
+        Ok(self
+            .connection
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM runs WHERE id = ?1
+                     AND status IN ('queued', 'running'))",
+            )?
+            .query_row([run.to_string()], |row| row.get(0))?)
+    }
+
     /// Whether the run, or anything it delegated, has a question for the user.
     pub fn needs_user(&self, run: RunId) -> Result<bool, StorageError> {
         Ok(self.connection.query_row(

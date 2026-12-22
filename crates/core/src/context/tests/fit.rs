@@ -157,3 +157,49 @@ fn an_evicted_result_keeps_the_lines_the_request_asks_about() {
     assert!(shortened.len() < 700, "{shortened}");
     assert!(stub(&call, "nothing relevant", &asked).starts_with("[result omitted"));
 }
+
+#[test]
+fn any_number_of_helper_reports_fits_and_what_the_user_said_stays() {
+    let mut history = vec![entry(1, "coordinate the work")];
+    history.push(entry(
+        1,
+        "Added while you were working: keep the constraint ORCHID",
+    ));
+    let mut steps = Vec::new();
+    for n in 0..600 {
+        let mut asked = Message::new(Role::Assistant, "");
+        asked.tool_calls = vec![ToolCall {
+            id: format!("d{n}"),
+            name: "delegate".to_owned(),
+            arguments: serde_json::json!({ "agent": "sora", "task": format!("part {n}") }),
+            origin: None,
+            extra: None,
+        }];
+        let mut assigned = Message::new(Role::Tool, "assigned to @sora");
+        assigned.tool_call_id = Some(format!("d{n}"));
+        let report = format!(
+            "Report from @sora (cite it as d{n}):\n{}",
+            "a finding ".repeat(30)
+        );
+        for message in [asked, assigned, Message::new(Role::User, report)] {
+            let mut next = entry(1, "");
+            next.seq = history.len() as i64;
+            next.message = message;
+            history.push(next);
+        }
+        let run = history[0].run;
+        evict(&mut history, run, 6_000, &[], &mut steps);
+        let size: usize = history.iter().map(|e| tokens(&e.message)).sum();
+        assert!(size <= 6_000, "{size} after {n}");
+    }
+    assert!(history.iter().any(|e| e.message.content.contains("ORCHID")));
+    assert!(
+        steps.iter().any(|s| s.contains("part 7\"")),
+        "what was assigned stays known"
+    );
+    assert!(
+        steps
+            .iter()
+            .any(|s| s.starts_with("Report from @sora (cite it as d7): a finding"))
+    );
+}

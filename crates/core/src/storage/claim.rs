@@ -16,7 +16,7 @@ use std::time::Duration;
 
 /// How long a claim lasts without a heartbeat.
 pub const LEASE: Duration = Duration::from_secs(60);
-/// Executions of one run that may die before it is failed.
+/// Executions of one run that may die in a row, with no reply recorded, before it is failed.
 const MAX_RECOVERIES: u32 = 5;
 
 /// What an agent should do next.
@@ -129,7 +129,10 @@ impl Database {
             if died {
                 abandon(tx, task)?;
                 let deaths: u32 = tx.query_row(
-                    "SELECT count(*) FROM attempts WHERE task_id = ?1 AND status = 'abandoned'",
+                    "SELECT count(*) FROM attempts WHERE task_id = ?1 AND status = 'abandoned'
+                     AND fencing_token > coalesce((SELECT max(a.fencing_token) FROM attempts a
+                         JOIN model_invocations i ON i.attempt_id = a.id
+                         WHERE a.task_id = ?1 AND i.status = 'completed'), 0)",
                     [task.to_string()],
                     |row| row.get(0),
                 )?;

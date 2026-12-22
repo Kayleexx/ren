@@ -1,5 +1,6 @@
 use super::*;
 
+const MAX_NOTED: usize = 80;
 const MAX_REQUIREMENTS: usize = 100;
 
 #[derive(Debug, Deserialize)]
@@ -338,9 +339,10 @@ pub(in crate::storage) fn requirements(
             }
             view.support = Some(support);
             if support == Support::Claimed && !view.evidence.is_empty() && !completed {
-                view.note = Some(
-                    "recorded as done, but what was cited no longer counts; show it again".into(),
-                );
+                view.note = Some(format!(
+                    "{}recorded as done, but what was cited no longer counts; show it again",
+                    noted(view.note.take())
+                ));
                 view.state = RequirementState::Pending;
                 view.support = None;
                 views.push(view);
@@ -351,8 +353,9 @@ pub(in crate::storage) fn requirements(
                 Some(false) => {
                     let check = view.check.as_deref().unwrap_or("what it said");
                     view.note = Some(format!(
-                        "recorded as done, but Ren's check did not pass: it is not true that \
-                         {check}; look again and record what is really there"
+                        "{}recorded as done, but Ren's check did not pass: it is not true that \
+                         {check}; look again and record what is really there",
+                        noted(view.note.take())
                     ));
                     view.state = RequirementState::Pending;
                     view.support = None;
@@ -363,6 +366,13 @@ pub(in crate::storage) fn requirements(
         views.push(view);
     }
     Ok(views)
+}
+
+fn noted(note: Option<String>) -> String {
+    note.map_or(String::new(), |note| {
+        let note: String = note.chars().take(MAX_NOTED).collect();
+        format!("you noted \"{note}\"; ")
+    })
 }
 
 fn checks(tx: &Tx<'_>, root: RunId) -> Result<BTreeMap<String, bool>, StorageError> {

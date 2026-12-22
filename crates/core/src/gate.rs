@@ -56,14 +56,20 @@ impl ServerGates {
         key: Option<&Secret>,
         model: &str,
         limit: u32,
+        shared: bool,
     ) -> Arc<ServerGate> {
         let account = key.map_or_else(String::new, |key| {
             format!("{:?}", Sha256::digest(key.expose()))
         });
         let account = format!("{server} {account}");
+        let pool = if shared {
+            "this machine".to_owned()
+        } else {
+            account.clone()
+        };
         let slots = Arc::clone(
             crate::agent::lock(&self.slots)
-                .entry(account.clone())
+                .entry(pool)
                 .or_insert_with(|| Arc::new(Semaphore::new(limit as usize))),
         );
         Arc::clone(

@@ -243,6 +243,9 @@ impl Inner {
             .call(move |db: &mut Database| {
                 let mut changed = Vec::new();
                 for run in live {
+                    if db.is_busy(run)? {
+                        continue;
+                    }
                     let view = db.run(run)?;
                     if crate::storage::is_terminal(view.status) {
                         changed.push((view, None));
@@ -311,18 +314,19 @@ impl Inner {
                         keep_alive_secs: *keep_alive_secs,
                     })
                 };
-                // Every server on this machine shares its memory, so they share one limit.
-                let slot = if model.is_local() {
-                    "local".to_owned()
-                } else {
-                    endpoint.url().to_string()
-                };
-                (provider, *tools, slot, name.as_str().to_owned())
+                (
+                    provider,
+                    *tools,
+                    endpoint.url().to_string(),
+                    name.as_str().to_owned(),
+                )
             }
         };
+        // Every server on this machine shares its memory, so they share one limit.
+        let shared = model.is_local();
         let gate = self
             .gates
-            .of(&server, key.as_ref(), &name, model.concurrency());
+            .of(&server, key.as_ref(), &name, model.concurrency(), shared);
         Ok(Connected {
             provider,
             key,

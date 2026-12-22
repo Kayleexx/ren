@@ -118,15 +118,26 @@ async fn a_cancelled_try_passes_the_turn_on_and_an_answer_lets_everyone_in() {
 fn accounts_have_their_own_places_and_models_their_own_refusals() {
     let gates = ServerGates::default();
     let key = |text: &str| Some(Secret::new(text.to_owned()));
-    let busy = gates.of("https://a", key("one").as_ref(), "large", 1);
+    let busy = gates.of("https://a", key("one").as_ref(), "large", 1, false);
     busy.refuse("busy", None);
-    let same = gates.of("https://a", key("one").as_ref(), "large", 1);
+    let same = gates.of("https://a", key("one").as_ref(), "large", 1, false);
     assert!(same.current().is_some());
-    let sibling = gates.of("https://a", key("one").as_ref(), "small", 1);
+    let sibling = gates.of("https://a", key("one").as_ref(), "small", 1, false);
     assert!(sibling.current().is_none());
     assert!(Arc::ptr_eq(&busy.slots, &sibling.slots));
-    let other = gates.of("https://a", key("two").as_ref(), "large", 1);
+    let other = gates.of("https://a", key("two").as_ref(), "large", 1, false);
     assert!(other.current().is_none() && !Arc::ptr_eq(&busy.slots, &other.slots));
+}
+
+#[test]
+fn servers_on_this_machine_share_places_but_never_each_others_refusals() {
+    let gates = ServerGates::default();
+    let key = Some(Secret::new("one".to_owned()));
+    let dead = gates.of("http://localhost:1", None, "m", 1, true);
+    dead.refuse("down", None);
+    let healthy = gates.of("http://localhost:2", key.as_ref(), "m", 1, true);
+    assert!(healthy.current().is_none());
+    assert!(Arc::ptr_eq(&dead.slots, &healthy.slots));
 }
 
 #[test]

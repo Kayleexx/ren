@@ -15,7 +15,7 @@ const BACKLOG: usize = 256;
 struct Live {
     draft: String,
     waiting: Option<String>,
-    updates: broadcast::Sender<Update>,
+    updates: Option<broadcast::Sender<Update>>,
     cancel: CancellationToken,
 }
 
@@ -42,7 +42,7 @@ impl Hub {
         action(self.lock().entry(run).or_insert_with(|| Live {
             draft: String::new(),
             waiting: None,
-            updates: broadcast::channel(BACKLOG).0,
+            updates: None,
             cancel: self.shutdown.child_token(),
         }))
     }
@@ -62,7 +62,9 @@ impl Hub {
                 Update::Blocked { .. } | Update::Finished { .. } => {}
             }
             // An error only means nobody is following.
-            let _ = live.updates.send(update);
+            if let Some(updates) = &live.updates {
+                let _ = updates.send(update);
+            }
         });
     }
 
@@ -75,13 +77,16 @@ impl Hub {
             let waiting = live.waiting.clone().map(|reason| Update::Waiting {
                 reason: Some(reason),
             });
-            (draft.or(waiting), live.updates.subscribe())
+            let updates = live
+                .updates
+                .get_or_insert_with(|| broadcast::channel(BACKLOG).0);
+            (draft.or(waiting), updates.subscribe())
         })
     }
 
     pub(crate) fn finish(&self, view: RunView) {
-        if let Some(live) = self.lock().remove(&view.id) {
-            let _ = live.updates.send(Update::Finished { run: view });
+        if let Some(updates) = self.lock().remove(&view.id).and_then(|live| live.updates) {
+            let _ = updates.send(Update::Finished { run: view });
         }
     }
 

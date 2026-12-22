@@ -34,6 +34,7 @@ pub(super) fn words(text: &str) -> std::collections::BTreeSet<String> {
 
 const DIGEST_CHARS: usize = 240;
 const REPORT_BYTES: usize = 1200;
+const REPORTED: [&str; 2] = [" (cite it as ", " did not finish the work assigned in "];
 
 fn excerpt(result: &str, asked: &std::collections::BTreeSet<String>) -> Vec<String> {
     let lines: Vec<(&str, std::collections::BTreeSet<String>)> =
@@ -116,12 +117,28 @@ pub(super) fn remembered(
     let said = entry.message.content.trim();
     match call {
         Some(call) if reconstructible(&call.name) => Some(digest(call, entry, asked)),
+        Some(call) if call.name == Tool::Delegate.name() => {
+            Some(call.summary().chars().take(DIGEST_CHARS).collect())
+        }
+        None if is_report(&entry.message) => {
+            Some(said.replace('\n', " ").chars().take(DIGEST_CHARS).collect())
+        }
         None if !said.is_empty() => {
             let said: String = said.chars().take(KEPT_LINE_CHARS).collect();
             Some(format!("you said: {}", said.replace('\n', " ")))
         }
         _ => None,
     }
+}
+
+fn is_report(message: &Message) -> bool {
+    message.role == Role::User
+        && message.content.starts_with(['R', '@'])
+        && message
+            .content
+            .lines()
+            .next()
+            .is_some_and(|line| REPORTED.iter().any(|mark| line.contains(mark)))
 }
 
 pub(super) fn evict(
@@ -233,6 +250,26 @@ pub(super) fn evict(
                 }
             }
             p = end;
+        }
+    }
+    if total > room {
+        for p in 1..newest {
+            let entry = &history[own[p]];
+            if total <= room / 2 {
+                break;
+            }
+            if dropped[p] || !is_report(&entry.message) {
+                continue;
+            }
+            dropped[p] = true;
+            total = total.saturating_sub(size[p]);
+            let shown = remembered(None, entry, &asked);
+            steps.extend(shown.clone());
+            folds.push(Fold {
+                seq: entry.seq,
+                gone: true,
+                shown,
+            });
         }
     }
     let removed: std::collections::HashSet<usize> = own

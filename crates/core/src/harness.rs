@@ -29,6 +29,7 @@ const MAX_ANSWER_BYTES: usize = 256 * 1024;
 const MAX_TOOL_OUTPUT: usize = 32 * 1024;
 const TOOL_TIMEOUT: Duration = Duration::from_secs(15);
 const LONG_ID: usize = 12;
+const MAX_NAMED: usize = 40;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum RunError {
@@ -575,8 +576,22 @@ fn changed(sandbox: &Sandbox, keys: &[String], observed: &Observed, limit: usize
 fn spec(tool: Tool, delegates: &[AgentName]) -> ToolSpec {
     let mut spec = tool.spec();
     if tool == Tool::Delegate {
-        let names: Vec<&str> = delegates.iter().map(AgentName::as_str).collect();
-        spec.parameters["properties"]["agent"]["enum"] = names.into();
+        let names: Vec<&str> = delegates
+            .iter()
+            .take(MAX_NAMED)
+            .map(AgentName::as_str)
+            .collect();
+        let agent = &mut spec.parameters["properties"]["agent"];
+        if delegates.len() > MAX_NAMED {
+            agent["description"] = format!(
+                "The name of one of {} agents, such as {}",
+                delegates.len(),
+                names.join(", ")
+            )
+            .into();
+        } else {
+            agent["enum"] = names.into();
+        }
     }
     spec
 }
@@ -651,3 +666,6 @@ fn shorten_id(id: &mut String) {
             .fold("c".to_owned(), |text, byte| format!("{text}{byte:02x}"));
     }
 }
+
+#[cfg(test)]
+mod tests;
