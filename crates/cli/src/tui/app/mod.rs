@@ -1,5 +1,6 @@
 //! UI state and its transitions. No terminal or socket access happens here.
 
+use super::objective::{Plan, Planned};
 use super::theme::Theme;
 use super::{
     Start,
@@ -135,7 +136,7 @@ pub(super) struct App {
 }
 
 /// Rows of the settings panel that can be changed or opened.
-pub(super) const SETTINGS: usize = 11;
+pub(super) const SETTINGS: usize = 12;
 
 // Counted from the task's start: runs carry no finish time.
 const DONE_FOR: u64 = 600;
@@ -349,6 +350,26 @@ impl App {
     pub(super) fn open(&mut self, run: RunId, stop: bool) -> Vec<Effect> {
         self.awaiting = Some((run, stop));
         vec![Effect::Open(run)]
+    }
+
+    pub(super) fn attend(&mut self, needed: attention::Needed) -> Vec<Effect> {
+        match needed {
+            attention::Needed::Answer(operation) => {
+                self.overlay = Some(Overlay::Question(operation));
+                vec![]
+            }
+            attention::Needed::Decide(run) => self.open(run, false),
+        }
+    }
+
+    pub(super) fn next_need(&mut self) -> Vec<Effect> {
+        match attention::needed(self).first() {
+            Some((_, needed)) if self.attention.approvals().is_empty() => self.attend(*needed),
+            _ => {
+                self.question(None);
+                vec![]
+            }
+        }
     }
 
     pub(super) fn question(&mut self, run: Option<RunId>) {

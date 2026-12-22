@@ -316,6 +316,7 @@ fn file_found(app: &mut App, query: &str, path: &str) {
 
 fn asked(app: &mut App) -> TestResult {
     app.attention.apply(Some(protocol::ActivityView {
+        stopped: Vec::new(),
         proposals: 0,
         cursor: protocol::EventCursor(5),
         approvals: vec![protocol::ApprovalView {

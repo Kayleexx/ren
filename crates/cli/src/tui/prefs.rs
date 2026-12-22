@@ -52,6 +52,7 @@ pub(super) struct Prefs {
     pub mouse: bool,
     pub rail: bool,
     pub usage: bool,
+    pub quiet: bool,
     pub name: String,
     pub explore: bool,
 }
@@ -66,6 +67,7 @@ impl Default for Prefs {
             mouse: true,
             rail: false,
             usage: true,
+            quiet: false,
             name: String::new(),
             explore: false,
         }

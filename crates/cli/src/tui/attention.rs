@@ -7,7 +7,7 @@ use super::{
 };
 use protocol::{
     ActivityKind, ActivityView, ApprovalKind, ApprovalView, Decision, EventCursor, OperationId,
-    RunId, WorkspaceId, state::RunState,
+    RunId, StoppedView, WorkspaceId, state::RunState,
 };
 use ratatui::{
     crossterm::event::KeyCode,
@@ -74,19 +74,34 @@ impl Attention {
     }
 
     /// One line for the status row, most urgent first.
-    pub(super) fn headline(&self, sep: &str) -> Option<String> {
-        match self.approvals() {
-            [] if self.read || self.items().is_empty() => None,
-            [] => Some(format!(
-                "{} while you were away {sep} /inbox",
-                match self.items().len() {
+    pub(super) fn headline(&self, sep: &str, quiet: bool) -> Option<String> {
+        match (self.approvals(), self.stopped()) {
+            ([], []) if self.read => None,
+            ([], []) => {
+                let news = self
+                    .items()
+                    .iter()
+                    .filter(|item| !quiet || item.kind == ActivityKind::Failed)
+                    .count();
+                let what = match news {
+                    0 => return None,
                     1 => "1 update".to_owned(),
                     n => format!("{n} updates"),
-                }
-            )),
-            [only] => Some(format!("@{} needs your answer {sep} ctrl+a", only.agent)),
-            many => Some(format!("{} questions need you {sep} ctrl+a", many.len())),
+                };
+                Some(format!("{what} while you were away {sep} /inbox"))
+            }
+            ([only], []) => Some(format!("@{} needs your answer {sep} ctrl+a", only.agent)),
+            ([], [only]) => Some(format!("@{}'s objective stopped {sep} ctrl+a", only.agent)),
+            _ => Some(format!("{} things need you {sep} /inbox", self.needs())),
         }
+    }
+
+    pub(super) fn stopped(&self) -> &[StoppedView] {
+        self.activity.as_ref().map_or(&[], |a| &a.stopped)
+    }
+
+    pub(super) fn needs(&self) -> usize {
+        self.approvals().len() + self.stopped().len()
     }
 }
 
@@ -226,6 +241,66 @@ fn described(kind: ActivityKind) -> &'static str {
 }
 
 /// What happened since the last visit, attention first.
+pub(super) fn needed(app: &App) -> Vec<(String, Needed)> {
+    let approvals = app.attention.approvals().iter().map(|approval| {
+        let (name, _) = explained(&approval.tool);
+        let label = format!(
+            "@{} needs your answer to {}",
+            approval.agent,
+            name.to_lowercase()
+        );
+        (label, Needed::Answer(approval.operation))
+    });
+    let stopped = app.attention.stopped().iter().map(|held| {
+        let label = format!("@{} {}: {}", held.agent, held.stop.explain(), held.goal);
+        (label, Needed::Decide(held.run))
+    });
+    approvals.chain(stopped).collect()
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Needed {
+    Answer(OperationId),
+    Decide(RunId),
+}
+
+pub(super) fn inbox(
+    app: &App,
+    theme: &Theme,
+    width: usize,
+    room: usize,
+    chosen: usize,
+) -> Vec<Line<'static>> {
+    let needed = needed(app);
+    let mut lines = Vec::new();
+    if !needed.is_empty() {
+        lines.push(Line::styled(
+            format!("NEEDS YOU {} {}", theme.glyphs.sep, needed.len()),
+            theme.attention,
+        ));
+        for at in window(chosen.min(needed.len() - 1), needed.len(), room.max(1)) {
+            let mark = if at == chosen {
+                format!("{} ", theme.glyphs.pointer)
+            } else {
+                "  ".to_owned()
+            };
+            let text = format!("{mark}{}", needed[at].0);
+            lines.push(Line::styled(
+                fit(&text, width, theme.glyphs.ellipsis),
+                theme.attention,
+            ));
+        }
+    }
+    let news = chosen.checked_sub(needed.len());
+    let room = room.saturating_sub(lines.len() + 1);
+    let after = away(app, theme, width, room, Some(news.unwrap_or(usize::MAX)));
+    if !lines.is_empty() && !after.is_empty() {
+        lines.push(Line::default());
+    }
+    lines.extend(after);
+    lines
+}
+
 pub(super) fn away(
     app: &App,
     theme: &Theme,
@@ -238,7 +313,11 @@ pub(super) fn away(
         return Vec::new();
     }
     let mut lines = vec![Line::styled("WHILE YOU WERE AWAY", theme.muted)];
-    let range = window(chosen.unwrap_or(0), items.len(), limit.max(1));
+    let range = window(
+        chosen.filter(|at| *at < items.len()).unwrap_or(0),
+        items.len(),
+        limit.max(1),
+    );
     lines.extend(range.map(|position| {
         let item = &items[position];
         let mark = match chosen {

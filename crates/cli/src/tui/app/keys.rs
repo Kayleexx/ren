@@ -183,8 +183,8 @@ impl App {
             KeyCode::Char('k') if control => {
                 self.overlay = Some(Overlay::Palette(Box::default()));
             }
-            KeyCode::Char('a') if control && !self.attention.approvals().is_empty() => {
-                self.question(None);
+            KeyCode::Char('a') if control && self.attention.needs() > 0 => {
+                return self.next_need();
             }
             KeyCode::Tab => self.cycle(1),
             KeyCode::BackTab => self.cycle(2),

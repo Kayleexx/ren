@@ -78,6 +78,7 @@ pub(super) enum Act {
     Open(RunId),
     Talk,
     Answer,
+    Plan,
     Stop(RunId),
     Context(Option<u32>),
     Objective(RunId, protocol::ObjectiveAction),
@@ -151,6 +152,9 @@ impl TaskPage {
             KeyCode::Char('a') if !self.report.approvals.is_empty() => return Act::Answer,
             KeyCode::Char('s') if unfinished(run.status) => self.confirming = true,
             KeyCode::Char('u') if resumable(run) => return Act::Continue(run.id),
+            KeyCode::Char('e') if unfinished(run.status) && self.report.objective.is_some() => {
+                return Act::Plan;
+            }
             KeyCode::Char(key @ ('p' | 'r' | 'y')) => {
                 if let Some(action) = self
                     .report
@@ -516,6 +520,9 @@ fn keys(page: &TaskPage, sep: &str) -> String {
         keys.push("s stop".to_owned());
     }
     if let Some(objective) = &page.report.objective {
+        if unfinished(run.status) {
+            keys.push("e change the goal".to_owned());
+        }
         for (key, label) in [('p', "pause"), ('r', "double budget"), ('y', "confirm")] {
             if super::objective::steer(objective, run, key).is_some() {
                 let label = if key == 'p' && objective.stop.is_some() {

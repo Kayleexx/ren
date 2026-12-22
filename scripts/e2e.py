@@ -34,6 +34,14 @@ def say(text, contains, delay=0):
 
 
 script = [
+    {
+        "role": "user",
+        "contains": "ship-the-docs",
+        "reply": {"response": {"finish_reason": "tool_calls", "tool_calls": [{"id": "g1", "name": "progress", "arguments": {"updates": [
+            {"id": "r1", "text": "check the readme", "state": "pending"},
+            {"id": "r2", "text": "check the changelog", "state": "pending"},
+        ]}}]}},
+    },
     {"role": "tool", "reply": {"response": {"finish_reason": "stop", "content": "wrapped up after help"}}},
     say("sharing report north", "team-sharing-north"),
     say("sharing report south", "team-sharing-south"),
@@ -657,6 +665,40 @@ def click_on(text, nth=0):
     mouse((x + 1, y))
 
 
+def goal_change_and_needs_you():
+    run = ren("run", "main", "ship-the-docs", "--goal", "--calls", "1", "--detach").split()[-1]
+    start()
+    switch("main")
+    shows("objective stopped")
+    keys("C-a")
+    shows("used its approved budget")
+    shows("check the changelog")
+    keys("e")
+    shows("change the goal")
+    keys("Down")
+    keys("x")
+    shows("press x again")
+    keys("x")
+    shows("removed by you")
+    keys("e")
+    shows("+ add a requirement")
+    click_on("[ next ]")
+    click_on("[ change ]")
+    tmux("send-keys", "-t", "e", "-l", "check the licence")
+    shows("> check the licence")
+    enter()
+    shows("u1 check the licence")
+    seen = ren("objective", run, "show")
+    assert "removed" in seen and "u1" in seen and "you removed r2" in seen, seen
+    keys("Escape")
+    send("/inbox")
+    shows("NEEDS YOU")
+    keys("Escape")
+    ren("stop", run)
+    wait(lambda s: "objective stopped" not in s, "a cancelled objective to stop needing you")
+    detach()
+
+
 def mouse_navigation():
     start()
     on_home()
@@ -997,7 +1039,7 @@ def main():
             greeting_name, paging_names_and_periods, learning_queue, zero_inference, onboarding, unreachable_model_and_recovery, mouse_navigation,
             journal_and_permissions, graph_by_mouse, private_notes_stay_out_of_other_views,
             graph_lag_and_recovery,
-            graph_dependent_repair,
+            graph_dependent_repair, goal_change_and_needs_you,
         ]:
             if only and journey.__name__ not in only:
                 continue

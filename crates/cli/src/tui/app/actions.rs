@@ -123,11 +123,7 @@ impl App {
     pub(super) fn refusal(&self, action: &str) -> Option<&'static str> {
         match action {
             "cancel" => self.active_run().is_none().then_some("nothing is running"),
-            "approvals" => self
-                .attention
-                .approvals()
-                .is_empty()
-                .then_some("nothing is being asked"),
+            "approvals" => (self.attention.needs() == 0).then_some("nothing is being asked"),
             "context" => self.conversation.is_empty().then_some("no task here yet"),
             _ => None,
         }
@@ -145,7 +141,7 @@ impl App {
                 }
                 return self.new_agent(form);
             }
-            "approvals" => self.question(None),
+            "approvals" => return self.next_need(),
             "goal" => {
                 let goal = input
                     .split_once(char::is_whitespace)

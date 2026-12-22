@@ -278,7 +278,7 @@ fn notice(app: &App, theme: &Theme, width: u16) -> Option<Line<'static>> {
         (text, theme.error)
     } else if app.sending {
         (format!("saving{}", theme.glyphs.ellipsis), theme.muted)
-    } else if let Some(headline) = app.attention.headline(theme.glyphs.sep) {
+    } else if let Some(headline) = app.attention.headline(theme.glyphs.sep, app.prefs.quiet) {
         (headline, theme.attention)
     } else if let Some(notice) = &app.notice {
         (notice.clone(), theme.attention)

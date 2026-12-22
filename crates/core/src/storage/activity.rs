@@ -3,7 +3,7 @@
 use super::{Database, StorageError, parse_id, runs::SELECT_RUN};
 use protocol::{
     ActivityItem, ActivityKind, ActivityView, AgentName, ApprovalKind, ApprovalView, EventCursor,
-    EventKind, RunId, RunReport, RunStep, WorkspaceId,
+    EventKind, ObjectiveStop, RunId, RunReport, RunStep, StoppedView, WorkspaceId,
 };
 use rusqlite::params;
 
@@ -64,9 +64,34 @@ impl Database {
         Ok(ActivityView {
             cursor,
             approvals,
+            stopped: self.stopped(workspace)?,
             items,
             proposals,
         })
+    }
+
+    fn stopped(&self, workspace: WorkspaceId) -> Result<Vec<StoppedView>, StorageError> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT o.run_id, a.name, substr(o.goal, 1, 200), o.stop
+             FROM objectives o JOIN runs r ON r.id = o.run_id
+             JOIN sessions s ON s.id = r.session_id JOIN agents a ON a.id = s.agent_id
+             WHERE o.stop IS NOT NULL AND o.stop != 'paused' AND a.workspace_id = ?1
+               AND r.status IN ('queued', 'running', 'waiting')
+             ORDER BY o.created_at LIMIT 50",
+        )?;
+        let mut rows = statement.query([workspace.to_string()])?;
+        let mut stopped = Vec::new();
+        while let Some(row) = rows.next()? {
+            let name: String = row.get(1)?;
+            let stop: String = row.get(3)?;
+            stopped.push(StoppedView {
+                run: parse_id(row.get(0)?)?,
+                agent: AgentName::try_from(name.clone()).map_err(|_| StorageError::Value(name))?,
+                goal: row.get(2)?,
+                stop: ObjectiveStop::parse(&stop).ok_or(StorageError::Value(stop))?,
+            });
+        }
+        Ok(stopped)
     }
 
     fn run_in(

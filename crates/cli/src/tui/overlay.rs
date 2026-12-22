@@ -316,6 +316,15 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
                         prefs.name.clone()
                     },
                 ),
+                (
+                    "NOTIFICATIONS",
+                    "updates",
+                    if prefs.quiet {
+                        "quiet: only what needs you".to_owned()
+                    } else {
+                        "all".to_owned()
+                    },
+                ),
             ];
             let mut lines = Vec::new();
             let mut group = "";
@@ -399,13 +408,18 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
             }
             ("a question", lines)
         }
+        Overlay::Plan(plan) => {
+            let (lines, found) = plan.draw(&rows, room);
+            spots = found;
+            ("change the goal", lines)
+        }
         Overlay::Inbox { index } => {
-            let mut lines = attention::away(app, theme, rows.width, room, Some(*index));
+            let mut lines = attention::inbox(app, theme, rows.width, room, *index);
             if lines.is_empty() {
                 lines.push(rows.muted("nothing new since your last visit"));
             } else {
                 lines.push(Line::default());
-                lines.push(rows.muted("enter inspect    esc back"));
+                lines.push(rows.muted("enter open    esc back"));
             }
             ("inbox", lines)
         }

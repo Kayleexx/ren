@@ -253,6 +253,14 @@ pub struct ApprovalView {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoppedView {
+    pub run: RunId,
+    pub agent: AgentName,
+    pub goal: String,
+    pub stop: crate::ObjectiveStop,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActivityItem {
     pub kind: ActivityKind,
     pub run: RunView,
@@ -263,6 +271,8 @@ pub struct ActivityView {
     /// Pass back to hear only what is newer.
     pub cursor: EventCursor,
     pub approvals: Vec<ApprovalView>,
+    #[serde(default)]
+    pub stopped: Vec<StoppedView>,
     pub items: Vec<ActivityItem>,
     #[serde(default)]
     pub proposals: u32,

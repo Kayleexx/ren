@@ -58,6 +58,17 @@ pub(super) fn entries(app: &App) -> Vec<Entry> {
         });
     }
     let mut told: HashSet<RunId> = HashSet::new();
+    for held in app.attention.stopped() {
+        told.insert(held.run);
+        found.push(Entry {
+            mark: Mark::Needs,
+            age: None,
+            who: format!("@{}", held.agent),
+            what: format!("{}: {}", held.stop.explain(), quoted(&held.goal)),
+            link: "decide",
+            click: Click::Run(held.run),
+        });
+    }
     for item in app.attention.items() {
         let (mark, what, link) = match item.kind {
             ActivityKind::Recovered => (Mark::Again, "carried on after an interruption", "open"),

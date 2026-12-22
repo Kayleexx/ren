@@ -68,6 +68,22 @@ impl App {
                 self.overlay = Some(Overlay::Copy { index });
                 vec![]
             }
+            Overlay::Plan(mut plan) => {
+                let code = if cancel { KeyCode::Esc } else { key.code };
+                let run = plan.run;
+                match plan.key(code) {
+                    Planned::Stay => {
+                        self.overlay = Some(Overlay::Plan(plan));
+                        vec![]
+                    }
+                    Planned::Back => self.open(run, false),
+                    Planned::Send(action) => {
+                        let mut effects = vec![Effect::Send(Request::Objective { run, action })];
+                        effects.extend(self.open(run, false));
+                        effects
+                    }
+                }
+            }
             Overlay::Task(mut page) => {
                 // Ctrl+C backs out here; it never stops the task being read.
                 let code = if cancel { KeyCode::Esc } else { key.code };
@@ -83,6 +99,14 @@ impl App {
                         vec![]
                     }
                     tasks::Act::Open(run) => self.open(run, false),
+                    tasks::Act::Plan => {
+                        if let Some(Overlay::Task(page)) = &self.overlay
+                            && let Some(objective) = &page.report.objective
+                        {
+                            self.overlay = Some(Overlay::Plan(Box::new(Plan::new(objective))));
+                        }
+                        vec![]
+                    }
                     tasks::Act::Talk => {
                         self.overlay = None;
                         self.select(agent)
@@ -292,16 +316,21 @@ impl App {
                 })]
             }
             Overlay::Inbox { mut index } => {
+                let needed = attention::needed(self);
                 let items = self.attention.items();
-                let chosen = items.get(index).map(|item| item.run.id);
+                let rows = needed.len() + items.len();
+                let chosen = needed.get(index).map(|(_, needed)| *needed).or_else(|| {
+                    let item = items.get(index - needed.len().min(index))?;
+                    Some(attention::Needed::Decide(item.run.id))
+                });
                 match key.code {
                     KeyCode::Up => index = index.saturating_sub(1),
-                    KeyCode::Down => index = (index + 1).min(items.len().saturating_sub(1)),
+                    KeyCode::Down => index = (index + 1).min(rows.saturating_sub(1)),
                     _ => {}
                 }
                 self.overlay = Some(Overlay::Inbox { index });
                 match chosen {
-                    Some(run) if key.code == KeyCode::Enter => self.open(run, false),
+                    Some(needed) if key.code == KeyCode::Enter => self.attend(needed),
                     _ => vec![],
                 }
             }
@@ -432,6 +461,7 @@ impl App {
                 return vec![];
             }
             8 => self.prefs.mouse = !self.prefs.mouse,
+            11 => self.prefs.quiet = !self.prefs.quiet,
             9 => return self.act("status", ""),
             10 => {
                 self.overlay = Some(Overlay::YourName(self.prefs.name.clone()));

@@ -29,6 +29,7 @@ impl App {
                         }
                     }
                     Some(Overlay::Setup(setup)) => setup.paste(&text),
+                    Some(Overlay::Plan(plan)) => plan.paste(&text),
                     Some(_) => {}
                 }
                 vec![]

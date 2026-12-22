@@ -1,10 +1,11 @@
 use super::{
     app::{App, unfinished},
     overlay::Rows,
-    theme::{Theme, wrap},
+    theme::{Theme, window, wrap},
 };
 use protocol::{ObjectiveView, RequirementState, RunView, state::RunState};
 use ratatui::{
+    crossterm::event::KeyCode,
     style::Style,
     text::{Line, Span},
 };
@@ -34,6 +35,145 @@ pub(super) fn steer(
         }
         'y' if run.status == RunState::Completed && !objective.confirmed => Some(Confirm),
         _ => None,
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct Plan {
+    pub run: protocol::RunId,
+    goal: String,
+    requirements: Vec<(String, String)>,
+    index: usize,
+    typing: Option<String>,
+    removing: bool,
+}
+
+pub(super) enum Planned {
+    Stay,
+    Back,
+    Send(protocol::ObjectiveAction),
+}
+
+impl Plan {
+    pub(super) fn new(objective: &ObjectiveView) -> Self {
+        Self {
+            run: objective.run,
+            goal: objective.goal.clone(),
+            requirements: objective
+                .requirements
+                .iter()
+                .filter(|r| !r.removed)
+                .map(|r| (r.id.clone(), r.text.clone()))
+                .collect(),
+            index: 0,
+            typing: None,
+            removing: false,
+        }
+    }
+
+    pub(super) fn paste(&mut self, text: &str) {
+        if let Some(typing) = &mut self.typing {
+            typing.extend(text.chars().map(|c| if c.is_control() { ' ' } else { c }));
+        }
+    }
+
+    pub(super) fn key(&mut self, code: KeyCode) -> Planned {
+        use protocol::ObjectiveAction::{Add, Remove, Revise, Reword};
+        let removing = std::mem::take(&mut self.removing);
+        let add = self.requirements.len();
+        let chosen = self.requirements.get(self.index);
+        if let Some(typing) = &mut self.typing {
+            match code {
+                KeyCode::Char(c) => typing.push(c),
+                KeyCode::Backspace => {
+                    typing.pop();
+                }
+                KeyCode::Esc => self.typing = None,
+                KeyCode::Enter if !typing.trim().is_empty() => {
+                    let text = typing.trim().to_owned();
+                    return Planned::Send(match chosen {
+                        Some((id, _)) => Reword {
+                            id: id.clone(),
+                            text,
+                        },
+                        None if self.index == add => Add { text },
+                        None => Revise { goal: text },
+                    });
+                }
+                _ => {}
+            }
+            return Planned::Stay;
+        }
+        match code {
+            KeyCode::Esc => return Planned::Back,
+            KeyCode::Up => self.index = self.index.saturating_sub(1),
+            KeyCode::Down => self.index = (self.index + 1).min(add + 1),
+            KeyCode::Enter => {
+                self.typing = Some(match chosen {
+                    Some((_, text)) => text.clone(),
+                    None if self.index == add => String::new(),
+                    None => self.goal.clone(),
+                });
+            }
+            KeyCode::Char('x') => match chosen {
+                Some((id, _)) if removing => return Planned::Send(Remove { id: id.clone() }),
+                Some(_) => self.removing = true,
+                None => {}
+            },
+            _ => {}
+        }
+        Planned::Stay
+    }
+
+    pub(super) fn draw(
+        &self,
+        rows: &Rows<'_>,
+        room: usize,
+    ) -> (Vec<Line<'static>>, Vec<(u16, u16, KeyCode)>) {
+        let add = self.requirements.len();
+        let mut lines = Vec::new();
+        for at in window(self.index, add + 2, room.saturating_sub(5).max(1)) {
+            let text = match self.requirements.get(at) {
+                Some((id, text)) => format!("{id}  {text}"),
+                None if at == add => "+ add a requirement".to_owned(),
+                None => format!("goal  {}", self.goal),
+            };
+            lines.push(rows.row(at == self.index, &text));
+        }
+        lines.push(Line::default());
+        let mut buttons: Vec<(&str, KeyCode)> = Vec::new();
+        if let Some(typing) = &self.typing {
+            let shown: Vec<char> = typing.chars().collect();
+            let tail: String = shown[shown.len().saturating_sub(400)..].iter().collect();
+            lines.extend(rows.prose(&format!("> {tail}_"), rows.theme.strong));
+            buttons.extend([("save", KeyCode::Enter), ("cancel", KeyCode::Esc)]);
+        } else {
+            let note = if self.removing {
+                "remove it? press x again. It will not count as done."
+            } else {
+                "Changing one part keeps the work on the others."
+            };
+            lines.push(rows.muted(note));
+            buttons.extend([("change", KeyCode::Enter), ("previous", KeyCode::Up)]);
+            buttons.push(("next", KeyCode::Down));
+            if self.index < add {
+                buttons.push(("remove x", KeyCode::Char('x')));
+            }
+            buttons.push(("back", KeyCode::Esc));
+        }
+        let mut spans = Vec::new();
+        let mut spots = Vec::new();
+        let mut at = 0u16;
+        for (label, key) in buttons {
+            let text = format!("[ {label} ]");
+            let width = text.chars().count() as u16;
+            spots.push((at, width, key));
+            spans.push(Span::styled(text, rows.theme.accent));
+            spans.push(Span::raw(" "));
+            at += width + 1;
+        }
+        lines.push(Line::from(spans));
+        (lines, spots)
     }
 }
 

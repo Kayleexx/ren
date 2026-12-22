@@ -122,7 +122,7 @@ pub(super) fn draw(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) 
         .iter()
         .filter(|r| r.parent.is_none() && super::app::unfinished(r.status))
         .count();
-    let asking = app.attention.approvals().len();
+    let asking = app.attention.needs();
     let mut facts = Vec::new();
     if working > 0 {
         facts.push(format!("{working} working"));
