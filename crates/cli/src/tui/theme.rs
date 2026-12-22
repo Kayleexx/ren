@@ -6,6 +6,7 @@ use super::{
     pet::{self, Pose},
     pixel::{Grid, Ink},
     prefs::ThemeName,
+    small,
 };
 use crate::output::clean;
 use protocol::Avatar;
@@ -151,6 +152,7 @@ pub(super) struct Theme {
     exact: bool,
     light: bool,
     pub cache: RefCell<markdown::Cache>,
+    pub images: Option<RefCell<small::Images>>,
 }
 
 impl Theme {
@@ -193,6 +195,7 @@ impl Theme {
                 exact: false,
                 light: false,
                 cache: RefCell::default(),
+                images: None,
             };
         }
         let exact = name != ThemeName::Terminal
@@ -270,6 +273,7 @@ impl Theme {
             exact,
             light: name == ThemeName::Light,
             cache: RefCell::default(),
+            images: (exact && unicode && small::supported(&env)).then(RefCell::default),
         }
     }
 
@@ -503,6 +507,51 @@ impl Theme {
 
     pub(super) const fn creature_rows(&self) -> usize {
         if self.unicode { avatar::ROWS } else { 5 }
+    }
+
+    pub(super) fn small_rows(&self) -> usize {
+        match self.images {
+            Some(_) => avatar::ROWS.div_ceil(2),
+            None => self.creature_rows(),
+        }
+    }
+
+    // The same pixels at half the size, for terminals that can show images.
+    pub(super) fn small(&self, figure: Figure) -> Vec<Line<'static>> {
+        let Some(images) = &self.images else {
+            return self.figure(figure);
+        };
+        let (grid, palette, mark) = match figure {
+            Figure::Ren(pose) => {
+                self.drew.set(true);
+                let hearts = (pose.hearts > 0).then_some("♥");
+                let mark = pose.mark.or(hearts).unwrap_or_default().to_owned();
+                (pet::pixels(pose), self.ren(), mark)
+            }
+            Figure::Agent {
+                avatar,
+                mood,
+                clock,
+                changed,
+                greeted,
+            } => {
+                let shown = avatar::portrait(avatar, mood, clock, changed, greeted);
+                self.soon(shown.due);
+                (shown.grid, self.palette(avatar), shown.mark.to_string())
+            }
+        };
+        let cells = images
+            .borrow_mut()
+            .show(&grid, |ink| self.tint(ink, palette));
+        cells
+            .into_iter()
+            .enumerate()
+            .map(|(number, mut spans)| {
+                let mark = if number == 1 { mark.as_str() } else { "" };
+                spans.push(Span::styled(format!(" {mark}"), self.muted));
+                Line::from(spans)
+            })
+            .collect()
     }
 
     pub(super) fn figure(&self, figure: Figure) -> Vec<Line<'static>> {

@@ -32,6 +32,7 @@ mod runs;
 mod setup;
 mod setup_view;
 mod sidebar;
+mod small;
 mod steps;
 mod suggest;
 mod tasks;
@@ -62,6 +63,7 @@ use protocol::{
     Permission, PermissionView, Request, RunId, SessionChange, SessionId, SessionView, WorkspaceId,
 };
 use ratatui::DefaultTerminal;
+use ratatui::backend::Backend as _;
 use runtime::{credential, secret::Secret};
 use std::{
     io::{self, Write},
@@ -202,6 +204,9 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
                     screen = Screen::enter()?;
                     screen.0.clear()?;
                     clickable = false;
+                    if let Some(images) = &theme.images {
+                        images.borrow_mut().forget();
+                    }
                     effects_later.push(app.update(Msg::Edited(edited)));
                 }
                 Effect::Suspend => {
@@ -211,6 +216,9 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
                     screen = Screen::enter()?;
                     screen.0.clear()?;
                     clickable = false;
+                    if let Some(images) = &theme.images {
+                        images.borrow_mut().forget();
+                    }
                 }
                 // Aborting closes the connection, which cancels the download.
                 Effect::CancelPull => {
@@ -254,7 +262,17 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
         }
         if redraw {
             theme.next_frame();
+            if let Some(images) = &theme.images {
+                images
+                    .borrow_mut()
+                    .measure(screen.0.backend_mut().window_size().ok());
+            }
             screen.0.draw(|frame| view::draw(app, &theme, frame))?;
+            if let Some(images) = &theme.images {
+                let mut out = io::stdout();
+                out.write_all(images.borrow_mut().take().as_bytes())?;
+                out.flush()?;
+            }
             drawn = Instant::now();
         }
         redraw = true;

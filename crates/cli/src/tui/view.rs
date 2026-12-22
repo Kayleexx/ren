@@ -496,7 +496,7 @@ pub(super) fn companion(app: &App) -> Figure {
 
 /// Company during a conversation, with whatever it has to say.
 pub(super) fn company(app: &App, theme: &Theme, inline: bool) -> Vec<Line<'static>> {
-    let mut cat = theme.figure(companion(app));
+    let mut cat = theme.small(companion(app));
     if let Some(said) = remark(app) {
         if inline {
             cat[2].spans.push(Span::raw("   "));

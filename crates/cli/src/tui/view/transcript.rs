@@ -34,13 +34,14 @@ pub(super) fn conversation(
             frame.render_widget(Paragraph::new(bar), top);
             area = rest;
         }
-        let rows = theme.creature_rows() as u16;
+        let rows = theme.small_rows() as u16;
         if area.height >= rows + 10 && app.prefs.mascot {
             let [talk, below] = Layout::vertical([Constraint::Min(0), Constraint::Length(rows)])
                 .spacing(1)
                 .areas(area);
             frame.render_widget(Paragraph::new(company(app, theme, true)), below);
-            theme.seat(Rect::new(below.x, below.y, CAT, rows), below);
+            let wide = if theme.images.is_some() { CAT / 2 } else { CAT };
+            theme.seat(Rect::new(below.x, below.y, wide, rows), below);
             talk
         } else {
             area
