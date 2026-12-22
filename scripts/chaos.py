@@ -103,6 +103,8 @@ class World:
             usage = {"prompt_tokens": len(json.dumps(messages)) // 4, "completion_tokens": 50}
             with self.lock:
                 self.used += sum(usage.values())
+            if self.faults and number == 11:
+                raise OSError
             reply = json.dumps({"model": "scripted", "choices": [{"message": message, "finish_reason": "tool_calls" if message.get("tool_calls") else "stop"}], "usage": usage}).encode()
             http.send_response(200)
             http.send_header("Content-Type", "application/json")

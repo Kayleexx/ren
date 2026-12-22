@@ -24,7 +24,7 @@ async fn use_script(client: &Client, fixture: &Fixture, script: serde_json::Valu
 async fn an_unavailable_server_stops_an_objective_resumably_and_nothing_is_read_twice() -> TestResult
 {
     let script = json!([
-        { "seen": "heliotrope", "reply": busy(3600) },
+        { "seen": "heliotrope", "reply": busy(80_000) },
         { "reply": calls("read_file", json!({ "path": "note.txt" })) }
     ]);
     let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
@@ -204,7 +204,7 @@ async fn waiting_out_an_outage_does_not_use_up_working_time() -> TestResult {
 #[tokio::test]
 async fn an_outage_met_by_a_helper_stops_and_resumes_the_whole_objective() -> TestResult {
     let script = json!([
-        { "contains": "look inside", "reply": busy(3600) },
+        { "contains": "look inside", "reply": busy(80_000) },
         { "seen": "inside: heliotrope", "reply": reply("all of it") },
         { "contains": "Helpers still working", "reply": reply("waiting") },
         { "reply": calls("delegate", json!({ "agent": "sora", "task": "look inside" })) }
