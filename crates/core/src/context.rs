@@ -7,9 +7,11 @@ use protocol::RunId;
 use serde::Serialize;
 
 mod fit;
+mod retire;
 
 pub(crate) use fit::Fold;
-use fit::{earlier_steps, evict, fit, retire, shorten};
+use fit::{earlier_steps, evict, fit, shorten};
+use retire::retire;
 
 const MAX_NOTE_TOKENS: usize = 2000;
 const RECORDED_STEPS: usize = 24;
@@ -340,7 +342,7 @@ pub(crate) fn build(
     let fixed = tokens(&system) + schemas + changed + status.as_deref().map_or(0, estimate);
     let digest_room = budget / DIGEST_SHARE;
     let room = (budget - budget / 8).saturating_sub(fixed + digest_room);
-    let mut folds = retire(&mut history, current, &snapshot.folded);
+    let mut folds = retire(&mut history, current, &mut snapshot.folded);
     folds.extend(evict(
         &mut history,
         current,

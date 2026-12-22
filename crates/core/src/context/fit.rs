@@ -11,7 +11,7 @@ const SHORTENED: &str = "[result shortened to save room";
 const KEPT_LINES: usize = 3;
 const KEPT_LINE_CHARS: usize = 160;
 
-fn reconstructible(name: &str) -> bool {
+pub(super) fn reconstructible(name: &str) -> bool {
     matches!(
         Tool::named(name),
         Some(
@@ -25,7 +25,7 @@ fn reconstructible(name: &str) -> bool {
     )
 }
 
-fn words(text: &str) -> std::collections::BTreeSet<String> {
+pub(super) fn words(text: &str) -> std::collections::BTreeSet<String> {
     text.split(|c: char| !c.is_alphanumeric())
         .filter(|word| word.chars().count() >= 4)
         .map(str::to_lowercase)
@@ -67,7 +67,11 @@ fn excerpt(result: &str, asked: &std::collections::BTreeSet<String>) -> Vec<Stri
         .collect()
 }
 
-fn stub(call: &ToolCall, result: &str, asked: &std::collections::BTreeSet<String>) -> String {
+pub(super) fn stub(
+    call: &ToolCall,
+    result: &str,
+    asked: &std::collections::BTreeSet<String>,
+) -> String {
     let kept = excerpt(result, asked);
     let summary = call.summary();
     if kept.is_empty() {
@@ -104,103 +108,20 @@ pub struct Fold {
     pub shown: Option<String>,
 }
 
-const VIEWS: usize = 3;
-const RETIRED_FROM: usize = 200;
-const RETIRED_TOGETHER: usize = 4_000;
-
-pub(super) fn retire(history: &mut Vec<Entry>, current: RunId, steps: &[String]) -> Vec<Fold> {
-    let calls: std::collections::HashMap<String, (usize, ToolCall)> = history
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| e.run == current)
-        .flat_map(|(i, e)| e.message.tool_calls.iter().map(move |c| (i, c)))
-        .map(|(i, call)| (call.id.clone(), (i, call.clone())))
-        .collect();
-    let refetched = |at: usize, call: &ToolCall| {
-        let summary = call.summary();
-        steps.iter().any(|step| step.starts_with(&summary))
-            || calls
-                .values()
-                .any(|(i, c)| *i < at && c.name == call.name && c.arguments == call.arguments)
-    };
-    let mut views = 0;
-    let mut together = 0;
-    let mut used = Vec::new();
-    let mut gone = Vec::new();
-    for (index, entry) in history.iter().enumerate().rev() {
-        if entry.run != current {
-            break;
+pub(super) fn remembered(
+    call: Option<&ToolCall>,
+    entry: &Entry,
+    asked: &std::collections::BTreeSet<String>,
+) -> Option<String> {
+    let said = entry.message.content.trim();
+    match call {
+        Some(call) if reconstructible(&call.name) => Some(digest(call, entry, asked)),
+        None if !said.is_empty() => {
+            let said: String = said.chars().take(KEPT_LINE_CHARS).collect();
+            Some(format!("you said: {}", said.replace('\n', " ")))
         }
-        if entry.message.role == Role::Assistant {
-            views += 1;
-        }
-        if views < VIEWS || entry.shortened {
-            continue;
-        }
-        let size = entry.tokens.unwrap_or_else(|| tokens(&entry.message));
-        if recorded_elsewhere(&entry.message) {
-            together += size;
-            let answered = |e: &&Entry| e.message.role == Role::Tool;
-            let end = index + 1 + history[index + 1..].iter().take_while(answered).count();
-            gone.extend(index..end);
-            continue;
-        }
-        let Some((at, call)) = entry
-            .message
-            .tool_call_id
-            .as_ref()
-            .and_then(|c| calls.get(c))
-        else {
-            continue;
-        };
-        if size >= RETIRED_FROM && reconstructible(&call.name) && !refetched(*at, call) {
-            together += size;
-            used.push((index, call));
-        }
+        _ => None,
     }
-    if together < RETIRED_TOGETHER {
-        return Vec::new();
-    }
-    let asked = history
-        .iter()
-        .find(|e| e.run == current)
-        .map(|e| words(&e.message.content))
-        .unwrap_or_default();
-    let mut folds: Vec<Fold> = used
-        .into_iter()
-        .map(|(index, call)| {
-            let entry = &mut history[index];
-            let text = stub(call, &entry.message.content, &asked);
-            entry.message.content.clone_from(&text);
-            entry.shortened = true;
-            entry.tokens = None;
-            Fold {
-                seq: entry.seq,
-                gone: false,
-                shown: Some(text),
-            }
-        })
-        .collect();
-    folds.extend(gone.iter().map(|&index| Fold {
-        seq: history[index].seq,
-        gone: true,
-        shown: None,
-    }));
-    let mut index = 0;
-    history.retain(|_| {
-        index += 1;
-        !gone.contains(&(index - 1))
-    });
-    folds
-}
-
-fn recorded_elsewhere(message: &Message) -> bool {
-    !message.tool_calls.is_empty()
-        && message.content.trim().is_empty()
-        && message
-            .tool_calls
-            .iter()
-            .all(|call| call.name == Tool::Progress.name())
 }
 
 pub(super) fn evict(
@@ -302,17 +223,7 @@ pub(super) fn evict(
                     dropped[q] = true;
                     total = total.saturating_sub(size[q]);
                     let entry = &history[own[q]];
-                    let said = entry.message.content.trim();
-                    let shown = match named(entry) {
-                        Some((call, _)) if reconstructible(&call.name) => {
-                            Some(digest(call, entry, &asked))
-                        }
-                        None if !said.is_empty() => {
-                            let said: String = said.chars().take(KEPT_LINE_CHARS).collect();
-                            Some(format!("you said: {}", said.replace('\n', " ")))
-                        }
-                        _ => None,
-                    };
+                    let shown = remembered(named(entry).map(|(call, _)| call), entry, &asked);
                     steps.extend(shown.clone());
                     folds.push(Fold {
                         seq: entry.seq,
@@ -409,11 +320,11 @@ pub(super) fn shorten(text: &mut String, share: usize) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use uuid::Uuid;
 
-    fn entry(run: u128, text: &str) -> Entry {
+    pub(in crate::context) fn entry(run: u128, text: &str) -> Entry {
         Entry {
             run: RunId::new(Uuid::from_u128(run)),
             seq: run as i64,
@@ -456,7 +367,7 @@ mod tests {
         assert!(history.iter().map(|e| tokens(&e.message)).sum::<usize>() <= 2_000 + 40);
     }
 
-    fn reads(turns: usize) -> Vec<Entry> {
+    pub(in crate::context) fn reads(turns: usize) -> Vec<Entry> {
         let run = RunId::new(Uuid::from_u128(1));
         let mut history = vec![entry(1, "read every file")];
         for turn in 0..turns {
@@ -533,40 +444,6 @@ mod tests {
         );
         let text = earlier_steps(&steps, 500);
         assert!(estimate(&text) < 700 && text.contains("Older ones are not listed"));
-    }
-
-    #[test]
-    fn results_already_used_are_not_sent_again_but_one_fetched_twice_stays() {
-        let run = RunId::new(Uuid::from_u128(1));
-        let whole = |history: &[Entry]| {
-            history
-                .iter()
-                .filter(|e| e.message.role == Role::Tool && !e.shortened)
-                .count()
-        };
-        let mut history = reads(4);
-        assert!(
-            retire(&mut history, run, &[]).is_empty(),
-            "too little to gain"
-        );
-        let mut history = reads(8);
-        let folds = retire(&mut history, run, &[]);
-        assert_eq!((folds.len(), whole(&history)), (5, 3));
-        assert!(history[history.len() - 1].message.content.len() > 5000);
-        let mut again = reads(8);
-        let arguments = again[1].message.tool_calls[0].arguments.clone();
-        again[5].message.tool_calls[0].arguments = arguments;
-        retire(&mut again, run, &[]);
-        assert_eq!(whole(&again), 4);
-        assert!(!again[6].shortened);
-        let mut recorded = reads(8);
-        recorded[1].message.tool_calls[0].name = Tool::Progress.name().to_owned();
-        retire(&mut recorded, run, &[]);
-        assert_eq!(
-            recorded.len(),
-            15,
-            "a settled requirement is in the status already"
-        );
     }
 
     #[test]
