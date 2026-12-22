@@ -378,7 +378,11 @@ pub(in crate::storage) fn requirements(
         }
         entry.revision = entry.revision.max(user.revision);
     }
-    let holding = super::helpers::holders(tx, root)?;
+    let holding = if found.is_empty() {
+        Vec::new()
+    } else {
+        super::helpers::holders(tx, root)?
+    };
     for view in found.values_mut() {
         view.assignee = holding
             .iter()

@@ -36,11 +36,9 @@ pub(super) struct Said {
 }
 
 pub(super) fn edits(tx: &Tx<'_>, root: RunId) -> Result<Vec<Edit>, StorageError> {
-    let json: String = tx.query_row(
-        "SELECT history FROM objectives WHERE run_id = ?1",
-        [root.to_string()],
-        |row| row.get(0),
-    )?;
+    let json: String = tx
+        .prepare_cached("SELECT history FROM objectives WHERE run_id = ?1")?
+        .query_row([root.to_string()], |row| row.get(0))?;
     Ok(serde_json::from_str(&json)?)
 }
 

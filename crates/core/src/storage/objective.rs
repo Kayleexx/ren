@@ -132,11 +132,10 @@ pub(super) fn outdated(tx: &Tx<'_>, root: RunId, invocation: &str) -> Result<boo
 
 fn asked_under(tx: &Tx<'_>, invocation: &str) -> Result<Option<u32>, StorageError> {
     Ok(tx
-        .query_row(
+        .prepare_cached(
             "SELECT revision FROM context_blocks WHERE invocation_id = ?1 AND kind = 'objective'",
-            [invocation],
-            |row| row.get(0),
-        )
+        )?
+        .query_row([invocation], |row| row.get(0))
         .optional()?)
 }
 
