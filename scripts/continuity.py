@@ -477,6 +477,7 @@ def main():
     parser.add_argument("--max-output-tokens", type=int)
     parser.add_argument("--tokens", type=int, help="token budget of each objective")
     parser.add_argument("--trials", type=int, default=1)
+    parser.add_argument("--save", type=pathlib.Path, help="keep a copy of each case's database here")
     parser.add_argument("--case", action="append")
     options = parser.parse_args()
     bindir = options.bindir.resolve()
@@ -511,6 +512,10 @@ def main():
                     print(json.dumps({"case": case.__name__, **result, "seconds": round(time.monotonic() - started, 1), "rend_peak_kib": lab.peak_rss()}), flush=True)
                     owned.stop(lab.daemon.pid)
                     lab.leaked()
+                    if options.save:
+                        options.save.mkdir(parents=True, exist_ok=True)
+                        with sqlite3.connect(lab.data / "ren.db") as database, sqlite3.connect(options.save / f"{case.__name__}{trial}.db") as copy:
+                            database.backup(copy)
         finally:
             owned.stop_all()
             server.shutdown()

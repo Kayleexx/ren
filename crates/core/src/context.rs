@@ -67,7 +67,9 @@ fn instructions(config: &RunConfig, tools: &[ToolSpec]) -> String {
         "You have no tools: you cannot read files or take actions."
     } else {
         "You can read files in the user's workspace with your tools. You cannot modify anything, \
-         run commands or use the network. Paths are relative to the workspace root."
+         run commands or use the network. Paths are relative to the workspace root. Ask for \
+         several independent calls in one reply, and search for what you need instead of reading \
+         many whole files."
     };
     let mut text = format!(
         "You are @{}, an agent running in Ren.\nYour purpose: {}\n\n{access}\n\
@@ -84,8 +86,8 @@ fn instructions(config: &RunConfig, tools: &[ToolSpec]) -> String {
         text.push_str(
             "\n\nThe user approved this task as an objective with a budget, so keep working \
              until it is met; nobody needs to tell you to continue. First record all \
-             requirements in one `progress` call, and later settle several at once. Prefer \
-             searching to reading whole files, and read only what a requirement needs. Hand independent, clearly scoped parts to other \
+             requirements in one `progress` call, and later settle several at once. Read \
+             only what a requirement needs. Hand independent, clearly scoped parts to other \
              agents with `delegate`, saying what to find and what evidence to return; their \
              reports arrive later as messages, so keep working meanwhile and stop helpers you \
              no longer need. Mark a requirement done only with the ids of the calls or reports \

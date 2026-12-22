@@ -499,7 +499,7 @@ async fn a_requirement_may_cite_a_quote_from_a_result_instead_of_its_call_id() -
     let script = json!([
         { "contains": "[done, evidenced", "reply": reply("heliotrope") },
         { "contains": "r1 [pending]", "seen": "c1 = read_file",
-          "reply": call("p3", "progress", json!({ "id": "r1", "state": "done", "evidence": ["HELIO trope"] })) },
+          "reply": call("p3", "progress", json!({ "id": "r1", "state": "done", "evidence": ["note.txt says 'HELIO trope'"] })) },
         { "contains": "r1 [pending]", "seen": "heliotrope",
           "reply": call("p2", "progress", json!({ "id": "r1", "state": "done", "evidence": ["a sentence nobody said"] })) },
         { "contains": "r1 [pending]", "reply": call("c1", "read_file", json!({ "path": "note.txt" })) },

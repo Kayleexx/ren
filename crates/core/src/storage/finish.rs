@@ -159,7 +159,7 @@ fn report_to_parent(
         if let Some(parent) = parent {
             let parent = parse_id(parent)?;
             if super::objective::asynchronous(tx, parent)? {
-                super::objective::wake(tx, parent)?;
+                super::objective::reported(tx, parent, outcome)?;
             }
         }
         return Ok(());

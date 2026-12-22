@@ -24,7 +24,7 @@ const MAX_RECOVERIES: u32 = 5;
 pub enum Next {
     Idle,
     Run(RunId),
-    /// An earlier owner's claim has not run out yet.
+    /// An earlier owner's claim has not run out yet, or more reports are expected shortly.
     Leased(Duration),
 }
 
@@ -83,11 +83,13 @@ impl Database {
             return Ok(Next::Idle);
         };
         let left = lease.unwrap_or(0).saturating_sub(self.clock.now().0);
-        Ok(if task == "running" && left > 0 {
-            Next::Leased(Duration::from_millis(left.unsigned_abs()))
-        } else {
-            Next::Run(parse_id(run)?)
-        })
+        Ok(
+            if matches!(task.as_str(), "running" | "ready") && left > 0 {
+                Next::Leased(Duration::from_millis(left.unsigned_abs()))
+            } else {
+                Next::Run(parse_id(run)?)
+            },
+        )
     }
 
     /// Takes ownership of a run in one transaction. `None` if it cannot be taken: someone else

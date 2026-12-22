@@ -33,7 +33,9 @@ mod helpers;
 mod requirements;
 mod review;
 
-pub(super) use helpers::{active_helpers, assigned, deliver, parked, same_work, undelivered, wake};
+pub(super) use helpers::{
+    active_helpers, assigned, deliver, parked, reported, same_work, undelivered, wake,
+};
 pub(super) use requirements::{outstanding, requirements};
 pub(super) use review::{neutral, review_pending};
 

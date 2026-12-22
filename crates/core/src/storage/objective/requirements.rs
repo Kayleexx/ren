@@ -66,6 +66,7 @@ fn line_of<'a>(outcome: &'a str, id: &str) -> Option<&'a str> {
 }
 
 const MIN_QUOTE: usize = 8;
+const LISTED_IDS: usize = 30;
 const LISTED_CALLS: u32 = 8;
 
 fn recorded(outcome: &str) -> Option<u32> {
@@ -145,7 +146,21 @@ fn resolve(tx: &Tx<'_>, root: RunId, evidence: &str) -> Result<Option<String>, S
             return Ok(Some(call));
         }
     }
-    let needle = needle(evidence);
+    if let Some(call) = quoted_in(tx, root, &needle(evidence))? {
+        return Ok(Some(call));
+    }
+    let inner = evidence
+        .split(['"', '\'', '`', '“', '”'])
+        .skip(1)
+        .step_by(2)
+        .max_by_key(|part| part.len());
+    match inner {
+        Some(part) => quoted_in(tx, root, &needle(part)),
+        None => Ok(None),
+    }
+}
+
+fn quoted_in(tx: &Tx<'_>, root: RunId, needle: &str) -> Result<Option<String>, StorageError> {
     if needle.chars().count() < MIN_QUOTE {
         return Ok(None);
     }
@@ -178,6 +193,16 @@ fn resolve(tx: &Tx<'_>, root: RunId, evidence: &str) -> Result<Option<String>, S
         Some(call) if cited(tx, root, &call)? => Ok(Some(call)),
         _ => Ok(None),
     }
+}
+
+fn working(tx: &Tx<'_>, root: RunId, call: &str) -> Result<bool, StorageError> {
+    Ok(tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM runs c JOIN tool_operations o ON o.id = c.parent_operation
+             WHERE c.parent_run = ?1 AND o.call_id = ?2 AND o.superseded = 0
+               AND c.status IN ('queued', 'running', 'waiting'))",
+        params![root.to_string(), call.trim()],
+        |row| row.get(0),
+    )?)
 }
 
 fn cited(tx: &Tx<'_>, root: RunId, call: &str) -> Result<bool, StorageError> {
@@ -332,7 +357,16 @@ fn check_update(
     }
     if !known.iter().any(|r| r == id) {
         if update.text.as_deref().is_none_or(|t| t.trim().is_empty()) {
-            return Ok(Err(format!("`{id}` is new; describe it in `text`")));
+            let ids: Vec<&str> = known.iter().map(String::as_str).take(LISTED_IDS).collect();
+            return Ok(Err(if ids.is_empty() {
+                format!("`{id}` is new; describe it in `text`")
+            } else {
+                format!(
+                    "there is no `{id}`; use one of the recorded ids ({}), or describe a new one \
+                     in `text`",
+                    ids.join(", ")
+                )
+            }));
         }
         if known.len() >= MAX_REQUIREMENTS {
             return Ok(Err(format!("at most {MAX_REQUIREMENTS} requirements")));
@@ -345,7 +379,16 @@ fn check_update(
         match resolve(tx, root, evidence)? {
             Some(call) if !calls.contains(&call) => calls.push(call),
             Some(_) => {}
+            None if state != RequirementState::Done => {}
             None => missing.push(evidence.as_str()),
+        }
+    }
+    for call in &missing {
+        if working(tx, root, call)? {
+            return Ok(Err(format!(
+                "the helper assigned in {call} has not reported yet; settle {id} once its report \
+                 arrives"
+            )));
         }
     }
     if !missing.is_empty() {

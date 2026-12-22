@@ -1,6 +1,7 @@
 use super::*;
 
 const MAX_REPORT: usize = 32 * 1024;
+const GATHER_MS: i64 = 3000;
 
 pub(in crate::storage) fn active_helpers(
     tx: &Tx<'_>,
@@ -84,6 +85,29 @@ pub(in crate::storage) fn undelivered(tx: &Tx<'_>, run: RunId) -> Result<bool, S
         [run.to_string()],
         |row| row.get(0),
     )?)
+}
+
+pub(in crate::storage) fn reported(
+    tx: &Tx<'_>,
+    parent: RunId,
+    outcome: RunState,
+) -> Result<(), StorageError> {
+    let was_waiting = run_status(tx, parent)? == RunState::Waiting;
+    wake(tx, parent)?;
+    let more = outcome == RunState::Completed
+        && !crate::storage::finish::unfinished_children(tx, parent)?.is_empty();
+    if !more {
+        tx.execute(
+            "UPDATE tasks SET lease_until = NULL WHERE run_id = ?1 AND status = 'ready'",
+            [parent.to_string()],
+        )?;
+    } else if was_waiting {
+        tx.execute(
+            "UPDATE tasks SET lease_until = ?2 WHERE run_id = ?1 AND status = 'ready'",
+            params![parent.to_string(), tx.now().0.saturating_add(GATHER_MS)],
+        )?;
+    }
+    Ok(())
 }
 
 pub(in crate::storage) fn wake(tx: &Tx<'_>, run: RunId) -> Result<(), StorageError> {

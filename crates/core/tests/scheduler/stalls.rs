@@ -204,3 +204,41 @@ async fn no_report_is_lost_when_helpers_finish_while_the_coordinator_answers() -
     assert_eq!(report.run.result.as_deref(), Some("all four reported"));
     Ok(())
 }
+
+#[tokio::test]
+async fn reports_that_arrive_close_together_cost_the_coordinator_one_turn() -> TestResult {
+    let names = ["sora", "mori", "yuki"];
+    let assign: Vec<serde_json::Value> = names
+        .iter()
+        .map(|name| {
+            json!({ "id": name, "name": "delegate",
+            "arguments": { "agent": name, "task": format!("part of {name}") } })
+        })
+        .collect();
+    let mut script = vec![
+        json!({ "contains": "Budget used", "seen": "Report from @yuki", "reply": reply("all reported") }),
+        json!({ "contains": "Helpers still working", "reply": reply("waiting") }),
+        json!({ "contains": "Budget used", "reply": { "response": {
+            "finish_reason": "tool_calls", "tool_calls": assign } } }),
+    ];
+    for (k, name) in names.iter().enumerate() {
+        script.push(json!({ "contains": format!("part of {name}"),
+            "delay_ms": 400 + 400 * k, "reply": reply("done") }));
+    }
+    let fixture = Fixture::new(Machine::with(8, 16 * GIB), json!(script))?;
+    let client = fixture.start().await?;
+    for name in names {
+        client.agent(name).await?;
+    }
+    client.allow_delegation("main").await?;
+    let mut allowed = budget();
+    allowed.helpers = 3;
+    let started = Instant::now();
+    let run = client.start("main", "coordinate", Some(allowed)).await?;
+    let report = client.until(run, stopped).await?;
+    assert_eq!(report.run.result.as_deref(), Some("all reported"));
+    assert!(started.elapsed() < Duration::from_secs(8));
+    let turns = report.steps.iter().filter(|s| s.label == "model call");
+    assert_eq!(turns.count(), 3, "assign, wait, answer");
+    Ok(())
+}
