@@ -12,7 +12,7 @@ use crate::{model::ModelResponse, tool::Tool};
 use protocol::{InvocationId, OperationId, Permission, RunId, state::RunState};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const MAX_REDOS: u32 = 3;
 
@@ -374,18 +374,42 @@ fn helper_changed(tx: &Tx<'_>, operation: &str) -> Result<Vec<String>, StorageEr
 
 type StaleTurn = (Vec<String>, &'static str, Vec<String>);
 
+fn undisturbed_helpers(tx: &Tx<'_>, run: RunId) -> Result<BTreeMap<String, RunId>, StorageError> {
+    let mut statement = tx.prepare_cached(
+        "SELECT c.parent_operation, c.id FROM runs c JOIN tasks t ON t.run_id = c.id
+         WHERE c.parent_run = ?1 AND c.status = 'completed'
+           AND coalesce(c.read_seq, ?2) >= ?2
+           AND NOT EXISTS (SELECT 1 FROM tool_operations o WHERE o.task_id = t.id
+               AND o.tool IN ('recall_memory', 'delegate') AND o.superseded = 0
+               AND o.status = 'succeeded')",
+    )?;
+    let rows = statement.query_map(params![run.to_string(), log_position(tx)?], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut found = BTreeMap::new();
+    for row in rows {
+        let (operation, child) = row?;
+        found.insert(operation, parse_id(child)?);
+    }
+    Ok(found)
+}
+
 fn stale_operations(tx: &Tx<'_>, run: RunId) -> Result<Option<StaleTurn>, StorageError> {
     let mut earliest = None;
     let mut found = Vec::new();
     let mut changed = Vec::new();
     let mut reason = "something it remembers changed";
+    let undisturbed = undisturbed_helpers(tx, run)?;
     for operation in live_operations(tx, run)? {
         if earliest.is_some_and(|turn| operation.turn > turn) {
             break;
         }
         let stale = match operation.tool.as_str() {
             "recall_memory" => !search_holds(tx, run, &operation)?,
-            "delegate" => !helper_holds(tx, &operation.id)?,
+            "delegate" => match undisturbed.get(&operation.id) {
+                Some(child) => !super::graph::holds(tx, *child)?,
+                None => !helper_holds(tx, &operation.id)?,
+            },
             _ => false,
         };
         if stale {
