@@ -204,3 +204,77 @@ async fn an_answer_still_in_context_is_rechecked_however_many_came_after_it() ->
     assert_eq!(answer(&client, "main", "anything new?").await?, "flagged");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_changed_file_reopens_only_what_cited_it_and_leaves_running_helpers_alone() -> TestResult
+{
+    let one = |id: &str, name: &str, arguments: serde_json::Value| {
+        json!({ "response": { "finish_reason": "tool_calls",
+            "tool_calls": [{ "id": id, "name": name, "arguments": arguments }] } })
+    };
+    let done = |id: &str, call: &str| json!({ "id": id, "state": "done", "evidence": [call] });
+    let script = json!([
+        { "contains": "take your time", "delay_ms": 1500, "reply": reply("helper finished") },
+        { "contains": "0 pending", "seen": "helper finished", "reply": reply("all settled") },
+        { "contains": "r1 [pending", "seen": "outdated, what it read has changed", "reply": one("c3", "read_file", json!({ "path": "note.txt" })), "times": 1 },
+        { "contains": "r1 [pending", "seen": "violet", "reply": one("p3", "progress", json!({ "updates": [done("r1", "c3")] })) },
+        { "contains": "2 settled, 1 pending", "seen": "helper finished", "reply": one("p4", "progress", json!({ "updates": [done("r3", "d1")] })) },
+        { "contains": "2 settled, 1 pending", "delay_ms": 300, "reply": reply("waiting") },
+        { "seen": "second page", "reply": one("p2", "progress", json!({ "updates": [done("r1", "c1"), done("r2", "c2")] })) },
+        { "seen": "heliotrope", "reply": one("c2", "read_file", json!({ "path": "other.txt" })) },
+        { "seen": "assigned to @sora", "reply": one("c1", "read_file", json!({ "path": "note.txt" })) },
+        { "contains": "r1 [pending]", "reply": one("d1", "delegate", json!({ "agent": "sora", "task": "take your time" })) },
+        { "contains": "No requirements recorded", "reply": one("p1", "progress", json!({ "updates": [
+            { "id": "r1", "state": "pending", "text": "the note" },
+            { "id": "r2", "state": "pending", "text": "the other page" },
+            { "id": "r3", "state": "pending", "text": "what the helper finds" } ] })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    std::fs::write(fixture.temp.path().join("work/other.txt"), "second page")?;
+    let client = fixture.start().await?;
+    client.agent("sora").await?;
+    client.allow_delegation("main").await?;
+    let budget = Budget {
+        tokens: 1_000_000,
+        calls: Some(40),
+        active_secs: 600,
+        deadline: None,
+        helpers: 2,
+        review: false,
+    };
+    let run = client
+        .start("main", "settle everything", Some(budget))
+        .await?;
+    let settled = |r: &RunReport| {
+        r.objective.as_ref().is_some_and(|o| {
+            o.requirements
+                .iter()
+                .filter(|q| q.state == RequirementState::Done)
+                .count()
+                == 2
+        })
+    };
+    client.until(run, settled).await?;
+    std::fs::write(fixture.temp.path().join("work/note.txt"), "violet")?;
+    let report = client.finished(run).await?;
+    assert_eq!(
+        report.run.result.as_deref(),
+        Some("all settled"),
+        "{report:?}"
+    );
+    let reads = report
+        .steps
+        .iter()
+        .filter(|s| s.label.contains("other.txt"))
+        .count();
+    assert_eq!(reads, 1, "an unrelated file is not read again");
+    let helpers = report.objective.ok_or("no objective")?.helpers;
+    assert_eq!(helpers.len(), 1, "the helper kept working");
+    assert_eq!(
+        report.children[0].result.as_deref(),
+        Some("helper finished")
+    );
+    assert_eq!(report.repairs.len(), 1);
+    assert_eq!(report.repairs[0].dropped_calls, 1);
+    Ok(())
+}

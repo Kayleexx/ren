@@ -8,6 +8,8 @@ mod browse;
 mod budget;
 mod claim;
 mod continuation;
+#[cfg(debug_assertions)]
+mod crash;
 mod delegate;
 mod events;
 mod execution;
@@ -262,9 +264,20 @@ impl Database {
             repair: self.repair,
             graph_steps: &self.graph_steps,
         };
+        #[cfg(debug_assertions)]
+        let (step, before) = (
+            std::any::type_name_of_val(&change),
+            transaction.transaction.total_changes(),
+        );
         let value = change(&transaction)?;
         let last_event = transaction.last_event.get();
+        #[cfg(debug_assertions)]
+        let written = transaction.transaction.total_changes() != before;
+        #[cfg(debug_assertions)]
+        crash::point(written, false, step);
         transaction.transaction.commit()?;
+        #[cfg(debug_assertions)]
+        crash::point(written, true, step);
         // Announced only after the commit, so a woken reader sees the change.
         if let Some(cursor) = last_event {
             self.changes.send_replace(cursor);
@@ -273,7 +286,6 @@ impl Database {
     }
 }
 
-/// SQLite gives its WAL and shared-memory files the same mode as the database.
 const COPIES: &str = "before-schema-";
 
 fn copies(path: &Path) -> Vec<PathBuf> {
@@ -303,6 +315,7 @@ fn keep_copy(connection: &Connection, path: &Path, version: u32) -> Result<(), S
     std::fs::rename(&unfinished, &copy).map_err(|source| StorageError::File { path: copy, source })
 }
 
+/// SQLite gives its WAL and shared-memory files the same mode as the database.
 fn create_private(path: &Path) -> Result<(), StorageError> {
     let file = |source| StorageError::File {
         path: path.to_owned(),

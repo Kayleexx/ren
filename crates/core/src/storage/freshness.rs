@@ -630,6 +630,14 @@ pub(super) fn rewind(
         tx.query_row("SELECT generation FROM runs WHERE id = ?1", [&id], |row| {
             row.get(0)
         })?;
+    let coordinator = super::objective::coordinator(tx, run)?;
+    if coordinator
+        && tx.repair() == Repair::Selective
+        && let Boundary::Operations(operations) = &redo.boundary
+    {
+        repair::set_aside(tx, run, redo, operations, discarded, generation + 1)?;
+        return Ok(true);
+    }
     let mut redone = Vec::new();
     let mut turn = None;
     if let Boundary::Operations(operations) = &redo.boundary {
@@ -662,7 +670,7 @@ pub(super) fn rewind(
             "{reason} after an action that must not be repeated; check what happened before \
              asking again"
         ))
-    } else if generation >= MAX_REDOS {
+    } else if generation % (MAX_REDOS + 1) == MAX_REDOS {
         Some(format!(
             "information this task used kept changing ({reason}); it started over {MAX_REDOS} \
              times, so ask again once things settle"
@@ -671,6 +679,18 @@ pub(super) fn rewind(
         None
     };
     if let Some(refusal) = refusal {
+        if coordinator && !acted {
+            super::budget::stop(tx, run, "stalled")?;
+            tx.execute(
+                "UPDATE objectives SET stop_detail = ?2 WHERE run_id = ?1 AND stop = 'stalled'",
+                [&id, &refusal],
+            )?;
+            tx.execute(
+                "UPDATE runs SET generation = generation + 1 WHERE id = ?1",
+                [&id],
+            )?;
+            return Ok(false);
+        }
         demote_discarded(tx, run, false)?;
         finish(tx, run, RunState::Failed, None, Some(&refusal))?;
         return Ok(false);
@@ -727,7 +747,13 @@ pub(super) fn rewind(
     )?;
     demote_discarded(tx, run, true)?;
     for child in unfinished_children(tx, run)? {
-        if !super::is_terminal(super::execution::run_status(tx, child)?) {
+        let kept: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM runs c JOIN tool_operations o ON o.id = c.parent_operation
+                 WHERE c.id = ?1 AND o.superseded = 0)",
+            [child.to_string()],
+            |row| row.get(0),
+        )?;
+        if !kept && !super::is_terminal(super::execution::run_status(tx, child)?) {
             finish(tx, child, RunState::Cancelled, None, None)?;
         }
     }

@@ -193,6 +193,70 @@ pub(super) fn record(
     Ok(())
 }
 
+pub(super) fn set_aside(
+    tx: &Tx<'_>,
+    run: RunId,
+    redo: &Redo,
+    operations: &[String],
+    discarded: Option<InvocationId>,
+    generation: u32,
+) -> Result<(), StorageError> {
+    let id = run.to_string();
+    let kept: (u32, i64) = tx.query_row(
+        &format!(
+            "SELECT count(*), coalesce(sum({TOKENS}), 0) FROM model_invocations i
+             JOIN attempts a ON a.id = i.attempt_id JOIN tasks t ON t.id = a.task_id
+             WHERE t.run_id = ?1 AND i.status = 'completed' AND i.id IS NOT ?2"
+        ),
+        params![id, discarded.map(|invocation| invocation.to_string())],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let mut plan = Plan {
+        steps: Vec::new(),
+        kept: (kept.0, kept.1.unsigned_abs()),
+        dropped: (0, 0),
+    };
+    if let Some(invocation) = discarded {
+        add(&mut plan.dropped, cost_of(tx, &invocation.to_string())?);
+        let answer = "the answer it was about to give".to_owned();
+        plan.steps.push(("model", answer, StepAction::Dropped));
+    }
+    for operation in operations {
+        let (tool, arguments, call): (String, String, Option<String>) = tx.query_row(
+            "SELECT tool, arguments_json, call_id FROM tool_operations WHERE id = ?1",
+            [operation],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        let label = clip(&format!("{tool} {arguments}"));
+        tx.execute(
+            "UPDATE tool_operations SET superseded = 1 WHERE id = ?1",
+            [operation],
+        )?;
+        tx.execute(
+            "UPDATE runs SET outdated = 1 WHERE parent_operation = ?1",
+            [operation],
+        )?;
+        tx.execute(
+            "UPDATE session_messages SET folded = max(folded, 1), shown = ?4
+             WHERE run_id = ?1 AND superseded = 0 AND (tool_call_id = ?2 OR seq =
+                 (SELECT delivered FROM runs WHERE parent_operation = ?3))",
+            params![
+                id,
+                call,
+                operation,
+                format!("[outdated, what it read has changed since: {label}; ask again if needed]")
+            ],
+        )?;
+        plan.steps.push(("tool", label, StepAction::Redone));
+    }
+    record(tx, run, redo, &plan, generation)?;
+    tx.execute(
+        "UPDATE runs SET generation = ?2, redo_reason = ?3 WHERE id = ?1",
+        params![id, generation, redo.reason],
+    )?;
+    Ok(())
+}
+
 impl Database {
     pub fn repairs(&self, run: RunId) -> Result<Vec<RepairView>, StorageError> {
         let mut statement = self.connection.prepare_cached(

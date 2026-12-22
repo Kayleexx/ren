@@ -304,7 +304,12 @@ impl Database {
                 objective::deliver(tx, execution)?;
             }
             let mut snapshot = match gather(tx, execution, history_bytes)? {
-                None => return Ok(Begin::Ended),
+                None => {
+                    if budget::stopped(tx, execution.run)?.is_some() {
+                        park(tx, execution, WaitReason::Input)?;
+                    }
+                    return Ok(Begin::Ended);
+                }
                 Some(Gathered::Repaired) => return Ok(Begin::Repaired),
                 Some(Gathered::Ready(snapshot)) => *snapshot,
             };

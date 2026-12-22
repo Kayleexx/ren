@@ -146,7 +146,7 @@ class Lab:
     def ren(self, *arguments):
         done = subprocess.run([str(self.bindir / "ren"), *arguments], cwd=self.work, env=self.environment, capture_output=True, text=True, timeout=900)
         if done.returncode not in (0, 1, 3):
-            raise SystemExit(f"ren {arguments}: {done.stderr.strip()}")
+            raise SystemExit(f"ren {arguments} exited {done.returncode}: {done.stderr.strip()}")
         return done.stdout
 
     def submit(self, prompt, agent="main"):
