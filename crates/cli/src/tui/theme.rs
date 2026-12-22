@@ -37,6 +37,7 @@ pub(super) struct Glyphs {
     pub bullet: &'static str,
     pub sep: &'static str,
     pub ellipsis: &'static str,
+    pub more: &'static str,
     border: border::Set<'static>,
 }
 
@@ -71,6 +72,7 @@ const UNICODE: Glyphs = Glyphs {
     bullet: "›",
     sep: "·",
     ellipsis: "…",
+    more: "▾",
     border: border::ROUNDED,
 };
 
@@ -89,6 +91,7 @@ const ASCII: Glyphs = Glyphs {
     bullet: "-",
     sep: "-",
     ellipsis: "...",
+    more: "v",
     border: border::Set {
         top_left: "+",
         top_right: "+",

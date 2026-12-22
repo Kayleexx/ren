@@ -101,7 +101,9 @@ impl App {
                     tasks::Act::Continue(run) => vec![Effect::Send(Request::Continue { run })],
                 }
             }
-            ref other if cancel && !matches!(other, Overlay::Chats(_)) => vec![],
+            ref other if cancel && !matches!(other, Overlay::Chats(_) | Overlay::Goal { .. }) => {
+                vec![]
+            }
             Overlay::Help | Overlay::Status(_) => vec![],
             Overlay::Settings { mut index } => {
                 match key.code {

@@ -595,10 +595,10 @@ fn draw_composer(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect, in
     );
     frame.render_widget(Paragraph::new(input.lines.clone()), inner);
     if boxed {
-        let sep = g.sep;
+        let (sep, more) = (g.sep, g.more);
         let keys = if app.composer.is_empty() {
             format!(
-                "to @{} ▾ {sep} + file {sep} ask someone ▾ {sep} actions",
+                "to @{} {more} {sep} + file {sep} ask someone {more} {sep} actions",
                 app.selected
             )
         } else {
@@ -1165,9 +1165,12 @@ pub(super) fn model_name(model: &ModelSettings) -> String {
 
 fn composer_targets(theme: &Theme, row: Rect, keys: &str, sep: &str, agent: &AgentName) {
     let names = [
-        (format!("to @{agent} ▾"), Click::Picker),
+        (format!("to @{agent} {}", theme.glyphs.more), Click::Picker),
         ("+ file".to_owned(), Click::Key(KeyCode::Char('@'))),
-        ("ask someone ▾".to_owned(), Click::Act("ask")),
+        (
+            format!("ask someone {}", theme.glyphs.more),
+            Click::Act("ask"),
+        ),
         ("actions".to_owned(), Click::Key(KeyCode::Char('/'))),
     ];
     let gap = format!(" {sep} ").chars().count() as u16;

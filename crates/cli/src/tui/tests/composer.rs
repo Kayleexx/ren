@@ -236,3 +236,16 @@ fn a_report_offers_to_talk_to_the_helper_or_have_it_summed_up() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn leaving_the_goal_card_gives_the_text_back() -> Result<(), Box<dyn std::error::Error>> {
+    let mut app = app()?;
+    type_text(&mut app, "/goal find the codeword");
+    press(&mut app, KeyCode::Enter);
+    assert!(matches!(app.overlay, Some(Overlay::Goal { .. })));
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.composer.to_string(), "/goal find the codeword");
+    let shown = screen(&app, 110, 34)?;
+    assert!(shown.contains("find the codeword"), "{shown}");
+    Ok(())
+}
