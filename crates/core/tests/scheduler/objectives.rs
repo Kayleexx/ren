@@ -1141,3 +1141,27 @@ async fn a_short_value_counts_beside_the_name_and_reconfirming_a_proven_part_is_
     assert!(requirement(&objective, "r2").is_err());
     Ok(())
 }
+
+#[tokio::test]
+async fn a_quote_without_a_trailing_comma_and_a_double_encoded_update_are_understood() -> TestResult
+{
+    let inner = json!({ "updates": [{ "id": "r1", "text": "the variants of Rejected",
+        "state": "done", "evidence": ["enum Rejected { Empty, TooLarge }"] }] });
+    let script = json!([
+        { "seen": "recorded r1", "reply": reply("finished") },
+        { "seen": "TooLarge,", "reply": call("p2", "progress",
+            json!({ "updates": inner.to_string() })) },
+        { "reply": call("p1", "read_file", json!({ "path": "upload.rs" })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    std::fs::write(
+        fixture.temp.path().join("work/upload.rs"),
+        "pub enum Rejected {\n    Empty,\n    TooLarge,\n}\n",
+    )?;
+    let client = fixture.start().await?;
+    let run = client.start("main", "name them", Some(budget(8))).await?;
+    let report = client.finished(run).await?;
+    let objective = report.objective.ok_or("no objective")?;
+    assert_eq!(requirement(&objective, "r1")?.state, RequirementState::Done);
+    Ok(())
+}

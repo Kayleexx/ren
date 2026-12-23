@@ -38,7 +38,10 @@ fn updates(arguments: &serde_json::Value) -> Result<Vec<Progress>, String> {
                 serde_json::from_value(arguments.clone()).map_err(wrong)?,
             ]);
         }
-        Some(serde_json::Value::String(text)) => serde_json::from_str(text).map_err(wrong)?,
+        Some(serde_json::Value::String(text)) => {
+            let parsed: serde_json::Value = serde_json::from_str(text).map_err(wrong)?;
+            parsed.get("updates").cloned().unwrap_or(parsed)
+        }
         Some(list) => list.clone(),
     };
     let found: Vec<Progress> = serde_json::from_value(given).map_err(wrong)?;
@@ -101,14 +104,19 @@ fn citable(tx: &Tx<'_>, root: RunId) -> Result<String, StorageError> {
     })
 }
 
+const TRAILING: [(&str, &str); 3] = [(",}", "}"), (",)", ")"), (",]", "]")];
+
 fn needle(quote: &str) -> String {
-    quote
+    let joined: String = quote
         .trim()
         .trim_matches(|c| "\"'`“”‘’".contains(c))
         .chars()
         .filter(|c| !c.is_whitespace())
         .flat_map(char::to_lowercase)
-        .collect()
+        .collect();
+    TRAILING
+        .iter()
+        .fold(joined, |text, (from, to)| text.replace(from, to))
 }
 
 fn resolve(tx: &Tx<'_>, root: RunId, evidence: &str) -> Result<Option<String>, StorageError> {
@@ -165,9 +173,12 @@ fn quoted_in(tx: &Tx<'_>, root: RunId, needle: &str) -> Result<Option<String>, S
         return Ok(None);
     }
     let flat = |column: &str| {
-        format!(
+        let spaceless = format!(
             "replace(replace(replace(replace(lower({column}), ' ', ''), char(13), ''), char(10), ''), char(9), '')"
-        )
+        );
+        TRAILING.iter().fold(spaceless, |text, (from, to)| {
+            format!("replace({text}, '{from}', '{to}')")
+        })
     };
     let call: Option<String> = tx
         .query_row(
@@ -643,6 +654,17 @@ fn check_update(
             return Ok(Err("say in `note` why nothing can show it".to_owned()));
         }
         if !waived && !shown {
+            for beside in [update.note.as_deref(), update.text.as_deref()]
+                .into_iter()
+                .flatten()
+            {
+                if let Some(call) = resolve(tx, root, beside)? {
+                    calls.push(call);
+                    break;
+                }
+            }
+        }
+        if !waived && !shown && calls.is_empty() {
             match implied(tx, root, text, reason)? {
                 Some(call) => calls.push(call),
                 None => {
