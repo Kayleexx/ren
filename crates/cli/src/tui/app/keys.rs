@@ -85,6 +85,7 @@ impl App {
         let key = self.translated(key);
         // Moving on means a task asked for earlier must not pop up.
         self.awaiting = None;
+        self.notice = None;
         match key.code {
             KeyCode::Char('z') if control => return vec![Effect::Suspend],
             KeyCode::Char('r') if control && self.offline => return vec![Effect::Reconnect],
@@ -289,12 +290,16 @@ impl App {
 
     /// Ctrl+C cancels the visible task, or clears the composer. It never stops other work.
     pub(super) fn interrupt(&mut self) -> Vec<Effect> {
-        if let Some(run) = self.active_run().map(|r| r.id) {
+        let active = self.active_run().map(|r| r.id);
+        if let Some(run) = active.filter(|run| !self.held(*run)) {
             self.notice = Some(CANCELLING.to_owned());
             return vec![Effect::Send(Request::Cancel { run })];
         }
         if self.composer.is_empty() {
-            self.notice = Some("ctrl+d detaches".to_owned());
+            self.notice = Some(match active {
+                Some(_) => "nothing is running; /cancel ends the stopped goal".to_owned(),
+                None => "ctrl+d detaches".to_owned(),
+            });
         }
         self.composer.clear();
         vec![]

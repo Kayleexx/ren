@@ -145,14 +145,12 @@ fn history(app: &App, theme: &Theme, width: usize) -> Vec<Line<'static>> {
 }
 
 fn rank_of(app: &App, agent: &AgentView) -> Rank {
-    if app
-        .attention
-        .approvals()
-        .iter()
-        .any(|a| a.agent == agent.name)
-    {
+    if app.attention.waits_on(&agent.name) {
         Rank::Asking
-    } else if app.current_run(&agent.name).is_some() {
+    } else if app
+        .current_run(&agent.name)
+        .is_some_and(|run| !app.held(run.id))
+    {
         Rank::Working
     } else if agent.name == app.selected {
         Rank::Chosen

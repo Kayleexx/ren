@@ -70,11 +70,10 @@ pub(super) fn draw(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) 
 
 fn summary(app: &App, theme: &Theme, width: u16) -> Line<'static> {
     let g = theme.glyphs;
-    let asking = app.attention.approvals();
     let mut working = 0;
     let mut needy = 0;
     for agent in &app.agents {
-        if asking.iter().any(|a| a.agent == agent.name) {
+        if app.attention.waits_on(&agent.name) {
             needy += 1;
         } else if app.at_work(&agent.name) {
             working += 1;
@@ -99,12 +98,7 @@ fn summary(app: &App, theme: &Theme, width: u16) -> Line<'static> {
 
 fn doing(app: &App, theme: &Theme, agent: &AgentView, offset: usize) -> (String, Style) {
     let g = theme.glyphs;
-    if app
-        .attention
-        .approvals()
-        .iter()
-        .any(|a| a.agent == agent.name)
-    {
+    if app.attention.waits_on(&agent.name) {
         return (format!("{} needs you", g.alert), theme.attention);
     }
     if let Some(run) = app.current_run(&agent.name) {

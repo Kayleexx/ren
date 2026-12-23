@@ -438,3 +438,43 @@ fn something_put_off_stays_listed_survives_a_restart_and_is_never_answered() -> 
     );
     Ok(())
 }
+
+#[test]
+fn a_goal_stopped_for_you_is_not_cancelled_by_clearing_a_draft_or_shown_as_working() -> TestResult {
+    let mut app = app()?;
+    let run = RunId::new(Uuid::from_u128(1));
+    app.runs = vec![protocol::RunView {
+        id: run,
+        agent: AgentName::main(),
+        input: "big goal".into(),
+        status: RunState::Waiting,
+        result: None,
+        error: None,
+        created_at: protocol::Timestamp(0),
+        parent: None,
+        waiting: None,
+    }];
+    app.conversation = vec![said(run, None)];
+    app.attention.apply(Some(protocol::ActivityView {
+        proposals: 0,
+        cursor: protocol::EventCursor::START,
+        items: Vec::new(),
+        approvals: Vec::new(),
+        stopped: vec![protocol::StoppedView {
+            run,
+            agent: AgentName::main(),
+            goal: "big goal".into(),
+            stop: protocol::ObjectiveStop::Budget,
+            episode: 1,
+        }],
+    }));
+    assert!(!screen(&app, 100, 30)?.contains("ctrl+c stop"));
+    type_text(&mut app, "half a thought");
+    assert!(control(&mut app, 'c').is_empty());
+    assert!(app.composer.is_empty());
+    assert!(control(&mut app, 'c').is_empty());
+    assert!(screen(&app, 100, 30)?.contains("nothing is running"));
+    press(&mut app, KeyCode::Right);
+    assert!(screen(&app, 100, 30)?.contains("objective stopped"));
+    Ok(())
+}

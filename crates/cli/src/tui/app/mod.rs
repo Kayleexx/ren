@@ -170,6 +170,10 @@ impl App {
             .any(|r| r.agent == *agent && matches!(r.status, RunState::Queued | RunState::Running))
     }
 
+    pub(in crate::tui) fn held(&self, run: RunId) -> bool {
+        self.attention.stopped().iter().any(|held| held.run == run)
+    }
+
     pub(in crate::tui) fn busy(&self) -> usize {
         self.agents.iter().filter(|a| self.at_work(&a.name)).count()
     }

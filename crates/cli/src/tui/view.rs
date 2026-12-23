@@ -278,10 +278,10 @@ fn notice(app: &App, theme: &Theme, width: u16) -> Option<Line<'static>> {
         (text, theme.error)
     } else if app.sending {
         (format!("saving{}", theme.glyphs.ellipsis), theme.muted)
-    } else if let Some(headline) = app.attention.headline(theme.glyphs.sep, app.prefs.quiet) {
-        (headline, theme.attention)
     } else if let Some(notice) = &app.notice {
         (notice.clone(), theme.attention)
+    } else if let Some(headline) = app.attention.headline(theme.glyphs.sep, app.prefs.quiet) {
+        (headline, theme.attention)
     } else {
         // Only advice: the model changes when the user chooses one, never by itself.
         let sep = theme.glyphs.sep;
@@ -352,7 +352,7 @@ fn footer_line(app: &App, theme: &Theme, width: u16) -> (Line<'static>, u16, Str
         View::Work if app.conversation.is_empty() && app.runs.is_empty() => {
             format!("down picks a starter {sep} ? help {sep} ctrl+d detach")
         }
-        View::Work if app.active_run().is_some() => {
+        View::Work if app.active_run().is_some_and(|run| !app.held(run.id)) => {
             format!("ctrl+c stop {sep} ctrl+k everything {sep} ctrl+d detach")
         }
         View::Work => {
