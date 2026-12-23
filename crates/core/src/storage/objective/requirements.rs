@@ -700,7 +700,11 @@ impl Database {
                                 lines.push(line);
                                 done.push((update.id.trim().to_owned(), update.check.is_some()));
                             }
-                            Err(error) => {
+                            Err(mut error) => {
+                                let listed = citable(tx, root)?;
+                                if lines.iter().any(|line| line.contains(&listed)) {
+                                    error = error.replace(&listed, "as listed above");
+                                }
                                 let id = update.id.trim().replace(char::is_control, " ");
                                 lines.push(format!("error: {id} not recorded: {error}"));
                             }

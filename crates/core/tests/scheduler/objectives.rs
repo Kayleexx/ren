@@ -1081,3 +1081,31 @@ async fn a_kept_part_is_not_done_again_when_only_what_it_needs_is_redone() -> Te
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn several_refused_updates_list_what_can_be_cited_only_once() -> TestResult {
+    let marked = |text: &str| {
+        call(
+            "p2",
+            "progress",
+            json!({ "updates": [{ "id": "r9", "text": text, "state": "pending" }] }),
+        )
+    };
+    let script = json!([
+        { "seen": "recorded r9", "reply": reply("noted") },
+        { "seen": "as listed above", "reply": marked("listed once") },
+        { "seen": "not recorded", "reply": marked("listed every time") },
+        { "reply": call("p1", "progress", json!({ "updates": [
+            { "id": "r1", "text": "one", "state": "done", "evidence": ["nowhere to be found"] },
+            { "id": "r2", "text": "two", "state": "done", "evidence": ["also not anywhere"] } ] })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client.start("main", "two parts", Some(budget(2))).await?;
+    let report = client
+        .until(run, |r| r.run.status == RunState::Waiting)
+        .await?;
+    let objective = report.objective.ok_or("no objective")?;
+    assert_eq!(requirement(&objective, "r9")?.text, "listed once");
+    Ok(())
+}
