@@ -16,6 +16,7 @@ enum Check {
     Random,
     Assigned,
     Plain,
+    Loose,
 }
 
 fn compiled(rules: &[(&str, Check)]) -> Vec<(Regex, Check)> {
@@ -28,7 +29,7 @@ fn compiled(rules: &[(&str, Check)]) -> Vec<(Regex, Check)> {
 static HINT: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?-u)AKIA|ASIA|ABIA|ACCA|A3T|gh[pousr]_|github_pat_|glpat-|xox|sk-|sk_|rk_|AIza|eyJ|://",
-        r"|(?i:key|secret|token|passw|credential)"
+        r"|(?i:key|secret|token|passw|credential|bearer|basic)"
     ))
     .ok()
 });
@@ -71,6 +72,14 @@ static RULES: LazyLock<Vec<(Regex, Check)>> = LazyLock::new(|| {
             r#"(?-u)(?m)^[ \t-]*(?i:password|passwd|secret|token|api[_-]?key|client[_-]?secret)[ \t]*:[ \t]+([^\s"'#$<{\[*(.]{6,})[ \t]*\r?$"#,
             Check::Plain,
         ),
+        (
+            r#"(?-u)(?m)^[ \t]*(?:-[ \t]+)?(?:(?:export|ENV|ARG)[ \t]+)?(?P<name>[\w.-]*(?i:api[_-]?key|secret|token|passw(?:or)?d|access[_-]?key|credential|private[_-]?key)[\w.-]*)[ \t]*[:=][ \t]*(?P<value>[^\s"'#$<{\[*(;,]{6,})[ \t]*\r?$"#,
+            Check::Loose,
+        ),
+        (
+            r"(?-u)\b(?i:bearer|basic)[ \t]+([A-Za-z0-9._~+/=-]{16,})",
+            Check::Random,
+        ),
     ])
 });
 
@@ -99,6 +108,64 @@ fn mixed(value: &[u8]) -> bool {
     value.iter().any(u8::is_ascii_digit) && value.iter().any(u8::is_ascii_alphabetic)
 }
 
+fn describes(name: &[u8]) -> bool {
+    let name = name.to_ascii_uppercase();
+    NOT_A_SECRET_NAME
+        .iter()
+        .any(|end| name.ends_with(end.as_bytes()))
+}
+
+fn of_a_key(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'=' | b'\r' | b'\n' | b'\\')
+}
+
+/// A marker that is only mentioned in code or prose is not followed by key data.
+fn key_follows(rest: &[u8]) -> bool {
+    let mut at = 0;
+    loop {
+        match &rest[at..] {
+            [b' ' | b'\t' | b'\r' | b'\n', ..] => at += 1,
+            [b'\\', b'n' | b'r', ..] => at += 2,
+            _ => break,
+        }
+    }
+    let data = &rest[at..];
+    [&b"Proc-Type:"[..], b"Comment:", b"Version:"]
+        .iter()
+        .any(|header| data.starts_with(header))
+        || data
+            .iter()
+            .take_while(|byte| of_a_key(**byte))
+            .filter(|byte| !matches!(byte, b'\r' | b'\n' | b'\\'))
+            .count()
+            >= 12
+}
+
+fn key_blocks(bytes: &[u8]) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    let mut open = None;
+    let edges = KEY_EDGE.iter().flat_map(|edge| edge.captures_iter(bytes));
+    for found in edges {
+        let Some(whole) = found.get(0) else { continue };
+        if found.get(1).is_some_and(|word| word.as_bytes() == b"BEGIN") {
+            if key_follows(&bytes[whole.end()..]) {
+                open = Some(whole.end());
+            }
+        } else {
+            let from = open.take().unwrap_or_else(|| {
+                let before = &bytes[..whole.start()];
+                before
+                    .iter()
+                    .rposition(|b| !of_a_key(*b))
+                    .map_or(0, |at| at + 1)
+            });
+            spans.push((from, whole.start()));
+        }
+    }
+    spans.extend(open.map(|from| (from, bytes.len())));
+    spans
+}
+
 fn secret(found: &Captures<'_>, check: Check) -> Option<(usize, usize)> {
     let value = found.name("value").or_else(|| found.get(1))?;
     let text = value.as_bytes();
@@ -106,11 +173,17 @@ fn secret(found: &Captures<'_>, check: Check) -> Option<(usize, usize)> {
         Check::Always => true,
         Check::Random => mixed(text) && varied(text),
         Check::Plain => mixed(text),
+        Check::Loose => {
+            let name = found.name("name").map_or(&b""[..], |name| name.as_bytes());
+            let path = text.iter().any(|b| matches!(b, b'.' | b':'))
+                && text
+                    .iter()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':'));
+            mixed(text) && !path && !describes(name)
+        }
         Check::Assigned => {
             let name = found.name("name").map_or(&b""[..], |name| name.as_bytes());
-            !NOT_A_SECRET_NAME
-                .iter()
-                .any(|end| name.ends_with(end.as_bytes()))
+            !describes(name)
                 && !text.iter().all(u8::is_ascii_digit)
                 && !text.contains(&b'(')
                 && ![&b"true"[..], b"false", b"none", b"null", b"None"].contains(&text)
@@ -119,59 +192,27 @@ fn secret(found: &Captures<'_>, check: Check) -> Option<(usize, usize)> {
     secret.then(|| (value.start(), value.end()))
 }
 
-/// Where the private key block is open after the last text seen.
-#[derive(Default)]
-pub(super) struct Masker {
-    inside_key: bool,
-}
-
-impl Masker {
-    /// Follows private key blocks through text that is not itself shown.
-    pub(super) fn pass(&mut self, bytes: &[u8]) {
-        if let Some(edge) = KEY_EDGE.as_ref()
-            && let Some(last) = edge.captures_iter(bytes).last()
-        {
-            self.inside_key = last.get(1).is_some_and(|word| word.as_bytes() == b"BEGIN");
+/// Overwrites credentials with `*`, keeping every byte position.
+pub(super) fn mask(bytes: &mut [u8]) -> bool {
+    let mut spans = key_blocks(bytes);
+    if HINT.as_ref().is_none_or(|hint| hint.is_match(bytes)) {
+        for (rule, check) in RULES.iter() {
+            spans.extend(
+                rule.captures_iter(bytes)
+                    .filter_map(|found| secret(&found, *check)),
+            );
         }
     }
-
-    /// Overwrites credentials with `*`, keeping every byte position.
-    pub(super) fn mask(&mut self, bytes: &mut [u8]) -> bool {
-        let mut spans = Vec::new();
-        let mut open = self.inside_key.then_some(0);
-        if let Some(edge) = KEY_EDGE.as_ref() {
-            for found in edge.captures_iter(bytes) {
-                let Some(whole) = found.get(0) else { continue };
-                if found.get(1).is_some_and(|word| word.as_bytes() == b"BEGIN") {
-                    open = Some(whole.end());
-                } else {
-                    spans.push((open.take().unwrap_or(0), whole.start()));
-                }
+    let mut masked = false;
+    for (from, to) in spans {
+        for byte in &mut bytes[from..to] {
+            if !matches!(byte, b'\n' | b'\r') {
+                *byte = b'*';
+                masked = true;
             }
         }
-        self.inside_key = open.is_some();
-        if let Some(from) = open {
-            spans.push((from, bytes.len()));
-        }
-        if HINT.as_ref().is_none_or(|hint| hint.is_match(bytes)) {
-            for (rule, check) in RULES.iter() {
-                spans.extend(
-                    rule.captures_iter(bytes)
-                        .filter_map(|found| secret(&found, *check)),
-                );
-            }
-        }
-        let mut masked = false;
-        for (from, to) in spans {
-            for byte in &mut bytes[from..to] {
-                if !matches!(byte, b'\n' | b'\r') {
-                    *byte = b'*';
-                    masked = true;
-                }
-            }
-        }
-        masked
     }
+    masked
 }
 
 #[cfg(test)]
@@ -180,13 +221,13 @@ mod tests {
 
     fn shown(text: &str) -> String {
         let mut bytes = text.as_bytes().to_vec();
-        Masker::default().mask(&mut bytes);
+        mask(&mut bytes);
         String::from_utf8_lossy(&bytes).into_owned()
     }
 
     #[test]
     fn credentials_are_overwritten_in_place_and_ordinary_code_is_left_alone() {
-        assert_eq!(RULES.len(), 12, "a rule did not compile");
+        assert_eq!(RULES.len(), 14, "a rule did not compile");
         for (text, secret) in [
             ("key AKIAIOSFODNN7ABCDEFG end", "AKIAIOSFODNN7ABCDEFG"),
             ("ghp_0123456789abcdefghijABCDEFGHIJ012345", "ghp_0123456789"),
@@ -203,6 +244,23 @@ mod tests {
                 "q83vEj",
             ),
             ("q83vEj\n-----END PRIVATE KEY-----", "q83vEj"),
+            (
+                r#"{"k":"-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG\n-----END PRIVATE KEY-----"}"#,
+                "MIIEvQ",
+            ),
+            ("  - DB_PASSWORD=hunter2secret", "hunter2secret"),
+            ("ENV API_KEY=abc123def456ghi", "abc123def456ghi"),
+            ("spring.datasource.password=Sup3rS3cret", "Sup3rS3cret"),
+            ("password = Sup3rS3cret99", "Sup3rS3cret99"),
+            ("db_password=hunter2secret", "hunter2secret"),
+            (
+                "AWS_SECRET_ACCESS_KEY: wJalrXUtnFEMI/K7MDENG/bPxRfiCY1",
+                "wJalrXUtnFEMI",
+            ),
+            (
+                "Authorization: Bearer 9fA2kQ7xLm4Zp1Rt8",
+                "9fA2kQ7xLm4Zp1Rt8",
+            ),
         ] {
             let masked = shown(text);
             assert_eq!(masked.len(), text.len(), "{text}");
@@ -219,6 +277,11 @@ mod tests {
             r#"token_name = "authorization""#,
             "class=\"sk-spinner-three-bounce-child\"",
             "see https://example.com/a:b",
+            "let token = self.token_v2",
+            "    password: String,",
+            "max_token_count = tokens2.len",
+            "const HEAD: &str = \"-----BEGIN PRIVATE KEY-----\";\nfn main() {}\n",
+            "a key file ends with -----END PRIVATE KEY----- on its own line",
         ] {
             assert_eq!(shown(text), text);
         }

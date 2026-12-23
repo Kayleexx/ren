@@ -240,12 +240,19 @@ fn waits_behind(tx: &Tx<'_>, execution: &Execution) -> Result<bool, StorageError
     if !super::objective::asynchronous(tx, execution.run)? {
         return Ok(tx
             .prepare_cached(
-                "SELECT NOT (SELECT asked FROM runs WHERE id = ?2) AND EXISTS (
+                "SELECT NOT EXISTS (SELECT 1 FROM runs m
+                         LEFT JOIN runs p ON p.id = m.parent_run
+                         WHERE m.id = ?2 AND (m.hurried OR coalesce(p.hurried, 0)))
+                     AND EXISTS (
                      SELECT 1 FROM sessions s INDEXED BY sessions_by_agent
                      CROSS JOIN runs r INDEXED BY runs_by_session
-                         ON r.session_id = s.id AND r.status = 'queued'
+                         ON r.session_id = s.id AND r.status IN ('queued', 'running')
                      WHERE s.agent_id = (SELECT agent_id FROM sessions WHERE id = ?1)
-                       AND s.delegated = 0 AND r.asked = 1)",
+                       AND r.id != ?2
+                       AND (r.status = 'queued' OR EXISTS (SELECT 1 FROM tasks t
+                            WHERE t.run_id = r.id AND t.status = 'ready' AND t.lease_until IS NULL))
+                       AND (r.hurried OR EXISTS
+                            (SELECT 1 FROM runs p WHERE p.id = r.parent_run AND p.hurried)))",
             )?
             .query_row(
                 [execution.session.to_string(), execution.run.to_string()],
@@ -261,7 +268,8 @@ fn waits_behind(tx: &Tx<'_>, execution: &Execution) -> Result<bool, StorageError
                AND (r.status = 'queued' OR EXISTS (SELECT 1 FROM tasks t WHERE t.run_id = r.id
                     AND t.status = 'ready' AND t.lease_until IS NULL))
                AND (s.delegated = 0
-                    OR EXISTS (SELECT 1 FROM runs p WHERE p.id = r.parent_run AND p.asked = 1)
+                    OR EXISTS (SELECT 1 FROM runs p WHERE p.id = r.parent_run
+                        AND (p.asked = 1 OR p.hurried = 1))
                     OR NOT EXISTS (WITH RECURSIVE above (id) AS (
                             SELECT r.parent_run
                             UNION ALL

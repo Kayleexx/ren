@@ -39,7 +39,10 @@ impl Database {
     /// The user wants this answered before the agent's current task goes on.
     pub fn hurry(&mut self, run: RunId) -> Result<(), StorageError> {
         self.write(|tx| {
-            tx.execute("UPDATE runs SET asked = 1 WHERE id = ?1", [run.to_string()])?;
+            tx.execute(
+                "UPDATE runs SET hurried = 1 WHERE id = ?1",
+                [run.to_string()],
+            )?;
             Ok(())
         })
     }

@@ -200,7 +200,7 @@ When an agent reads or searches a file, keys, tokens, private keys and passwords
 
 ### Before upgrading
 
-This release upgrades the database, and older releases refuse to open it afterwards. Just before upgrading, `rend` saves a private copy beside the database, named `before-schema-14-was-12.db` for a database at schema 12. Forgetting a note erases it from these copies too, and keeps the rest. A raw copy of the live database file can miss changes still in the WAL file.
+This release upgrades the database, and older releases refuse to open it afterwards. Just before upgrading, `rend` saves a private copy beside the database, named `before-schema-15-was-12.db` for a database at schema 12. Forgetting a note erases it from these copies too, and keeps the rest. A raw copy of the live database file can miss changes still in the WAL file.
 
 To go back, stop the daemon with `ren shutdown`, copy the saved file to `ren.db` in a **new** private directory, and run the previous `ren` and `rend` pair with `--data-dir` pointing there. Keep the upgraded directory: everything added after the upgrade (tasks, notes, goals, agents, permissions and settings changes) exists only there and will not appear in the restored one.
 

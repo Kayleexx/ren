@@ -19,6 +19,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0012_history_indexes.sql"),
     include_str!("migrations/0013_objectives.sql"),
     include_str!("migrations/0014_goal_history.sql"),
+    include_str!("migrations/0015_hurried.sql"),
 ];
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
 

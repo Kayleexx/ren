@@ -263,7 +263,7 @@ impl Sandbox {
             return Ok(noted(note, text));
         }
         let mut bytes = Self::text(file)?.into_bytes();
-        let masked = mask::Masker::default().mask(&mut bytes);
+        let masked = mask::mask(&mut bytes);
         let mut text = String::from_utf8_lossy(&bytes).into_owned();
         if offset.is_some() || limit.is_some() {
             text = text
@@ -431,7 +431,7 @@ impl Sandbox {
         }
         let mut carried: Vec<u8> = Vec::new();
         let mut matched = 0;
-        let mut masker = mask::Masker::default();
+        let mut failed = None;
         stream::pieces(&file, |piece| {
             let carry = carried.len();
             carried.extend_from_slice(piece.bytes);
@@ -444,9 +444,11 @@ impl Sandbox {
             };
             let mut shown = std::borrow::Cow::Borrowed(&carried[..]);
             if seek(&String::from_utf8_lossy(&carried)).is_some() {
-                masker.mask(shown.to_mut());
-            } else {
-                masker.pass(&carried);
+                let start = piece.at.saturating_sub(carry as u64);
+                if let Err(error) = stream::masked(&file, start, shown.to_mut()) {
+                    failed = Some(error);
+                    return false;
+                }
             }
             let text = String::from_utf8_lossy(&shown);
             let hit = seek(&text);
@@ -471,7 +473,7 @@ impl Sandbox {
             };
             more
         })?;
-        Ok(())
+        failed.map_or(Ok(()), Err)
     }
 
     pub(super) fn search(&self, query: &str, path: &str) -> Result<String, String> {
@@ -721,6 +723,13 @@ mod tests {
         for guess in [&key[..6], "AAKCAQ"] {
             assert_eq!(sandbox.search(guess, "config.txt")?, "no matches");
         }
+        let lead = 64 * 1024 - 19;
+        let long = format!("{}\"{key}\"{}", "x".repeat(lead - 1), "y".repeat(100));
+        fs::write(temp.path().join("min.js"), long)?;
+        let split = sandbox.search(&key[..4], "min.js")?;
+        assert_eq!(split, "no matches");
+        let around = sandbox.search("xxxx", "min.js")?;
+        assert!(!around.contains(&key[..8]), "{around}");
         let line = sandbox.search("id =", "config.txt")?;
         assert!(line.contains("id = ****"), "{line}");
         Ok(())

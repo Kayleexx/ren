@@ -192,7 +192,7 @@ pub(super) fn window(file: &File, from: From, lines: usize, room: usize) -> Resu
     ))
 }
 
-fn masked(file: &File, start: u64, found: &mut [u8]) -> Result<bool, String> {
+pub(super) fn masked(file: &File, start: u64, found: &mut [u8]) -> Result<bool, String> {
     let failed = |error: std::io::Error| error.to_string();
     let lead = start.min(mask::BEFORE as u64) as usize;
     let mut around = vec![0; lead];
@@ -205,7 +205,7 @@ fn masked(file: &File, start: u64, found: &mut [u8]) -> Result<bool, String> {
         .map_err(failed)?;
     around.extend_from_slice(&after[..read]);
     let before = around[lead..lead + found.len()].to_vec();
-    mask::Masker::default().mask(&mut around);
+    mask::mask(&mut around);
     found.copy_from_slice(&around[lead..lead + found.len()]);
     Ok(before != found)
 }

@@ -267,3 +267,93 @@ async fn a_hurried_message_is_answered_between_the_steps_of_a_working_task() -> 
     assert_eq!(last.run.result.as_deref(), Some("in turn"));
     Ok(())
 }
+
+async fn hurried(client: &Client, text: &str) -> TestResult<RunId> {
+    match client
+        .call(Request::Submit {
+            workspace: client.workspace,
+            agent: AgentName::main(),
+            text: TaskText::try_from(text.to_owned())?,
+            objective: None,
+            now: true,
+        })
+        .await?
+    {
+        Response::Accepted(run) => Ok(run),
+        other => Err(format!("{other:?}").into()),
+    }
+}
+
+#[tokio::test]
+async fn a_hurried_task_that_delegates_hears_back_and_goes_on() -> TestResult {
+    let script = json!([
+        { "role": "user", "contains": "the part", "reply": reply("found it") },
+        { "role": "user", "contains": "please help",
+          "reply": calls("delegate", json!({ "agent": "sora", "task": "the part" })) },
+        { "role": "tool", "contains": "found it", "reply": reply("finished with the report") },
+        { "reply": reply("ok") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    client.agent("sora").await?;
+    client.allow_delegation("main").await?;
+    let run = hurried(&client, "please help").await?;
+    let report = client.finished(run).await?;
+    assert_eq!(
+        report.run.result.as_deref(),
+        Some("finished with the report")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_hurried_task_approved_while_other_work_runs_goes_first() -> TestResult {
+    let step = |seen: &str, next: &str| {
+        json!({ "role": "tool", "contains": seen, "delay_ms": 600,
+                "reply": calls("calculate", json!({ "expression": next })) })
+    };
+    let script = json!([
+        { "role": "user", "contains": "the part", "reply": reply("found it") },
+        { "role": "user", "contains": "please help",
+          "reply": calls("delegate", json!({ "agent": "sora", "task": "the part" })) },
+        { "role": "tool", "contains": "found it", "reply": reply("urgent done") },
+        { "role": "user", "contains": "long job", "delay_ms": 600,
+          "reply": calls("calculate", json!({ "expression": "100+11" })) },
+        step("111", "200+22"),
+        step("222", "300+33"),
+        step("333", "400+44"),
+        { "role": "tool", "contains": "444", "delay_ms": 600, "reply": reply("long done") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    client.agent("sora").await?;
+    let long = client.submit("main", "long job").await?;
+    client
+        .until(long, |r| r.run.status == RunState::Running)
+        .await?;
+    let urgent = hurried(&client, "please help").await?;
+    client
+        .until(urgent, |r| r.run.status == RunState::Waiting)
+        .await?;
+    let question = client
+        .activity()
+        .await?
+        .approvals
+        .pop()
+        .ok_or("not asked")?;
+    client
+        .call(Request::Decide {
+            operation: question.operation,
+            decision: Decision::AllowOnce,
+        })
+        .await?;
+    let answered = client.finished(urgent).await?;
+    assert_eq!(answered.run.result.as_deref(), Some("urgent done"));
+    let other = client.inspect(long).await?.run.status;
+    assert!(other != RunState::Completed, "{other:?}");
+    assert_eq!(
+        client.finished(long).await?.run.result.as_deref(),
+        Some("long done")
+    );
+    Ok(())
+}
