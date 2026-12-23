@@ -26,6 +26,7 @@ use protocol::{
 };
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tempfile::TempDir;
 use uuid::Uuid;
 
@@ -1155,4 +1156,38 @@ fn to_helper(agent: &str, task: &str) -> crate::tool::Delegation {
         task: task.to_owned(),
         requirements: Vec::new(),
     }
+}
+
+#[test]
+fn building_a_prompt_costs_the_same_however_much_has_been_folded_away() -> TestResult {
+    let cost = |folded: u32| -> Result<u64, Box<dyn std::error::Error>> {
+        let (_temp, _lock, mut database, workspace) = configured()?;
+        let (run, _) = database.submit(workspace, &AgentName::main(), &task("q")?, request(1))?;
+        let execution = database.claim(run)?.ok_or("not started")?;
+        let add = |count: u32, state: u8| {
+            database.connection.execute(
+                "WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+                 INSERT INTO session_messages (session_id, run_id, seq, role, content, folded, created_at)
+                 SELECT ?2, ?3, (SELECT max(seq) FROM session_messages) + i, 'assistant', 'step', ?4, 0
+                 FROM n",
+                rusqlite::params![count, execution.session.to_string(), run.to_string(), state],
+            )
+        };
+        add(folded, 2)?;
+        add(20, 0)?;
+        let steps = Arc::new(AtomicU64::new(0));
+        let counted = Arc::clone(&steps);
+        database.connection.progress_handler(
+            1,
+            Some(move || {
+                counted.fetch_add(1, Ordering::Relaxed);
+                false
+            }),
+        )?;
+        assert_eq!(database.transcript(&execution, usize::MAX)?.len(), 21);
+        Ok(steps.load(Ordering::Relaxed))
+    };
+    let (short, long) = (cost(100)?, cost(5000)?);
+    assert!(long < short + short / 5, "{short} steps, then {long}");
+    Ok(())
 }

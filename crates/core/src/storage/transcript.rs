@@ -41,7 +41,7 @@ pub(super) fn transcript(
 ) -> Result<Vec<Entry>, StorageError> {
     let current = loaded(
         connection,
-        "INDEXED BY session_messages_by_run",
+        "INDEXED BY session_messages_current",
         "+m.session_id = ?1 AND m.run_id = ?2",
         execution,
         usize::MAX,
@@ -83,7 +83,7 @@ fn whole_runs(
         oldest.insert(entry.run, entry.seq);
     }
     let mut earlier = connection.prepare_cached(
-        "SELECT EXISTS (SELECT 1 FROM session_messages INDEXED BY session_messages_by_run
+        "SELECT EXISTS (SELECT 1 FROM session_messages INDEXED BY session_messages_current
          WHERE run_id = ?1 AND superseded = 0 AND folded < 2 AND seq < ?2)",
     )?;
     let mut cut = HashSet::new();
