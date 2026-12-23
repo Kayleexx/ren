@@ -6,8 +6,8 @@ use crate::{
     output,
 };
 use protocol::{
-    AgentName, ApprovalKind, ApprovalView, Decision, OperationId, Permission, Request, RunId,
-    RunReport, state::RunState,
+    AgentName, ApprovalKind, ApprovalView, Decision, Holding, OperationId, Permission, Request,
+    RunId, RunReport, state::RunState,
 };
 
 pub(crate) fn run_id(text: &str) -> Result<RunId, ClientError> {
@@ -227,4 +227,35 @@ pub(crate) async fn permissions(
         println!("{:<14} {}", entry.tool, entry.permission.as_str());
     }
     Ok(())
+}
+
+pub(crate) async fn keep(context: &Context, run: &str, on: bool) -> Result<(), ClientError> {
+    let run = run_id(run)?;
+    let view = expect_reply!(context.client.call(Request::Keep { run, on }).await, Run)?;
+    if context.cli.json {
+        output::json("task", &view);
+    } else if on {
+        println!("kept; `ren check` compares it with what it read");
+    } else {
+        println!("no longer checked");
+    }
+    Ok(())
+}
+
+pub(crate) async fn check(context: &Context, run: Option<String>) -> Result<u8, ClientError> {
+    let run = run.as_deref().map(run_id).transpose()?;
+    let workspace = context.workspace().await?.id;
+    let request = Request::Check { workspace, run };
+    let checked = expect_reply!(context.client.call(request).await, Kept)?;
+    if context.cli.json {
+        output::json("kept", &checked);
+    } else if checked.is_empty() {
+        println!("nothing is kept; `ren keep <task>` keeps a finished result");
+    } else {
+        for line in checked.iter().flat_map(output::kept_lines) {
+            println!("{line}");
+        }
+    }
+    let broke = checked.iter().any(|view| view.holding == Holding::Broken);
+    Ok(if broke { 3 } else { 0 })
 }

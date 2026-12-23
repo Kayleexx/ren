@@ -26,6 +26,9 @@ pub(super) fn finish(
     error: Option<&str>,
 ) -> Result<(), StorageError> {
     let outcome = run_status(tx, run)?.transition(outcome)?;
+    if outcome == RunState::Completed && super::objective::coordinator(tx, run)? {
+        super::kept::keep(tx, run)?;
+    }
     let (task, agent): (String, String) = tx.query_row(
         "SELECT t.id, s.agent_id FROM runs r JOIN sessions s ON s.id = r.session_id
          JOIN tasks t ON t.run_id = r.id WHERE r.id = ?1",

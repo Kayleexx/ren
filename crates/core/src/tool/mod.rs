@@ -382,6 +382,13 @@ pub(crate) fn omit_middle(text: &mut String, limit: usize) {
     text.replace_range(head..tail, &marker);
 }
 
+pub(crate) fn matched(output: &str, text: &str) -> bool {
+    output.lines().any(|line| {
+        line.split_once(": ")
+            .is_some_and(|(_, shown)| shown.contains(text))
+    })
+}
+
 #[cfg(test)]
 mod size {
     use super::*;

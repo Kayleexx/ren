@@ -13,7 +13,7 @@ impl Harness<'_> {
             return Ok(());
         }
         let sandbox = self.sandbox.clone();
-        let limit = output_limit(execution);
+        let limit = output_limit(&execution.config);
         let results = self
             .governor
             .run_tool(TOOL_TIMEOUT, move || {
@@ -27,9 +27,8 @@ impl Harness<'_> {
                             origin: None,
                             extra: None,
                         };
-                        let found = tool::execute(&sandbox, &call, limit).is_ok_and(|output| {
-                            output.lines().any(|line| line.contains(&contains))
-                        });
+                        let found = tool::execute(&sandbox, &call, limit)
+                            .is_ok_and(|output| tool::matched(&output, &contains));
                         (id, found)
                     })
                     .collect::<Vec<_>>()
@@ -55,7 +54,7 @@ impl Harness<'_> {
         let Some((child, seen)) = found else {
             return Ok(false);
         };
-        let limit = output_limit(execution);
+        let limit = output_limit(&execution.config);
         let sandbox = self.sandbox.clone();
         let keys: Vec<String> = self.key.iter().map(|k| k.expose().to_owned()).collect();
         let holds = self

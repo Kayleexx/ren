@@ -116,6 +116,20 @@ pub(crate) enum Command {
     },
     /// List recent tasks
     Work,
+    #[command(about = "Keep a finished result checked against what it read")]
+    Keep {
+        #[arg(help = "Task id from `ren work`")]
+        run: String,
+        #[arg(long, help = "Stop checking it")]
+        off: bool,
+    },
+    #[command(
+        about = "Compare kept results with the files now, without a model; exit 3 if one broke"
+    )]
+    Check {
+        #[arg(help = "One kept task; without it, all of them")]
+        run: Option<String>,
+    },
     #[command(about = "Hand a task to another agent; its report returns to your conversation")]
     Ask {
         #[arg(help = "Agent that does the work, such as sora")]

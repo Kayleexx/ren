@@ -5,6 +5,7 @@ mod error;
 mod event;
 mod id;
 mod input;
+mod kept;
 mod local;
 mod memory;
 mod model;
@@ -32,6 +33,7 @@ pub use id::{
     SessionId, TaskId, WorkspaceId,
 };
 pub use input::{AgentName, MAX_PURPOSE_CHARS, MAX_TASK_BYTES, Purpose, TaskText};
+pub use kept::{Holding, KeptItem, KeptView};
 pub use local::{
     Discovery, Download, Fit, HostedProvider, LocalModel, LocalServer, ModelList, ModelReport,
     Price, PullProgress, RemoteModel,

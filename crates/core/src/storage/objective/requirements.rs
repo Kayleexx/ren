@@ -51,6 +51,24 @@ fn updates(arguments: &serde_json::Value) -> Result<Vec<Progress>, String> {
     Ok(found)
 }
 
+pub(in crate::storage) struct Stated {
+    pub id: String,
+    pub evidence: Vec<String>,
+    pub check: Option<(String, String)>,
+}
+
+pub(in crate::storage) fn stated(arguments: &serde_json::Value) -> Vec<Stated> {
+    updates(arguments)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|update| Stated {
+            id: update.id.trim().to_owned(),
+            check: update.check.map(|check| (check.path, check.contains)),
+            evidence: update.evidence,
+        })
+        .collect()
+}
+
 fn line_of<'a>(outcome: &'a str, id: &str) -> Option<&'a str> {
     outcome.lines().find(|line| {
         line.strip_prefix("recorded ")
@@ -106,7 +124,7 @@ fn citable(tx: &Tx<'_>, root: RunId) -> Result<String, StorageError> {
 
 const TRAILING: [(&str, &str); 3] = [(",}", "}"), (",)", ")"), (",]", "]")];
 
-fn needle(quote: &str) -> String {
+pub(crate) fn needle(quote: &str) -> String {
     let joined: String = quote
         .trim()
         .trim_matches(|c| "\"'`“”‘’".contains(c))
@@ -270,16 +288,26 @@ fn implied(
 fn names(text: &str) -> Vec<&str> {
     text.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'))
         .map(|word| word.trim_matches(':'))
-        .enumerate()
-        .filter(|(at, word)| {
+        .filter(|word| {
             word.len() >= MIN_NAME
                 && (word.contains('_')
                     || word.contains("::")
-                    || word.chars().skip(1).any(char::is_uppercase)
-                    || *at > 0 && word.starts_with(char::is_uppercase))
+                    || word.chars().skip(1).any(char::is_uppercase))
         })
-        .map(|(_, word)| word)
         .collect()
+}
+
+fn without_place(line: &str) -> &str {
+    let numbered = |at: &str| {
+        at.split_once(' ')
+            .map_or(at, |(number, _)| number)
+            .bytes()
+            .all(|b| b.is_ascii_digit())
+    };
+    match line.split_once(": ") {
+        Some((place, rest)) if place.rsplit_once(':').is_some_and(|(_, at)| numbered(at)) => rest,
+        _ => line,
+    }
 }
 
 fn whole_word(line: &str, word: &str) -> bool {
@@ -317,7 +345,7 @@ fn named_lines(
         let Some(shown) = outcome.and_then(|o| serde_json::from_str::<String>(&o).ok()) else {
             continue;
         };
-        for line in shown.lines().map(str::trim) {
+        for line in shown.lines().map(|line| without_place(line.trim())) {
             if line.len() <= MAX_SHOWN_LINE && names.iter().any(|name| whole_word(line, name)) {
                 found.push((call.clone(), line.to_owned()));
             }
@@ -641,7 +669,13 @@ fn check_update(
     let mut calls = Vec::new();
     let earlier = requirements(tx, root)?.into_iter().find(|r| r.id == id);
     let shown = batch.state.get(id) == Some(&RequirementState::Done)
-        && earlier.as_ref().is_some_and(|r| !r.evidence.is_empty());
+        && earlier.as_ref().is_some_and(|r| {
+            !r.evidence.is_empty()
+                && update
+                    .text
+                    .as_deref()
+                    .is_none_or(|text| needle(text) == needle(&r.text))
+        });
     let text = update
         .text
         .as_deref()
@@ -654,17 +688,6 @@ fn check_update(
             return Ok(Err("say in `note` why nothing can show it".to_owned()));
         }
         if !waived && !shown {
-            for beside in [update.note.as_deref(), update.text.as_deref()]
-                .into_iter()
-                .flatten()
-            {
-                if let Some(call) = resolve(tx, root, beside)? {
-                    calls.push(call);
-                    break;
-                }
-            }
-        }
-        if !waived && !shown && calls.is_empty() {
             match implied(tx, root, text, reason)? {
                 Some(call) => calls.push(call),
                 None => {
@@ -693,7 +716,7 @@ fn check_update(
                 let short = evidence.trim();
                 let found = short
                     .chars()
-                    .any(char::is_alphanumeric)
+                    .any(|c| c.is_ascii_digit())
                     .then(|| lines.iter().find(|(_, line)| whole_word(line, short)))
                     .flatten();
                 match found {

@@ -1,0 +1,207 @@
+use super::{Database, RunConfig, StorageError, Tx, objective, parse_id};
+use protocol::{AgentName, ErrorKind, KeptView, RunId, WorkspaceId, state::RunState};
+use rusqlite::{OptionalExtension, params};
+use std::collections::BTreeMap;
+
+pub const MAX_KEPT: u32 = 100;
+
+#[derive(Clone, Debug)]
+pub struct Read {
+    pub call: String,
+    pub under: Option<String>,
+    pub tool: String,
+    pub arguments: String,
+    pub before: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Claim {
+    pub id: String,
+    pub text: String,
+    pub cited: Vec<String>,
+    pub quotes: Vec<String>,
+    pub check: Option<(String, String)>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Kept {
+    pub run: RunId,
+    pub agent: AgentName,
+    pub input: String,
+    pub limit: usize,
+    pub reads: Vec<Read>,
+    pub claims: Vec<Claim>,
+}
+
+pub(super) fn keep(tx: &Tx<'_>, run: RunId) -> Result<bool, StorageError> {
+    let count: u32 = tx.query_row("SELECT count(*) FROM kept", [], |row| row.get(0))?;
+    if count >= MAX_KEPT {
+        return Ok(false);
+    }
+    tx.execute(
+        "INSERT OR IGNORE INTO kept (run_id, kept_at) VALUES (?1, ?2)",
+        params![run.to_string(), tx.now().0],
+    )?;
+    Ok(true)
+}
+
+fn reads(tx: &Tx<'_>, run: RunId) -> Result<Vec<Read>, StorageError> {
+    let mut statement = tx.prepare_cached(
+        "WITH RECURSIVE tree (id, under) AS (SELECT ?1, NULL
+             UNION ALL SELECT r.id, coalesce(t.under, o.call_id) FROM runs r
+             JOIN tree t ON r.parent_run = t.id
+             JOIN tool_operations o ON o.id = r.parent_operation)
+         SELECT o.call_id, tree.under, o.tool, o.arguments_json, o.outcome_json FROM tree
+         JOIN tasks k ON k.run_id = tree.id JOIN tool_operations o ON o.task_id = k.id
+         WHERE o.status = 'succeeded' AND o.superseded = 0
+           AND o.tool IN ('list_files', 'read_file', 'search_files')
+         ORDER BY o.rowid",
+    )?;
+    let rows = statement
+        .query_map([run.to_string()], |row| {
+            Ok((
+                row.get::<_, Option<String>>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.into_iter()
+        .map(|(call, under, tool, arguments, outcome)| {
+            Ok(Read {
+                call: call.unwrap_or_default(),
+                under,
+                tool,
+                arguments,
+                before: serde_json::from_str(&outcome)?,
+            })
+        })
+        .collect()
+}
+
+fn claims(tx: &Tx<'_>, run: RunId) -> Result<Vec<Claim>, StorageError> {
+    if !objective::coordinator(tx, run)? {
+        return Ok(Vec::new());
+    }
+    let mut quotes: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut checks: BTreeMap<String, (String, String)> = BTreeMap::new();
+    let mut statement = tx.prepare_cached(
+        "SELECT o.arguments_json FROM tool_operations o JOIN tasks t ON t.id = o.task_id
+         WHERE t.run_id = ?1 AND o.tool = 'progress' AND o.status = 'succeeded'
+           AND o.superseded = 0 ORDER BY o.rowid",
+    )?;
+    for arguments in statement.query_map([run.to_string()], |row| row.get::<_, String>(0))? {
+        let Ok(arguments) = serde_json::from_str(&arguments?) else {
+            continue;
+        };
+        for update in objective::stated(&arguments) {
+            if !update.evidence.is_empty() {
+                quotes.insert(update.id.clone(), update.evidence);
+            }
+            if let Some(check) = update.check {
+                checks.insert(update.id, check);
+            }
+        }
+    }
+    Ok(objective::requirements(tx, run)?
+        .into_iter()
+        .filter(|r| r.state == protocol::RequirementState::Done && !r.removed)
+        .map(|r| Claim {
+            quotes: quotes
+                .remove(&r.id)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|quote| !r.evidence.contains(quote))
+                .collect(),
+            check: r.check.as_ref().and_then(|_| checks.remove(&r.id)),
+            cited: r.evidence,
+            id: r.id,
+            text: r.text,
+        })
+        .collect())
+}
+
+impl Database {
+    pub fn set_kept(&mut self, run: RunId, on: bool) -> Result<(), StorageError> {
+        let refuse = |reason: &str| StorageError::rejected(ErrorKind::InvalidInput, reason);
+        if on && self.run(run)?.status != RunState::Completed {
+            return Err(refuse("only a finished result can be kept"));
+        }
+        self.write(|tx| {
+            if !on {
+                tx.execute("DELETE FROM kept WHERE run_id = ?1", [run.to_string()])?;
+            } else if !keep(tx, run)? {
+                return Err(refuse("too many results are kept; stop keeping one first"));
+            }
+            Ok(())
+        })
+    }
+
+    pub fn kept(
+        &mut self,
+        workspace: WorkspaceId,
+        run: Option<RunId>,
+    ) -> Result<Vec<Kept>, StorageError> {
+        let wanted = run.map(|run| run.to_string());
+        self.write(|tx| {
+            let mut statement = tx.prepare_cached(
+                "SELECT r.id, a.name, substr(r.input, 1, 200), r.config_json FROM kept k
+                 JOIN runs r ON r.id = k.run_id JOIN sessions s ON s.id = r.session_id
+                 JOIN agents a ON a.id = s.agent_id
+                 WHERE a.workspace_id = ?1 AND (?2 IS NULL OR r.id = ?2) AND r.withheld = 0
+                 ORDER BY k.kept_at, r.rowid",
+            )?;
+            let found = statement
+                .query_map(params![workspace.to_string(), wanted], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            found
+                .into_iter()
+                .map(|(id, agent, input, config)| {
+                    let run: RunId = parse_id(id)?;
+                    let config: RunConfig = serde_json::from_str(&config)?;
+                    Ok(Kept {
+                        limit: crate::harness::output_limit(&config),
+                        run,
+                        agent: AgentName::try_from(agent.clone())
+                            .map_err(|_| StorageError::Value(agent))?,
+                        input,
+                        reads: reads(tx, run)?,
+                        claims: claims(tx, run)?,
+                    })
+                })
+                .collect()
+        })
+    }
+
+    pub fn record_check(&mut self, view: &KeptView) -> Result<(), StorageError> {
+        let verdict = serde_json::to_string(view)?;
+        self.write(|tx| {
+            tx.execute(
+                "UPDATE kept SET checked_at = ?2, verdict_json = ?3 WHERE run_id = ?1",
+                params![view.run.to_string(), view.checked_at.0, verdict],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn is_kept(&self, run: RunId) -> Result<bool, StorageError> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT 1 FROM kept WHERE run_id = ?1",
+                [run.to_string()],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+}

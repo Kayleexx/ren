@@ -178,7 +178,7 @@ impl Harness<'_> {
     }
 
     async fn batch(&self, execution: &Execution, batch: Batch) -> Result<(), RunError> {
-        let limit = output_limit(execution);
+        let limit = output_limit(&execution.config);
         let mut calls = batch.calls.into_iter().peekable();
         while let Some(first) = calls.next() {
             let mut segment = vec![first];
@@ -332,7 +332,7 @@ impl Harness<'_> {
         if unread.references.is_empty() && unread.unfinished.is_none() {
             return Ok(());
         }
-        let limit = output_limit(execution);
+        let limit = output_limit(&execution.config);
         let sandbox = self.sandbox.clone();
         let keys: Vec<String> = self.key.iter().map(|k| k.expose().to_owned()).collect();
         let permit = self.governor.tool().await;
@@ -411,7 +411,7 @@ impl Harness<'_> {
         if earlier.is_empty() {
             return Ok(());
         }
-        let limit = output_limit(execution);
+        let limit = output_limit(&execution.config);
         let sandbox = self.sandbox.clone();
         let keys: Vec<String> = self.key.iter().map(|k| k.expose().to_owned()).collect();
         let checked: Vec<RunId> = earlier.iter().map(|(run, _)| *run).collect();
@@ -454,7 +454,7 @@ impl Harness<'_> {
         if seen.is_empty() {
             return Ok(Vec::new());
         }
-        let limit = output_limit(execution);
+        let limit = output_limit(&execution.config);
         let sandbox = self.sandbox.clone();
         let keys: Vec<String> = self.key.iter().map(|k| k.expose().to_owned()).collect();
         let stale = self
@@ -617,8 +617,8 @@ fn failed<T>(reason: String) -> Result<T, RunError> {
     Err(RunError::Failed(reason))
 }
 
-fn output_limit(execution: &Execution) -> usize {
-    let (context, output) = execution.config.model.token_limits();
+pub(crate) fn output_limit(config: &crate::storage::RunConfig) -> usize {
+    let (context, output) = config.model.token_limits();
     let input_bytes = context.saturating_sub(output) as usize * 3;
     (input_bytes / 3).clamp(1024, MAX_TOOL_OUTPUT)
 }

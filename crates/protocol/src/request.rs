@@ -103,6 +103,15 @@ pub enum Request {
     Cancel {
         run: RunId,
     },
+    Keep {
+        run: RunId,
+        on: bool,
+    },
+    Check {
+        workspace: WorkspaceId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run: Option<RunId>,
+    },
     /// Answers a queued message ahead of the agent's current task.
     Hurry {
         run: RunId,
@@ -239,6 +248,7 @@ pub enum Response {
     Stopping(u32),
     Update(Update),
     Run(RunView),
+    Kept(Vec<crate::KeptView>),
     Runs(Vec<RunView>),
     Conversation(Vec<MessageView>),
     Activity(ActivityView),

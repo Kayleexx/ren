@@ -1,6 +1,7 @@
 //! The request service the daemon exposes. Execution itself belongs to the scheduler.
 
 use crate::{
+    clock::{Clock, SystemClock},
     config::resolve_secret,
     credential,
     gate::ServerGates,
@@ -13,7 +14,7 @@ use crate::{
     tool::{MISSING, Sandbox, references},
 };
 use protocol::{
-    AgentName, AttachmentView, Endpoint, EnvVarName, ErrorBody, ErrorKind, ModelSettings,
+    AgentName, AttachmentView, Endpoint, EnvVarName, ErrorBody, ErrorKind, KeptView, ModelSettings,
     ModelSpend, OwnModel, Permission, Request, RequestId, Response, RunId, RunView, SearchScope,
     SearchView, Update, WorkspaceId, state::RunState,
 };
@@ -390,6 +391,17 @@ impl Runtime {
                 self.inner.hub.finish(view.clone());
                 Response::Run(view)
             }
+            Request::Keep { run, on } => {
+                let view = store
+                    .call(move |db| {
+                        db.set_kept(run, on)?;
+                        db.run(run)
+                    })
+                    .await
+                    .map_err(storage_error)?;
+                Response::Run(view)
+            }
+            Request::Check { workspace, run } => Response::Kept(self.check(workspace, run).await?),
             Request::Hurry { run } => {
                 let (view, agent) = store
                     .call(move |db| {
@@ -620,6 +632,38 @@ impl Runtime {
             .map_err(storage_error)?
             .root;
         Ok(Sandbox::new(root, self.inner.data_dir.clone()))
+    }
+
+    async fn check(
+        &self,
+        workspace: WorkspaceId,
+        run: Option<RunId>,
+    ) -> Result<Vec<KeptView>, ErrorBody> {
+        let kept = self
+            .inner
+            .store
+            .call(move |db| db.kept(workspace, run))
+            .await
+            .map_err(storage_error)?;
+        if kept.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sandbox = self.sandbox(workspace).await?;
+        let at = SystemClock.now();
+        let views = tokio::task::spawn_blocking(move || {
+            kept.into_iter()
+                .map(|kept| crate::kept::check(&sandbox, kept, at))
+                .collect::<Vec<_>>()
+        })
+        .await
+        .map_err(|e| refuse(ErrorKind::Storage, e.to_string()))?;
+        let recorded = views.clone();
+        self.inner
+            .store
+            .call(move |db| recorded.iter().try_for_each(|view| db.record_check(view)))
+            .await
+            .map_err(storage_error)?;
+        Ok(views)
     }
 
     async fn graph_evidence(

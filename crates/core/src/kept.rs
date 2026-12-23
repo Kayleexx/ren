@@ -1,0 +1,145 @@
+use crate::{
+    model::ToolCall,
+    storage::{Claim, Kept, Read, needle},
+    tool::{self, Sandbox},
+};
+use protocol::{Holding, KeptItem, KeptView, Timestamp};
+use std::collections::BTreeMap;
+
+const LIMIT: usize = 32 * 1024;
+
+fn run(sandbox: &Sandbox, name: &str, arguments: serde_json::Value, limit: usize) -> String {
+    let call = ToolCall {
+        id: String::new(),
+        name: name.to_owned(),
+        arguments,
+        origin: None,
+        extra: None,
+    };
+    tool::execute(sandbox, &call, limit).unwrap_or_else(|error| format!("error: {error}"))
+}
+
+fn source(read: &Read) -> String {
+    let arguments: serde_json::Value = serde_json::from_str(&read.arguments).unwrap_or_default();
+    ["path", "query"]
+        .iter()
+        .find_map(|key| arguments.get(key).and_then(|value| value.as_str()))
+        .unwrap_or(".")
+        .to_owned()
+}
+
+fn now(sandbox: &Sandbox, read: &Read, limit: usize) -> String {
+    let arguments = serde_json::from_str(&read.arguments).unwrap_or_default();
+    run(sandbox, &read.tool, arguments, limit)
+}
+
+fn judge(sandbox: &Sandbox, claim: &Claim, reads: &[(&Read, String)]) -> KeptItem {
+    let cited: Vec<&(&Read, String)> = reads
+        .iter()
+        .filter(|(read, _)| {
+            claim.cited.contains(&read.call)
+                || read
+                    .under
+                    .as_ref()
+                    .is_some_and(|under| claim.cited.contains(under))
+        })
+        .collect();
+    let mut changed: Vec<String> = cited
+        .iter()
+        .filter(|(read, now)| read.before != *now)
+        .map(|(read, _)| source(read))
+        .collect();
+    changed.dedup();
+    let holding = if let Some((path, contains)) = &claim.check {
+        let shown = run(
+            sandbox,
+            "search_files",
+            serde_json::json!({ "path": path, "query": contains }),
+            LIMIT,
+        );
+        if !tool::matched(&shown, contains) {
+            changed.push(path.clone());
+            Holding::Broken
+        } else {
+            Holding::Holds
+        }
+    } else if cited.is_empty() {
+        Holding::Unproven
+    } else if changed.is_empty() {
+        Holding::Holds
+    } else {
+        let quotes: Vec<String> = claim
+            .quotes
+            .iter()
+            .map(|quote| needle(quote))
+            .filter(|quote| !quote.is_empty())
+            .collect();
+        let results: Vec<String> = cited.iter().map(|(_, now)| needle(now)).collect();
+        if quotes.is_empty() {
+            Holding::Changed
+        } else if quotes
+            .iter()
+            .all(|quote| results.iter().any(|result| result.contains(quote)))
+        {
+            Holding::Holds
+        } else {
+            Holding::Broken
+        }
+    };
+    KeptItem {
+        id: claim.id.clone(),
+        text: claim.text.clone(),
+        holding,
+        changed,
+    }
+}
+
+pub(crate) fn check(sandbox: &Sandbox, kept: Kept, at: Timestamp) -> KeptView {
+    let mut seen: BTreeMap<(&str, &str), String> = BTreeMap::new();
+    let reads: Vec<(&Read, String)> = kept
+        .reads
+        .iter()
+        .map(|read| {
+            let result = seen
+                .entry((&read.tool, &read.arguments))
+                .or_insert_with(|| now(sandbox, read, kept.limit));
+            (read, result.clone())
+        })
+        .collect();
+    let items: Vec<KeptItem> = if kept.claims.is_empty() {
+        let mut changed: Vec<String> = reads
+            .iter()
+            .filter(|(read, now)| read.before != *now)
+            .map(|(read, _)| source(read))
+            .collect();
+        changed.dedup();
+        let holding = match (reads.is_empty(), changed.is_empty()) {
+            (true, _) => Holding::Unproven,
+            (false, true) => Holding::Holds,
+            (false, false) => Holding::Changed,
+        };
+        vec![KeptItem {
+            id: "answer".to_owned(),
+            text: kept.input.clone(),
+            holding,
+            changed,
+        }]
+    } else {
+        kept.claims
+            .iter()
+            .map(|claim| judge(sandbox, claim, &reads))
+            .collect()
+    };
+    KeptView {
+        run: kept.run,
+        agent: kept.agent,
+        input: kept.input,
+        holding: items
+            .iter()
+            .map(|item| item.holding)
+            .max()
+            .unwrap_or(Holding::Unproven),
+        items,
+        checked_at: at,
+    }
+}

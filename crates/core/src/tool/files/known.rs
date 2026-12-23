@@ -5,15 +5,19 @@ pub(super) const MAX_FILES: usize = 50;
 pub(super) const MAX_FILE_BYTES: u64 = 64 * 1024;
 pub(super) const MAX_DEPTH: usize = 3;
 pub(super) const MAX_VISITED: usize = 5000;
-const MAX_VALUES: usize = 500;
+const MAX_VALUES: usize = 2000;
+const MAX_PER_FILE: usize = 200;
 const MIN_VALUE: usize = 8;
 const MAX_VALUE: usize = 4096;
 
 pub(super) fn holds_secrets(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
+    let settings = name.strip_prefix("credentials").is_some_and(|rest| {
+        ["", ".json", ".toml", ".yml", ".yaml", ".ini", ".env"].contains(&rest)
+    });
     name.starts_with(".env") && !name.ends_with(".example") && !name.ends_with(".sample")
-        || name.starts_with("credentials")
-        || name.starts_with("id_") && !name.ends_with(".pub")
+        || settings
+        || ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"].contains(&name.as_str())
         || name.ends_with(".pem")
         || name.ends_with(".key")
 }
@@ -30,19 +34,38 @@ fn secret(value: &str) -> bool {
         && !value.starts_with("-----")
 }
 
+fn bare(value: &str) -> &str {
+    let value = value.trim();
+    for quote in ['"', '\''] {
+        if let Some(rest) = value.strip_prefix(quote) {
+            return rest.split(quote).next().unwrap_or(rest);
+        }
+    }
+    let value = value.split(" #").next().unwrap_or(value).trim();
+    value.trim_end_matches(',')
+}
+
 fn collect(text: &str, values: &mut BTreeSet<String>) {
+    let certificate = text.contains("-----BEGIN") && !text.contains("PRIVATE KEY");
+    if certificate {
+        return;
+    }
+    let most = values.len() + MAX_PER_FILE;
     for line in text.lines().map(str::trim) {
         if line.is_empty() || line.starts_with(['#', ';', '[']) {
             continue;
         }
         let assigned = line
             .split_once('=')
-            .filter(|(name, _)| !name.contains(' ') || name.starts_with("export "))
+            .filter(|(name, _)| {
+                let name = name.trim();
+                !name.contains(' ') || name.starts_with("export ")
+            })
             .or_else(|| line.split_once(": "))
-            .map(|(_, value)| value.trim().trim_matches(['"', '\'', ',']));
+            .map(|(_, value)| bare(value));
         let whole = line.len() >= 20 && !line.contains([' ', '=', ':']);
         for value in assigned.into_iter().chain(whole.then_some(line)) {
-            if secret(value) && values.len() < MAX_VALUES {
+            if secret(value) && values.len() < most.min(MAX_VALUES) {
                 values.insert(value.to_owned());
             }
             let password = value

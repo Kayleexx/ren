@@ -4,7 +4,7 @@ use protocol::RunId;
 use std::ffi::OsString;
 
 /// First words that are always commands, never tasks.
-const RESERVED: [&str; 22] = [
+const RESERVED: [&str; 24] = [
     "run",
     "objective",
     "continue",
@@ -12,6 +12,8 @@ const RESERVED: [&str; 22] = [
     "new",
     "team",
     "work",
+    "keep",
+    "check",
     "open",
     "settings",
     "doctor",
@@ -59,7 +61,6 @@ fn global(arguments: &[OsString], index: usize) -> Option<usize> {
 
 const NOT_COMMANDS: &[&str] = &[
     "agents",
-    "check",
     "config",
     "daemon",
     "delete",
@@ -239,7 +240,7 @@ mod tests {
     #[test]
     fn a_single_word_that_looks_like_a_command_is_not_sent_to_a_model() {
         for word in [
-            "status", "start", "version", "health", "check", "ping", "ls", "show", "log", "whoami",
+            "status", "start", "version", "health", "ping", "ls", "show", "log", "whoami",
         ] {
             assert!(run(&[word]).is_err_and(|error| error.contains("ren -- ")));
         }

@@ -127,7 +127,7 @@ impl Sandbox {
                 match entry.file_type() {
                     FileType::Directory
                         if depth < known::MAX_DEPTH
-                            && !name.starts_with('.')
+                            && name != ".git"
                             && !GENERATED.contains(&name) =>
                     {
                         pending.push((child, depth + 1));
@@ -412,20 +412,19 @@ impl Sandbox {
         }
     }
 
-    fn walk(&self, start: PathBuf, mut visit: impl FnMut(&Path) -> bool) -> Result<bool, String> {
+    fn walk(
+        &self,
+        start: PathBuf,
+        mut skipped: Option<&mut bool>,
+        mut visit: impl FnMut(&Path) -> bool,
+    ) -> Result<bool, String> {
         let started = Instant::now();
-        let mut above = ignore::Chain::new();
-        if start != Path::new(".") {
-            self.rules_in(Path::new("."), &mut above);
-            let parents: Vec<&Path> = start.ancestors().skip(1).collect();
-            for parent in parents.iter().rev().filter(|p| !p.as_os_str().is_empty()) {
-                self.rules_in(parent, &mut above);
-            }
-        }
-        let mut pending = vec![(start, 0, above)];
+        let mut pending = vec![(start, 0, ignore::Chain::new())];
         let mut visited = 0;
         while let Some((directory, depth, mut chain)) = pending.pop() {
-            self.rules_in(&directory, &mut chain);
+            if skipped.is_some() {
+                self.rules_in(&directory, &mut chain);
+            }
             for (name, is_directory) in self.entries(&directory)? {
                 visited += 1;
                 if visited > MAX_VISITED || started.elapsed() > SEARCH_TIME {
@@ -436,7 +435,10 @@ impl Sandbox {
                 } else {
                     directory.join(&name)
                 };
-                if ignore::ignored(&chain, &child, is_directory) {
+                if let Some(skipped) = skipped.as_deref_mut()
+                    && ignore::ignored(&chain, &child, is_directory)
+                {
+                    *skipped = true;
                     continue;
                 }
                 if is_directory {
@@ -452,9 +454,13 @@ impl Sandbox {
     }
 
     /// Every file under `start` in the order it is searched, and whether that is all of them.
-    fn files(&self, start: PathBuf) -> Result<(Vec<PathBuf>, bool), String> {
+    fn files(
+        &self,
+        start: PathBuf,
+        skipped: Option<&mut bool>,
+    ) -> Result<(Vec<PathBuf>, bool), String> {
         let mut files = Vec::new();
-        let complete = self.walk(start, |child| {
+        let complete = self.walk(start, skipped, |child| {
             files.push(child.to_path_buf());
             true
         })?;
@@ -581,10 +587,11 @@ impl Sandbox {
         let deadline = Instant::now() + SEARCH_TIME;
         let file = self.open(&found)?;
         let skim = skim(query, false);
+        let mut skipped = false;
         let (files, listed) = if file.metadata().is_ok_and(|m| m.is_file()) {
             (vec![found], true)
         } else {
-            self.files(found)?
+            self.files(found, Some(&mut skipped))?
         };
         let (mut matches, scanned) = Self::scan(&files, MAX_MATCHES, deadline, |child| {
             let mut here = Vec::new();
@@ -608,7 +615,11 @@ impl Sandbox {
         });
         let complete = listed && scanned;
         if matches.is_empty() {
-            matches.push("no matches".to_owned());
+            matches.push(if skipped {
+                "no matches (files listed in .gitignore were not searched)".to_owned()
+            } else {
+                "no matches".to_owned()
+            });
         }
         if !complete {
             matches.push("[search stopped at its limit; narrow the path]".to_owned());
@@ -619,7 +630,7 @@ impl Sandbox {
     pub fn find(&self, query: &str, contents: bool) -> Vec<FileHit> {
         let query = query.trim().to_lowercase();
         let deadline = Instant::now() + SEARCH_TIME;
-        let Ok((files, _)) = self.files(PathBuf::from(".")) else {
+        let Ok((files, _)) = self.files(PathBuf::from("."), None) else {
             return Vec::new();
         };
         let mut named: Vec<String> = files
@@ -632,6 +643,9 @@ impl Sandbox {
             .collect();
         let skim = skim(&query, true);
         let inside = if contents && query.chars().count() >= 3 {
+            let files = self
+                .files(PathBuf::from("."), Some(&mut false))
+                .map_or_else(|_| Vec::new(), |(files, _)| files);
             Self::scan(&files, MAX_HITS, deadline, |child| {
                 let mut hit = Vec::new();
                 let _ = self.matching(
@@ -774,6 +788,38 @@ mod tests {
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     #[test]
+    fn settings_files_are_read_as_written_and_source_files_are_not_mistaken_for_them() -> TestResult
+    {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("work");
+        fs::create_dir_all(root.join(".secrets"))?;
+        fs::write(root.join("credentials.rs"), "pub token: SecretString,\n")?;
+        fs::write(
+            root.join(".env"),
+            "A_TOKEN=\"abc12345XY\" # prod\nB = sp4ced-value-99\n",
+        )?;
+        fs::write(
+            root.join(".secrets/credentials"),
+            "key = in1-hidden-folder\n",
+        )?;
+        let text = "let t: SecretString; abc12345XY sp4ced-value-99 in1-hidden-folder\n";
+        fs::write(root.join("app.rs"), text)?;
+        let sandbox = Sandbox::new(root, temp.path().join("data"));
+        let shown = sandbox.read("app.rs", None, None, None, 4096)?;
+        assert!(shown.contains("SecretString"), "{shown}");
+        for secret in ["abc12345XY", "sp4ced-value", "in1-hidden"] {
+            assert!(!shown.contains(secret), "{shown}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_search_never_satisfies_a_check() {
+        assert!(!crate::tool::matched("no matches", "matches"));
+        assert!(crate::tool::matched("a.rs:1: two matches here", "matches"));
+    }
+
+    #[test]
     fn search_skips_what_the_project_ignores_unless_you_name_it() -> TestResult {
         let temp = tempfile::tempdir()?;
         let root = temp.path().join("work");
@@ -782,7 +828,7 @@ mod tests {
         }
         fs::write(
             root.join(".gitignore"),
-            "# build\nvendor/\n*.log\n!keep.log\n/notes.txt\n",
+            "# build\nvendor/**\n*.log\n!keep.log\n/notes.txt\n",
         )?;
         fs::write(root.join("src/.gitignore"), "out/**\n")?;
         for file in [
@@ -806,6 +852,8 @@ mod tests {
                 .search("needle", "vendor")?
                 .contains("vendor/dep/a.rs")
         );
+        let hidden = sandbox.search("no such text", ".")?;
+        assert!(hidden.contains("were not searched"), "{hidden}");
         Ok(())
     }
 

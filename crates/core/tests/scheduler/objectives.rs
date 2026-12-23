@@ -1184,3 +1184,95 @@ async fn an_answer_given_too_early_is_refused_out_loud() -> TestResult {
     assert_eq!(report.spent.model_calls, 4);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_claim_is_never_its_own_proof_and_names_or_line_numbers_are_not_values() -> TestResult {
+    let script = json!([
+        { "seen": "recorded r9", "reply": reply("noted") },
+        { "seen": "not recorded", "reply": call("p3", "progress",
+            json!({ "updates": [{ "id": "r9", "text": "nine", "state": "pending" }] })) },
+        { "seen": "max_retries", "reply": call("p2", "progress", json!({ "updates": [
+            { "id": "r1", "state": "done",
+              "text": "Confirm `max_retries` rejects expired tokens" },
+            { "id": "r2", "text": "default of max_retries", "state": "done", "evidence": ["2"] } ] })) },
+        { "reply": call("p1", "search_files", json!({ "query": "max_retries" })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    std::fs::write(
+        fixture.temp.path().join("work/a.rs"),
+        "// one\n// max_retries: see below\n",
+    )?;
+    let client = fixture.start().await?;
+    let run = client
+        .start("main", "check retries", Some(budget(4)))
+        .await?;
+    let report = client
+        .until(run, |r| r.run.status == RunState::Waiting)
+        .await?;
+    let objective = report.objective.ok_or("no objective")?;
+    for id in ["r1", "r2"] {
+        assert!(requirement(&objective, id).is_err(), "{id}: {objective:?}");
+    }
+    Ok(())
+}
+
+async fn checked(client: &Client, run: RunId) -> TestResult<KeptView> {
+    let request = Request::Check {
+        workspace: client.workspace,
+        run: Some(run),
+    };
+    match client.call(request).await? {
+        Response::Kept(mut views) => views.pop().ok_or_else(|| "nothing is kept".into()),
+        other => Err(format!("{other:?}").into()),
+    }
+}
+
+#[tokio::test]
+async fn a_kept_goal_says_which_part_stopped_holding_without_asking_a_model() -> TestResult {
+    let script = json!([
+        { "seen": "recorded r1", "reply": reply("the limit is 60 and the burst is 10") },
+        { "seen": "BURST", "reply": call("p2", "progress", json!({ "updates": [
+            { "id": "r1", "text": "the value of RATE_LIMIT", "state": "done", "evidence": ["60"] },
+            { "id": "r2", "text": "the value of BURST_SIZE", "state": "done",
+              "evidence": ["pub const BURST_SIZE: u32 = 10;"] } ] })) },
+        { "reply": call("p1", "read_file", json!({ "path": "limits.rs" })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let file = fixture.temp.path().join("work/limits.rs");
+    let rate = "pub const RATE_LIMIT: u32 = 60;\n";
+    let burst = "pub const BURST_SIZE: u32 = 10;\n";
+    std::fs::write(&file, format!("{rate}{burst}"))?;
+    let client = fixture.start().await?;
+    let run = client
+        .start("main", "read the limits", Some(budget(8)))
+        .await?;
+    let calls = client
+        .finished(run)
+        .await?
+        .objective
+        .ok_or("no objective")?
+        .spent
+        .calls;
+
+    assert_eq!(checked(&client, run).await?.holding, Holding::Holds);
+
+    std::fs::write(&file, format!("// limits\n{rate}{burst}"))?;
+    assert_eq!(checked(&client, run).await?.holding, Holding::Holds);
+
+    std::fs::write(&file, format!("{rate}pub const BURST_SIZE: u32 = 25;\n"))?;
+    let view = checked(&client, run).await?;
+    assert_eq!(view.holding, Holding::Broken);
+    let holding: Vec<(&str, Holding)> = view
+        .items
+        .iter()
+        .map(|item| (item.id.as_str(), item.holding))
+        .collect();
+    assert_eq!(holding, [("r1", Holding::Holds), ("r2", Holding::Broken)]);
+    assert_eq!(view.items[1].changed, ["limits.rs"]);
+
+    std::fs::remove_file(&file)?;
+    assert_eq!(checked(&client, run).await?.holding, Holding::Broken);
+    let spent = client.inspect(run).await?.objective.ok_or("no objective")?;
+    assert_eq!(spent.spent.calls, calls);
+    Ok(())
+}

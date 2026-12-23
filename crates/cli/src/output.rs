@@ -1,7 +1,9 @@
 //! Terminal-safe text and machine output.
 
 use crate::client::ClientError;
-use protocol::{BlockState, ContextView, ErrorKind, RepairView, RunView, StepAction};
+use protocol::{
+    BlockState, ContextView, ErrorKind, Holding, KeptView, RepairView, RunView, StepAction,
+};
 use serde::Serialize;
 use std::io::{ErrorKind as Io, Write};
 
@@ -103,6 +105,39 @@ pub(crate) fn context_summary(view: &ContextView) -> String {
         ));
     }
     text
+}
+
+pub(crate) fn holding_word(holding: Holding) -> &'static str {
+    match holding {
+        Holding::Holds => "holds",
+        Holding::Unproven => "unproven",
+        Holding::Changed => "changed",
+        Holding::Broken => "broken",
+    }
+}
+
+pub(crate) fn kept_lines(view: &KeptView) -> Vec<String> {
+    let mut lines = vec![format!(
+        "{:<8} {} @{} {}",
+        holding_word(view.holding),
+        view.run,
+        view.agent,
+        line(&view.input, 60)
+    )];
+    for item in &view.items {
+        let why = if item.changed.is_empty() {
+            String::new()
+        } else {
+            format!("  ({} changed)", item.changed.join(", "))
+        };
+        lines.push(format!(
+            "  {:<8} {:<8} {}{why}",
+            holding_word(item.holding),
+            item.id,
+            line(&item.text, 60)
+        ));
+    }
+    lines
 }
 
 pub(crate) fn action_word(action: StepAction) -> &'static str {

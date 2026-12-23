@@ -8,6 +8,7 @@ pub mod credential;
 mod gate;
 mod harness;
 pub mod id;
+mod kept;
 mod learn;
 mod live;
 pub mod model;

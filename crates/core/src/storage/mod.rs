@@ -18,6 +18,7 @@ mod finish;
 mod freshness;
 pub(crate) mod graph;
 mod history;
+mod kept;
 mod learn;
 pub(crate) mod learned_relations;
 mod lens;
@@ -46,8 +47,10 @@ pub use execution::{
     Committed, EXCESS_CALLS, Entry, Execution, Gate, RunConfig, ToolRecord, ToolRequest,
 };
 pub use freshness::{MAX_REDOS, Observed, Owner, Repair};
+pub use kept::{Claim, Kept, MAX_KEPT, Read};
 pub use learn::{Candidate, Known, LearnJob, Published};
 pub use migrate::{Migration, SCHEMA_VERSION};
+pub(crate) use objective::needle;
 pub use policy::Authorization;
 pub use recall::{Recall, Recalled};
 pub use runs::MAX_PENDING_RUNS;

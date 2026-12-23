@@ -156,6 +156,8 @@ async fn run(cli: Cli) -> Result<u8, ClientError> {
             command: None | Some(TeamCommand::List),
         }) => team(&context).await?,
         Some(Command::Work) => work(&context).await?,
+        Some(Command::Keep { run, off }) => crate::control::keep(&context, &run, !off).await?,
+        Some(Command::Check { run }) => return crate::control::check(&context, run).await,
         Some(Command::Settings(arguments)) => settings::run(&context, arguments).await?,
         Some(Command::Run {
             agent,
