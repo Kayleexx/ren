@@ -95,7 +95,8 @@ pub(super) fn draw(app: &App, theme: &Theme, frame: &mut Frame<'_>, body: Rect) 
     let padded = |area: Rect| Rect::new(area.x, area.y + top, area.width, area.height - top);
     if !wide {
         let area = padded(body);
-        if page.open.is_some() || page.graph_focused() {
+        let writing = matches!(&page.typing, Some((purpose, _)) if *purpose != Purpose::Search);
+        if page.open.is_some() || page.graph_focused() || writing {
             detail(app, theme, frame, area);
         } else if empty(page) && page.typing.is_none() {
             introduction(app, theme, frame, area);

@@ -196,3 +196,16 @@ fn connections_never_act_on_a_note_they_do_not_show() -> TestResult {
     assert_eq!(app.memory.open, None);
     Ok(())
 }
+
+#[test]
+fn a_narrow_window_shows_the_note_being_written() -> TestResult {
+    let mut app = app()?;
+    app.show(View::Memory);
+    remembered(&mut app, MemoryStatus::Current)?;
+    screen(&app, 48, 20)?;
+    press(&mut app, KeyCode::Char('a'));
+    type_text(&mut app, "written blind");
+    let shown = screen(&app, 48, 20)?;
+    assert!(shown.contains("written blind"), "{shown}");
+    Ok(())
+}
