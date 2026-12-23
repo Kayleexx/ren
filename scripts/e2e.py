@@ -510,6 +510,14 @@ def edit(name, typed, turns):
     keys("Escape")
 
 
+def long_input_arrives_without_another_key():
+    start("@main")
+    tmux("send-keys", "-t", "e", "-l", "x" * 3000 + "END")
+    wait(lambda s: "END" in "".join(row.split("│")[-2].strip() for row in s.splitlines() if row.rstrip().endswith("│")), "the end of a long burst")
+    keys("C-u")
+    detach()
+
+
 def creatures_and_editing():
     start("@main")
     send("/new kite Watches the build.")
@@ -1063,7 +1071,7 @@ def main():
         start()
         for journey in [
             switching, mentions, delegation, permissions, concurrency, command_line, goal_change_and_needs_you, connections,
-            memory_lifecycle, temporal_evidence, sharing_and_revocation, creatures_and_editing,
+            memory_lifecycle, temporal_evidence, sharing_and_revocation, long_input_arrives_without_another_key, creatures_and_editing,
             greeting_name, paging_names_and_periods, learning_queue, zero_inference, onboarding, unreachable_model_and_recovery, mouse_navigation,
             journal_and_permissions, graph_by_mouse, private_notes_stay_out_of_other_views,
             graph_lag_and_recovery,
