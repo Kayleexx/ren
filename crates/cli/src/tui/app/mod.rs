@@ -84,6 +84,7 @@ pub(super) struct App {
     pub inspected: Option<Box<Inspected>>,
     inspecting: Option<(RunId, RunState)>,
     searching: String,
+    search_running: bool,
     back: Option<Box<Finder>>,
     lens_wanted: bool,
     pub wide: Cell<bool>,
@@ -204,6 +205,7 @@ impl App {
             inspected: None,
             inspecting: None,
             searching: String::new(),
+            search_running: false,
             back: None,
             lens_wanted: false,
             wide: Cell::new(false),
@@ -424,6 +426,9 @@ impl App {
     pub(super) fn update(&mut self, message: Msg) -> Vec<Effect> {
         self.quiet = false;
         let talking = self.selected.clone();
+        if let Msg::Found(_, SearchScope::Everything, _) = &message {
+            self.search_running = false;
+        }
         let mut effects = self.handle(message);
         // A creature says hello when you turn to it.
         if self.selected != talking {

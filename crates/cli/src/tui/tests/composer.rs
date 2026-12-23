@@ -208,7 +208,11 @@ fn a_late_reply_to_an_earlier_search_does_not_replace_the_current_one() -> TestR
     let mut app = app()?;
     control(&mut app, 'k');
     type_text(&mut app, "zan");
-    for (query, title) in [("zan", "right words"), ("za", "stale words")] {
+    for (query, title) in [
+        ("z", "first"),
+        ("zan", "right words"),
+        ("za", "stale words"),
+    ] {
         app.update(Msg::Found(
             query.into(),
             protocol::SearchScope::Everything,
@@ -310,5 +314,32 @@ fn ctrl_u_and_ctrl_w_erase_in_every_single_line_field() -> Result<(), Box<dyn st
     assert_eq!(typed(&app).as_deref(), Some("naïve words "));
     control(&mut app, 'u');
     assert_eq!(typed(&app).as_deref(), Some(""));
+    Ok(())
+}
+
+#[test]
+fn only_one_content_search_runs_at_a_time_and_the_newest_text_goes_next() -> TestResult {
+    let searches = |effects: &[Effect]| {
+        effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Search { query, .. } => Some(query.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut app = app()?;
+    control(&mut app, 'k');
+    let mut sent = Vec::new();
+    for letter in "token".chars() {
+        sent.extend(searches(&press(&mut app, KeyCode::Char(letter))));
+    }
+    assert_eq!(sent, ["to"]);
+    let next = app.update(Msg::Found(
+        "to".into(),
+        protocol::SearchScope::Everything,
+        Ok(Box::default()),
+    ));
+    assert_eq!(searches(&next), ["token"]);
     Ok(())
 }

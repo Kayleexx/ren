@@ -63,10 +63,12 @@ impl App {
             _ => None,
         };
         if let Some(query) = query
+            && !self.search_running
             && query != self.searching
         {
             self.searching.clone_from(&query);
             if !query.is_empty() {
+                self.search_running = true;
                 effects.push(Effect::Search {
                     query,
                     scope: SearchScope::Everything,
