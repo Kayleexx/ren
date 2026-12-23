@@ -163,6 +163,7 @@ fn answered(app: &mut App, answers: &[&str]) {
             content: (*content).to_owned(),
             report: None,
             tools: Vec::new(),
+            failed: Vec::new(),
         })
         .collect();
 }
@@ -276,6 +277,7 @@ fn said(run: RunId, report: Option<protocol::ReportView>) -> MessageView {
         content: "@sora reported:\nthe tables are runs and tasks".into(),
         report,
         tools: Vec::new(),
+        failed: Vec::new(),
     }
 }
 

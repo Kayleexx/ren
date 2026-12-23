@@ -102,7 +102,7 @@ pub(super) fn conversation(
                 steps::lines(
                     app,
                     theme,
-                    &message.tools,
+                    message,
                     width,
                     &mut walk,
                     transcript.height,

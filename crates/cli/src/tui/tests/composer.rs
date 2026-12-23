@@ -368,3 +368,21 @@ fn slash_now_sends_a_message_ahead_and_a_plain_one_waits_its_turn() -> TestResul
     assert_eq!(sent(&second), Some(("and add tests".to_owned(), false)));
     Ok(())
 }
+
+#[test]
+fn a_saved_step_that_failed_is_not_marked_done() -> TestResult {
+    let mut app = app()?;
+    let run = RunId::new(Uuid::from_u128(1));
+    let mut turn = said(run, None);
+    turn.role = protocol::Role::Assistant;
+    turn.run_status = RunState::Completed;
+    turn.tools = vec![r#"calculator {"expression":"6*7"}"#.into()];
+    turn.failed = vec![0];
+    app.conversation = vec![turn];
+    let shown = screen(&app, 100, 30)?;
+    assert!(
+        shown.contains("x calculator") || shown.contains("✗ calculator"),
+        "{shown}"
+    );
+    Ok(())
+}

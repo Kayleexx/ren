@@ -29,6 +29,7 @@ fn renders_draft_memory_offline_and_sanitizes_output() -> TestResult {
             content: "evil \u{1b}[2J text".into(),
             report: None,
             tools: Vec::new(),
+            failed: Vec::new(),
         }]),
     }))));
     app.update(Msg::Update(

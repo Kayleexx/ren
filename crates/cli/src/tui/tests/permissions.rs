@@ -52,6 +52,7 @@ fn questions_news_and_delegated_work_come_from_records_and_need_a_deliberate_ans
             content: "big job".into(),
             report: None,
             tools: Vec::new(),
+            failed: Vec::new(),
         }]),
         activity: Some(protocol::ActivityView {
             stopped: Vec::new(),

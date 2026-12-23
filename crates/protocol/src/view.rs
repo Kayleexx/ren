@@ -144,6 +144,9 @@ pub struct MessageView {
     pub content: String,
     /// Names and arguments of tools this assistant turn requested.
     pub tools: Vec<String>,
+    /// Which of `tools` were refused or failed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<usize>,
     pub report: Option<ReportView>,
 }
 

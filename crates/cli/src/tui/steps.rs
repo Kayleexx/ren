@@ -130,7 +130,7 @@ pub(super) fn groups(tools: &[String]) -> Vec<Group> {
 pub(super) fn lines(
     app: &App,
     theme: &Theme,
-    tools: &[String],
+    turn: &protocol::MessageView,
     width: usize,
     walk: &mut Walk,
     base: usize,
@@ -142,7 +142,17 @@ pub(super) fn lines(
     } else {
         (">", "v")
     };
-    for group in groups(tools) {
+    let failed = &turn.failed;
+    let mut at = 0;
+    for group in groups(&turn.tools) {
+        let first = at;
+        at += group.calls.len();
+        let lost = failed.iter().filter(|n| (first..at).contains(*n)).count();
+        let (mark, note) = match lost {
+            0 => (g.done, String::new()),
+            _ if group.calls.len() == 1 => (g.failed, String::new()),
+            _ => (g.failed, format!(" {} {lost} failed", g.sep)),
+        };
         let number = walk.ordinal;
         walk.ordinal += 1;
         let focused = app.steps.focus == Some(number);
@@ -165,7 +175,7 @@ pub(super) fn lines(
         } else {
             ""
         };
-        let text = format!(" {lead} {fold} {} {}{hint}", g.done, group.head);
+        let text = format!(" {lead} {fold} {mark} {}{note}{hint}", group.head);
         let text = fit(&text, width, g.ellipsis);
         let pad = if focused {
             width.saturating_sub(text.chars().count())
@@ -179,9 +189,14 @@ pub(super) fn lines(
         if !open {
             continue;
         }
-        for (call, args) in &group.calls {
+        for (offset, (call, args)) in group.calls.iter().enumerate() {
+            let mark = if failed.contains(&(first + offset)) {
+                g.failed
+            } else {
+                " "
+            };
             out.push(Line::styled(
-                fit(&format!("      {call}"), width, g.ellipsis),
+                fit(&format!("    {mark} {call}"), width, g.ellipsis),
                 Style::new(),
             ));
             for arg in args {
