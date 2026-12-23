@@ -56,7 +56,14 @@ pub(super) fn entries(app: &App) -> Vec<Entry> {
             mark: Mark::Needs,
             age: None,
             who: format!("@{}", approval.agent),
-            what: format!("needs your answer to {}", name.to_lowercase()),
+            what: match app.runs.iter().find(|run| run.id == approval.run) {
+                Some(run) => format!(
+                    "needs your answer to {}: {}",
+                    name.to_lowercase(),
+                    quoted(&run.input)
+                ),
+                None => format!("needs your answer to {}", name.to_lowercase()),
+            },
             link: "answer",
             click: Click::Answer(approval.operation),
         });

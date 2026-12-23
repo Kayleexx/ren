@@ -77,6 +77,11 @@ fn questions_news_and_delegated_work_come_from_records_and_need_a_deliberate_ans
         shown.contains("@sora job 2") && shown.contains("working"),
         "{shown}"
     );
+    let asked = crate::tui::attention::needed(&app);
+    assert_eq!(
+        asked[0].0,
+        "@main needs your answer to ask other agents: job 1"
+    );
 
     control(&mut app, 'a');
     assert!(screen(&app, 100, 30)?.contains("agent: sora"));

@@ -362,8 +362,14 @@ pub(super) fn postponed(app: &App) -> Vec<(String, Needed)> {
 fn listed(app: &App) -> Vec<(String, Needed)> {
     let approvals = app.attention.approvals().iter().map(|approval| {
         let (name, _) = explained(&approval.tool);
+        let task = app
+            .runs
+            .iter()
+            .find(|run| run.id == approval.run)
+            .and_then(|run| run.input.lines().next())
+            .map_or_else(String::new, |task| format!(": {task}"));
         let label = format!(
-            "@{} needs your answer to {}",
+            "@{} needs your answer to {}{task}",
             approval.agent,
             name.to_lowercase()
         );
