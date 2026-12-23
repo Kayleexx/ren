@@ -667,6 +667,9 @@ impl MemoryPage {
         if self.open.is_some() {
             return format!("e correct {sep} f forget {sep} esc back");
         }
+        if self.graph_focused() {
+            return format!("enter follow {sep} / search {sep} left/right views");
+        }
         format!("/ search {sep} a add {sep} v kind {sep} o owner {sep} left/right views")
     }
 }

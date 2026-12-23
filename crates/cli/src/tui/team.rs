@@ -76,7 +76,7 @@ fn summary(app: &App, theme: &Theme, width: u16) -> Line<'static> {
     for agent in &app.agents {
         if asking.iter().any(|a| a.agent == agent.name) {
             needy += 1;
-        } else if app.current_run(&agent.name).is_some() {
+        } else if app.at_work(&agent.name) {
             working += 1;
         }
     }

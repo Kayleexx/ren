@@ -325,11 +325,7 @@ fn footer_line(app: &App, theme: &Theme, width: u16) -> (Line<'static>, u16, Str
         Some(_) if count > 0 && app.view == View::Team => format!("{count} agent{plural}"),
         Some(_) if app.view == View::Runs => format!("latest {} tasks", app.runs.len()),
         Some(w) if count > 0 => {
-            let busy = app
-                .runs
-                .iter()
-                .filter(|r| r.parent.is_none() && super::app::unfinished(r.status))
-                .count();
+            let busy = app.busy();
             let busy = if busy > 0 {
                 format!(" {sep} {busy} working")
             } else {

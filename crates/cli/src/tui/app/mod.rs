@@ -162,6 +162,18 @@ pub(super) fn elapsed(then: Timestamp) -> u64 {
     now.saturating_sub(then).as_secs()
 }
 
+impl App {
+    pub(in crate::tui) fn at_work(&self, agent: &AgentName) -> bool {
+        self.runs
+            .iter()
+            .any(|r| r.agent == *agent && matches!(r.status, RunState::Queued | RunState::Running))
+    }
+
+    pub(in crate::tui) fn busy(&self) -> usize {
+        self.agents.iter().filter(|a| self.at_work(&a.name)).count()
+    }
+}
+
 pub(super) const fn unfinished(status: RunState) -> bool {
     matches!(
         status,

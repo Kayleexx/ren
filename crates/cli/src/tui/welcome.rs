@@ -1,5 +1,5 @@
 use super::{
-    app::{App, unfinished},
+    app::App,
     attention, kit,
     layout::centered,
     tasks::label,
@@ -22,7 +22,7 @@ const WORDMARK: &str = "r e n .";
 const MOTTO: &str = "work. remember. continue.";
 
 fn greeting(app: &App, theme: &Theme) -> (String, String) {
-    let working = app.runs.iter().filter(|r| unfinished(r.status)).count();
+    let working = app.busy();
     let (title, subtitle) = if app.exploring {
         (
             "welcome to ren. meet main.",

@@ -117,18 +117,15 @@ pub(super) fn draw(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) 
     let ellipsis = theme.glyphs.ellipsis;
     let mut y = area.y + u16::from(area.height >= 24) + area.height.saturating_sub(24) / 2;
 
-    let working = app
-        .runs
-        .iter()
-        .filter(|r| r.parent.is_none() && super::app::unfinished(r.status))
-        .count();
+    let working = app.busy();
     let asking = app.attention.needs();
     let mut facts = Vec::new();
     if working > 0 {
         facts.push(format!("{working} working"));
     }
     if asking > 0 {
-        facts.push(format!("{asking} need you"));
+        let verb = if asking == 1 { "needs" } else { "need" };
+        facts.push(format!("{asking} {verb} you"));
     }
     if facts.is_empty() {
         facts.push("nothing is running".to_owned());

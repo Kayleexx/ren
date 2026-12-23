@@ -345,3 +345,24 @@ fn a_name_is_only_used_once_the_person_gives_one() -> TestResult {
     assert!(screen(&app, 120, 36)?.contains("what are we working on, Mira?"));
     Ok(())
 }
+
+#[test]
+fn only_agents_that_are_really_busy_are_counted_as_working() -> TestResult {
+    let mut app = app()?;
+    let run = |n: u128, status| protocol::RunView {
+        id: RunId::new(Uuid::from_u128(n)),
+        agent: AgentName::main(),
+        input: "tidy".into(),
+        status,
+        result: None,
+        error: None,
+        created_at: protocol::Timestamp(0),
+        parent: None,
+        waiting: None,
+    };
+    app.runs = vec![run(1, RunState::Waiting)];
+    assert_eq!(app.busy(), 0);
+    app.runs = vec![run(1, RunState::Running), run(2, RunState::Queued)];
+    assert_eq!(app.busy(), 1);
+    Ok(())
+}
