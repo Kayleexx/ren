@@ -5,6 +5,7 @@ mod depend;
 
 const MAX_NOTED: usize = 80;
 const UNPROVEN: &str = "; nothing can show it";
+const ANEW: &str = "; anew";
 const MIN_FOUND: usize = 3;
 pub(super) const MAX_REQUIREMENTS: usize = 100;
 
@@ -349,6 +350,9 @@ pub(in crate::storage) fn requirements(
             }
             entry.state = state;
             let streak = streaks.entry(id.to_owned()).or_default();
+            if recorded_as.contains(ANEW) {
+                streak.clear();
+            }
             if state == RequirementState::Done {
                 streak.push(at);
             } else {
@@ -644,10 +648,16 @@ fn check_update(
     } else {
         format!("; evidence {}", calls.join(" "))
     };
+    let anew = state == RequirementState::Done
+        && batch
+            .state
+            .get(id)
+            .is_some_and(|earlier| *earlier != RequirementState::Done);
+    let anew = if anew { ANEW } else { "" };
     batch.state.insert(id.to_owned(), state);
     batch.after.insert(id.to_owned(), after);
     Ok(Ok(format!(
-        "recorded {id}: {} (revision {revision}){cited}",
+        "recorded {id}: {} (revision {revision}){anew}{cited}",
         state.as_str()
     )))
 }

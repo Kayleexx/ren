@@ -338,7 +338,7 @@ impl Runtime {
                     .call(move |db| db.ask_helper(workspace, &agent, &helper, &text, request_id))
                     .await
                     .map_err(storage_error)?;
-                self.inner.wake(helper);
+                self.inner.asked(helper);
                 Response::Accepted(run)
             }
             Request::Sessions {

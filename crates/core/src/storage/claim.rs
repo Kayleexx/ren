@@ -61,6 +61,20 @@ impl Database {
         ids.into_iter().map(parse_id).collect()
     }
 
+    pub fn agents_resumed(&self) -> Result<Vec<AgentId>, StorageError> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT DISTINCT s.agent_id FROM runs r JOIN sessions s ON s.id = r.session_id
+             JOIN tasks t ON t.run_id = r.id
+             WHERE r.status = 'running' AND t.status = 'ready' AND t.lease_until IS NULL
+               AND s.delegated = 0
+               AND NOT EXISTS (SELECT 1 FROM objectives o WHERE o.run_id = r.id)",
+        )?;
+        let ids = statement
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        ids.into_iter().map(parse_id).collect()
+    }
+
     pub fn next_run(&self, agent: AgentId) -> Result<Next, StorageError> {
         let found: Option<(String, String, Option<i64>)> = self
             .connection

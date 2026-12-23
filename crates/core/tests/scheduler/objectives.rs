@@ -1036,3 +1036,48 @@ async fn changing_what_something_needs_reopens_it_and_a_rewrite_keeps_what_the_u
     assert!(history.contains("kept r3"), "{history}");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_kept_part_is_not_done_again_when_only_what_it_needs_is_redone() -> TestResult {
+    let script = json!([
+        { "seen": "another goal", "reply": call("p2", "progress", json!({ "updates": [done("r1")] })) },
+        { "reply": call("p1", "progress", json!({ "updates": [
+            pending("r1", &[]), pending("r2", &["r1"]), done("r1"), done("r2") ] })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client.start("main", "two parts", Some(budget(1))).await?;
+    client
+        .until(run, |r| r.run.status == RunState::Waiting)
+        .await?;
+    client
+        .objective(
+            run,
+            ObjectiveAction::Revise {
+                goal: "another goal".into(),
+                keep: vec!["r2".into()],
+            },
+        )
+        .await?;
+    client
+        .objective(run, ObjectiveAction::Raise { budget: budget(2) })
+        .await?;
+    client.objective(run, ObjectiveAction::Resume).await?;
+    let report = client
+        .until(run, |r| {
+            r.run.status == RunState::Waiting
+                && r.objective.as_ref().is_some_and(|o| {
+                    o.requirements
+                        .iter()
+                        .any(|r| r.id == "r1" && r.revision == o.goal_revision)
+                })
+        })
+        .await?;
+    let objective = report.objective.ok_or("no objective")?;
+    assert_eq!(requirement(&objective, "r1")?.state, RequirementState::Done);
+    assert_eq!(
+        requirement(&objective, "r2")?.state,
+        RequirementState::Pending
+    );
+    Ok(())
+}

@@ -289,8 +289,15 @@ impl Inner {
                 self.hub.finish(view);
             }
         }
-        for agent in self.store.call(|db| db.agents_with_work()).await? {
+        let (working, resumed) = self
+            .store
+            .call(|db| Ok((db.agents_with_work()?, db.agents_resumed()?)))
+            .await?;
+        for agent in working {
             self.wake(agent);
+        }
+        for agent in resumed {
+            self.asked(agent);
         }
         Ok(())
     }

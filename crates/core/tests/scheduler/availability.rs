@@ -115,3 +115,94 @@ async fn a_working_or_unreachable_goal_lets_a_new_message_through() -> TestResul
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn approved_work_is_not_left_behind_a_running_goal() -> TestResult {
+    for (decision, result) in [
+        (Decision::Deny, "did it myself"),
+        (Decision::AllowOnce, "used the help"),
+    ] {
+        let script = json!([
+            { "role": "user", "contains": "split this",
+              "reply": calls("delegate", json!({ "agent": "sora", "task": "the part" })) },
+            { "role": "tool", "contains": "the user denied", "reply": reply("did it myself") },
+            { "role": "tool", "contains": "found it", "reply": reply("used the help") },
+            { "role": "user", "contains": "the part", "reply": reply("found it") },
+            { "delay_ms": 100, "reply": calls("calculator", json!({ "expression": "1 + 1" })) }
+        ]);
+        let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+        let client = fixture.start().await?;
+        client.agent("sora").await?;
+        let asking = client.submit("main", "split this").await?;
+        client
+            .until(asking, |r| r.run.status == RunState::Waiting)
+            .await?;
+        let goal = running_goal(&client, "main").await?;
+        let question = client
+            .activity()
+            .await?
+            .approvals
+            .pop()
+            .ok_or("not asked")?;
+        client
+            .call(Request::Decide {
+                operation: question.operation,
+                decision,
+            })
+            .await?;
+        assert_eq!(
+            client.finished(asking).await?.run.result.as_deref(),
+            Some(result)
+        );
+        still_running(&client, goal).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_helper_busy_with_its_own_goal_still_answers_ask() -> TestResult {
+    let script = json!([
+        { "role": "user", "contains": "the part", "reply": reply("found it") },
+        { "delay_ms": 100, "reply": calls("calculator", json!({ "expression": "1 + 1" })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    client.agent("sora").await?;
+    client.allow_delegation("main").await?;
+    let goal = running_goal(&client, "sora").await?;
+    let Response::Accepted(asked) = client
+        .call(Request::Delegate {
+            workspace: client.workspace,
+            agent: AgentName::main(),
+            helper: AgentName::try_from("sora".to_owned())?,
+            text: TaskText::try_from("the part".to_owned())?,
+        })
+        .await?
+    else {
+        return Err("not accepted".into());
+    };
+    client.finished(asked).await?;
+    still_running(&client, goal).await
+}
+
+async fn running_goal(client: &Client, agent: &str) -> TestResult<RunId> {
+    let goal = client.start(agent, "keep going", Some(budget(200))).await?;
+    client
+        .until(goal, |r| r.run.status == RunState::Running)
+        .await?;
+    Ok(goal)
+}
+
+async fn still_running(client: &Client, goal: RunId) -> TestResult {
+    let report = client.inspect(goal).await?;
+    assert!(
+        !matches!(
+            report.run.status,
+            RunState::Completed | RunState::Failed | RunState::Cancelled
+        ),
+        "{report:?}"
+    );
+    assert!(report.objective.is_some_and(|o| o.stop.is_none()));
+    client.call(Request::Cancel { run: goal }).await?;
+    client.all_rest().await
+}

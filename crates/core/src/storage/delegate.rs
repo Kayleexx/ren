@@ -244,9 +244,12 @@ fn waits_behind(tx: &Tx<'_>, execution: &Execution) -> Result<bool, StorageError
         .prepare_cached(
             "SELECT EXISTS (SELECT 1 FROM sessions s INDEXED BY sessions_by_agent
              CROSS JOIN runs r INDEXED BY runs_by_session
-                 ON r.session_id = s.id AND r.status = 'queued'
-             WHERE s.delegated = 0
-               AND s.agent_id = (SELECT agent_id FROM sessions WHERE id = ?1)
+                 ON r.session_id = s.id AND r.status IN ('queued', 'running')
+             WHERE s.agent_id = (SELECT agent_id FROM sessions WHERE id = ?1)
+               AND (r.status = 'queued' OR EXISTS (SELECT 1 FROM tasks t WHERE t.run_id = r.id
+                    AND t.status = 'ready' AND t.lease_until IS NULL))
+               AND (s.delegated = 0
+                    OR EXISTS (SELECT 1 FROM runs p WHERE p.id = r.parent_run AND p.asked = 1))
                AND NOT EXISTS (SELECT 1 FROM objectives o WHERE o.run_id = r.id))",
         )?
         .query_row([execution.session.to_string()], |row| row.get(0))?)
