@@ -259,13 +259,17 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
     lines.push(Line::from(head));
     lines.push(Line::default());
     if let Some(kept) = &page.kept {
-        let tone = if kept.holding == Holding::Holds {
-            theme.muted
-        } else {
-            theme.attention
-        };
         lines.extend(plain("KEPT, checked just now without a model", theme.muted));
-        for line in output::kept_lines(kept).iter().skip(1) {
+        for (item, line) in kept
+            .items
+            .iter()
+            .zip(output::kept_lines(kept).iter().skip(1))
+        {
+            let tone = if item.holding == Holding::Holds {
+                theme.muted
+            } else {
+                theme.attention
+            };
             lines.extend(plain(line.trim_start(), tone));
         }
         lines.push(Line::default());

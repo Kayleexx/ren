@@ -127,7 +127,7 @@ pub(crate) fn kept_lines(view: &KeptView) -> Vec<String> {
     for item in &view.items {
         let why = match item.holding {
             _ if item.changed.is_empty() => String::new(),
-            Holding::Holds => format!("  ({} changed, still true)", item.changed.join(", ")),
+            Holding::Holds => format!("  ({} changed, quote still there)", item.changed.join(", ")),
             _ => format!("  ({} changed)", item.changed.join(", ")),
         };
         lines.push(format!(
