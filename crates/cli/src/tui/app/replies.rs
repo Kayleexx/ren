@@ -315,6 +315,19 @@ impl App {
                 }
                 vec![]
             }
+            Msg::Kept(Ok(views)) => {
+                if let Some(Overlay::Task(page)) = &mut self.overlay
+                    && let Some(view) = views.into_iter().find(|v| v.run == page.report.run.id)
+                {
+                    page.kept = Some(Box::new(view));
+                    page.scroll = 0;
+                }
+                vec![]
+            }
+            Msg::Kept(Err(error)) => {
+                self.failed(&error);
+                vec![]
+            }
             Msg::Context(Err(error)) => {
                 self.failed(&error);
                 vec![]

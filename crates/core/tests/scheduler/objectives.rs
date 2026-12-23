@@ -550,7 +550,8 @@ async fn an_objective_repeating_one_call_stops_recoverably_with_the_reason() -> 
 #[tokio::test]
 async fn an_answer_written_for_an_earlier_goal_does_not_finish_a_revised_objective() -> TestResult {
     let script = json!([
-        { "contains": "Objective (revision 2)", "reply": reply("the colour is violet") },
+        { "contains": "goal changed; it was \"find the word\"",
+          "reply": reply("the colour is violet") },
         { "contains": "r1 [done", "delay_ms": 800, "reply": reply("the word is heliotrope") },
         { "reply": call("p1", "progress", json!({ "id": "r1", "text": "name it", "state": "done",
             "evidence": ["none"], "note": "a judgement" })) }

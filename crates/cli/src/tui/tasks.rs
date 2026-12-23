@@ -9,7 +9,9 @@ use super::{
 };
 use crate::output;
 use crossterm::event::KeyCode;
-use protocol::{ContextView, RunId, RunReport, RunStep, RunView, state::RunState};
+use protocol::{
+    ContextView, Holding, KeptView, RunId, RunReport, RunStep, RunView, state::RunState,
+};
 use ratatui::{
     Frame,
     layout::Rect,
@@ -68,6 +70,7 @@ pub(super) struct TaskPage {
     /// Asked to stop; only Enter goes through with it.
     pub confirming: bool,
     pub lens: Option<Box<ContextView>>,
+    pub kept: Option<Box<KeptView>>,
 }
 
 /// What a key on a task page asks the app to do.
@@ -83,6 +86,7 @@ pub(super) enum Act {
     Context(Option<u32>),
     Objective(RunId, protocol::ObjectiveAction),
     Continue(RunId),
+    Keep(RunId),
 }
 
 impl TaskPage {
@@ -94,6 +98,7 @@ impl TaskPage {
             helper: 0,
             confirming: false,
             lens: None,
+            kept: None,
         }
     }
 
@@ -152,6 +157,7 @@ impl TaskPage {
             KeyCode::Char('a') if !self.report.approvals.is_empty() => return Act::Answer,
             KeyCode::Char('s') if unfinished(run.status) => self.confirming = true,
             KeyCode::Char('u') if resumable(run) => return Act::Continue(run.id),
+            KeyCode::Char('k' | 'K') if keepable(run) => return Act::Keep(run.id),
             KeyCode::Char('e') if unfinished(run.status) && self.report.objective.is_some() => {
                 return Act::Plan;
             }
@@ -173,6 +179,10 @@ impl TaskPage {
 
 fn resumable(run: &RunView) -> bool {
     run.parent.is_none() && matches!(run.status, RunState::Failed | RunState::Cancelled)
+}
+
+fn keepable(run: &RunView) -> bool {
+    run.parent.is_none() && run.status == RunState::Completed
 }
 
 pub(super) fn described(label: &str) -> String {
@@ -248,6 +258,18 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
     ));
     lines.push(Line::from(head));
     lines.push(Line::default());
+    if let Some(kept) = &page.kept {
+        let tone = if kept.holding == Holding::Holds {
+            theme.muted
+        } else {
+            theme.attention
+        };
+        lines.extend(plain("KEPT, checked just now without a model", theme.muted));
+        for line in output::kept_lines(kept).iter().skip(1) {
+            lines.extend(plain(line.trim_start(), tone));
+        }
+        lines.push(Line::default());
+    }
     if let Some(objective) = &report.objective {
         lines.extend(super::objective::lines(objective, run, theme, width));
     }
@@ -542,6 +564,9 @@ fn keys(page: &TaskPage, sep: &str) -> String {
     }
     if resumable(run) {
         keys.push("u continue".to_owned());
+    }
+    if keepable(run) {
+        keys.push("k check it still holds".to_owned());
     }
     keys.join(&format!(" {sep} "))
 }

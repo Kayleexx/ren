@@ -1,5 +1,5 @@
 use super::*;
-use protocol::{Avatar, EntitiesView};
+use protocol::{Avatar, EntitiesView, KeptView, WorkspaceId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::tui) enum View {
@@ -272,6 +272,7 @@ pub(in crate::tui) enum Msg {
     Status(Vec<String>),
     Opened(Result<Box<RunReport>, ClientError>),
     Context(Result<Box<ContextView>, ClientError>),
+    Kept(Result<Vec<KeptView>, ClientError>),
     Memory(Result<Box<memory::Loaded>, ClientError>),
     Names(String, Result<EntitiesView, ClientError>),
     Permissions(AgentName, Result<Vec<PermissionView>, ClientError>),
@@ -327,6 +328,7 @@ pub(in crate::tui) enum Effect {
     Status,
     Open(RunId),
     Context(RunId, Option<u32>),
+    Keep(WorkspaceId, RunId),
     Memory(Box<memory::Ask>),
     Names(AgentName, String),
     Permissions {

@@ -165,6 +165,8 @@ fn answered_last(tx: &Tx<'_>, root: RunId) -> Result<bool, StorageError> {
         .unwrap_or(false))
 }
 
+const MAX_SAID_CHANGES: usize = 3;
+
 pub(super) fn status(
     tx: &Tx<'_>,
     root: RunId,
@@ -183,7 +185,11 @@ pub(super) fn status(
         .map(|r| r.id.as_str())
         .collect();
     if view.revision > 1 {
-        text.push_str("The user changed it while you worked: redo only what the change affects, keep the rest, and write the answer for this revision.\n");
+        let latest = view.history.len().saturating_sub(MAX_SAID_CHANGES);
+        text.push_str(&format!(
+            "The user changed it while you worked ({}). Redo only what the change affects and keep the rest. Write the answer from the requirements below as they read now, not from an earlier answer.\n",
+            view.history[latest..].join("; ")
+        ));
     }
     if !removed.is_empty() {
         text.push_str(&format!(

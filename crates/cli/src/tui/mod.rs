@@ -59,8 +59,9 @@ use crossterm::{
 };
 use futures_util::StreamExt;
 use protocol::{
-    AgentName, Endpoint, EnvVarName, ErrorBody, ErrorKind, EventCursor, HostedProvider, ModelList,
-    Permission, PermissionView, Request, RunId, SessionChange, SessionId, SessionView, WorkspaceId,
+    AgentName, Endpoint, EnvVarName, ErrorBody, ErrorKind, EventCursor, HostedProvider, KeptView,
+    ModelList, Permission, PermissionView, Request, RunId, SessionChange, SessionId, SessionView,
+    WorkspaceId,
 };
 use ratatui::DefaultTerminal;
 use ratatui::backend::Backend as _;
@@ -465,6 +466,7 @@ fn perform(
                 Msg::Previewed(text, reply)
             }
             Effect::Inspect(run) => Msg::Inspected(inspect(&client, run).await),
+            Effect::Keep(workspace, run) => Msg::Kept(keep(&client, workspace, run).await),
             Effect::Context(run, call) => Msg::Context(expect_reply!(
                 client.call(Request::Context { run, call }).await,
                 Context
@@ -549,6 +551,19 @@ async fn conversations(
         archived,
     };
     expect_reply!(client.call(request).await, Sessions)
+}
+
+async fn keep(
+    client: &Client,
+    workspace: WorkspaceId,
+    run: RunId,
+) -> Result<Vec<KeptView>, ClientError> {
+    expect_reply!(client.call(Request::Keep { run, on: true }).await, Run)?;
+    let request = Request::Check {
+        workspace,
+        run: Some(run),
+    };
+    expect_reply!(client.call(request).await, Kept)
 }
 
 async fn inspect(client: &Client, run: RunId) -> Result<Box<inspector::Inspected>, ClientError> {

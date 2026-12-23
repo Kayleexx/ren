@@ -123,6 +123,12 @@ impl App {
                         ]
                     }
                     tasks::Act::Continue(run) => vec![Effect::Send(Request::Continue { run })],
+                    tasks::Act::Keep(run) => self
+                        .workspace
+                        .as_ref()
+                        .map(|w| Effect::Keep(w.id, run))
+                        .into_iter()
+                        .collect(),
                 }
             }
             ref other if cancel && !matches!(other, Overlay::Chats(_) | Overlay::Goal { .. }) => {
