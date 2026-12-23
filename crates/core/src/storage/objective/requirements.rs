@@ -132,9 +132,11 @@ pub(crate) fn needle(quote: &str) -> String {
         .filter(|c| !c.is_whitespace())
         .flat_map(char::to_lowercase)
         .collect();
-    TRAILING
+    let mut flat = TRAILING
         .iter()
-        .fold(joined, |text, (from, to)| text.replace(from, to))
+        .fold(joined, |text, (from, to)| text.replace(from, to));
+    flat.truncate(flat.trim_end_matches(',').len());
+    flat
 }
 
 fn unescaped(quote: &str) -> String {
@@ -696,8 +698,9 @@ fn check_update(
                 Some(call) => calls.push(call),
                 None => {
                     return Ok(Err(format!(
-                        "nothing shows it is done; cite the call or report that does, or quote \
-                         it ({}). If it is a judgement or writing that nothing can show, give \
+                        "nothing shows it is done; put the id of the call or report that does, \
+                         or a quote from it, in `evidence`, not in `text` ({}). If it is a \
+                         judgement or writing that nothing can show, give \
                          `evidence: [\"none\"]` and the reason in `note`",
                         citable(tx, root)?
                     )));

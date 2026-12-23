@@ -1289,7 +1289,9 @@ async fn a_quote_sent_line_by_line_counts_only_when_the_lines_are_together() -> 
             { "id": "r1", "text": "one", "state": "done",
               "evidence": ["pub enum Rejected {", "    Empty,", "    TooLarge,", "}"] },
             { "id": "r2", "text": "two", "state": "done",
-              "evidence": ["Rejected {\\n    Empty,\\n    TooLarge,\\n}"] } ] })) },
+              "evidence": ["Rejected {\\n    Empty,\\n    TooLarge,\\n}"] },
+            { "id": "r4", "text": "four", "state": "done",
+              "evidence": ["pub enum Rejected {", "    Empty,", "    TooLarge,"] } ] })) },
         { "reply": call("p1", "read_file", json!({ "path": "upload.rs" })) }
     ]);
     let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
@@ -1301,7 +1303,7 @@ async fn a_quote_sent_line_by_line_counts_only_when_the_lines_are_together() -> 
     let run = client.start("main", "name them", Some(budget(4))).await?;
     let report = client.finished(run).await?;
     let objective = report.objective.ok_or("no objective")?;
-    for id in ["r1", "r2"] {
+    for id in ["r1", "r2", "r4"] {
         assert_eq!(requirement(&objective, id)?.state, RequirementState::Done);
     }
     assert!(requirement(&objective, "r3").is_err(), "{objective:?}");
