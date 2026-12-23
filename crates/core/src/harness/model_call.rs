@@ -83,7 +83,7 @@ impl Harness<'_> {
         let mut broken = 0;
         let mut directly = false;
         let mut cuts = 0;
-        let mut refused_since = None;
+        let mut refused_since = self.gate.taken_up(execution.run);
         let mut tight = u32::from(self.local_model && self.governor.pressure() > Pressure::Normal);
         loop {
             let tools = tools.clone();
@@ -92,8 +92,12 @@ impl Harness<'_> {
                 let _pass = match self.enter(execution, patient, &mut refused_since).await? {
                     Ok(Some(pass)) => pass,
                     Ok(None) => {
-                        self.read(execution, |db, e| db.step_aside(e)).await?;
-                        return Ok(Generated::Ended);
+                        if self.read(execution, |db, e| db.step_aside(e)).await? {
+                            self.gate.set_aside(execution.run, refused_since);
+                            return Ok(Generated::Ended);
+                        }
+                        self.admission.regain().await;
+                        continue;
                     }
                     Err(reason) if patient => return Ok(Generated::Unavailable(reason)),
                     Err(reason) => return failed(reason),

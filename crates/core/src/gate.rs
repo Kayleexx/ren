@@ -1,4 +1,5 @@
 use crate::secret::Secret;
+use protocol::RunId;
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
@@ -49,6 +50,7 @@ pub(crate) struct ServerGate {
     pool: Arc<Pool>,
     refusal: watch::Sender<Option<Refusal>>,
     turn: tokio::sync::Mutex<()>,
+    set_aside: Mutex<HashMap<RunId, Instant>>,
 }
 
 type Turn<'a> = MutexGuard<'a, ()>;
@@ -109,7 +111,18 @@ impl ServerGate {
             pool,
             refusal: watch::Sender::new(None),
             turn: tokio::sync::Mutex::new(()),
+            set_aside: Mutex::default(),
         }
+    }
+
+    pub(crate) fn set_aside(&self, run: RunId, since: Option<Instant>) {
+        if let Some(since) = since {
+            crate::agent::lock(&self.set_aside).insert(run, since);
+        }
+    }
+
+    pub(crate) fn taken_up(&self, run: RunId) -> Option<Instant> {
+        crate::agent::lock(&self.set_aside).remove(&run)
     }
 
     pub(crate) fn refusing(&self) -> bool {
