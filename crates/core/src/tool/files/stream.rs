@@ -1,6 +1,8 @@
+use super::mask;
 use std::{
     fs::File,
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
+    os::unix::fs::FileExt,
 };
 
 const PIECE: u64 = 64 * 1024;
@@ -158,6 +160,7 @@ pub(super) fn window(file: &File, from: From, lines: usize, room: usize) -> Resu
     if found.contains(&0) {
         return Err("binary file".to_owned());
     }
+    let masked = masked(file, start, &mut found)?;
     let lead = found
         .iter()
         .take(3)
@@ -178,8 +181,31 @@ pub(super) fn window(file: &File, from: From, lines: usize, room: usize) -> Resu
     let numbers = numbers.map_or_else(String::new, |(first, last)| {
         format!(", lines {first}-{last}")
     });
+    let hidden = if masked {
+        format!("{}\n", mask::NOTE)
+    } else {
+        String::new()
+    };
     Ok(format!(
-        "[bytes {start}-{end}{numbers}; {next}]\n{}",
+        "{hidden}[bytes {start}-{end}{numbers}; {next}]\n{}",
         String::from_utf8_lossy(&found)
     ))
+}
+
+fn masked(file: &File, start: u64, found: &mut [u8]) -> Result<bool, String> {
+    let failed = |error: std::io::Error| error.to_string();
+    let lead = start.min(mask::BEFORE as u64) as usize;
+    let mut around = vec![0; lead];
+    file.read_exact_at(&mut around, start - lead as u64)
+        .map_err(failed)?;
+    around.extend_from_slice(found);
+    let mut after = vec![0; mask::AFTER];
+    let read = file
+        .read_at(&mut after, start + found.len() as u64)
+        .map_err(failed)?;
+    around.extend_from_slice(&after[..read]);
+    let before = around[lead..lead + found.len()].to_vec();
+    mask::Masker::default().mask(&mut around);
+    found.copy_from_slice(&around[lead..lead + found.len()]);
+    Ok(before != found)
 }

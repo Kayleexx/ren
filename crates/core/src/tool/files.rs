@@ -3,6 +3,7 @@
 //! Paths are opened with `openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS)`, so the kernel itself
 //! refuses escapes without a check-then-open race. Hidden and credential-like names are refused.
 
+mod mask;
 mod stream;
 
 use protocol::FileHit;
@@ -245,7 +246,9 @@ impl Sandbox {
             }
             return Ok(noted(note, text));
         }
-        let mut text = Self::text(file)?;
+        let mut bytes = Self::text(file)?.into_bytes();
+        let masked = mask::Masker::default().mask(&mut bytes);
+        let mut text = String::from_utf8_lossy(&bytes).into_owned();
         if offset.is_some() || limit.is_some() {
             text = text
                 .lines()
@@ -253,6 +256,9 @@ impl Sandbox {
                 .take(limit.unwrap_or(usize::MAX))
                 .collect::<Vec<_>>()
                 .join("\n");
+        }
+        if masked {
+            text = format!("{}\n{text}", mask::NOTE);
         }
         Ok(noted(note, text))
     }
@@ -346,15 +352,25 @@ impl Sandbox {
         }
         let mut carried: Vec<u8> = Vec::new();
         let mut matched = 0;
+        let mut masker = mask::Masker::default();
         stream::pieces(&file, |piece| {
             let carry = carried.len();
             carried.extend_from_slice(piece.bytes);
-            let text = String::from_utf8_lossy(&carried);
-            let hit = if fold {
-                text.to_lowercase().find(query)
-            } else {
-                text.find(query)
+            let seek = |text: &str| {
+                if fold {
+                    text.to_lowercase().find(query)
+                } else {
+                    text.find(query)
+                }
             };
+            let mut shown = std::borrow::Cow::Borrowed(&carried[..]);
+            if seek(&String::from_utf8_lossy(&carried)).is_some() {
+                masker.mask(shown.to_mut());
+            } else {
+                masker.pass(&carried);
+            }
+            let text = String::from_utf8_lossy(&shown);
+            let hit = seek(&text);
             let mut more = Instant::now() < deadline;
             if let Some(hit) = hit.filter(|_| matched != piece.line) {
                 matched = piece.line;
@@ -366,13 +382,13 @@ impl Sandbox {
                     let from = line.floor_char_boundary(hit.saturating_sub(lead + LEAD));
                     line[from..].chars().take(SHOWN).collect()
                 };
-                let at = (piece.at + stream::byte_of(&carried, hit)).saturating_sub(carry as u64);
+                let at = (piece.at + stream::byte_of(&shown, hit)).saturating_sub(carry as u64);
                 more &= found(piece.line, at, excerpt);
             }
             carried = if piece.ends_line {
                 Vec::new()
             } else {
-                carried.split_off(carried.len().saturating_sub(query.len()))
+                carried.split_off(carried.len().saturating_sub(query.len().max(SHOWN)))
             };
             more
         })?;
@@ -558,6 +574,33 @@ mod tests {
     use std::{fs, os::unix::fs::symlink};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn no_read_or_search_returns_a_credential_from_any_position() -> TestResult {
+        let temp = tempfile::tempdir()?;
+        let key = "AKIAIOSFODNN7ABCDEFG";
+        let body = "MIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo\n".repeat(4);
+        let text = format!(
+            "setting\nid = {key}\n-----BEGIN RSA PRIVATE KEY-----\n{body}-----END RSA PRIVATE KEY-----\nend\n"
+        );
+        fs::write(temp.path().join("config.txt"), &text)?;
+        let sandbox = Sandbox::new(temp.path().to_path_buf(), temp.path().join("data"));
+        let whole = sandbox.read("config.txt", None, None, None, 4096)?;
+        assert!(whole.starts_with(mask::NOTE) && !whole.contains(&key[4..]));
+        assert!(!whole.contains("MIIEow") && whole.ends_with("end\n"));
+        let at = text.find(key).ok_or("no key")? + 6;
+        let middle = sandbox.read("config.txt", None, None, Some(at as u64), 4096)?;
+        assert!(!middle.contains(&key[8..]), "{middle}");
+        let inside = text.find("AAKCAQ").ok_or("no body")?;
+        let tail = sandbox.read("config.txt", None, None, Some(inside as u64), 4096)?;
+        assert!(!tail.contains("AAKCAQ"), "{tail}");
+        for guess in [&key[..6], "AAKCAQ"] {
+            assert_eq!(sandbox.search(guess, "config.txt")?, "no matches");
+        }
+        let line = sandbox.search("id =", "config.txt")?;
+        assert!(line.contains("id = ****"), "{line}");
+        Ok(())
+    }
 
     #[test]
     fn reads_inside_and_refuses_every_escape() -> TestResult {

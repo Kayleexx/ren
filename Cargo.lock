@@ -2019,6 +2019,7 @@ name = "runtime"
 version = "0.1.0"
 dependencies = [
  "protocol",
+ "regex",
  "reqwest",
  "rusqlite",
  "rustix",
