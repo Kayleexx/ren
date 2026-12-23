@@ -651,8 +651,9 @@ impl Runtime {
         let sandbox = self.sandbox(workspace).await?;
         let at = SystemClock.now();
         let views = tokio::task::spawn_blocking(move || {
+            let mut seen = crate::kept::Seen::new();
             kept.into_iter()
-                .map(|kept| crate::kept::check(&sandbox, kept, at))
+                .map(|kept| crate::kept::check(&sandbox, kept, &mut seen, at))
                 .collect::<Vec<_>>()
         })
         .await

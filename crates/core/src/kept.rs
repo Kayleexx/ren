@@ -94,14 +94,15 @@ fn judge(sandbox: &Sandbox, claim: &Claim, reads: &[(&Read, String)]) -> KeptIte
     }
 }
 
-pub(crate) fn check(sandbox: &Sandbox, kept: Kept, at: Timestamp) -> KeptView {
-    let mut seen: BTreeMap<(&str, &str), String> = BTreeMap::new();
+pub(crate) type Seen = BTreeMap<(usize, String, String), String>;
+
+pub(crate) fn check(sandbox: &Sandbox, kept: Kept, seen: &mut Seen, at: Timestamp) -> KeptView {
     let reads: Vec<(&Read, String)> = kept
         .reads
         .iter()
         .map(|read| {
             let result = seen
-                .entry((&read.tool, &read.arguments))
+                .entry((kept.limit, read.tool.clone(), read.arguments.clone()))
                 .or_insert_with(|| now(sandbox, read, kept.limit));
             (read, result.clone())
         })
