@@ -16,6 +16,7 @@ use std::{fmt::Write, sync::Arc, time::Duration};
 use tokio::time;
 
 const QUIET: Duration = Duration::from_secs(2);
+const LONGEST_WAIT: Duration = Duration::from_secs(10);
 const PRESSURE_RETRY: Duration = Duration::from_secs(30);
 const DEADLINE: Duration = Duration::from_secs(5 * 60);
 const MAX_CANDIDATES: usize = 5;
@@ -151,11 +152,13 @@ impl Inner {
         let mut changes = self.store.changes();
         loop {
             // Let a burst of work pass before looking.
+            let latest = time::Instant::now() + LONGEST_WAIT;
             loop {
                 tokio::select! {
                     () = self.shutdown.cancelled() => return,
                     changed = changes.changed() => if changed.is_err() { return },
                     () = time::sleep(QUIET) => break,
+                    () = time::sleep_until(latest) => break,
                 }
             }
             let outcome = loop {
@@ -188,7 +191,8 @@ impl Inner {
         if self.store.call(|db| db.has_foreground()).await? {
             return Ok(Outcome::Idle);
         }
-        if self.governor.pressure() != Pressure::Normal {
+        let pressure = self.governor.pressure();
+        if pressure == Pressure::Critical {
             return Ok(Outcome::Pressed);
         }
         if self
@@ -202,6 +206,9 @@ impl Inner {
             .await?
         {
             return Ok(Outcome::Worked);
+        }
+        if pressure != Pressure::Normal {
+            return Ok(Outcome::Pressed);
         }
         let Some(job) = self
             .store

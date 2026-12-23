@@ -323,12 +323,7 @@ def command_line():
 def connections():
     detach()
     ren("memory", "add", "graph: gateway=Gateway | verifies_with | identity=Identity")
-    end = time.monotonic() + 10
-    while time.monotonic() < end:
-        found = json.loads(ren("memory", "connections", "Gateway", "--json"))["connections"]
-        if found["claims"]:
-            break
-        time.sleep(0.05)
+    found = {"claims": indexed("Gateway")}
     assert [claim["object"] for claim in found["claims"]] == ["identity"], found
     assert "no matching connections" in ren("memory", "connections", "Gateway", "--agent", "sora")
     start("@main")

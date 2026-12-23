@@ -30,6 +30,7 @@ use tokio::time::{Instant, sleep, timeout};
 
 mod availability;
 mod continuity;
+mod indexing;
 mod learning;
 mod models;
 mod objectives;
