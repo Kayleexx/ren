@@ -101,12 +101,10 @@ impl Attention {
         match needed {
             Needed::Answer(operation) => operation.to_string(),
             Needed::Decide(run) => {
-                let stop = self
-                    .stopped()
-                    .iter()
-                    .find(|held| held.run == run)
-                    .map_or("", |held| briefly(held.stop));
-                format!("{run} {stop}")
+                let stop = self.stopped().iter().find(|held| held.run == run);
+                let (stop, episode) =
+                    stop.map_or(("", 0), |held| (briefly(held.stop), held.episode));
+                format!("{run} {episode} {stop}")
             }
         }
     }

@@ -294,6 +294,7 @@ fn quiet_hides_finished_work_but_never_what_needs_the_user() -> TestResult {
         agent: AgentName::main(),
         goal: "ship it".into(),
         stop: protocol::ObjectiveStop::Budget,
+        episode: 1,
     };
     let done = protocol::ActivityItem {
         kind: protocol::ActivityKind::Completed,
@@ -339,6 +340,14 @@ fn quiet_hides_finished_work_but_never_what_needs_the_user() -> TestResult {
         "{effects:?}"
     );
     assert_eq!(app.attention.needs(), 1);
+
+    let held = app.attention.stopped()[0].clone();
+    app.attention
+        .postpone(crate::tui::attention::Needed::Decide(held.run));
+    assert_eq!(app.attention.needs(), 0);
+    let again = protocol::StoppedView { episode: 2, ..held };
+    app.attention.apply(Some(view(vec![again])));
+    assert_eq!(app.attention.needs(), 1, "stopping again is a new question");
     Ok(())
 }
 
@@ -389,6 +398,16 @@ fn something_put_off_stays_listed_survives_a_restart_and_is_never_answered() -> 
         "{shown}"
     );
     assert_eq!(app.attention.needs(), 0);
+    assert_eq!(
+        app.refusal("approvals"),
+        Some("you put it off; find it in /inbox")
+    );
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(&app.overlay, Some(Overlay::History { query, .. }) if query == "@main "),
+        "a group opens every task in it"
+    );
 
     let mut reopened = self::app()?;
     reopened.attention.load(data.path(), workspace);

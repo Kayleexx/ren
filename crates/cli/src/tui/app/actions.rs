@@ -120,10 +120,15 @@ impl App {
             .collect()
     }
 
-    pub(super) fn refusal(&self, action: &str) -> Option<&'static str> {
+    pub(in crate::tui) fn refusal(&self, action: &str) -> Option<&'static str> {
         match action {
             "cancel" => self.active_run().is_none().then_some("nothing is running"),
-            "approvals" => (self.attention.needs() == 0).then_some("nothing is being asked"),
+            "approvals" => {
+                (self.attention.needs() == 0).then(|| match attention::postponed(self).is_empty() {
+                    true => "nothing is being asked",
+                    false => "you put it off; find it in /inbox",
+                })
+            }
             "context" => self.conversation.is_empty().then_some("no task here yet"),
             _ => None,
         }

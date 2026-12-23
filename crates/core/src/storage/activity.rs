@@ -72,7 +72,9 @@ impl Database {
 
     fn stopped(&self, workspace: WorkspaceId) -> Result<Vec<StoppedView>, StorageError> {
         let mut statement = self.connection.prepare_cached(
-            "SELECT o.run_id, a.name, substr(o.goal, 1, 200), o.stop
+            "SELECT o.run_id, a.name, substr(o.goal, 1, 200), o.stop,
+                    (SELECT count(*) FROM tasks t JOIN attempts e ON e.task_id = t.id
+                     WHERE t.run_id = o.run_id)
              FROM objectives o JOIN runs r ON r.id = o.run_id
              JOIN sessions s ON s.id = r.session_id JOIN agents a ON a.id = s.agent_id
              WHERE o.stop IS NOT NULL AND o.stop != 'paused' AND a.workspace_id = ?1
@@ -89,6 +91,7 @@ impl Database {
                 agent: AgentName::try_from(name.clone()).map_err(|_| StorageError::Value(name))?,
                 goal: row.get(2)?,
                 stop: ObjectiveStop::parse(&stop).ok_or(StorageError::Value(stop))?,
+                episode: row.get(4)?,
             });
         }
         Ok(stopped)

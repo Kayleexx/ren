@@ -338,7 +338,13 @@ impl App {
                         vec![]
                     }
                     (attention::Row::News(news), KeyCode::Enter) => {
-                        let run = self.attention.items()[news.at].run.id;
+                        let run = &self.attention.items()[news.at].run;
+                        if news.runs.len() > 1 {
+                            let query = format!("@{} ", run.agent);
+                            self.overlay = Some(Overlay::History { query, index: 0 });
+                            return vec![];
+                        }
+                        let run = run.id;
                         self.open(run, false)
                     }
                     (attention::Row::News(news), KeyCode::Char('x')) => {

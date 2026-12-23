@@ -258,6 +258,8 @@ pub struct StoppedView {
     pub agent: AgentName,
     pub goal: String,
     pub stop: crate::ObjectiveStop,
+    #[serde(default)]
+    pub episode: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
