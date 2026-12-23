@@ -14,6 +14,7 @@ Ren is written in Rust. It runs on Linux. It is early software: useful today, an
 - **Finishes big jobs.** Give it a goal and a budget. It breaks the goal into requirements, uses helpers, and only says "done" when each one is backed by evidence.
 - **Asks before acting.** Permissions are set per agent and per tool.
 - **Redoes only what went stale.** If a file or note a task relied on changes before the answer is accepted, the affected steps run again.
+- **Tells you when a finished answer stops being true.** A kept result is compared with the files it read, without using a model.
 - **Works with local or hosted models.** Ollama or LM Studio with no key, or Anthropic, OpenAI, Gemini, DeepSeek, OpenRouter, Groq, Mistral, or any OpenAI-compatible server.
 
 ### What it cannot do yet
@@ -67,7 +68,7 @@ Press `?` any time to see the keys. Press `ctrl+k` to find anything: actions, ag
 4. Type `@sora` to switch to another agent, or `@sora check the tests` to switch and send.
 5. `ctrl+c` stops the running task. `ctrl+d` closes the screen and the work keeps running.
 
-If you send a message while a task is working, it waits its turn. To get an answer sooner, type `/now <message>`. The task pauses at its next step, answers you, then carries on. The paused task does not see that exchange.
+If you send a message while a task is working, it waits its turn. To get an answer sooner, type `/now <message>`. The task pauses at its next step, answers you, then carries on. The quick answer is told what the paused task was doing, so you can ask how far it has got. If a message is already waiting, `/now` alone moves it up.
 
 `/conversation` starts a fresh chat. `/sessions` brings back old ones.
 
@@ -87,6 +88,12 @@ If you send a message while a task is working, it waits its turn. To get an answ
 On the task page, `p` pauses or resumes, `r` doubles the budget, `e` changes the goal, `s` stops it and `y` confirms the result. Changing one part keeps the work done on the others.
 
 It stops and asks you when it is finished, out of budget or time, waiting for permission, or no longer making progress. A budget counts tokens, not money.
+
+### Check that an answer still holds
+
+Finished goals are kept for you. For any other finished task, open it in **Activity** and press `k`.
+
+Ren reads the same files again and says for each part whether it **holds**, is **broken** (the line it relied on is gone) or has only **changed** (the files differ and there is no quoted line to look for). No model is called, so it costs nothing. It checks when you ask; it does not watch yet. It can tell that the files changed, not whether the answer was right in the first place.
 
 ### When an agent needs you
 
@@ -144,6 +151,8 @@ ren @sora "compare the options in docs/"      # ask another agent
 ren run main "survey the docs" --detach       # start it and get your shell back
 ren work                                      # recent tasks
 ren inspect <id>                              # what a task did
+ren keep <id>                                 # keep a finished result checked (--off to stop)
+ren check                                     # exits 3 if a kept result broke
 ren doctor                                    # check the installation
 ren shutdown                                  # stop the background program
 ```
@@ -154,7 +163,7 @@ ren shutdown                                  # stop the background program
 
 - Agents can only read inside the folder you started in.
 - Hidden files such as `.env`, key files and links out of the folder are never read.
-- Keys, tokens, private keys and passwords that Ren recognises are shown to the model as `*`. **It cannot recognise every secret**, so keep real ones out of the folder if it matters.
+- Keys, tokens, private keys and passwords that Ren recognises are shown to the model as `*`. **It cannot recognise every secret**, so keep real ones out of the folder if it matters. Values in the folder's `.env`, credential and key files are also masked wherever they are copied (three folders deep).
 - With a local model, nothing leaves your machine.
 
 ## Your data
