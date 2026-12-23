@@ -139,3 +139,52 @@ async fn a_model_cannot_make_a_rule() -> TestResult {
     assert_eq!(stored(&client.memories().await?), [Urgency::Knowledge]);
     Ok(())
 }
+
+#[tokio::test]
+async fn an_earlier_request_that_finishes_later_is_still_learned_from() -> TestResult {
+    let found = json!({ "memories": [{ "kind": "fact", "content": FACT,
+        "quote": "staging host is called marlin" }] });
+    let script = json!([
+        { "contains": "Conversation to learn from", "seen": "our staging host is called marlin",
+          "reply": reply(&found.to_string()) },
+        { "contains": "Conversation to learn from", "reply": reply("{\"memories\":[]}") },
+        { "role": "user", "contains": "staging host",
+          "reply": calls("delegate", json!({ "agent": "sora", "task": "the part" })) },
+        { "role": "tool", "reply": reply("noted") },
+        { "reply": reply("ok") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    client.agent("sora").await?;
+    client.learning(Some(true)).await?;
+    let first = client.submit("main", TELLING).await?;
+    client
+        .until(first, |r| r.run.status == RunState::Waiting)
+        .await?;
+    let second = client
+        .submit("main", "please tidy up the notes now")
+        .await?;
+    client.finished(second).await?;
+    timeout(DEADLINE, async {
+        while client.learning(None).await?.pending > 0 {
+            sleep(Duration::from_millis(200)).await;
+        }
+        TestResult::Ok(())
+    })
+    .await??;
+    let question = client
+        .activity()
+        .await?
+        .approvals
+        .pop()
+        .ok_or("not asked")?;
+    client
+        .call(Request::Decide {
+            operation: question.operation,
+            decision: Decision::Deny,
+        })
+        .await?;
+    client.finished(first).await?;
+    client.note(FACT).await?;
+    Ok(())
+}

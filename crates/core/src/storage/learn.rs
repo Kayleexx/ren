@@ -172,10 +172,13 @@ pub(super) fn enqueue(tx: &Tx<'_>, run: RunId, session: SessionId) -> Result<(),
     tx.execute(
         "INSERT INTO learn_jobs (session_id, upto_seq, done_seq)
          SELECT ?1, max(seq), coalesce((SELECT max(seq) FROM session_messages
-                                        WHERE session_id = ?1 AND run_id != ?2), 0)
+                                        WHERE session_id = ?1 AND run_id != ?2 AND seq <
+                                            (SELECT min(seq) FROM session_messages WHERE run_id = ?2)), 0)
          FROM session_messages WHERE session_id = ?1
          ON CONFLICT (session_id) DO UPDATE
-             SET upto_seq = excluded.upto_seq, attempts = 0, error = NULL",
+             SET upto_seq = excluded.upto_seq, attempts = 0, error = NULL,
+                 done_seq = min(done_seq,
+                     coalesce((SELECT min(seq) - 1 FROM session_messages WHERE run_id = ?2), done_seq))",
         params![session.to_string(), run],
     )?;
     Ok(())
