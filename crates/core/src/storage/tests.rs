@@ -104,6 +104,10 @@ fn an_upgrade_keeps_a_private_copy_until_something_is_forgotten() -> TestResult 
     )?;
     older.execute_batch("INSERT INTO revisions VALUES ('kept', 7);")?;
     drop(older);
+    let earlier = path.with_file_name("before-schema-2-was-1.db");
+    let partial = path.with_file_name("before-schema-unfinished");
+    std::fs::write(&earlier, "from an earlier upgrade")?;
+    std::fs::write(&partial, "left by a killed upgrade")?;
 
     let (database, migration) = Database::open(&lock)?;
     let from = SCHEMA_VERSION - 1;
@@ -114,8 +118,11 @@ fn an_upgrade_keeps_a_private_copy_until_something_is_forgotten() -> TestResult 
             to: SCHEMA_VERSION
         }
     );
-    let kept = super::copies(&path);
-    assert_eq!(kept.len(), 1);
+    let mut kept = super::copies(&path);
+    kept.sort();
+    assert_eq!(kept.len(), 2);
+    assert!(kept.contains(&earlier) && !partial.exists());
+    kept.retain(|copy| *copy != earlier);
     assert_eq!(
         std::fs::metadata(&kept[0])?.permissions().mode() & 0o777,
         0o600
@@ -137,7 +144,11 @@ fn an_upgrade_keeps_a_private_copy_until_something_is_forgotten() -> TestResult 
             version: SCHEMA_VERSION
         }
     );
-    assert_eq!(super::copies(&path), kept, "opening again leaves it alone");
+    kept.push(earlier);
+    kept.sort();
+    let mut now = super::copies(&path);
+    now.sort();
+    assert_eq!(now, kept, "opening again leaves them alone");
     super::drop_copies(&path)?;
     assert!(super::copies(&path).is_empty());
     Ok(())

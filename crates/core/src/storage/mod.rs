@@ -307,9 +307,17 @@ fn drop_copies(path: &Path) -> Result<(), StorageError> {
 }
 
 fn keep_copy(connection: &Connection, path: &Path, version: u32) -> Result<(), StorageError> {
-    drop_copies(path)?;
     let copy = path.with_file_name(format!("{COPIES}{SCHEMA_VERSION}-was-{version}.db"));
     let unfinished = path.with_file_name(format!("{COPIES}unfinished"));
+    match std::fs::remove_file(&unfinished) {
+        Err(source) if source.kind() != std::io::ErrorKind::NotFound => {
+            return Err(StorageError::File {
+                path: unfinished,
+                source,
+            });
+        }
+        _ => {}
+    }
     create_private(&unfinished)?;
     connection.execute("VACUUM INTO ?1", [unfinished.to_string_lossy()])?;
     std::fs::rename(&unfinished, &copy).map_err(|source| StorageError::File { path: copy, source })

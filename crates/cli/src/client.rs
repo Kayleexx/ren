@@ -41,8 +41,8 @@ pub(crate) enum ClientError {
     Refused(ErrorBody),
     #[error("the daemon sent an unexpected response")]
     Unexpected,
-    #[error("rend did not start; see {log}")]
-    Start { log: PathBuf },
+    #[error("rend did not start{reason}; see {log}")]
+    Start { log: PathBuf, reason: String },
     #[error(transparent)]
     Path(#[from] PathError),
 }
@@ -148,6 +148,8 @@ impl Client {
         if let Some(config) = &self.config {
             command.arg("--config").arg(std::path::absolute(config)?);
         }
+        let log = self.directory.log_path();
+        let earlier = std::fs::metadata(&log).map_or(0, |m| m.len());
         let mut child = command.spawn()?;
         let deadline = Instant::now() + START_TIMEOUT;
         let mut exited = None;
@@ -164,8 +166,11 @@ impl Client {
             }
             sleep(Duration::from_millis(25)).await;
         }
+        let said = std::fs::read(&log).unwrap_or_default();
+        let new = usize::try_from(earlier).ok().and_then(|at| said.get(at..));
         Err(ClientError::Start {
-            log: self.directory.log_path(),
+            reason: reason(&String::from_utf8_lossy(new.unwrap_or_default())),
+            log,
         })
     }
 
@@ -355,6 +360,13 @@ fn revision_of(program: &Path) -> String {
         .unwrap_or_default()
 }
 
+fn reason(log: &str) -> String {
+    log.lines()
+        .rev()
+        .find_map(|line| line.split_once("error="))
+        .map_or_else(String::new, |(_, error)| format!(": {error}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -434,5 +446,12 @@ mod tests {
         ));
         assert_eq!(server.await??, [u64::from(PROTOCOL_VERSION)]);
         Ok(())
+    }
+
+    #[test]
+    fn a_failed_start_repeats_why_the_daemon_stopped() {
+        let log = "INFO rend: starting\nERROR rend: daemon stopped error=schema 99 is newer\n";
+        assert_eq!(super::reason(log), ": schema 99 is newer");
+        assert_eq!(super::reason("INFO rend: starting\n"), "");
     }
 }
