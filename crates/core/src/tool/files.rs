@@ -3,6 +3,7 @@
 //! Paths are opened with `openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS)`, so the kernel itself
 //! refuses escapes without a check-then-open race. Hidden and credential-like names are refused.
 
+mod ignore;
 mod known;
 mod mask;
 mod stream;
@@ -393,11 +394,38 @@ impl Sandbox {
         Ok(noted(note, output))
     }
 
+    fn rules_in(&self, directory: &Path, chain: &mut ignore::Chain) {
+        let path = if directory == Path::new(".") {
+            PathBuf::from(".gitignore")
+        } else {
+            directory.join(".gitignore")
+        };
+        let mut text = String::new();
+        if let Ok(file) = self.open(&path)
+            && file.metadata().is_ok_and(|m| m.is_file())
+            && file
+                .take(ignore::MAX_BYTES)
+                .read_to_string(&mut text)
+                .is_ok()
+        {
+            chain.extend(ignore::Ignore::parse(directory.to_path_buf(), &text));
+        }
+    }
+
     fn walk(&self, start: PathBuf, mut visit: impl FnMut(&Path) -> bool) -> Result<bool, String> {
         let started = Instant::now();
-        let mut pending = vec![(start, 0)];
+        let mut above = ignore::Chain::new();
+        if start != Path::new(".") {
+            self.rules_in(Path::new("."), &mut above);
+            let parents: Vec<&Path> = start.ancestors().skip(1).collect();
+            for parent in parents.iter().rev().filter(|p| !p.as_os_str().is_empty()) {
+                self.rules_in(parent, &mut above);
+            }
+        }
+        let mut pending = vec![(start, 0, above)];
         let mut visited = 0;
-        while let Some((directory, depth)) = pending.pop() {
+        while let Some((directory, depth, mut chain)) = pending.pop() {
+            self.rules_in(&directory, &mut chain);
             for (name, is_directory) in self.entries(&directory)? {
                 visited += 1;
                 if visited > MAX_VISITED || started.elapsed() > SEARCH_TIME {
@@ -408,9 +436,12 @@ impl Sandbox {
                 } else {
                     directory.join(&name)
                 };
+                if ignore::ignored(&chain, &child, is_directory) {
+                    continue;
+                }
                 if is_directory {
                     if depth < MAX_DEPTH && !GENERATED.contains(&name.as_str()) {
-                        pending.push((child, depth + 1));
+                        pending.push((child, depth + 1, chain.clone()));
                     }
                 } else if !visit(&child) {
                     return Ok(false);
@@ -741,6 +772,42 @@ mod tests {
     use std::{fs, os::unix::fs::symlink};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn search_skips_what_the_project_ignores_unless_you_name_it() -> TestResult {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("work");
+        for directory in ["vendor/dep", "src/out", "docs"] {
+            fs::create_dir_all(root.join(directory))?;
+        }
+        fs::write(
+            root.join(".gitignore"),
+            "# build\nvendor/\n*.log\n!keep.log\n/notes.txt\n",
+        )?;
+        fs::write(root.join("src/.gitignore"), "out/**\n")?;
+        for file in [
+            "vendor/dep/a.rs",
+            "trace.log",
+            "keep.log",
+            "notes.txt",
+            "docs/notes.txt",
+            "src/out/b.rs",
+            "src/c.rs",
+        ] {
+            fs::write(root.join(file), "needle")?;
+        }
+        let sandbox = Sandbox::new(root, temp.path().join("data"));
+        let found = sandbox.search("needle", ".")?;
+        let mut files: Vec<&str> = found.lines().filter_map(|l| l.split(':').next()).collect();
+        files.sort_unstable();
+        assert_eq!(files, ["docs/notes.txt", "keep.log", "src/c.rs"], "{found}");
+        assert!(
+            sandbox
+                .search("needle", "vendor")?
+                .contains("vendor/dep/a.rs")
+        );
+        Ok(())
+    }
 
     #[test]
     fn search_covers_thousands_of_files_and_keeps_one_order() -> TestResult {

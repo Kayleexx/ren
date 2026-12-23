@@ -169,7 +169,7 @@ To go back, run `ren shutdown`, copy that file to `ren.db` inside a **new** priv
 
 - Linux only.
 - Helpers can go two levels deep.
-- File search covers up to 200,000 files and stops after 8 seconds.
+- File search skips what `.gitignore` excludes, covers up to 200,000 files and stops after 8 seconds.
 - Memory search matches words, not meaning.
 - Ren does not check facts. Answers are only as good as the model.
 - A rule is an instruction the model can ignore. Use permissions for anything that must not happen.
