@@ -259,6 +259,7 @@ fn a_repair_is_shown_from_the_record_and_a_redone_helper_is_listed_once() -> Tes
         approvals: Vec::new(),
         redone: 1,
         reason: Some("a file it read has changed".into()),
+        failures: Vec::new(),
         repairs: vec![protocol::RepairView {
             generation: 1,
             reason: "a file it read has changed".into(),

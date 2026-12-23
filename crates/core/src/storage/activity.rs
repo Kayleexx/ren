@@ -200,6 +200,7 @@ impl Database {
             redone,
             reason,
             repairs: self.repairs(run)?,
+            failures: self.failures(run)?,
             spent: self.spend(run)?,
             approvals: self.approvals("p.run_id = ?1", &run.to_string())?,
             run: view,
@@ -209,5 +210,25 @@ impl Database {
             children,
             objective: None,
         })
+    }
+
+    fn failures(&self, run: RunId) -> Result<Vec<String>, StorageError> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT count(*), json_extract(i.request_json, '$.failure') AS why
+             FROM tasks t CROSS JOIN attempts a ON a.task_id = t.id
+             CROSS JOIN model_invocations i ON i.attempt_id = a.id
+             WHERE t.run_id = ?1 AND i.status = 'failed' AND why IS NOT NULL
+             GROUP BY why ORDER BY max(i.rowid) DESC LIMIT 5",
+        )?;
+        let found = statement
+            .query_map([run.to_string()], |row| {
+                Ok(format!(
+                    "{}× {}",
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?
+                ))
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(found)
     }
 }

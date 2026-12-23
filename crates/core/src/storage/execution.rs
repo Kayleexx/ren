@@ -164,7 +164,9 @@ impl Database {
         invocation: InvocationId,
         usage: Option<crate::model::Usage>,
         uncertain: bool,
+        reason: &str,
     ) -> Result<(), StorageError> {
+        let why: String = reason.chars().take(300).collect();
         let spent = usage
             .map(|usage| serde_json::to_string(&usage))
             .transpose()?;
@@ -172,16 +174,17 @@ impl Database {
             owned(tx, execution)?;
             let failed = InvocationState::Intent.transition(InvocationState::Failed)?;
             tx.execute(
-                "UPDATE model_invocations SET status = ?2, request_json =
+                "UPDATE model_invocations SET status = ?2, request_json = json_set(
                      CASE WHEN ?3 IS NULL THEN request_json
-                     ELSE json_set(request_json, '$.rejected', json(?3)) END,
+                     ELSE json_set(request_json, '$.rejected', json(?3)) END, '$.failure', ?5),
                      reserved = CASE WHEN ?4 THEN reserved ELSE 0 END
                  WHERE id = ?1 AND status = 'intent'",
                 params![
                     invocation.to_string(),
                     failed.as_str(),
                     spent,
-                    uncertain && spent.is_none()
+                    uncertain && spent.is_none(),
+                    why
                 ],
             )?;
             if spent.is_some() {

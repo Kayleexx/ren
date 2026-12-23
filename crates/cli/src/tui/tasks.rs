@@ -322,6 +322,12 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
                 let text = format!("{:<16} {}", step.status, step.label);
                 lines.extend(plain(&text, theme.muted));
             }
+            for failure in &report.failures {
+                lines.extend(plain(
+                    &format!("call failed      {failure}"),
+                    theme.attention,
+                ));
+            }
         }
     }
     if !report.children.is_empty() {

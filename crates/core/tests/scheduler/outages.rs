@@ -38,6 +38,7 @@ async fn an_unavailable_server_stops_an_objective_resumably_and_nothing_is_read_
         Some("the reply broke off")
     );
     assert_eq!(objective.spent.calls, 5);
+    assert_eq!(report.failures, ["4× the reply broke off"]);
 
     client.runtime.shutdown().await;
     drop(client);

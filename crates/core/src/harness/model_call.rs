@@ -176,14 +176,15 @@ impl Harness<'_> {
                 Err(rejected) => rejected,
             };
             let uncertain = matches!(error, ModelError::Interrupted(_));
+            let reason = self.clean(&error.to_string());
+            let why = reason.clone();
             self.read(execution, move |db, e| {
-                db.fail_invocation(e, invocation, usage, uncertain)
+                db.fail_invocation(e, invocation, usage, uncertain, &why)
             })
             .await?;
             if !matches!(error, ModelError::Transient { .. }) {
                 refused_since = None;
             }
-            let reason = self.clean(&error.to_string());
             self.hub.publish(
                 execution.run,
                 Update::DraftDiscarded {
