@@ -168,7 +168,7 @@ Notes are private to one agent unless you share them, and an agent reads shared 
 
 With a local model, Ren also learns from finished conversations when nothing else is running. This is off for hosted models until you turn it on, since it costs tokens. A note is used only if it quotes words you or a tool actually said; the rest wait for you to accept or reject. Small models sometimes write poor notes, so look now and then.
 
-Forgetting erases the note, its index entry and what was derived from it, and the tasks that carried it are never sent to a model again. Your task history and any backups still hold what was said.
+Forgetting erases the note, its index entry and what was derived from it, and the tasks that carried it are never sent to a model again. Your task history, including the history inside upgrade copies, and backups you make yourself still hold what was said.
 
 ### Connections
 
@@ -194,9 +194,13 @@ Paste a multiline fact or pass it as one shell argument to record a point observ
 ren memory add $'graph: service=Service | primary_store | sqlite=SQLite\ngraph-evidence: file storage.toml'
 ```
 
+### Credentials in your files
+
+When an agent reads or searches a file, keys, tokens, private keys and passwords that match a known shape are replaced with `*` before the model sees them. Hidden files such as `.env` and key files are not readable at all. This cannot recognise every secret, so keep real credentials out of the folder if it matters.
+
 ### Before upgrading
 
-This release upgrades the database, and older releases refuse to open it afterwards. Just before upgrading, `rend` saves a private copy beside the database, named `before-schema-14-was-12.db` for a database at schema 12. Forgetting a note deletes these copies, so make your own with `VACUUM INTO` or SQLite's Online Backup API if you want one that stays. A raw copy of the live database file can miss changes still in the WAL file.
+This release upgrades the database, and older releases refuse to open it afterwards. Just before upgrading, `rend` saves a private copy beside the database, named `before-schema-14-was-12.db` for a database at schema 12. Forgetting a note erases it from these copies too, and keeps the rest. A raw copy of the live database file can miss changes still in the WAL file.
 
 To go back, stop the daemon with `ren shutdown`, copy the saved file to `ren.db` in a **new** private directory, and run the previous `ren` and `rend` pair with `--data-dir` pointing there. Keep the upgraded directory: everything added after the upgrade (tasks, notes, goals, agents, permissions and settings changes) exists only there and will not appear in the restored one.
 

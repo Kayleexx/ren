@@ -149,8 +149,6 @@ fn an_upgrade_keeps_a_private_copy_until_something_is_forgotten() -> TestResult 
     let mut now = super::copies(&path);
     now.sort();
     assert_eq!(now, kept, "opening again leaves them alone");
-    super::drop_copies(&path)?;
-    assert!(super::copies(&path).is_empty());
     Ok(())
 }
 

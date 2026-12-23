@@ -565,7 +565,12 @@ impl Database {
         memory: MemoryId,
         expected: u32,
     ) -> Result<u32, StorageError> {
-        self.write(|tx| {
+        self.connection.pragma_update(None, "secure_delete", true)?;
+        let forgotten = self.write(|tx| {
+            tx.execute(
+                "INSERT INTO memory_text (memory_text, rank) VALUES ('secure-delete', 1)",
+                [],
+            )?;
             let (_, revision) = mine(tx, workspace, memory)?;
             expect(revision, expected)?;
             let mut queue = vec![memory.to_string()];
@@ -608,13 +613,14 @@ impl Database {
                 enforce_in(tx, run)?;
             }
             Ok(forgotten.saturating_sub(1))
-        })
-        .and_then(|others| {
-            if let Some(path) = self.connection.path() {
-                super::drop_copies(std::path::Path::new(path))?;
-            }
-            Ok(others)
-        })
+        });
+        self.connection
+            .pragma_update(None, "secure_delete", false)?;
+        let others = forgotten?;
+        self.connection
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        self.erase_forgotten_from_copies()?;
+        Ok(others)
     }
 }
 

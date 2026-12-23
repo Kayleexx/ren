@@ -8,6 +8,7 @@ mod browse;
 mod budget;
 mod claim;
 mod continuation;
+mod copies;
 #[cfg(debug_assertions)]
 mod crash;
 mod delegate;
@@ -207,7 +208,7 @@ impl Database {
                 left >= 0 && (left == 0 || budget.fetch_sub(1, Ordering::Relaxed) <= 1)
             }),
         )?;
-        let database = Self {
+        let mut database = Self {
             connection,
             ids,
             clock,
@@ -215,6 +216,7 @@ impl Database {
             repair: Repair::default(),
             graph_steps,
         };
+        database.erase_forgotten_from_copies()?;
         Ok((database, migration))
     }
 
@@ -297,13 +299,6 @@ fn copies(path: &Path) -> Vec<PathBuf> {
         .filter(|entry| entry.file_name().to_string_lossy().starts_with(COPIES))
         .map(|entry| entry.path())
         .collect()
-}
-
-fn drop_copies(path: &Path) -> Result<(), StorageError> {
-    for copy in copies(path) {
-        std::fs::remove_file(&copy).map_err(|source| StorageError::File { path: copy, source })?;
-    }
-    Ok(())
 }
 
 fn keep_copy(connection: &Connection, path: &Path, version: u32) -> Result<(), StorageError> {

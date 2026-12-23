@@ -337,6 +337,42 @@ fn a_topic_search_depends_on_that_topic_and_on_unclassified_notes() -> Outcome {
 }
 
 #[test]
+fn forgetting_keeps_upgrade_backups_and_erases_the_note_inside_them() -> Outcome {
+    let (_temp, lock, mut db, workspace) = configured()?;
+    let note = db.remember(
+        workspace,
+        &private("my pin is saffron", "main")?,
+        request(1),
+    )?;
+    db.remember(
+        workspace,
+        &private("we ship on friday", "main")?,
+        request(2),
+    )?;
+    let path = lock.directory().database_path();
+    crate::storage::keep_copy(&db.connection, &path, 1)?;
+    let backup = crate::storage::copies(&path).pop().ok_or("no copy")?;
+    let crashed_before_erasing = std::fs::read(&backup)?;
+
+    db.forget(workspace, note.id, 1)?;
+    let holds = |file: &std::path::Path, word: &[u8]| -> Outcome<bool> {
+        Ok(std::fs::read(file)?
+            .windows(word.len())
+            .any(|at| at == word))
+    };
+    for file in [&backup, &path] {
+        assert!(!holds(file, b"saffron")?, "{}", file.display());
+    }
+    assert!(holds(&backup, b"we ship on friday")?);
+
+    std::fs::write(&backup, crashed_before_erasing)?;
+    drop(db);
+    let (_db, _) = Database::open(&lock)?;
+    assert!(!holds(&backup, b"saffron")? && holds(&backup, b"we ship on friday")?);
+    Ok(())
+}
+
+#[test]
 fn forgetting_erases_the_text_and_everything_that_carried_it() -> Outcome {
     let (_temp, _lock, mut db, workspace) = configured()?;
     let note = db.remember(
