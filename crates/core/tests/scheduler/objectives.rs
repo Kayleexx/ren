@@ -1109,3 +1109,35 @@ async fn several_refused_updates_list_what_can_be_cited_only_once() -> TestResul
     assert_eq!(requirement(&objective, "r9")?.text, "listed once");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_short_value_counts_beside_the_name_and_reconfirming_a_proven_part_is_quiet() -> TestResult
+{
+    let script = json!([
+        { "seen": "recorded r3", "reply": reply("finished") },
+        { "seen": "would count", "reply": call("p3", "progress", json!({ "updates": [
+            { "id": "r1", "state": "done", "evidence": ["7"] },
+            { "id": "r3", "text": "three", "state": "dropped", "note": "not needed" } ] })) },
+        { "seen": "OTHER", "reply": call("p2", "progress", json!({ "updates": [
+            { "id": "r1", "text": "the value of BURST", "state": "done", "evidence": ["10"] },
+            { "id": "r2", "text": "the size of BURST", "state": "done", "evidence": ["99"] } ] })) },
+        { "reply": call("p1", "read_file", json!({ "path": "limits.rs" })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    std::fs::write(
+        fixture.temp.path().join("work/limits.rs"),
+        "pub const BURST: u32 = 10;\npub const OTHER: u32 = 99;\n",
+    )?;
+    let client = fixture.start().await?;
+    let run = client
+        .start("main", "read the limit", Some(budget(12)))
+        .await?;
+    let report = client.finished(run).await?;
+    assert_eq!(report.run.result.as_deref(), Some("finished"), "{report:?}");
+    let objective = report.objective.ok_or("no objective")?;
+    let first = requirement(&objective, "r1")?;
+    assert_eq!(first.state, RequirementState::Done);
+    assert!(!first.evidence.is_empty(), "{first:?}");
+    assert!(requirement(&objective, "r2").is_err());
+    Ok(())
+}

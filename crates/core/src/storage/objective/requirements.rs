@@ -57,6 +57,8 @@ fn line_of<'a>(outcome: &'a str, id: &str) -> Option<&'a str> {
 }
 
 const MIN_QUOTE: usize = 8;
+const MIN_NAME: usize = 4;
+const MAX_SHOWN_LINE: usize = 160;
 const LISTED_IDS: usize = 30;
 const LISTED_CALLS: u32 = 8;
 
@@ -251,6 +253,66 @@ fn implied(
     let result = words(&result.replace("\\n", " "));
     let shown = !found.is_empty() && found.iter().all(|word| result.contains(word));
     Ok((shown && permitted(tx, root, call)?).then(|| call.clone()))
+}
+
+/// Names a requirement is about, such as `MAX_BYTES` or `Rejected`.
+fn names(text: &str) -> Vec<&str> {
+    text.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'))
+        .map(|word| word.trim_matches(':'))
+        .enumerate()
+        .filter(|(at, word)| {
+            word.len() >= MIN_NAME
+                && (word.contains('_')
+                    || word.contains("::")
+                    || word.chars().skip(1).any(char::is_uppercase)
+                    || *at > 0 && word.starts_with(char::is_uppercase))
+        })
+        .map(|(_, word)| word)
+        .collect()
+}
+
+fn whole_word(line: &str, word: &str) -> bool {
+    let part = |c: char| c.is_alphanumeric() || c == '_';
+    line.match_indices(word)
+        .any(|(at, _)| !line[..at].ends_with(part) && !line[at + word.len()..].starts_with(part))
+}
+
+/// Lines of recent results that name what the requirement is about, with their calls.
+fn named_lines(
+    tx: &Tx<'_>,
+    root: RunId,
+    text: &str,
+) -> Result<Vec<(String, String)>, StorageError> {
+    let names = names(text);
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut statement = tx.prepare_cached(
+        "WITH RECURSIVE tree (id) AS (SELECT ?1
+             UNION ALL SELECT r.id FROM runs r JOIN tree t ON r.parent_run = t.id)
+         SELECT o.call_id, o.outcome_json FROM tree
+         JOIN tasks t ON t.run_id = tree.id JOIN tool_operations o ON o.task_id = t.id
+         WHERE o.status = 'succeeded' AND o.superseded = 0
+           AND o.tool IN ('read_file', 'search_files')
+         ORDER BY o.rowid DESC LIMIT ?2",
+    )?;
+    let results = statement
+        .query_map(params![root.to_string(), LISTED_IDS as u32], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut found = Vec::new();
+    for (call, outcome) in results {
+        let Some(shown) = outcome.and_then(|o| serde_json::from_str::<String>(&o).ok()) else {
+            continue;
+        };
+        for line in shown.lines().map(str::trim) {
+            if line.len() <= MAX_SHOWN_LINE && names.iter().any(|name| whole_word(line, name)) {
+                found.push((call.clone(), line.to_owned()));
+            }
+        }
+    }
+    Ok(found)
 }
 
 fn permitted(tx: &Tx<'_>, root: RunId, call: &str) -> Result<bool, StorageError> {
@@ -566,22 +628,21 @@ fn check_update(
     }
     let mut missing = Vec::new();
     let mut calls = Vec::new();
+    let earlier = requirements(tx, root)?.into_iter().find(|r| r.id == id);
+    let shown = batch.state.get(id) == Some(&RequirementState::Done)
+        && earlier.as_ref().is_some_and(|r| !r.evidence.is_empty());
+    let text = update
+        .text
+        .as_deref()
+        .or(earlier.as_ref().map(|r| r.text.as_str()))
+        .unwrap_or_default();
     let waived = matches!(update.evidence.as_slice(), [only] if only.eq_ignore_ascii_case("none"));
     if state == RequirementState::Done && (waived || update.evidence.is_empty()) {
-        let earlier = requirements(tx, root)?.into_iter().find(|r| r.id == id);
-        let shown = earlier
-            .as_ref()
-            .is_some_and(|r| r.state == RequirementState::Done && !r.evidence.is_empty());
         let reason = update.note.as_deref().unwrap_or_default().trim();
         if waived && reason.is_empty() {
             return Ok(Err("say in `note` why nothing can show it".to_owned()));
         }
         if !waived && !shown {
-            let text = update
-                .text
-                .as_deref()
-                .or(earlier.as_ref().map(|r| r.text.as_str()))
-                .unwrap_or_default();
             match implied(tx, root, text, reason)? {
                 Some(call) => calls.push(call),
                 None => {
@@ -596,12 +657,29 @@ fn check_update(
         }
     }
     let cited = if waived { &[][..] } else { &update.evidence };
+    let lines = if state == RequirementState::Done {
+        named_lines(tx, root, text)?
+    } else {
+        Vec::new()
+    };
     for evidence in cited {
         match resolve(tx, root, evidence)? {
             Some(call) if !calls.contains(&call) => calls.push(call),
             Some(_) => {}
             None if state != RequirementState::Done => {}
-            None => missing.push(evidence.as_str()),
+            None => {
+                let short = evidence.trim();
+                let found = short
+                    .chars()
+                    .any(char::is_alphanumeric)
+                    .then(|| lines.iter().find(|(_, line)| whole_word(line, short)))
+                    .flatten();
+                match found {
+                    Some((call, _)) if permitted(tx, root, call)? => calls.push(call.clone()),
+                    _ if shown => {}
+                    _ => missing.push(evidence.as_str()),
+                }
+            }
         }
     }
     for call in &missing {
@@ -613,9 +691,12 @@ fn check_update(
         }
     }
     if !missing.is_empty() {
+        let example = lines.first().map_or_else(String::new, |(_, line)| {
+            format!("; this line would count: `{line}`")
+        });
         return Ok(Err(format!(
             "not usable as evidence: {} (give the id of a successful tool call or helper report, \
-             or quote at least {MIN_QUOTE} characters other than spaces, exactly as a result showed them; {})",
+             or quote at least {MIN_QUOTE} characters other than spaces, exactly as a result showed them; {}){example}",
             missing.join(", "),
             citable(tx, root)?
         )));
