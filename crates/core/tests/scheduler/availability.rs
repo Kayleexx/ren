@@ -357,3 +357,28 @@ async fn a_hurried_task_approved_while_other_work_runs_goes_first() -> TestResul
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_queued_message_can_be_moved_ahead_and_is_told_about_the_paused_work() -> TestResult {
+    let script = json!([
+        { "seen": "paused while you answer: long job", "reply": reply("knows") },
+        { "role": "user", "contains": "long job", "delay_ms": 700,
+          "reply": calls("calculate", json!({ "expression": "1+1" })) },
+        { "role": "tool", "delay_ms": 400, "reply": reply("long done") },
+        { "reply": reply("knows nothing") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let long = client.submit("main", "long job").await?;
+    client
+        .until(long, |r| r.run.status == RunState::Running)
+        .await?;
+    let asked = client.submit("main", "how far are you?").await?;
+    client.call(Request::Hurry { run: asked }).await?;
+    let answered = client.finished(asked).await?;
+    assert_eq!(answered.run.result.as_deref(), Some("knows"));
+    let other = client.inspect(long).await?.run.status;
+    assert!(other != RunState::Completed, "{other:?}");
+    client.finished(long).await?;
+    Ok(())
+}

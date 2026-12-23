@@ -191,6 +191,13 @@ impl App {
             }
             "now" => {
                 self.view = View::Work;
+                let waiting = self
+                    .runs
+                    .iter()
+                    .find(|r| r.agent == self.selected && r.status == RunState::Queued);
+                if let Some(run) = waiting.map(|r| r.id) {
+                    return vec![Effect::Send(Request::Hurry { run })];
+                }
                 self.composer.set("/now ".to_owned());
                 self.composer.command = true;
             }

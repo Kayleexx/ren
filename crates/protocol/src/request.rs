@@ -103,6 +103,10 @@ pub enum Request {
     Cancel {
         run: RunId,
     },
+    /// Answers a queued message ahead of the agent's current task.
+    Hurry {
+        run: RunId,
+    },
     ListRuns {
         workspace: WorkspaceId,
         limit: u32,

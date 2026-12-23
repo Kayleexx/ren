@@ -335,7 +335,9 @@ pub(crate) fn build(
         .map(|(_, n)| estimate(&n.text) + 8)
         .sum();
     let status = snapshot.objective.take();
-    let fixed = tokens(&system) + schemas + changed + status.as_deref().map_or(0, estimate);
+    let paused = snapshot.paused.take();
+    let extra = status.as_deref().map_or(0, estimate) + paused.as_deref().map_or(0, estimate);
+    let fixed = tokens(&system) + schemas + changed + extra;
     let digest_room = budget / DIGEST_SHARE;
     let room = (budget - budget / 8).saturating_sub(fixed + digest_room);
     let mut asked = words(status.as_deref().unwrap_or_default());
@@ -494,14 +496,15 @@ pub(crate) fn build(
         .into_iter()
         .filter(|part| !part.is_empty())
         .collect();
+    if let Some(paused) = paused {
+        let size = estimate(&paused);
+        let why = "the task paused while this is answered";
+        blocks.push(block("conversation", "", 0, size, why));
+        prefix.push(paused);
+    }
     if let Some(status) = &status {
-        blocks.push(block(
-            "objective",
-            "",
-            0,
-            estimate(status),
-            "the approved objective and its progress",
-        ));
+        let why = "the approved objective and its progress";
+        blocks.push(block("objective", "", 0, estimate(status), why));
         if !shape.appends {
             prefix.push(status.clone());
         }

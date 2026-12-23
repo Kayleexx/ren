@@ -386,3 +386,29 @@ fn a_saved_step_that_failed_is_not_marked_done() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn slash_now_alone_moves_the_waiting_message_ahead() -> TestResult {
+    let mut app = app()?;
+    let run = RunId::new(Uuid::from_u128(4));
+    app.runs = vec![protocol::RunView {
+        id: run,
+        agent: AgentName::main(),
+        input: "how far are you?".into(),
+        status: RunState::Queued,
+        result: None,
+        error: None,
+        created_at: protocol::Timestamp(0),
+        parent: None,
+        waiting: None,
+        repaired: false,
+        outdated: false,
+    }];
+    press(&mut app, KeyCode::Char('/'));
+    type_text(&mut app, "now");
+    let sent = press(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(sent.as_slice(), [Effect::Send(Request::Hurry { run: moved })] if *moved == run)
+    );
+    Ok(())
+}

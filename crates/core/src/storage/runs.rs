@@ -37,6 +37,22 @@ impl Database {
     }
 
     /// The user wants this answered before the agent's current task goes on.
+    pub fn hurry_queued(&mut self, run: RunId) -> Result<AgentId, StorageError> {
+        self.write(|tx| {
+            let agent: Option<String> = tx
+                .query_row(
+                    "UPDATE runs SET hurried = 1 WHERE id = ?1 AND status = 'queued'
+                     RETURNING (SELECT agent_id FROM sessions WHERE id = session_id)",
+                    [run.to_string()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let gone =
+                || StorageError::rejected(ErrorKind::InvalidInput, "it is no longer waiting");
+            parse_id(agent.ok_or_else(gone)?)
+        })
+    }
+
     pub fn hurry(&mut self, run: RunId) -> Result<(), StorageError> {
         self.write(|tx| {
             tx.execute(

@@ -153,7 +153,10 @@ pub(super) fn conversation(
             RunState::Cancelled => push(&mut lines, "cancelled", "  ! ", theme.attention),
             RunState::Queued => {
                 let ahead = if waiting.is_none() {
-                    format!(" {} /now <message> goes first", g.sep)
+                    format!(
+                        " {} /now <message> goes first {} /now alone moves this up",
+                        g.sep, g.sep
+                    )
                 } else {
                     String::new()
                 };

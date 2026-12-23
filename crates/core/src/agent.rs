@@ -390,6 +390,17 @@ impl Runtime {
                 self.inner.hub.finish(view.clone());
                 Response::Run(view)
             }
+            Request::Hurry { run } => {
+                let (view, agent) = store
+                    .call(move |db| {
+                        let agent = db.hurry_queued(run)?;
+                        Ok((db.run(run)?, agent))
+                    })
+                    .await
+                    .map_err(storage_error)?;
+                self.inner.asked(agent);
+                Response::Run(view)
+            }
             Request::ListRuns { workspace, limit } => {
                 let mut runs = store
                     .call(move |db| db.list_runs(workspace, limit))

@@ -35,6 +35,7 @@ pub struct Snapshot {
     pub connections: Vec<Recalled>,
     pub cited: Vec<String>,
     pub objective: Option<String>,
+    pub paused: Option<String>,
     pub folded: Vec<String>,
 }
 
@@ -117,6 +118,48 @@ fn earlier(tx: &Tx<'_>, execution: &Execution) -> Result<Vec<Earlier>, StorageEr
             })
         })
         .collect()
+}
+
+/// What a message answered ahead of the queue is told about the work it interrupted.
+fn paused(tx: &Tx<'_>, execution: &Execution) -> Result<Option<String>, StorageError> {
+    let found: Option<(String, String)> = tx
+        .query_row(
+            "SELECT r.input, t.id FROM sessions s INDEXED BY sessions_by_agent
+             CROSS JOIN runs r INDEXED BY runs_by_session
+                 ON r.session_id = s.id AND r.status IN ('running', 'waiting')
+             CROSS JOIN tasks t ON t.run_id = r.id
+             WHERE s.agent_id = (SELECT agent_id FROM sessions WHERE id = ?1) AND s.delegated = 0
+                 AND r.hurried = 0 AND (SELECT hurried FROM runs WHERE id = ?2)
+             ORDER BY r.status = 'running' DESC, r.rowid LIMIT 1",
+            [execution.session.to_string(), execution.run.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((input, task)) = found else {
+        return Ok(None);
+    };
+    let mut statement = tx.prepare_cached(
+        "SELECT tool, substr(arguments_json, 1, 60) FROM tool_operations
+         WHERE task_id = ?1 AND superseded = 0 ORDER BY rowid DESC LIMIT 5",
+    )?;
+    let steps = statement
+        .query_map([task], |row| {
+            Ok(format!(
+                "{} {}",
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let asked: String = input.chars().take(200).collect();
+    let done = if steps.is_empty() {
+        "no steps yet".to_owned()
+    } else {
+        format!("latest steps: {}", steps.join("; "))
+    };
+    Ok(Some(format!(
+        "Work of yours is paused while you answer: {asked}\n{done}. Do not continue it now."
+    )))
 }
 
 fn gather(
@@ -255,6 +298,7 @@ fn gather(
         connections,
         cited: Vec::new(),
         objective: None,
+        paused: paused(tx, execution)?,
         folded: folded(tx, run)?,
     }))))
 }
