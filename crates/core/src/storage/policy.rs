@@ -192,9 +192,17 @@ impl Database {
         )?;
         let delegates = self.delegates(execution)?;
         let mut tools = Vec::new();
+        let remembers: bool = self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM memories m
+                 WHERE m.workspace_id = (SELECT workspace_id FROM agents WHERE id = ?1)
+                     AND (m.agent_id IS NULL OR m.agent_id = ?1) AND m.status = 'current')",
+            [&agent],
+            |row| row.get(0),
+        )?;
         for tool in Tool::ALL {
             let usable = match tool {
                 Tool::Delegate => !delegates.is_empty(),
+                Tool::RecallMemory => remembers,
                 // A permission only; there is nothing for a model to call.
                 Tool::SharedMemory => false,
                 _ => true,
@@ -208,7 +216,10 @@ impl Database {
             [execution.run.to_string()],
             |row| row.get::<_, bool>(0),
         )? {
-            tools.extend(Tool::OBJECTIVE);
+            tools.push(Tool::Progress);
+            if !delegates.is_empty() {
+                tools.push(Tool::StopHelper);
+            }
         }
         Ok((tools, delegates))
     }

@@ -68,10 +68,9 @@ fn instructions(config: &RunConfig, tools: &[ToolSpec]) -> String {
     let access = if tools.is_empty() {
         "You have no tools: you cannot read files or take actions."
     } else {
-        "You can read files in the user's workspace with your tools. You cannot modify anything, \
-         run commands or use the network. Paths are relative to the workspace root. Ask for \
-         several independent calls in one reply, and search for what you need instead of reading \
-         many whole files."
+        "You can read files in the user's workspace with your tools, nothing else: no changes, \
+         commands or network. Paths are relative to the workspace root. Ask for independent \
+         calls together, and search instead of reading many whole files."
     };
     let mut text = format!(
         "You are @{}, an agent running in Ren.\nYour purpose: {}\n\n{access}\n\
@@ -86,16 +85,12 @@ fn instructions(config: &RunConfig, tools: &[ToolSpec]) -> String {
     }
     if tools.iter().any(|tool| tool.name == Tool::Progress.name()) {
         text.push_str(
-            "\n\nThe user approved this task as an objective with a budget, so keep working \
-             until it is met; nobody needs to tell you to continue. First record all \
-             requirements in one `progress` call, and later settle several at once. Results \
-             leave your view after a few steps, so note what matters as you go. Read \
-             only what a requirement needs. Hand independent, clearly scoped parts to other \
-             agents with `delegate`, saying what to find and what evidence to return; their \
-             reports arrive later as messages, so keep working meanwhile and stop helpers you \
-             no longer need. Mark a requirement done only with the ids of the calls or reports \
-             that show it, or exact quotes from what they returned, and note what you found. \
-             Answer only when every requirement is done, blocked or dropped.",
+            "\n\nThe user approved this task as an objective with a budget: keep working until it \
+             is met without being told to. Record all requirements in one `progress` call first. \
+             Old results leave your view, so note findings. Read only what a requirement needs. \
+             `delegate` independent parts, saying what evidence to return; keep working until \
+             reports arrive. Done needs call or report ids, or exact quotes from them. Answer \
+             only when every requirement is done, blocked or dropped.",
         );
     }
     text

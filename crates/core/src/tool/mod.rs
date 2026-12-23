@@ -107,7 +107,7 @@ impl Tool {
     }
 
     pub fn spec(self) -> ToolSpec {
-        let path = json!({ "type": "string", "description": "path relative to the workspace" });
+        let path = json!({ "type": "string" });
         let (description, properties, required) = match self {
             Self::ListFiles => (
                 "List a workspace directory.",
@@ -115,21 +115,20 @@ impl Tool {
                 json!([]),
             ),
             Self::ReadFile => (
-                "Read a text file in the workspace.",
+                "Read a text file.",
                 json!({ "path": path,
                         "offset": { "type": "integer", "description": "first line, from 1" },
-                        "limit": { "type": "integer", "description": "number of lines" },
-                        "byte": { "type": "integer",
-                                  "description": "start at this byte, inside very long lines" } }),
+                        "limit": { "type": "integer" },
+                        "byte": { "type": "integer", "description": "start at byte" } }),
                 json!(["path"]),
             ),
             Self::SearchFiles => (
-                "Find lines containing a literal string.",
+                "Find lines with a literal string.",
                 json!({ "query": { "type": "string" }, "path": path }),
                 json!(["query"]),
             ),
             Self::Calculate => (
-                "Evaluate arithmetic with + - * / % ^ and parentheses.",
+                "Arithmetic: + - * / % ^ ().",
                 json!({ "expression": { "type": "string" } }),
                 json!(["expression"]),
             ),
@@ -139,48 +138,45 @@ impl Tool {
                 json!(["text"]),
             ),
             Self::Delegate => (
-                "Hand a self-contained part of the task to another agent and get its answer.",
+                "Give another agent a self-contained part of the task.",
                 json!({ "agent": { "type": "string" }, "task": { "type": "string",
-                        "description": "everything the other agent needs to know" } }),
+                        "description": "all it needs to know" } }),
                 json!(["agent", "task"]),
             ),
             Self::RecallMemory => (
-                "Search what you remember from earlier work.",
+                "Search your notes.",
                 json!({ "query": { "type": "string" }, "topic": { "type": "string" } }),
                 json!(["query"]),
             ),
             Self::Remember => (
-                "Keep a lasting fact or procedure for later conversations. Only what stays true; \
-                 never secrets, guesses, or what you are being asked to do now.",
-                json!({ "content": { "type": "string", "description": "one self-contained note" },
+                "Keep a lasting fact or method. No secrets or guesses.",
+                json!({ "content": { "type": "string" },
                         "kind": { "type": "string", "enum": ["fact", "method"] },
                         "topics": { "type": "array", "items": { "type": "string" } } }),
                 json!(["content"]),
             ),
             Self::SharedMemory => ("", json!({}), json!([])),
             Self::Progress => (
-                "Record requirements of the objective and their state, any number in one call. List \
-                 every requirement first, then mark each done with evidence, or blocked or dropped \
-                 with a note. Put what you found in the note: it stays in view when older results \
-                 are shortened. Add a check when a file must contain a text once the requirement \
-                 is met.",
+                "Record requirements, several at once; mark each done with evidence, or blocked or \
+                 dropped with why. Notes outlast old results.",
                 json!({ "updates": { "type": "array", "items": { "type": "object", "properties": {
-                        "id": { "type": "string", "description": "short key such as r1" },
-                        "text": { "type": "string", "description": "what must be true; needed once" },
+                        "id": { "type": "string" },
+                        "text": { "type": "string", "description": "what must be true; once" },
                         "state": { "type": "string", "enum": ["pending", "done", "blocked", "dropped"] },
                         "evidence": { "type": "array", "items": { "type": "string" },
-                                      "description": "ids of calls or reports, or exact quotes from their results; [\"none\"] only for a judgement or writing that nothing can show, with the reason in note" },
-                        "note": { "type": "string", "description": "what was found, in a few words" },
+                                      "description": "call or report ids, or exact quotes; [\"none\"] if nothing can show it, saying why in note" },
+                        "note": { "type": "string" },
                         "after": { "type": "array", "items": { "type": "string" },
-                                   "description": "ids that must be done first; end one with ? if it may fail" },
-                        "check": { "type": "object", "properties": {
+                                   "description": "ids to do first; end with ? if it may fail" },
+                        "check": { "type": "object", "description": "file must contain text",
+                            "properties": {
                             "path": { "type": "string" }, "contains": { "type": "string" } },
-                            "required": ["path", "contains"], "additionalProperties": false } },
-                    "required": ["id", "state"], "additionalProperties": false } } }),
+                            "required": ["path", "contains"] } },
+                    "required": ["id", "state"] } } }),
                 json!(["updates"]),
             ),
             Self::StopHelper => (
-                "Stop a helper whose work is no longer needed.",
+                "Stop an unneeded helper.",
                 json!({ "call": { "type": "string", "description": "id of the delegate call" } }),
                 json!(["call"]),
             ),
@@ -189,7 +185,7 @@ impl Tool {
             name: self.name(),
             description,
             parameters: json!({ "type": "object", "properties": properties,
-                                "required": required, "additionalProperties": false }),
+                                "required": required }),
         }
     }
 
@@ -384,4 +380,22 @@ pub(crate) fn omit_middle(text: &mut String, limit: usize) {
         tail - head
     );
     text.replace_range(head..tail, &marker);
+}
+
+#[cfg(test)]
+mod size {
+    use super::*;
+
+    #[test]
+    fn tool_definitions_stay_small_since_every_call_resends_them() -> Result<(), serde_json::Error>
+    {
+        let mut total = 0;
+        for tool in Tool::ALL.into_iter().chain(Tool::OBJECTIVE) {
+            if tool != Tool::SharedMemory {
+                total += serde_json::to_string(&tool.spec())?.len();
+            }
+        }
+        assert!(total < 2900, "{total} characters");
+        Ok(())
+    }
 }
