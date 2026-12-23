@@ -188,3 +188,68 @@ async fn an_earlier_request_that_finishes_later_is_still_learned_from() -> TestR
     client.note(FACT).await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn a_note_you_corrected_is_not_learned_again_when_an_older_request_finishes() -> TestResult {
+    let newer = "the build box is called tuna";
+    let found = |content: &str, quote: &str| {
+        reply(
+            &json!({ "memories": [{ "kind": "fact", "content": content, "quote": quote }] })
+                .to_string(),
+        )
+    };
+    let script = json!([
+        { "contains": "Conversation to learn from", "seen": newer,
+          "reply": found("Builds run on tuna.", newer) },
+        { "contains": "Conversation to learn from", "seen": "our staging host is called marlin",
+          "reply": found(FACT, "staging host is called marlin") },
+        { "contains": "Conversation to learn from", "reply": reply("{\"memories\":[]}") },
+        { "role": "user", "contains": "staging host",
+          "reply": calls("delegate", json!({ "agent": "sora", "task": "the part" })) },
+        { "role": "tool", "reply": reply("noted") },
+        { "reply": reply("ok") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    client.agent("sora").await?;
+    client.learning(Some(true)).await?;
+    let first = client.submit("main", TELLING).await?;
+    client
+        .until(first, |r| r.run.status == RunState::Waiting)
+        .await?;
+    let second = client.submit("main", newer).await?;
+    client.finished(second).await?;
+    let learned = client.note("Builds run on tuna.").await?;
+    client
+        .call(Request::Revise {
+            workspace: client.workspace,
+            memory: learned.id,
+            expected: learned.revision,
+            edit: protocol::MemoryEdit {
+                content: Some("Builds run on salmon.".to_owned()),
+                ..Default::default()
+            },
+        })
+        .await?;
+    let question = client
+        .activity()
+        .await?
+        .approvals
+        .pop()
+        .ok_or("not asked")?;
+    client
+        .call(Request::Decide {
+            operation: question.operation,
+            decision: Decision::Deny,
+        })
+        .await?;
+    client.finished(first).await?;
+    client.note(FACT).await?;
+    let notes = client.memories().await?;
+    assert!(
+        notes
+            .iter()
+            .all(|note| note.content != "Builds run on tuna.")
+    );
+    Ok(())
+}

@@ -305,6 +305,8 @@ impl Database {
                  JOIN runs r ON r.id = m.run_id
                  WHERE m.session_id = ?1 AND m.seq > ?2 AND m.seq <= ?3
                    AND r.status = 'completed' AND r.withheld = 0 AND m.superseded = 0
+                   AND NOT EXISTS (SELECT 1 FROM evidence e JOIN memories n ON n.id = e.memory_id
+                       WHERE e.run_id = r.id AND (n.status = 'superseded' OR n.author = 'user'))
                  ORDER BY m.seq LIMIT 64"),
             )?;
             let mut rows = statement.query(params![session, done, upto])?;

@@ -382,7 +382,11 @@ impl App {
         self.agents = snapshot.agents;
         self.announce(&snapshot.runs);
         self.runs = snapshot.runs;
+        let needed = self.attention.needs();
         self.attention.apply(snapshot.activity);
+        if self.attention.needs() > needed {
+            self.notice = None;
+        }
         if let Some(Overlay::Question(operation)) = self.overlay
             && self.attention.approval(operation).is_none()
         {

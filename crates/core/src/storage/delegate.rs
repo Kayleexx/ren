@@ -249,7 +249,12 @@ fn waits_behind(tx: &Tx<'_>, execution: &Execution) -> Result<bool, StorageError
                AND (r.status = 'queued' OR EXISTS (SELECT 1 FROM tasks t WHERE t.run_id = r.id
                     AND t.status = 'ready' AND t.lease_until IS NULL))
                AND (s.delegated = 0
-                    OR EXISTS (SELECT 1 FROM runs p WHERE p.id = r.parent_run AND p.asked = 1))
+                    OR EXISTS (SELECT 1 FROM runs p WHERE p.id = r.parent_run AND p.asked = 1)
+                    OR NOT EXISTS (WITH RECURSIVE above (id) AS (
+                            SELECT r.parent_run
+                            UNION ALL
+                            SELECT p.parent_run FROM runs p JOIN above ON p.id = above.id)
+                        SELECT 1 FROM above JOIN objectives g ON g.run_id = above.id))
                AND NOT EXISTS (SELECT 1 FROM objectives o WHERE o.run_id = r.id))",
         )?
         .query_row([execution.session.to_string()], |row| row.get(0))?)

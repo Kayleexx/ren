@@ -206,3 +206,22 @@ async fn still_running(client: &Client, goal: RunId) -> TestResult {
     client.call(Request::Cancel { run: goal }).await?;
     client.all_rest().await
 }
+
+#[tokio::test]
+async fn a_helper_busy_with_its_own_goal_makes_room_for_work_your_task_hands_it() -> TestResult {
+    let script = json!([
+        { "role": "user", "contains": "the part", "reply": reply("found it") },
+        { "role": "user", "contains": "please help",
+          "reply": calls("delegate", json!({ "agent": "sora", "task": "the part" })) },
+        { "role": "tool", "contains": "found it", "reply": reply("done") },
+        { "delay_ms": 100, "reply": calls("calculator", json!({ "expression": "1 + 1" })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    client.agent("sora").await?;
+    client.allow_delegation("main").await?;
+    let goal = running_goal(&client, "sora").await?;
+    let asked = client.submit("main", "please help").await?;
+    client.finished(asked).await?;
+    still_running(&client, goal).await
+}

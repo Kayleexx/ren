@@ -40,6 +40,7 @@ fn questions_news_and_delegated_work_come_from_records_and_need_a_deliberate_ans
     };
     let parent = run(1, "main", None, RunState::Waiting)?;
     let operation = protocol::OperationId::new(Uuid::from_u128(9));
+    app.notice = Some("reconnected".into());
     app.update(Msg::Snapshot(Ok(Box::new(Snapshot {
         agent: AgentName::main(),
         agents: app.agents.clone(),
@@ -70,6 +71,7 @@ fn questions_news_and_delegated_work_come_from_records_and_need_a_deliberate_ans
             }],
         }),
     }))));
+    assert!(app.notice.is_none(), "a new question is not hidden");
     let shown = screen(&app, 100, 30)?;
     assert!(shown.contains("@main needs your answer"), "{shown}");
     assert!(shown.contains("waiting on other agents"), "{shown}");
@@ -476,5 +478,16 @@ fn a_goal_stopped_for_you_is_not_cancelled_by_clearing_a_draft_or_shown_as_worki
     assert!(screen(&app, 100, 30)?.contains("nothing is running"));
     press(&mut app, KeyCode::Right);
     assert!(screen(&app, 100, 30)?.contains("objective stopped"));
+
+    press(&mut app, KeyCode::Char('/'));
+    type_text(&mut app, "cancel");
+    let cancels = |effects: &[Effect], wanted: RunId| matches!(effects, [Effect::Send(Request::Cancel { run })] if *run == wanted);
+    assert!(cancels(&press(&mut app, KeyCode::Enter), run));
+
+    let older = RunId::new(Uuid::from_u128(5));
+    let mut running = app.runs[0].clone();
+    (running.id, running.status) = (older, RunState::Running);
+    app.runs.push(running);
+    assert!(cancels(&control(&mut app, 'c'), older));
     Ok(())
 }

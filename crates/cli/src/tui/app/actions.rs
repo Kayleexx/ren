@@ -244,7 +244,12 @@ impl App {
                     })];
                 }
             }
-            "cancel" => return self.interrupt(),
+            "cancel" => {
+                return match self.active_run().map(|r| r.id) {
+                    Some(run) => vec![Effect::Send(Request::Cancel { run })],
+                    None => self.interrupt(),
+                };
+            }
             "work" => self.show(View::Work),
             "team" => self.show(View::Team),
             "runs" => {
