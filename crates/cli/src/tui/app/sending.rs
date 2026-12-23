@@ -32,6 +32,10 @@ impl App {
             Intent::Delegate(helper, text) => {
                 self.send(self.selected.clone(), Some(helper), text, None)
             }
+            Intent::Now(text) => {
+                self.hurried = true;
+                self.send(self.selected.clone(), None, text, None)
+            }
         }
     }
 
@@ -68,6 +72,7 @@ impl App {
         text: &str,
         objective: Option<protocol::Budget>,
     ) -> Vec<Effect> {
+        let now = std::mem::take(&mut self.hurried);
         if self.exploring {
             return self.need_model("Choose a model to send this. Your draft is kept.");
         }
@@ -96,6 +101,7 @@ impl App {
                 agent: agent.clone(),
                 text,
                 objective,
+                now,
             },
         };
         // Retrying an unacknowledged task reuses its id, so it cannot run twice.

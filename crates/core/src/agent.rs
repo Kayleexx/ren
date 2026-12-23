@@ -281,22 +281,31 @@ impl Runtime {
                 agent,
                 text,
                 objective,
+                now,
             } => {
                 if resource::disk_is_low(&self.inner.data_dir) {
                     return Err(refuse(ErrorKind::Storage, DISK_LOW));
+                }
+                if now && objective.is_some() {
+                    let reason = "a goal runs over many steps; it cannot go ahead of other work";
+                    return Err(refuse(ErrorKind::InvalidInput, reason));
                 }
                 self.check_attachments(workspace, agent.clone(), text.as_str())
                     .await?;
                 let (run, agent) = store
                     .call(move |db| {
-                        db.submit_with(
+                        let (run, agent) = db.submit_with(
                             workspace,
                             &agent,
                             &text,
                             request_id,
                             objective.as_ref(),
                             None,
-                        )
+                        )?;
+                        if now {
+                            db.hurry(run)?;
+                        }
+                        Ok((run, agent))
                     })
                     .await
                     .map_err(storage_error)?;

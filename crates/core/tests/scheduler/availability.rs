@@ -225,3 +225,45 @@ async fn a_helper_busy_with_its_own_goal_makes_room_for_work_your_task_hands_it(
     client.finished(asked).await?;
     still_running(&client, goal).await
 }
+
+#[tokio::test]
+async fn a_hurried_message_is_answered_between_the_steps_of_a_working_task() -> TestResult {
+    let script = json!([
+        { "role": "user", "contains": "side question", "reply": reply("quick answer") },
+        { "role": "user", "contains": "later message", "seen": "long done", "reply": reply("in turn") },
+        { "role": "user", "contains": "later message", "reply": reply("out of turn") },
+        { "role": "user", "contains": "long job", "delay_ms": 700,
+          "reply": calls("calculator", json!({ "expression": "1 + 1" })) },
+        { "role": "tool", "seen": "side question", "reply": reply("mixed up") },
+        { "role": "tool", "delay_ms": 200, "reply": reply("long done") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let long = client.submit("main", "long job").await?;
+    client
+        .until(long, |r| r.run.status == RunState::Running)
+        .await?;
+    let later = client.submit("main", "later message").await?;
+    let Response::Accepted(side) = client
+        .call(Request::Submit {
+            workspace: client.workspace,
+            agent: AgentName::main(),
+            text: TaskText::try_from("side question".to_owned())?,
+            objective: None,
+            now: true,
+        })
+        .await?
+    else {
+        return Err("not accepted".into());
+    };
+    let answered = client.finished(side).await?;
+    assert_eq!(answered.run.result.as_deref(), Some("quick answer"));
+    let unfinished = client.inspect(long).await?.run.status;
+    assert!(unfinished != RunState::Completed, "{unfinished:?}");
+    assert_eq!(client.inspect(later).await?.run.status, RunState::Queued);
+    let report = client.finished(long).await?;
+    assert_eq!(report.run.result.as_deref(), Some("long done"));
+    let last = client.finished(later).await?;
+    assert_eq!(last.run.result.as_deref(), Some("in turn"));
+    Ok(())
+}

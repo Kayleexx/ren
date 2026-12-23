@@ -152,7 +152,12 @@ pub(super) fn conversation(
             }
             RunState::Cancelled => push(&mut lines, "cancelled", "  ! ", theme.attention),
             RunState::Queued => {
-                let status = format!("{}{clock}", waiting.unwrap_or("queued"));
+                let ahead = if waiting.is_none() {
+                    format!(" {} /now <message> goes first", g.sep)
+                } else {
+                    String::new()
+                };
+                let status = format!("{}{clock}{ahead}", waiting.unwrap_or("queued"));
                 push(&mut lines, &status, "  ", theme.muted);
             }
             RunState::Running | RunState::Waiting => {

@@ -343,3 +343,28 @@ fn only_one_content_search_runs_at_a_time_and_the_newest_text_goes_next() -> Tes
     assert_eq!(searches(&next), ["token"]);
     Ok(())
 }
+
+#[test]
+fn slash_now_sends_a_message_ahead_and_a_plain_one_waits_its_turn() -> TestResult {
+    let sent = |effects: &[Effect]| match effects {
+        [
+            Effect::Submit {
+                request: Request::Submit { text, now, .. },
+                ..
+            },
+            ..,
+        ] => Some((text.as_str().to_owned(), *now)),
+        _ => None,
+    };
+    let mut app = app()?;
+    press(&mut app, KeyCode::Char('/'));
+    type_text(&mut app, "now how long left?");
+    let first = press(&mut app, KeyCode::Enter);
+    assert_eq!(sent(&first), Some(("how long left?".to_owned(), true)));
+    app.sending = false;
+    app.composer.set(String::new());
+    type_text(&mut app, "and add tests");
+    let second = press(&mut app, KeyCode::Enter);
+    assert_eq!(sent(&second), Some(("and add tests".to_owned(), false)));
+    Ok(())
+}

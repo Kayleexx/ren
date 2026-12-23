@@ -161,16 +161,26 @@ async fn run(cli: Cli) -> Result<u8, ClientError> {
             agent,
             task,
             detach,
+            now,
             goal,
         }) => {
             let budget = goal.budget(&context).await?;
-            return submit(&context, &agent, None, task.join(" "), detach, budget).await;
+            return submit(&context, &agent, None, task.join(" "), detach, budget, now).await;
         }
         Some(Command::Objective { run, action }) => {
             return crate::objective::run(&context, &run, action).await;
         }
         Some(Command::Continue { run: None, detach }) => {
-            return submit(&context, "main", None, "continue".to_owned(), detach, None).await;
+            return submit(
+                &context,
+                "main",
+                None,
+                "continue".to_owned(),
+                detach,
+                None,
+                false,
+            )
+            .await;
         }
         Some(Command::Continue {
             run: Some(run),
@@ -191,7 +201,16 @@ async fn run(cli: Cli) -> Result<u8, ClientError> {
             from,
             detach,
         }) => {
-            return submit(&context, &from, Some(&helper), task.join(" "), detach, None).await;
+            return submit(
+                &context,
+                &from,
+                Some(&helper),
+                task.join(" "),
+                detach,
+                None,
+                false,
+            )
+            .await;
         }
         Some(Command::Resume { run }) => return control::resume(&context, run).await,
         Some(Command::Stop { run }) => control::stop(&context, run).await?,
@@ -353,6 +372,7 @@ async fn submit(
     task: String,
     detach: bool,
     objective: Option<Budget>,
+    now: bool,
 ) -> Result<u8, ClientError> {
     let agent = named(agent)?;
     let helper = helper.map(named).transpose()?;
@@ -381,6 +401,7 @@ async fn submit(
             agent,
             text,
             objective,
+            now,
         },
     };
     let id = new_request_id();

@@ -74,6 +74,8 @@ pub enum Request {
         text: TaskText,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         objective: Option<Budget>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        now: bool,
     },
     Objective {
         run: RunId,

@@ -89,6 +89,7 @@ fn earlier(tx: &Tx<'_>, execution: &Execution) -> Result<Vec<Earlier>, StorageEr
              '[outdated: information behind this report has changed]' || char(10) ELSE '' END
              || coalesce(result, '') FROM runs
          WHERE session_id = ?1 AND status = 'completed' AND withheld = 0 AND id != ?2
+             AND (asked = 0 OR rowid < (SELECT rowid FROM runs WHERE id = ?2))
          ORDER BY rowid DESC LIMIT ?3",
     )?;
     let rows = statement

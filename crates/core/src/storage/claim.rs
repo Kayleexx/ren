@@ -83,7 +83,9 @@ impl Database {
                  JOIN sessions s ON s.id = r.session_id JOIN tasks t ON t.run_id = r.id
                  WHERE s.agent_id = ?1 AND r.status IN ('queued', 'running')
                  ORDER BY t.status = 'ready' AND coalesce(t.lease_until, 0) > ?2,
-                     t.status = 'ready' AND t.lease_until IS 0,
+                     r.asked = 0,
+                     t.status = 'ready' AND t.lease_until IS 0
+                         AND EXISTS (SELECT 1 FROM objectives o WHERE o.run_id = r.id),
                      r.status = 'running' DESC, s.delegated DESC, r.rowid LIMIT 1",
                 params![agent.to_string(), self.clock.now().0],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),

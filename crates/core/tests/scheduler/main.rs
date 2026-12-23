@@ -168,6 +168,7 @@ impl Client {
                 agent: AgentName::try_from(agent.to_owned())?,
                 text: TaskText::try_from(task.to_owned())?,
                 objective,
+                now: false,
             })
             .await?;
         match response {

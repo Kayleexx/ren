@@ -51,7 +51,8 @@ pub(super) fn transcript(
         Some(room) => loaded(
             connection,
             "INDEXED BY session_messages_sent",
-            "m.session_id = ?1 AND m.run_id != ?2 AND r.status = 'completed' AND r.withheld = 0",
+            "m.session_id = ?1 AND m.run_id != ?2 AND r.status = 'completed' AND r.withheld = 0
+             AND (r.asked = 0 OR r.rowid < (SELECT rowid FROM runs WHERE id = ?2))",
             execution,
             room,
         )?,

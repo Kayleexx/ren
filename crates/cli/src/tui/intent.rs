@@ -8,6 +8,7 @@ pub(super) enum Intent<'a> {
     Switch(AgentName),
     SendTo(AgentName, &'a str),
     Delegate(AgentName, &'a str),
+    Now(&'a str),
     UnknownAgent(&'a str),
 }
 
@@ -55,6 +56,9 @@ pub(super) fn read<'a>(
 
 fn action<'a>(line: &'a str, agents: &[AgentView]) -> Intent<'a> {
     let (word, rest) = split(line);
+    if word == "now" && !rest.is_empty() {
+        return Intent::Now(rest);
+    }
     if word != "ask" || rest.is_empty() {
         return Intent::Action(line);
     }

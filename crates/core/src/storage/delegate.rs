@@ -238,7 +238,19 @@ impl Database {
 
 fn waits_behind(tx: &Tx<'_>, execution: &Execution) -> Result<bool, StorageError> {
     if !super::objective::asynchronous(tx, execution.run)? {
-        return Ok(false);
+        return Ok(tx
+            .prepare_cached(
+                "SELECT NOT (SELECT asked FROM runs WHERE id = ?2) AND EXISTS (
+                     SELECT 1 FROM sessions s INDEXED BY sessions_by_agent
+                     CROSS JOIN runs r INDEXED BY runs_by_session
+                         ON r.session_id = s.id AND r.status = 'queued'
+                     WHERE s.agent_id = (SELECT agent_id FROM sessions WHERE id = ?1)
+                       AND s.delegated = 0 AND r.asked = 1)",
+            )?
+            .query_row(
+                [execution.session.to_string(), execution.run.to_string()],
+                |row| row.get(0),
+            )?);
     }
     Ok(tx
         .prepare_cached(

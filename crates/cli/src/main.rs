@@ -84,6 +84,9 @@ pub(crate) enum Command {
         /// Return the task id once it is saved, without waiting for it
         #[arg(long)]
         detach: bool,
+        /// Answer at the current task's next step instead of after it
+        #[arg(long)]
+        now: bool,
         #[command(flatten)]
         goal: objective::GoalArgs,
     },

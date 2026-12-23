@@ -3,7 +3,7 @@ use super::*;
 /// Palette actions as `(command, description)`.
 pub(super) const CANCELLING: &str = "cancelling…";
 
-pub(in crate::tui) const ACTIONS: [(&str, &str); 32] = [
+pub(in crate::tui) const ACTIONS: [(&str, &str); 33] = [
     (
         "goal",
         "long work: approve a budget once and ren keeps going",
@@ -12,6 +12,7 @@ pub(in crate::tui) const ACTIONS: [(&str, &str); 32] = [
     ("home", "the lounge: all your agents"),
     ("new", "create an agent: new <name> <purpose>"),
     ("ask", "give another agent part of your task"),
+    ("now", "answer a message before the current task goes on"),
     ("switch", "switch agent"),
     ("conversation", "start a new conversation"),
     (
@@ -187,6 +188,11 @@ impl App {
                 self.show(View::Work);
                 self.home = true;
                 self.tile = None;
+            }
+            "now" => {
+                self.view = View::Work;
+                self.composer.set("/now ".to_owned());
+                self.composer.command = true;
             }
             "ask" => {
                 self.view = View::Work;
