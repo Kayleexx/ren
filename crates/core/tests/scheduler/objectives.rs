@@ -1165,3 +1165,22 @@ async fn a_quote_without_a_trailing_comma_and_a_double_encoded_update_are_unders
     assert_eq!(requirement(&objective, "r1")?.state, RequirementState::Done);
     Ok(())
 }
+
+#[tokio::test]
+async fn an_answer_given_too_early_is_refused_out_loud() -> TestResult {
+    let script = json!([
+        { "seen": "recorded r1: blocked", "reply": reply("finished") },
+        { "seen": "was not accepted: r1 is still open", "reply": call("p2", "progress",
+            json!({ "updates": [{ "id": "r1", "state": "blocked", "note": "cannot" }] })) },
+        { "seen": "recorded r1: pending", "reply": reply("here is my answer") },
+        { "reply": call("p1", "progress",
+            json!({ "updates": [{ "id": "r1", "text": "one", "state": "pending" }] })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client.start("main", "one part", Some(budget(8))).await?;
+    let report = client.finished(run).await?;
+    assert_eq!(report.run.result.as_deref(), Some("finished"), "{report:?}");
+    assert_eq!(report.spent.model_calls, 4);
+    Ok(())
+}

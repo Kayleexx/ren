@@ -150,6 +150,20 @@ pub(super) fn revision(tx: &Tx<'_>, root: RunId) -> Result<u32, StorageError> {
     )?)
 }
 
+fn answered_last(tx: &Tx<'_>, root: RunId) -> Result<bool, StorageError> {
+    Ok(tx
+        .query_row(
+            "SELECT tool_calls_json IS NULL FROM session_messages
+             INDEXED BY session_messages_current
+             WHERE run_id = ?1 AND role = 'assistant' AND superseded = 0 AND folded < 2
+             ORDER BY seq DESC LIMIT 1",
+            [root.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
 pub(super) fn status(
     tx: &Tx<'_>,
     root: RunId,
@@ -280,6 +294,20 @@ pub(super) fn status(
              meanwhile; if there is none, reply briefly without tools and you are woken when a \
              report arrives.\n",
             working.join(", ")
+        ));
+    }
+    let open: Vec<&str> = view
+        .requirements
+        .iter()
+        .filter(|r| r.state == RequirementState::Pending && !r.removed)
+        .map(|r| r.id.as_str())
+        .collect();
+    if working.is_empty() && !open.is_empty() && answered_last(tx, root)? {
+        text.push_str(&format!(
+            "Your last reply was not accepted: {} {} still open. Do that work now and record it \
+             with `progress` before answering again.\n",
+            open.join(", "),
+            if open.len() == 1 { "is" } else { "are" }
         ));
     }
     let calls = view.budget.calls.map_or(String::new(), |calls| {
