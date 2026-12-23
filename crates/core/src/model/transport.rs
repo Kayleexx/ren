@@ -173,9 +173,12 @@ pub(super) fn classify(
         return terminal("the provider account has no credit left for this model");
     }
     match status {
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+        StatusCode::UNAUTHORIZED => {
             terminal("the provider rejected the API key; open /model to set it again")
         }
+        StatusCode::FORBIDDEN => terminal(
+            "this key is not allowed to use this model; check the account or pick another with /model",
+        ),
         StatusCode::NOT_FOUND => terminal(
             "model or endpoint not found; install or load the model, or run `ren settings`",
         ),
@@ -275,5 +278,10 @@ mod tests {
         ] {
             assert!(matches!(kind(status, body), ModelError::Terminal(_)));
         }
+        let refused = kind(StatusCode::FORBIDDEN, "no access to this model").to_string();
+        assert!(
+            refused.contains("not allowed to use this model"),
+            "{refused}"
+        );
     }
 }
