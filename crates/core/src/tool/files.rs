@@ -7,13 +7,15 @@ mod mask;
 mod stream;
 
 use protocol::FileHit;
+use regex::bytes::{Regex, RegexBuilder};
 use rustix::fs::{CWD, Dir, FileType, Mode, OFlags, ResolveFlags, openat, openat2};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
-    io::Read,
+    io::{Read, Seek},
     os::unix::fs::MetadataExt,
     path::{Component, Path, PathBuf},
+    sync::atomic::{AtomicUsize, Ordering},
     time::{Duration, Instant},
 };
 
@@ -24,7 +26,9 @@ const SHOWN: usize = 200;
 const LEAD: usize = 60;
 const MAX_ENTRIES: usize = 500;
 const MAX_MATCHES: usize = 100;
-const MAX_VISITED: usize = 5000;
+const MAX_VISITED: usize = 200_000;
+const MAX_SCANNERS: usize = 8;
+const SKIMMED_WHOLE: u64 = 1024 * 1024;
 const MAX_DEPTH: usize = 12;
 const MAX_HITS: usize = 30;
 const MAX_REFERENCES: usize = 5;
@@ -40,6 +44,18 @@ const SEARCH_TIME: Duration = Duration::from_secs(8);
 pub(crate) const MISSING: &str = "no such file or directory";
 const SECRET_SUFFIXES: [&str; 5] = [".pem", ".key", ".p12", ".pfx", ".keystore"];
 const SECRET_PREFIXES: [&str; 4] = ["id_rsa", "id_ed25519", "id_ecdsa", "credentials"];
+
+/// Rules out files that cannot contain the query before reading them line by line.
+fn skim(query: &str, fold: bool) -> Option<Regex> {
+    if fold && !query.is_ascii() {
+        return None;
+    }
+    RegexBuilder::new(&regex::escape(query))
+        .unicode(!fold)
+        .case_insensitive(fold)
+        .build()
+        .ok()
+}
 
 fn forbidden(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
@@ -338,17 +354,80 @@ impl Sandbox {
         Ok(true)
     }
 
+    /// Every file under `start` in the order it is searched, and whether that is all of them.
+    fn files(&self, start: PathBuf) -> Result<(Vec<PathBuf>, bool), String> {
+        let mut files = Vec::new();
+        let complete = self.walk(start, |child| {
+            files.push(child.to_path_buf());
+            true
+        })?;
+        Ok((files, complete))
+    }
+
+    /// Looks through files on several threads and keeps the first `limit` results in file order.
+    fn scan<T: Send>(
+        files: &[PathBuf],
+        limit: usize,
+        deadline: Instant,
+        look: impl Fn(&Path) -> Vec<T> + Sync,
+    ) -> (Vec<T>, bool) {
+        let (next, count) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let work = || {
+            let mut kept = Vec::new();
+            while count.load(Ordering::Relaxed) < limit && Instant::now() < deadline {
+                let at = next.fetch_add(1, Ordering::Relaxed);
+                let Some(file) = files.get(at) else { break };
+                let found = look(file);
+                if !found.is_empty() {
+                    count.fetch_add(found.len(), Ordering::Relaxed);
+                    kept.push((at, found));
+                }
+            }
+            kept
+        };
+        let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+        let scanners = (cores / 2).clamp(1, MAX_SCANNERS).min(files.len().max(1));
+        let mut kept = std::thread::scope(|scope| {
+            let others: Vec<_> = (1..scanners).map(|_| scope.spawn(work)).collect();
+            let mut kept = work();
+            kept.extend(
+                others
+                    .into_iter()
+                    .flat_map(|other| other.join().unwrap_or_default()),
+            );
+            kept
+        });
+        kept.sort_unstable_by_key(|(at, _)| *at);
+        let complete = next.load(Ordering::Relaxed) >= files.len() && Instant::now() < deadline;
+        let found: Vec<T> = kept.into_iter().flat_map(|(_, found)| found).collect();
+        let complete = complete && found.len() <= limit;
+        (found.into_iter().take(limit).collect(), complete)
+    }
+
     fn matching(
         &self,
         path: &Path,
         query: &str,
         fold: bool,
+        skim: Option<&Regex>,
         deadline: Instant,
         mut found: impl FnMut(usize, u64, String) -> bool,
     ) -> Result<(), String> {
-        let file = self.open(path)?;
-        if !file.metadata().is_ok_and(|m| m.is_file()) {
+        let mut file = self.open(path)?;
+        let metadata = file.metadata().map_err(|e| e.to_string())?;
+        if !metadata.is_file() {
             return Err("not a regular file".to_owned());
+        }
+        if let Some(skim) = skim.filter(|_| metadata.len() <= SKIMMED_WHOLE) {
+            let mut whole = Vec::with_capacity(metadata.len() as usize + 1);
+            file.by_ref()
+                .take(SKIMMED_WHOLE)
+                .read_to_end(&mut whole)
+                .map_err(|e| e.to_string())?;
+            if !skim.is_match(&whole) {
+                return Ok(());
+            }
+            file.rewind().map_err(|e| e.to_string())?;
         }
         let mut carried: Vec<u8> = Vec::new();
         let mut matched = 0;
@@ -399,29 +478,36 @@ impl Sandbox {
         if query.is_empty() {
             return Err("query must not be empty".to_owned());
         }
-        let mut matches = Vec::new();
         let (found, _) = self.locate(path)?;
         let deadline = Instant::now() + SEARCH_TIME;
-        let mut visit = |child: &Path| -> Result<bool, String> {
-            self.matching(child, query, false, deadline, |number, at, line| {
-                let place = if line.len() >= SHOWN {
-                    format!("{number} (byte {at})")
-                } else {
-                    number.to_string()
-                };
-                if matches.len() < MAX_MATCHES {
-                    matches.push(format!("{}:{place}: {line}", child.display()));
-                }
-                matches.len() < MAX_MATCHES
-            })?;
-            Ok(matches.len() < MAX_MATCHES && Instant::now() < deadline)
-        };
         let file = self.open(&found)?;
-        let complete = if file.metadata().is_ok_and(|m| m.is_file()) {
-            visit(&found)?
+        let skim = skim(query, false);
+        let (files, listed) = if file.metadata().is_ok_and(|m| m.is_file()) {
+            (vec![found], true)
         } else {
-            self.walk(found.clone(), |child| visit(child).unwrap_or(true))?
+            self.files(found)?
         };
+        let (mut matches, scanned) = Self::scan(&files, MAX_MATCHES, deadline, |child| {
+            let mut here = Vec::new();
+            let _ = self.matching(
+                child,
+                query,
+                false,
+                skim.as_ref(),
+                deadline,
+                |number, at, line| {
+                    let place = if line.len() >= SHOWN {
+                        format!("{number} (byte {at})")
+                    } else {
+                        number.to_string()
+                    };
+                    here.push(format!("{}:{place}: {line}", child.display()));
+                    here.len() < MAX_MATCHES
+                },
+            );
+            here
+        });
+        let complete = listed && scanned;
         if matches.is_empty() {
             matches.push("no matches".to_owned());
         }
@@ -433,30 +519,43 @@ impl Sandbox {
 
     pub fn find(&self, query: &str, contents: bool) -> Vec<FileHit> {
         let query = query.trim().to_lowercase();
-        let mut named = Vec::new();
-        let mut inside = Vec::new();
         let deadline = Instant::now() + SEARCH_TIME;
-        let walked = self.walk(PathBuf::from("."), |child| {
-            let path = child.display().to_string();
-            let lower = path.to_lowercase();
-            if query.split_whitespace().all(|word| lower.contains(word)) {
-                named.push(path.clone());
-            }
-            if contents && query.chars().count() >= 3 && inside.len() < MAX_HITS {
-                let _ = self.matching(child, &query, true, deadline, |number, _, line| {
-                    inside.push(FileHit {
-                        path: path.clone(),
-                        line: u32::try_from(number).ok(),
-                        excerpt: line.chars().take(120).collect(),
-                    });
-                    false
-                });
-            }
-            true
-        });
-        if walked.is_err() {
+        let Ok((files, _)) = self.files(PathBuf::from(".")) else {
             return Vec::new();
-        }
+        };
+        let mut named: Vec<String> = files
+            .iter()
+            .map(|child| child.display().to_string())
+            .filter(|path| {
+                let lower = path.to_lowercase();
+                query.split_whitespace().all(|word| lower.contains(word))
+            })
+            .collect();
+        let skim = skim(&query, true);
+        let inside = if contents && query.chars().count() >= 3 {
+            Self::scan(&files, MAX_HITS, deadline, |child| {
+                let mut hit = Vec::new();
+                let _ = self.matching(
+                    child,
+                    &query,
+                    true,
+                    skim.as_ref(),
+                    deadline,
+                    |number, _, line| {
+                        hit.push(FileHit {
+                            path: child.display().to_string(),
+                            line: u32::try_from(number).ok(),
+                            excerpt: line.chars().take(120).collect(),
+                        });
+                        false
+                    },
+                );
+                hit
+            })
+            .0
+        } else {
+            Vec::new()
+        };
         let base = |path: &str| path.rsplit('/').next().unwrap_or(path).to_lowercase();
         named.sort_by_key(|path| (!base(path).starts_with(&query), path.len(), path.clone()));
         named
@@ -574,6 +673,31 @@ mod tests {
     use std::{fs, os::unix::fs::symlink};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn search_covers_thousands_of_files_and_keeps_one_order() -> TestResult {
+        let temp = tempfile::tempdir()?;
+        for folder in 0..70 {
+            let directory = temp.path().join(format!("d{folder:02}"));
+            fs::create_dir(&directory)?;
+            for file in 0..100 {
+                let text = match (folder, file) {
+                    (0, 99) => "only here",
+                    _ if file % 50 == 0 => "a marker here",
+                    _ => "nothing",
+                };
+                fs::write(directory.join(format!("f{file:02}")), text)?;
+            }
+        }
+        let sandbox = Sandbox::new(temp.path().to_path_buf(), temp.path().join("data"));
+        let first = sandbox.search("marker", ".")?;
+        assert_eq!(first.lines().count(), MAX_MATCHES + 1, "{first}");
+        for _ in 0..5 {
+            assert_eq!(sandbox.search("marker", ".")?, first);
+        }
+        assert_eq!(sandbox.search("only here", ".")?, "d00/f99:1: only here");
+        Ok(())
+    }
 
     #[test]
     fn no_read_or_search_returns_a_credential_from_any_position() -> TestResult {
@@ -748,6 +872,44 @@ mod tests {
                 .read("blob", None, None, Some(2_999_000), 4096)
                 .is_err()
         );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod scale {
+    use super::*;
+
+    #[test]
+    #[ignore = "needs REN_SEARCH_ROOT"]
+    fn search_a_large_workspace() -> Result<(), String> {
+        let Some(root) = std::env::var_os("REN_SEARCH_ROOT") else {
+            return Err("set REN_SEARCH_ROOT".to_owned());
+        };
+        let sandbox = Sandbox::new(PathBuf::from(root), PathBuf::from("/nonexistent"));
+        for query in [
+            "the_needle_is_here",
+            "absent_word_entirely",
+            "config server",
+        ] {
+            let started = Instant::now();
+            let found = sandbox.search(query, ".")?;
+            let searched = started.elapsed();
+            let started = Instant::now();
+            let hits = sandbox.find(query, true).len();
+            println!(
+                "{query:<22} search_files {searched:>9.2?} {:>3} lines | ctrl+k {:>9.2?} {hits} hits | {}",
+                found.lines().count(),
+                started.elapsed(),
+                found
+                    .lines()
+                    .last()
+                    .unwrap_or_default()
+                    .chars()
+                    .take(70)
+                    .collect::<String>()
+            );
+        }
         Ok(())
     }
 }
