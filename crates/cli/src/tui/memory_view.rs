@@ -299,7 +299,7 @@ fn list(theme: &Theme, page: &MemoryPage, frame: &mut Frame<'_>, area: Rect) {
     let shown = window(page.index, count, (room / 3).max(1));
     for (offset, at) in shown.enumerate() {
         let y = area.y + (first_row + offset * 3) as u16;
-        if y + 1 < area.bottom() {
+        if y + 1 < area.bottom() && !page.graph_focused() {
             theme.target(Rect::new(area.x, y, area.width, 2), Click::Row(at));
         }
     }

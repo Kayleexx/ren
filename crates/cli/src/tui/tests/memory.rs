@@ -173,3 +173,26 @@ fn typing_a_name_asks_once_at_a_time_and_enter_follows_the_suggestion() -> TestR
         if matches!(&ask.graph, Some((_, query)) if query.entity.as_deref() == Some("sqlite")))));
     Ok(())
 }
+
+#[test]
+fn connections_never_act_on_a_note_they_do_not_show() -> TestResult {
+    let mut app = app()?;
+    app.show(View::Memory);
+    remembered(&mut app, MemoryStatus::Current)?;
+    screen(&app, 120, 30)?;
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.memory.open, None);
+    press(&mut app, KeyCode::Char('f'));
+    assert!(!app.memory.confirming);
+
+    press(&mut app, KeyCode::Left);
+    press(&mut app, KeyCode::Left);
+    remembered(&mut app, MemoryStatus::Current)?;
+    press(&mut app, KeyCode::Enter);
+    assert!(app.memory.open.is_some());
+    app.memory.go(crate::tui::memory::Mode::Connections);
+    assert_eq!(app.memory.open, None);
+    Ok(())
+}

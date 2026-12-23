@@ -244,6 +244,9 @@ impl MemoryPage {
     }
 
     pub(super) fn go(&mut self, mode: Mode) -> Key {
+        self.cancel_input();
+        self.open = None;
+        self.graph_source_return = None;
         self.mode = mode;
         self.index = 0;
         Key::Ask(self.ask(None))
@@ -336,7 +339,7 @@ impl MemoryPage {
             }
             KeyCode::Left => 2,
             KeyCode::Right => 1,
-            KeyCode::Enter => {
+            KeyCode::Enter if self.mode != Mode::Connections => {
                 self.open = self.selected();
                 self.scroll = 0;
                 return match self.open {
@@ -378,6 +381,7 @@ impl MemoryPage {
                 self.index = 0;
                 return Key::Ask(self.ask(None));
             }
+            KeyCode::Enter => return Key::Done,
             _ => return Key::Ignored,
         };
         let at = MODES.iter().position(|(m, _)| *m == self.mode).unwrap_or(0);
