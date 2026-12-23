@@ -268,6 +268,13 @@ const THINK: &str = "<think>";
 const THOUGHT: &str = "</think>";
 const LONE_THOUGHT: &str = "\n</think>\n";
 
+fn tool_name(mut name: String) -> String {
+    if let Some(marker) = name.find("<|") {
+        name.truncate(marker);
+    }
+    name
+}
+
 impl Stream {
     fn text(&mut self, text: &str, draft: &(dyn Fn(&str) + Send + Sync)) {
         self.content.push_str(text);
@@ -391,7 +398,7 @@ impl Stream {
                 } else {
                     call.id
                 },
-                name: call.name,
+                name: tool_name(call.name),
                 arguments: serde_json::from_str(&call.arguments)
                     .unwrap_or(Value::String(call.arguments)),
                 origin: None,
@@ -502,6 +509,15 @@ mod tests {
         let other = body(ServerKind::LmStudio, true)?;
         assert!(other["reasoning_effort"].is_null() && other["response_format"].is_null());
         Ok(())
+    }
+
+    #[test]
+    fn a_format_marker_is_not_part_of_a_tool_name() {
+        assert_eq!(
+            tool_name("progress<|channel|>commentary".into()),
+            "progress"
+        );
+        assert_eq!(tool_name("read_file".into()), "read_file");
     }
 
     #[test]

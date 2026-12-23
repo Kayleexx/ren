@@ -1277,3 +1277,33 @@ async fn a_kept_goal_says_which_part_stopped_holding_without_asking_a_model() ->
     assert_eq!(spent.spent.calls, calls);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_quote_sent_line_by_line_counts_only_when_the_lines_are_together() -> TestResult {
+    let script = json!([
+        { "seen": "not usable as evidence: invented", "reply": reply("noted") },
+        { "seen": "recorded r2", "reply": call("p3", "progress", json!({ "updates": [
+            { "id": "r3", "text": "three", "state": "done",
+              "evidence": ["pub enum Rejected {", "invented"] } ] })) },
+        { "seen": "TooLarge,", "reply": call("p2", "progress", json!({ "updates": [
+            { "id": "r1", "text": "one", "state": "done",
+              "evidence": ["pub enum Rejected {", "    Empty,", "    TooLarge,", "}"] },
+            { "id": "r2", "text": "two", "state": "done",
+              "evidence": ["Rejected {\\n    Empty,\\n    TooLarge,\\n}"] } ] })) },
+        { "reply": call("p1", "read_file", json!({ "path": "upload.rs" })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    std::fs::write(
+        fixture.temp.path().join("work/upload.rs"),
+        "pub enum Rejected {\n    Empty,\n    TooLarge,\n}\n",
+    )?;
+    let client = fixture.start().await?;
+    let run = client.start("main", "name them", Some(budget(4))).await?;
+    let report = client.finished(run).await?;
+    let objective = report.objective.ok_or("no objective")?;
+    for id in ["r1", "r2"] {
+        assert_eq!(requirement(&objective, id)?.state, RequirementState::Done);
+    }
+    assert!(requirement(&objective, "r3").is_err(), "{objective:?}");
+    Ok(())
+}

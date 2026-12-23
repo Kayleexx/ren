@@ -137,6 +137,10 @@ pub(crate) fn needle(quote: &str) -> String {
         .fold(joined, |text, (from, to)| text.replace(from, to))
 }
 
+fn unescaped(quote: &str) -> String {
+    quote.replace("\\n", "\n").replace("\\t", "\t")
+}
+
 fn resolve(tx: &Tx<'_>, root: RunId, evidence: &str) -> Result<Option<String>, StorageError> {
     match found(tx, root, evidence)? {
         Some(call) if permitted(tx, root, &call)? => Ok(Some(call)),
@@ -701,14 +705,25 @@ fn check_update(
             }
         }
     }
-    let cited = if waived { &[][..] } else { &update.evidence };
+    let mut cited = if waived { &[][..] } else { &update.evidence };
+    if cited.len() > 1
+        && let Some(call) = quoted_in(tx, root, &needle(&unescaped(&cited.join("\n"))))?
+        && permitted(tx, root, &call)?
+    {
+        calls.push(call);
+        cited = &[];
+    }
     let lines = if state == RequirementState::Done {
         named_lines(tx, root, text)?
     } else {
         Vec::new()
     };
     for evidence in cited {
-        match resolve(tx, root, evidence)? {
+        let found = match resolve(tx, root, evidence)? {
+            None if evidence.contains("\\n") => resolve(tx, root, &unescaped(evidence))?,
+            found => found,
+        };
+        match found {
             Some(call) if !calls.contains(&call) => calls.push(call),
             Some(_) => {}
             None if state != RequirementState::Done => {}
