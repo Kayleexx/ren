@@ -1,4 +1,5 @@
 use super::mask;
+use regex::bytes::Regex;
 use std::{
     fs::File,
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
@@ -147,7 +148,13 @@ fn by_byte(mut file: &File, wanted: u64, lines: usize, room: usize) -> Result<Fo
     })
 }
 
-pub(super) fn window(file: &File, from: From, lines: usize, room: usize) -> Result<String, String> {
+pub(super) fn window(
+    file: &File,
+    from: From,
+    lines: usize,
+    room: usize,
+    known: Option<&Regex>,
+) -> Result<String, String> {
     let Found {
         bytes: mut found,
         mut start,
@@ -160,7 +167,7 @@ pub(super) fn window(file: &File, from: From, lines: usize, room: usize) -> Resu
     if found.contains(&0) {
         return Err("binary file".to_owned());
     }
-    let masked = masked(file, start, &mut found)?;
+    let masked = masked(file, start, &mut found, known)?;
     let lead = found
         .iter()
         .take(3)
@@ -192,7 +199,12 @@ pub(super) fn window(file: &File, from: From, lines: usize, room: usize) -> Resu
     ))
 }
 
-pub(super) fn masked(file: &File, start: u64, found: &mut [u8]) -> Result<bool, String> {
+pub(super) fn masked(
+    file: &File,
+    start: u64,
+    found: &mut [u8],
+    known: Option<&Regex>,
+) -> Result<bool, String> {
     let failed = |error: std::io::Error| error.to_string();
     let lead = start.min(mask::BEFORE as u64) as usize;
     let mut around = vec![0; lead];
@@ -205,7 +217,7 @@ pub(super) fn masked(file: &File, start: u64, found: &mut [u8]) -> Result<bool, 
         .map_err(failed)?;
     around.extend_from_slice(&after[..read]);
     let before = around[lead..lead + found.len()].to_vec();
-    mask::mask(&mut around);
+    mask::mask(&mut around, known);
     found.copy_from_slice(&around[lead..lead + found.len()]);
     Ok(before != found)
 }

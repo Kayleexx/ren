@@ -1,0 +1,73 @@
+use regex::bytes::{Regex, RegexBuilder};
+use std::collections::BTreeSet;
+
+pub(super) const MAX_FILES: usize = 50;
+pub(super) const MAX_FILE_BYTES: u64 = 64 * 1024;
+pub(super) const MAX_DEPTH: usize = 3;
+pub(super) const MAX_VISITED: usize = 5000;
+const MAX_VALUES: usize = 500;
+const MIN_VALUE: usize = 8;
+const MAX_VALUE: usize = 4096;
+
+pub(super) fn holds_secrets(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.starts_with(".env") && !name.ends_with(".example") && !name.ends_with(".sample")
+        || name.starts_with("credentials")
+        || name.starts_with("id_") && !name.ends_with(".pub")
+        || name.ends_with(".pem")
+        || name.ends_with(".key")
+}
+
+fn secret(value: &str) -> bool {
+    let plain_word = value
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c == '_' || c == '-');
+    (MIN_VALUE..=MAX_VALUE).contains(&value.len())
+        && !plain_word
+        && !value.chars().all(|c| c.is_ascii_digit() || c == '.')
+        && !value.starts_with(['/', '.', '~', '$', '<', '{'])
+        && (!value.contains("://") || value.contains('@'))
+        && !value.starts_with("-----")
+}
+
+fn collect(text: &str, values: &mut BTreeSet<String>) {
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with(['#', ';', '[']) {
+            continue;
+        }
+        let assigned = line
+            .split_once('=')
+            .filter(|(name, _)| !name.contains(' ') || name.starts_with("export "))
+            .or_else(|| line.split_once(": "))
+            .map(|(_, value)| value.trim().trim_matches(['"', '\'', ',']));
+        let whole = line.len() >= 20 && !line.contains([' ', '=', ':']);
+        for value in assigned.into_iter().chain(whole.then_some(line)) {
+            if secret(value) && values.len() < MAX_VALUES {
+                values.insert(value.to_owned());
+            }
+            let password = value
+                .split_once("://")
+                .and_then(|(_, rest)| rest.split_once('@'))
+                .and_then(|(user, _)| user.split_once(':'))
+                .map(|(_, password)| password);
+            if let Some(password) = password.filter(|p| p.len() >= MIN_VALUE) {
+                values.insert(password.to_owned());
+            }
+        }
+    }
+}
+
+pub(super) fn pattern(texts: &[String]) -> Option<Regex> {
+    let mut values = BTreeSet::new();
+    for text in texts {
+        collect(text, &mut values);
+    }
+    if values.is_empty() {
+        return None;
+    }
+    let either: Vec<String> = values.iter().map(|value| regex::escape(value)).collect();
+    RegexBuilder::new(&either.join("|"))
+        .size_limit(64 * 1024 * 1024)
+        .build()
+        .ok()
+}

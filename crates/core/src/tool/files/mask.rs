@@ -193,8 +193,15 @@ fn secret(found: &Captures<'_>, check: Check) -> Option<(usize, usize)> {
 }
 
 /// Overwrites credentials with `*`, keeping every byte position.
-pub(super) fn mask(bytes: &mut [u8]) -> bool {
+pub(super) fn mask(bytes: &mut [u8], known: Option<&Regex>) -> bool {
     let mut spans = key_blocks(bytes);
+    if let Some(known) = known {
+        spans.extend(
+            known
+                .find_iter(bytes)
+                .map(|found| (found.start(), found.end())),
+        );
+    }
     if HINT.as_ref().is_none_or(|hint| hint.is_match(bytes)) {
         for (rule, check) in RULES.iter() {
             spans.extend(
@@ -221,7 +228,7 @@ mod tests {
 
     fn shown(text: &str) -> String {
         let mut bytes = text.as_bytes().to_vec();
-        mask(&mut bytes);
+        mask(&mut bytes, None);
         String::from_utf8_lossy(&bytes).into_owned()
     }
 

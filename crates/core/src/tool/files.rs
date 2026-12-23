@@ -3,6 +3,7 @@
 //! Paths are opened with `openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS)`, so the kernel itself
 //! refuses escapes without a check-then-open race. Hidden and credential-like names are refused.
 
+mod known;
 mod mask;
 mod stream;
 
@@ -15,7 +16,10 @@ use std::{
     io::{Read, Seek},
     os::unix::fs::MetadataExt,
     path::{Component, Path, PathBuf},
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -77,11 +81,72 @@ pub struct Sandbox {
     root: PathBuf,
     /// Ren's own data, which is never readable even if it lies inside the root.
     excluded: PathBuf,
+    known: Arc<OnceLock<Option<Regex>>>,
 }
 
 impl Sandbox {
     pub fn new(root: PathBuf, excluded: PathBuf) -> Self {
-        Self { root, excluded }
+        Self {
+            root,
+            excluded,
+            known: Arc::default(),
+        }
+    }
+
+    fn known(&self) -> Option<&Regex> {
+        self.known
+            .get_or_init(|| known::pattern(&self.hidden_texts()))
+            .as_ref()
+    }
+
+    fn hidden_texts(&self) -> Vec<String> {
+        let mut texts = Vec::new();
+        let mut pending = vec![(PathBuf::from("."), 0)];
+        let mut visited = 0;
+        while let Some((directory, depth)) = pending.pop() {
+            let Ok(opened) = self.open(&directory) else {
+                continue;
+            };
+            let Ok(entries) = Dir::read_from(&opened) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let Ok(name) = entry.file_name().to_str() else {
+                    continue;
+                };
+                visited += 1;
+                if visited > known::MAX_VISITED || texts.len() >= known::MAX_FILES {
+                    return texts;
+                }
+                let child = if directory == Path::new(".") {
+                    PathBuf::from(name)
+                } else {
+                    directory.join(name)
+                };
+                match entry.file_type() {
+                    FileType::Directory
+                        if depth < known::MAX_DEPTH
+                            && !name.starts_with('.')
+                            && !GENERATED.contains(&name) =>
+                    {
+                        pending.push((child, depth + 1));
+                    }
+                    FileType::RegularFile if known::holds_secrets(name) => {
+                        let mut text = String::new();
+                        if let Ok(file) = self.open(&child)
+                            && file
+                                .take(known::MAX_FILE_BYTES)
+                                .read_to_string(&mut text)
+                                .is_ok()
+                        {
+                            texts.push(text);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        texts
     }
 
     pub(crate) fn evidence_path(&self, path: &str) -> Result<(&Path, PathBuf), String> {
@@ -253,7 +318,8 @@ impl Sandbox {
                 stream::From::Byte,
             );
             let room = room.saturating_sub(HEADER_ROOM).clamp(1, WINDOW);
-            let text = stream::window(&file, from, limit.unwrap_or(usize::MAX), room)?;
+            let text =
+                stream::window(&file, from, limit.unwrap_or(usize::MAX), room, self.known())?;
             let after = file.metadata().map_err(|e| e.to_string())?;
             if (after.len(), after.mtime(), after.mtime_nsec())
                 != (before.len(), before.mtime(), before.mtime_nsec())
@@ -263,7 +329,7 @@ impl Sandbox {
             return Ok(noted(note, text));
         }
         let mut bytes = Self::text(file)?.into_bytes();
-        let masked = mask::mask(&mut bytes);
+        let masked = mask::mask(&mut bytes, self.known());
         let mut text = String::from_utf8_lossy(&bytes).into_owned();
         if offset.is_some() || limit.is_some() {
             text = text
@@ -445,7 +511,7 @@ impl Sandbox {
             let mut shown = std::borrow::Cow::Borrowed(&carried[..]);
             if seek(&String::from_utf8_lossy(&carried)).is_some() {
                 let start = piece.at.saturating_sub(carry as u64);
-                if let Err(error) = stream::masked(&file, start, shown.to_mut()) {
+                if let Err(error) = stream::masked(&file, start, shown.to_mut(), self.known()) {
                     failed = Some(error);
                     return false;
                 }
@@ -698,6 +764,28 @@ mod tests {
             assert_eq!(sandbox.search("marker", ".")?, first);
         }
         assert_eq!(sandbox.search("only here", ".")?, "d00/f99:1: only here");
+        Ok(())
+    }
+
+    #[test]
+    fn a_value_from_a_hidden_settings_file_is_masked_wherever_it_shows_up() -> TestResult {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("work");
+        fs::create_dir_all(root.join("service"))?;
+        fs::write(
+            root.join("service/.env"),
+            "HANDLE=\"zq9-internal-handle-77\"\nMODE=production\nPORT=8080\n",
+        )?;
+        let text = "let a = \"zq9-internal-handle-77\";\n// production, port 8080\n";
+        fs::write(root.join("app.rs"), text)?;
+        let sandbox = Sandbox::new(root, temp.path().join("data"));
+        let whole = sandbox.read("app.rs", None, None, None, 4096)?;
+        assert!(!whole.contains("internal-handle"), "{whole}");
+        assert!(whole.contains("production, port 8080"), "{whole}");
+        let part = sandbox.read("app.rs", None, None, Some(14), 4096)?;
+        assert!(!part.contains("handle-77"), "{part}");
+        assert_eq!(sandbox.search("zq9-", "app.rs")?, "no matches");
+        assert!(sandbox.search("let a", "app.rs")?.contains("****"));
         Ok(())
     }
 
