@@ -3,7 +3,7 @@ use super::{
     overlay::Rows,
     theme::{Theme, window, wrap},
 };
-use protocol::{ObjectiveView, RequirementState, RunView, state::RunState};
+use protocol::{ObjectiveView, RequirementState, RunView, Support, state::RunState};
 use ratatui::{
     crossterm::event::KeyCode,
     style::Style,
@@ -322,6 +322,9 @@ pub(super) fn lines(
         let mut how = match (&r.assignee, r.support) {
             _ if r.removed => "removed by you".to_owned(),
             (Some(agent), _) => format!("@{agent} is working on it"),
+            (None, Some(Support::Current)) if run.status == RunState::Completed => {
+                "current when it finished".to_owned()
+            }
             (None, Some(support)) => support.label().to_owned(),
             (None, None) => r.state.as_str().to_owned(),
         };

@@ -566,7 +566,7 @@ fn keys(page: &TaskPage, sep: &str) -> String {
         keys.push("u continue".to_owned());
     }
     if keepable(run) {
-        keys.push("k check it still holds".to_owned());
+        keys.push("k recheck".to_owned());
     }
     keys.join(&format!(" {sep} "))
 }
