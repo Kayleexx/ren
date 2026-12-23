@@ -127,7 +127,11 @@ pub(crate) fn repair_summary(view: &RepairView) -> String {
     if kept + redone == 0 {
         return "replayed from where it changed".to_owned();
     }
-    format!("kept {kept} finished step(s), refreshed {redone}")
+    if kept == 0 {
+        format!("refreshed {redone} tool result(s)")
+    } else {
+        format!("kept {kept} and refreshed {redone} tool result(s)")
+    }
 }
 
 pub(crate) fn repair_totals(view: &RepairView) -> String {

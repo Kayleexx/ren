@@ -48,6 +48,8 @@ fn avatars_follow_records_hide_with_the_mascot_and_stop_for_reduced_motion() -> 
         created_at: protocol::Timestamp(0),
         parent: None,
         waiting: None,
+        repaired: false,
+        outdated: false,
     }];
     theme.next_frame();
     terminal.draw(|frame| draw(&app, &theme, frame))?;

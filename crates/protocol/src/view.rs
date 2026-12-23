@@ -108,6 +108,12 @@ pub struct RunView {
     pub parent: Option<RunId>,
     /// Why an unfinished run is not progressing.
     pub waiting: Option<String>,
+    /// Part of it was redone because something it used changed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub repaired: bool,
+    /// Something behind its answer has changed since.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outdated: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

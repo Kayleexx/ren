@@ -326,6 +326,8 @@ fn a_local_model_that_cannot_keep_up_is_pointed_out_but_never_replaced() -> Test
         created_at: protocol::Timestamp(0),
         parent: None,
         waiting: None,
+        repaired: false,
+        outdated: false,
     }];
     let shown = screen(&app, 100, 30)?;
     assert!(

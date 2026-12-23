@@ -13,6 +13,8 @@ fn history_opens_a_finished_task_and_status_is_a_screen() -> TestResult {
         created_at: protocol::Timestamp(0),
         parent: None,
         waiting: None,
+        repaired: false,
+        outdated: false,
     };
     app.runs = vec![finished.clone()];
     press(&mut app, KeyCode::Char('/'));
@@ -351,5 +353,33 @@ fn runs_lists_by_state_previews_the_chosen_task_and_follows_ctrl_l() -> TestResu
     assert!(press(&mut app, KeyCode::Char('s')).is_empty(), "finished");
     press(&mut app, KeyCode::Char('/'));
     assert!(matches!(app.overlay, Some(Overlay::History { .. })));
+    Ok(())
+}
+
+#[test]
+fn the_task_list_says_which_work_was_redone_or_has_gone_stale() -> TestResult {
+    let mut app = app()?;
+    let run = |n: u128, repaired, outdated| protocol::RunView {
+        id: RunId::new(Uuid::from_u128(n)),
+        agent: AgentName::main(),
+        input: format!("job {n}"),
+        status: RunState::Completed,
+        result: None,
+        error: None,
+        created_at: protocol::Timestamp(0),
+        parent: None,
+        waiting: None,
+        repaired,
+        outdated,
+    };
+    app.runs = vec![
+        run(1, true, false),
+        run(2, false, true),
+        run(3, false, false),
+    ];
+    app.show(View::Runs);
+    let shown = screen(&app, 120, 30)?;
+    assert!(shown.contains("repaired  @main"), "{shown}");
+    assert!(shown.contains("out of date  @main"), "{shown}");
     Ok(())
 }

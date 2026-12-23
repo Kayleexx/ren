@@ -342,6 +342,11 @@ pub(super) fn lines(
             lines.push(Line::styled(format!("  {line}"), style));
         }
     }
+    for change in &objective.history {
+        for line in wrap(&format!("changed  {change}"), width.saturating_sub(2)) {
+            lines.push(Line::styled(format!("  {line}"), theme.attention));
+        }
+    }
     let spent = objective.spent;
     let budget = objective.budget;
     let calls = budget

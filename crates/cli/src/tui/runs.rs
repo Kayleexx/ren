@@ -151,7 +151,12 @@ fn row(app: &App, theme: &Theme, run: &RunView, chosen: bool, width: usize) -> L
         .replace(" ago", "")
         .replace("just now", "now");
     let nested = if run.parent.is_some() { "  " } else { "" };
-    let tail = who.chars().count() + when.chars().count() + 2;
+    let tag = match (run.outdated, run.repaired) {
+        (true, _) => "out of date  ",
+        (false, true) => "repaired  ",
+        (false, false) => "",
+    };
+    let tail = tag.len() + who.chars().count() + when.chars().count() + 2;
     let room = width.saturating_sub(tail + nested.len() + 5).max(6);
     let text = fit(&run.input, room, theme.glyphs.ellipsis);
     let used = 4 + nested.len() + Span::raw(text.as_str()).width() + tail;
@@ -162,6 +167,7 @@ fn row(app: &App, theme: &Theme, run: &RunView, chosen: bool, width: usize) -> L
             Span::styled(format!("{symbol} "), tone),
             Span::raw(format!("{nested}{text}")),
             Span::raw(" ".repeat(width.saturating_sub(used).max(1))),
+            Span::styled(tag, theme.attention),
             Span::styled(format!("{who}  "), theme.muted),
             Span::styled(when, theme.muted),
         ],

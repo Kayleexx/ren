@@ -359,6 +359,8 @@ fn only_agents_that_are_really_busy_are_counted_as_working() -> TestResult {
         created_at: protocol::Timestamp(0),
         parent: None,
         waiting: None,
+        repaired: false,
+        outdated: false,
     };
     app.runs = vec![run(1, RunState::Waiting)];
     assert_eq!(app.busy(), 0);

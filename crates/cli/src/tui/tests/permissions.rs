@@ -36,6 +36,8 @@ fn questions_news_and_delegated_work_come_from_records_and_need_a_deliberate_ans
             created_at: protocol::Timestamp(0),
             parent: parent.map(|p| RunId::new(Uuid::from_u128(p))),
             waiting: (status == RunState::Waiting).then(|| "waiting on other agents".to_owned()),
+            repaired: false,
+            outdated: false,
         })
     };
     let parent = run(1, "main", None, RunState::Waiting)?;
@@ -316,6 +318,8 @@ fn quiet_hides_finished_work_but_never_what_needs_the_user() -> TestResult {
             created_at: protocol::Timestamp(0),
             parent: None,
             waiting: None,
+            repaired: false,
+            outdated: false,
         },
     };
     let view = |stopped| protocol::ActivityView {
@@ -383,6 +387,8 @@ fn something_put_off_stays_listed_survives_a_restart_and_is_never_answered() -> 
             created_at: protocol::Timestamp(0),
             parent: None,
             waiting: None,
+            repaired: false,
+            outdated: false,
         },
     };
     let view = |approvals| protocol::ActivityView {
@@ -456,6 +462,8 @@ fn a_goal_stopped_for_you_is_not_cancelled_by_clearing_a_draft_or_shown_as_worki
         created_at: protocol::Timestamp(0),
         parent: None,
         waiting: None,
+        repaired: false,
+        outdated: false,
     }];
     app.conversation = vec![said(run, None)];
     app.attention.apply(Some(protocol::ActivityView {

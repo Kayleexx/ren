@@ -21,6 +21,8 @@ fn renders_draft_memory_offline_and_sanitizes_output() -> TestResult {
             created_at: protocol::Timestamp(0),
             parent: None,
             waiting: None,
+            repaired: false,
+            outdated: false,
         }],
         conversation: Some(vec![MessageView {
             run,
@@ -397,7 +399,7 @@ fn the_budget_card_and_an_objective_page_fit_every_size_and_say_what_they_mean()
         goal,
         revision: 2,
         goal_revision: 2,
-        history: Vec::new(),
+        history: vec!["revision 2: you changed r1".to_owned()],
         budget: protocol::Preset::Standard.budget(&protocol::ModelSettings::Mock {
             script: "/s".into(),
         }),
@@ -438,6 +440,10 @@ fn the_budget_card_and_an_objective_page_fit_every_size_and_say_what_they_mean()
         }
     }
     let shown = drawn(&app, &plain, 120, 60)?;
+    assert!(
+        shown.contains("changed  revision 2: you changed r1"),
+        "{shown}"
+    );
     for expected in [
         "found nothing new",
         "earlier goal",
