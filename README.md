@@ -11,6 +11,7 @@ Ren is written in Rust. It runs on Linux. It is early software: useful today, an
 - **Keeps working.** A small background program (`rend`) does the work. Close the window and it carries on. If it is killed, unfinished tasks pick up where they stopped, without repeating steps already recorded.
 - **Gives you several agents.** `main` is there from the start. Make more, each with its own job.
 - **Remembers.** Facts, methods and past tasks, each with where it came from. You can search, correct and forget them.
+- **Dreams when idle.** It looks back over finished tasks and suggests what to remember. It changes nothing without your OK.
 - **Finishes big jobs.** Give it a goal and a budget. It breaks the goal into requirements, uses helpers, and only says "done" when each one is backed by evidence.
 - **Asks before acting.** Permissions are set per agent and per tool.
 - **Redoes only what went stale.** If a file or note a task relied on changes before the answer is accepted, the affected steps run again.
@@ -120,8 +121,17 @@ Open **Memory** with `tab`.
 - `a` adds a note. `/` searches.
 - Open a note with `enter`: `e` corrects it, `f` forgets it, `p` shares it or makes it private, `g` shows where it was used.
 - `left` and `right` switch between **remembered**, **changes** and **connections**.
-- `l` turns learning from conversations on or off. With a local model it is on; with a hosted model it is off, because it costs tokens.
-- Notes Ren is not sure about wait for you: `y` accepts, `n` rejects.
+- Suggestions wait for you: `y` accepts, `n` rejects. A rejected or forgotten note is not saved again unless you say it again.
+- A note saves itself only when it uses your own words. Anything taken from a file or thought up by the model is a suggestion.
+- If a note came from a file and the file no longer says it, it shows **source changed** and is not used until the file says it again.
+
+#### Learning and dreaming
+
+Ren can learn from each conversation, and *dream*: look back over several finished tasks at once. Dreaming happens after five new tasks or a finished goal, only when nothing else is running.
+
+- `l` switches the mode: **auto** (runs with a local model, spends nothing with a hosted one), **on** (hosted too), **manual** (only when you ask) and **off**.
+- `d` dreams now. `D` goes through all older tasks; press it again to stop.
+- Hosted models stop at 20,000 tokens a day. Change it with `ren memory learning --limit 50000`.
 
 A note belongs to one agent unless you share it. Forgetting also removes it from the backups Ren made before upgrades. It stays in your task history and in backups you made yourself.
 
@@ -153,6 +163,7 @@ ren work                                      # recent tasks
 ren inspect <id>                              # what a task did
 ren keep <id>                                 # keep a finished result checked (--off to stop)
 ren check                                     # exits 3 if a kept result broke
+ren memory dream                              # suggest what to remember (--deep, --stop)
 ren doctor                                    # check the installation
 ren shutdown                                  # stop the background program
 ```
@@ -181,6 +192,8 @@ To go back, run `ren shutdown`, copy that file to `ren.db` inside a **new** priv
 - File search skips what `.gitignore` excludes, covers up to 200,000 files and stops after 8 seconds.
 - Memory search matches words, not meaning.
 - Ren does not check facts. Answers are only as good as the model.
+- A note in your own words is not proven true, and a reworded copy of a rejected note can be suggested again.
+- Files read by searching are not rechecked for notes, only files read directly.
 - A rule is an instruction the model can ignore. Use permissions for anything that must not happen.
 - Crashes are covered. Power loss is untested.
 

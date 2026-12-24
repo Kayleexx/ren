@@ -528,12 +528,17 @@ fn step_lines(
                 ModelSettings::OpenaiCompatible { name, .. } => name.as_str().to_owned(),
                 ModelSettings::Mock { .. } => report.settings.describe(),
             };
-            let (provider, privacy) = if report.settings.is_local() {
-                ("a server on this machine", "Prompts stay on this machine.")
+            let (provider, privacy, memory) = if report.settings.is_local() {
+                (
+                    "a server on this machine",
+                    "Prompts stay on this machine.",
+                    "learns and dreams when idle, at no charge",
+                )
             } else {
                 (
                     "a hosted server, which may charge you",
                     "Prompts, history and files your agents read leave this machine.",
+                    "no extra model calls until you turn learning on",
                 )
             };
             let rows = [
@@ -542,6 +547,7 @@ fn step_lines(
                 ("workspace", theme.path(&app.directory)),
                 ("agents may", "read the workspace, not change it".to_owned()),
                 ("privacy", privacy.to_owned()),
+                ("memory", memory.to_owned()),
             ];
             for (name, value) in rows {
                 for (n, part) in wrap(&value, usize::from(width).saturating_sub(12))
