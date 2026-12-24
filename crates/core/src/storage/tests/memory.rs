@@ -481,6 +481,25 @@ fn learning_publishes_once_and_only_quoted_claims_become_current() -> Outcome {
 }
 
 #[test]
+fn a_learning_problem_is_gone_once_learning_works_again() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    another(&mut db, workspace, "sora", 90)?;
+    spoke(&mut db, workspace, "the api listens on port 8000", 1)?;
+    for _ in 0..3 {
+        let job = db.next_learn_job()?.ok_or("nothing queued")?;
+        db.learn_failed(&job, "the model did not reply with JSON")?;
+    }
+    assert!(db.learning(workspace)?.last_error.is_some());
+
+    let run = started(&mut db, workspace, "sora", "we deploy on fridays", 2)?;
+    answered(&mut db, &run, "understood")?;
+    let job = db.next_learn_job()?.ok_or("nothing queued")?;
+    db.publish_learned(&job, &[])?;
+    assert_eq!(db.learning(workspace)?.last_error, None);
+    Ok(())
+}
+
+#[test]
 fn a_late_or_overreaching_job_cannot_overwrite_what_the_user_holds() -> Outcome {
     let (_temp, _lock, mut db, workspace) = configured()?;
     spoke(&mut db, workspace, "the api listens on port 8000", 1)?;

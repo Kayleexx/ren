@@ -813,6 +813,14 @@ impl Database {
                     ],
                 )?;
             }
+            if error.is_none() {
+                tx.execute(
+                    "UPDATE learn_jobs SET error = NULL WHERE attempts >= ?2 AND session_id IN
+                     (SELECT s.id FROM sessions s JOIN agents a ON a.id = s.agent_id
+                      WHERE a.workspace_id = ?1)",
+                    params![job.workspace, MAX_ATTEMPTS],
+                )?;
+            }
             Ok(Published::Done(written))
         })
     }
