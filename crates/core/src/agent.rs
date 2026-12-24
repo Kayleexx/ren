@@ -128,7 +128,11 @@ impl Inner {
         }
         let mut boxes = Vec::with_capacity(kept.len());
         for one in &kept {
-            boxes.push(self.sandbox_for(&sandbox, one.run).await?);
+            boxes.push(if crate::kept::readable(&sandbox, one) {
+                sandbox.clone()
+            } else {
+                self.sandbox_for(&sandbox, one.run).await?
+            });
         }
         let (kept, boxes, seen, mut unread) =
             self.fetch_pages(workspace, kept, boxes, max_age).await?;
