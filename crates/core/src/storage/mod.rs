@@ -34,6 +34,8 @@ mod recall;
 mod repair;
 mod runs;
 mod sessions;
+mod web;
+pub(crate) use web::Browsed;
 mod snapshot;
 mod sources;
 mod store;

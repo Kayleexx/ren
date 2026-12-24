@@ -14,6 +14,9 @@ use std::path::PathBuf;
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Args {
+    /// Let agents search the web: `tavily`, a SearXNG address, or `off`
+    #[arg(long, value_name = "SERVICE")]
+    search: Option<String>,
     /// List running local model servers and their models
     #[arg(long)]
     discover: bool,
@@ -81,6 +84,13 @@ fn invalid(message: impl ToString) -> ClientError {
 pub(crate) async fn run(context: &Context, args: Args) -> Result<(), ClientError> {
     if args.discover {
         return discover(context).await;
+    }
+    if let Some(service) = &args.search {
+        let service = (service != "off").then(|| service.clone());
+        let request = Request::SetWebSearch { service };
+        context.client.call(request).await?;
+        println!("web search saved");
+        return Ok(());
     }
     let (directory, _) = context.directory()?;
     if args.inherit {

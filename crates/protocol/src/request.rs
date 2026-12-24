@@ -158,6 +158,10 @@ pub enum Request {
         operation: OperationId,
         decision: Decision,
     },
+    /// Chooses the search service agents may use; `None` turns web search off.
+    SetWebSearch {
+        service: Option<String>,
+    },
     Permissions {
         workspace: WorkspaceId,
         agent: AgentName,

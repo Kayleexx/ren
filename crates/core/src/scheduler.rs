@@ -389,6 +389,7 @@ impl Inner {
             local_model: connected.local,
             admission,
             woken,
+            web: Arc::clone(&self.web),
         };
         harness.drive(execution).await
     }

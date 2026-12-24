@@ -57,6 +57,7 @@ pub(crate) struct Inner {
     pub(crate) data_dir: PathBuf,
     pub(crate) learning_asked: tokio::sync::Notify,
     pub(crate) unwatched: Mutex<HashSet<RunId>>,
+    pub(crate) web: Arc<crate::web::Web>,
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -176,6 +177,7 @@ impl Runtime {
                 data_dir,
                 learning_asked: tokio::sync::Notify::new(),
                 unwatched: Mutex::default(),
+                web: Arc::default(),
             }),
         };
         for agent in runtime.inner.store.call(Database::recover).await? {
@@ -482,6 +484,18 @@ impl Runtime {
                     .await
                     .map_err(storage_error)?;
                 Response::Run(view)
+            }
+            Request::SetWebSearch { service } => {
+                if let Some(service) = &service {
+                    let key = std::env::var("TAVILY_API_KEY").ok().map(Secret::new);
+                    crate::web::Search::parse(service, key)
+                        .map_err(|why| refuse(ErrorKind::InvalidInput, why))?;
+                }
+                store
+                    .call(move |db| db.set_web_search_service(service.as_deref()))
+                    .await
+                    .map_err(storage_error)?;
+                Response::Done
             }
             Request::Check { workspace, run } => {
                 Response::Kept(self.inner.check(workspace, run).await?)

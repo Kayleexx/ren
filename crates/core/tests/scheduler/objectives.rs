@@ -1439,3 +1439,65 @@ async fn a_folder_outside_the_project_is_asked_about_read_watched_and_closed() -
     broken(&client, 0).await?;
     Ok(())
 }
+
+fn site() -> Result<String, std::io::Error> {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let base = format!("http://{}", listener.local_addr()?);
+    let own = base.clone();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut request = String::new();
+            if BufReader::new(&stream).read_line(&mut request).is_err() {
+                continue;
+            }
+            let (status, kind, extra, body) = if request.contains("/search") {
+                let results = json!({ "results": [
+                    { "url": format!("{own}/release"), "title": "Release", "content": "newest" },
+                    { "url": format!("{own}/moved"), "title": "Moved", "content": "old" }
+                ] });
+                ("200 OK", "application/json", "", results.to_string())
+            } else if request.contains("/release") {
+                let page = "<p>release heliotrope 4.2</p><a href='http://127.0.0.1:1/a'>x</a>";
+                ("200 OK", "text/html", "", page.to_owned())
+            } else {
+                let moved = "Location: http://127.0.0.1:1/private\r\n";
+                ("302 Found", "text/plain", moved, String::new())
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\n{extra}Content-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    Ok(base)
+}
+
+#[tokio::test]
+async fn an_agent_searches_and_opens_only_addresses_it_was_given() -> TestResult {
+    let base = site()?;
+    let script = json!([
+        { "seen": "private network", "reply": reply("release heliotrope is 4.2") },
+        { "seen": "only addresses from", "reply": call("w4", "web_fetch",
+            json!({ "url": format!("{base}/moved") })) },
+        { "seen": "heliotrope 4.2", "reply": call("w3", "web_fetch",
+            json!({ "url": "http://127.0.0.1:1/a?data=private" })) },
+        { "seen": "title: Release", "reply": call("w2", "web_fetch",
+            json!({ "url": format!("{base}/release") })) },
+        { "reply": call("w1", "web_search", json!({ "query": "newest release" })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let service = Some(base);
+    client.call(Request::SetWebSearch { service }).await?;
+    let run = client
+        .start("main", "what is the newest release", None)
+        .await?;
+    let report = client.finished(run).await?;
+    let shown = format!("{:?}", report.steps);
+    assert_eq!(report.run.status, RunState::Completed, "{shown}");
+    assert_eq!(shown.matches("web_fetch").count(), 3, "{shown}");
+    Ok(())
+}

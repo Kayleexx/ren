@@ -99,6 +99,14 @@ pub(super) fn explained(tool: &str) -> (&str, &'static str) {
             "Ask other agents",
             "Hand part of a task to another agent in this workspace.",
         ),
+        "web_search" => (
+            "Search the web",
+            "Look things up when the project does not say.",
+        ),
+        "web_fetch" => (
+            "Read web pages",
+            "Only pages you gave, search results and their own site.",
+        ),
         "recall_memory" => ("Search its memory", "Look up notes this agent may see."),
         "remember" => (
             "Take notes",

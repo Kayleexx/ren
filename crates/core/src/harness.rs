@@ -12,10 +12,11 @@ use crate::{
     resource::{Admission, Governor, Pressure},
     secret::{Secret, redact},
     storage::{
-        Attached, Begin, Committed, EXCESS_CALLS, Entry, Execution, Gate, Limit, Observed, Owner,
-        StorageError, Store, ToolRequest,
+        Attached, Begin, Browsed, Committed, EXCESS_CALLS, Entry, Execution, Gate, Limit, Observed,
+        Owner, StorageError, Store, ToolRequest,
     },
     tool::{self, Effect, Sandbox, Tool},
+    web::{Search, Web},
 };
 use protocol::{AgentName, InvocationId, MemoryKind, OperationId, Role, RunId, ToolStatus, Update};
 use sha2::{Digest, Sha256};
@@ -53,6 +54,7 @@ pub(crate) struct Harness<'a> {
     pub governor: Arc<Governor>,
     pub local_model: bool,
     pub woken: &'a Notify,
+    pub web: Arc<Web>,
 }
 
 mod model_call;
@@ -288,6 +290,14 @@ impl Harness<'_> {
                 };
                 self.publish_tool(execution.run, &call.summary(), ToolStatus::Started);
                 let governor = Arc::clone(&self.governor);
+                if let Some(tool @ (Tool::WebSearch | Tool::WebFetch)) = Tool::named(&call.name) {
+                    let browse = self.browse(execution.run, tool, &call).await?;
+                    running.spawn(async move {
+                        let outcome = browse.run(limit).await;
+                        (operation, call, outcome)
+                    });
+                    continue;
+                }
                 let sandbox = self.files(execution.run).await?;
                 running.spawn(async move {
                     let ran = call.clone();
@@ -324,6 +334,20 @@ impl Harness<'_> {
             };
             self.publish_tool(execution.run, &call.summary(), status);
         }
+    }
+
+    async fn browse(&self, run: RunId, tool: Tool, call: &ToolCall) -> Result<Browse, RunError> {
+        let (service, browsed) = self
+            .store
+            .call(move |db| Ok((db.web_search_service()?, db.browsed(run)?)))
+            .await?;
+        Ok(Browse {
+            web: Arc::clone(&self.web),
+            search: service.map(|service| crate::web::Search::parse(&service, tavily_key())),
+            browsed,
+            tool,
+            arguments: call.arguments.clone(),
+        })
     }
 
     async fn files(&self, run: RunId) -> Result<Sandbox, RunError> {
@@ -667,6 +691,67 @@ pub(crate) fn output_limit(config: &crate::storage::RunConfig) -> usize {
 struct Pending {
     call: ToolCall,
     excess: bool,
+}
+
+const SEARCHES: usize = 8;
+const PAGES: usize = 20;
+const PAGE_SHOWN: usize = 8 * 1024;
+
+struct Browse {
+    web: Arc<Web>,
+    search: Option<Result<Search, &'static str>>,
+    browsed: Browsed,
+    tool: Tool,
+    arguments: serde_json::Value,
+}
+
+impl Browse {
+    async fn run(self, limit: usize) -> Result<String, String> {
+        let text = |name: &str| self.arguments.get(name).and_then(|value| value.as_str());
+        let search = self.search.as_ref().map(Result::as_ref).transpose();
+        let search = search.map_err(|why| (*why).to_owned())?;
+        let limit = limit.min(PAGE_SHOWN);
+        let mut output = if self.tool == Tool::WebSearch {
+            if self.browsed.searches > SEARCHES {
+                return Err("this task has searched enough; use what it found".to_owned());
+            }
+            let query = text("query").ok_or("`query` is required")?;
+            let search = search.ok_or("web search is not set up on this computer")?;
+            self.web.search(search, query).await?
+        } else {
+            if self.browsed.pages > PAGES {
+                return Err("this task has read enough pages".to_owned());
+            }
+            let url = text("url").ok_or("`url` is required")?;
+            if !crate::web::same(url).is_some_and(|url| self.browsed.links.contains(&url)) {
+                return Err(
+                    "only addresses from the user, a search result or a page's own site are opened"
+                        .to_owned(),
+                );
+            }
+            let from = self.arguments.get("from").and_then(|from| from.as_u64());
+            let from = from
+                .and_then(|from| usize::try_from(from).ok())
+                .unwrap_or(0);
+            self.web.page(url, search, from).await?
+        };
+        if output.len() > limit {
+            let mut end = limit.saturating_sub(40);
+            while !output.is_char_boundary(end) {
+                end -= 1;
+            }
+            output.truncate(end);
+            output.push_str("\n[cut; ask again with `from`]");
+        }
+        Ok(output)
+    }
+}
+
+fn tavily_key() -> Option<Secret> {
+    std::env::var("TAVILY_API_KEY")
+        .ok()
+        .filter(|key| !key.is_empty())
+        .map(Secret::new)
 }
 
 struct Batch {

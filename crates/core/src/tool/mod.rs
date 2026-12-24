@@ -53,6 +53,8 @@ pub enum Tool {
     SharedMemory,
     Progress,
     StopHelper,
+    WebSearch,
+    WebFetch,
 }
 
 impl Tool {
@@ -81,6 +83,8 @@ impl Tool {
             Self::SharedMemory => "shared_memory",
             Self::Progress => "progress",
             Self::StopHelper => "stop_helper",
+            Self::WebSearch => "web_search",
+            Self::WebFetch => "web_fetch",
         }
     }
 
@@ -90,7 +94,9 @@ impl Tool {
             | Self::ReadFile
             | Self::SearchFiles
             | Self::RecallMemory
-            | Self::SharedMemory => Effect::ReadOnly,
+            | Self::SharedMemory
+            | Self::WebSearch
+            | Self::WebFetch => Effect::ReadOnly,
             Self::Calculate | Self::Sha256 => Effect::Pure,
             Self::Delegate | Self::Remember | Self::Progress | Self::StopHelper => Effect::Internal,
         }
@@ -111,6 +117,17 @@ impl Tool {
         let anywhere = json!({ "type": "string",
                                "description": "~/ or / path: user is asked" });
         let (description, properties, required) = match self {
+            Self::WebSearch => (
+                "Search the web when the project and notes are not enough or the fact changes.",
+                json!({ "query": { "type": "string" } }),
+                json!(["query"]),
+            ),
+            Self::WebFetch => (
+                "Read a page the user gave or a result linked.",
+                json!({ "url": { "type": "string" },
+                        "from": { "type": "integer", "description": "skip characters" } }),
+                json!(["url"]),
+            ),
             Self::ListFiles => (
                 "List a workspace directory.",
                 json!({ "path": anywhere }),
@@ -193,10 +210,13 @@ impl Tool {
 
     pub const OBJECTIVE: [Self; 2] = [Self::Progress, Self::StopHelper];
 
+    pub const WEB: [Self; 2] = [Self::WebSearch, Self::WebFetch];
+
     pub fn named(name: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
             .chain(Self::OBJECTIVE)
+            .chain(Self::WEB)
             .find(|tool| tool.name() == name)
     }
 }
@@ -333,7 +353,9 @@ pub fn execute(sandbox: &Sandbox, call: &ToolCall, limit: usize) -> Result<Strin
         | Tool::Remember
         | Tool::SharedMemory
         | Tool::Progress
-        | Tool::StopHelper => {
+        | Tool::StopHelper
+        | Tool::WebSearch
+        | Tool::WebFetch => {
             return Err(format!("`{}` is not run here", call.name));
         }
         Tool::ListFiles => {
@@ -424,6 +446,11 @@ mod size {
             }
         }
         assert!(total < 2900, "{total} characters");
+        let mut web = 0;
+        for tool in Tool::WEB {
+            web += serde_json::to_string(&tool.spec())?.len();
+        }
+        assert!(web < 500, "{web} characters");
         Ok(())
     }
 }

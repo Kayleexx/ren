@@ -221,8 +221,12 @@ impl Database {
             [&agent],
             |row| row.get(0),
         )?;
-        for tool in Tool::ALL {
+        let searches = self.web_search_service()?.is_some();
+        let linked = searches || !self.asked_links(execution.run)?.is_empty();
+        for tool in Tool::ALL.into_iter().chain(Tool::WEB) {
             let usable = match tool {
+                Tool::WebSearch => searches,
+                Tool::WebFetch => linked,
                 Tool::Delegate => !delegates.is_empty(),
                 Tool::RecallMemory => remembers,
                 // A permission only; there is nothing for a model to call.
@@ -278,6 +282,7 @@ impl Database {
         let agent = self.agent(workspace, agent)?.id.to_string();
         let mut views = Tool::ALL
             .into_iter()
+            .chain(Tool::WEB)
             .map(|tool| {
                 Ok(PermissionView {
                     tool: tool.name().to_owned(),
