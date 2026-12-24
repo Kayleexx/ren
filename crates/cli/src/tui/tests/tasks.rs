@@ -387,3 +387,43 @@ fn the_task_list_says_which_work_was_redone_or_has_gone_stale() -> TestResult {
     assert!(shown.contains("out of date  @main"), "{shown}");
     Ok(())
 }
+
+#[test]
+fn a_task_page_passes_the_everyday_keys_through() -> TestResult {
+    let mut app = app()?;
+    let run = protocol::RunView {
+        id: RunId::new(Uuid::from_u128(1)),
+        agent: AgentName::main(),
+        input: "job".to_owned(),
+        status: RunState::Completed,
+        result: Some("page answer\n\n```sh\nmake ship\n```".to_owned()),
+        error: None,
+        created_at: protocol::Timestamp(0),
+        parent: None,
+        waiting: None,
+        repaired: false,
+        outdated: false,
+    };
+    app.update(Msg::Opened(Ok(report(run.clone()))));
+    app.overlay = Some(Overlay::Task(crate::tui::tasks::TaskPage::new(report(run))));
+
+    control(&mut app, 'r');
+    assert!(app.raw && matches!(app.overlay, Some(Overlay::Task(_))));
+
+    control(&mut app, 'y');
+    assert!(matches!(app.overlay, Some(Overlay::Copy { .. })));
+    let copied = press(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(&copied[..], [Effect::Copy(text)] if text.starts_with("page answer")),
+        "{copied:?}"
+    );
+    assert!(matches!(app.overlay, Some(Overlay::Task(_))));
+    control(&mut app, 'y');
+    press(&mut app, KeyCode::Esc);
+    assert!(matches!(app.overlay, Some(Overlay::Task(_))));
+
+    let before = app.view;
+    press(&mut app, KeyCode::Tab);
+    assert!(app.overlay.is_none() && app.view != before);
+    Ok(())
+}

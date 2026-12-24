@@ -63,10 +63,14 @@ impl App {
                 let found = self.copyable();
                 let last = found.len().saturating_sub(1);
                 let index = match key.code {
-                    _ if cancel => return vec![],
+                    _ if cancel || key.code == KeyCode::Esc => {
+                        self.overlay = self.under.take().map(|page| Overlay::Task(*page));
+                        return vec![];
+                    }
                     KeyCode::Up => index.saturating_sub(1),
                     KeyCode::Down => (index + 1).min(last),
                     KeyCode::Enter => {
+                        self.overlay = self.under.take().map(|page| Overlay::Task(*page));
                         return found
                             .into_iter()
                             .nth(index)

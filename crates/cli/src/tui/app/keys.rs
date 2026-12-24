@@ -119,6 +119,33 @@ impl App {
             self.overlay = Some(Overlay::Palette(Box::default()));
             return vec![];
         }
+        if matches!(key.code, KeyCode::Tab | KeyCode::BackTab)
+            && matches!(
+                self.overlay,
+                Some(
+                    Overlay::Task(_)
+                        | Overlay::Settings { .. }
+                        | Overlay::Permissions(_)
+                        | Overlay::Status(..)
+                )
+            )
+        {
+            self.overlay = None;
+            self.back = None;
+        }
+        if control && matches!(self.overlay, Some(Overlay::Task(_))) {
+            match key.code {
+                KeyCode::Char('r') => return self.act("raw", ""),
+                KeyCode::Char('y') => {
+                    if let Some(Overlay::Task(page)) = self.overlay.take() {
+                        self.under = Some(Box::new(page));
+                        self.overlay = Some(Overlay::Copy { index: 0 });
+                    }
+                    return vec![];
+                }
+                _ => {}
+            }
+        }
         // A held ctrl or alt is a shortcut, never a typed letter or an answer.
         let shortcut = key
             .modifiers

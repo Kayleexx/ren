@@ -119,19 +119,27 @@ impl App {
             let line = text.lines().find(|l| !l.trim().is_empty());
             line.unwrap_or_default().trim().to_owned()
         };
+        let page = self
+            .under
+            .as_ref()
+            .and_then(|page| page.report.run.result.as_deref());
+        let talking = page.is_none();
         let drafts = self
             .active_run()
+            .filter(|_| talking)
             .and_then(|run| self.live.get(&run.id))
             .map(|live| ("draft", live.draft.as_str()));
         let answers = self
             .conversation
             .iter()
             .rev()
-            .filter(|m| m.role == Role::Assistant)
+            .filter(|m| talking && m.role == Role::Assistant)
             .map(|m| ("answer", m.content.as_str()));
         let mut found = Vec::new();
-        for (kind, text) in drafts
+        for (kind, text) in page
             .into_iter()
+            .map(|text| ("answer", text))
+            .chain(drafts)
             .chain(answers)
             .filter(|(_, text)| !text.trim().is_empty())
             .take(COPYABLE)
