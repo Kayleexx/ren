@@ -17,6 +17,9 @@ use rusqlite::{OptionalExtension, params};
 use std::sync::atomic::{AtomicI32, Ordering};
 
 const MAX_ASSERTIONS: usize = 8;
+const FORMAT: &str = "a connection is written like: graph: api=API | uses | db=Database. \
+Before each = use lowercase letters, digits, - or _; after it a name of up to 80 characters; \
+in the middle one of uses, depends_on, verifies_with, part_of, replaces, connects_to, primary_store";
 const BATCH: i64 = 32;
 const QUERY_TICKS: i32 = 250;
 
@@ -164,7 +167,7 @@ pub(super) fn record(
         .lines()
         .filter(|line| line.starts_with("graph: "))
     {
-        let mut assertion = parse(line).ok_or_else(|| invalid("invalid graph fact (expected entity | relationship | entity with optional epoch milliseconds)"))?;
+        let mut assertion = parse(line).ok_or_else(|| invalid(FORMAT))?;
         if let Some(observation) = observation {
             if assertion.from.is_some() || assertion.until.is_some() {
                 return Err(invalid(

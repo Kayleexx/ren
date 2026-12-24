@@ -345,11 +345,13 @@ fn list(theme: &Theme, page: &MemoryPage, frame: &mut Frame<'_>, area: Rect) {
             foot.push(Line::styled(fit(&text, width, g.ellipsis), theme.attention));
         }
         if let Some(problem) = view.last_error.as_deref() {
-            let problem = format!("  learning had a problem: {problem}");
-            foot.push(Line::styled(
-                fit(&problem, width, g.ellipsis),
-                theme.attention,
-            ));
+            let problem = format!("learning had a problem: {problem}");
+            foot.extend(
+                wrap(&problem, width.saturating_sub(2))
+                    .into_iter()
+                    .take(3)
+                    .map(|part| Line::styled(format!("  {part}"), theme.attention)),
+            );
         }
     }
 
