@@ -964,3 +964,31 @@ fn reading_then_failing() -> serde_json::Value {
         { "role": "user", "reply": reply("saw nothing") }
     ])
 }
+
+#[tokio::test]
+async fn a_step_that_failed_still_reads_as_failed_afterwards() -> TestResult {
+    let script = json!([
+        { "seen": "error: ", "reply": reply("there is no such file") },
+        { "seen": "there.txt", "reply": calls("read_file", json!({ "path": "gone.txt" })) },
+        { "reply": calls("list_files", json!({ "path": "." })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    std::fs::write(fixture.temp.path().join("work/there.txt"), "x")?;
+    let client = fixture.start().await?;
+    let run = client.start("main", "look around", None).await?;
+    client.finished(run).await?;
+    let request = Request::Conversation {
+        workspace: client.workspace,
+        agent: protocol::AgentName::main(),
+    };
+    let Response::Conversation(messages) = client.call(request).await? else {
+        return Err("no conversation".into());
+    };
+    let failed: Vec<usize> = messages
+        .iter()
+        .filter(|message| !message.tools.is_empty())
+        .map(|message| message.failed.len())
+        .collect();
+    assert_eq!(failed, [0, 1], "{messages:?}");
+    Ok(())
+}

@@ -94,9 +94,10 @@ fn instructions(config: &RunConfig, tools: &[ToolSpec]) -> String {
     } else {
         format!(
             "You can read files in the user's workspace with your tools{}: no changes or \
-             commands{}. Paths are relative to the workspace root. For a folder outside it, use a \
-             path starting with ../, ~/ or /: the user is asked. Ask for independent calls \
-             together, and search instead of reading many whole files.",
+             commands{}. Paths are relative to the workspace root. To read outside it, call the tool with a \
+             path starting ../, ~/ or /; Ren asks the user for permission itself, so never ask \
+             in your reply. Ask for independent calls together, and search instead of reading \
+             many whole files.",
             if web { ", and use the web" } else { "" },
             if web { "" } else { " or network" },
         )

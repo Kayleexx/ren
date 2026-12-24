@@ -256,11 +256,11 @@ impl Database {
              recent AS
                 (SELECT id FROM runs WHERE session_id IN current ORDER BY rowid DESC LIMIT 50)
              SELECT r.id, r.status, m.role, m.content, m.tool_calls_json, r.rowid, m.seq,
-                    r.asked, r.outdated, m.invocation_id
+                    r.asked, r.outdated
                 FROM session_messages m JOIN runs r ON r.id = m.run_id
                 WHERE m.run_id IN recent AND m.role != 'tool' AND m.superseded = 0
              UNION ALL
-             SELECT r.id, r.status, 'user', r.input, NULL, r.rowid, 0, 0, 0, NULL FROM runs r
+             SELECT r.id, r.status, 'user', r.input, NULL, r.rowid, 0, 0, 0 FROM runs r
                 WHERE r.id IN recent
                 AND NOT EXISTS (SELECT 1 FROM session_messages m WHERE m.run_id = r.id)
              ORDER BY 6 DESC, 7 DESC",
@@ -268,8 +268,11 @@ impl Database {
         let mut rows = statement.query([agent.id.to_string()])?;
         let mut refused = self.connection.prepare_cached(
             "SELECT tool_call_id FROM session_messages INDEXED BY session_messages_by_run
-             WHERE run_id = ?1 AND invocation_id = ?2 AND role = 'tool' AND superseded = 0
-                 AND content LIKE 'error: %'",
+             WHERE run_id = ?1 AND seq > ?2 AND role = 'tool' AND superseded = 0
+                 AND content LIKE 'error: %' AND seq < coalesce(
+                     (SELECT min(seq) FROM session_messages INDEXED BY session_messages_by_run
+                      WHERE run_id = ?1 AND seq > ?2 AND role = 'assistant' AND superseded = 0),
+                     9223372036854775807)",
         )?;
         let mut messages = Vec::new();
         let mut bytes = 0;
@@ -284,11 +287,13 @@ impl Database {
                 None => Vec::new(),
             };
             let tools = calls.iter().map(crate::model::ToolCall::summary).collect();
-            let errors: Vec<String> = match row.get::<_, Option<String>>(9)? {
-                Some(invocation) if !calls.is_empty() => refused
-                    .query_map([row.get::<_, String>(0)?, invocation], |row| row.get(0))?
-                    .collect::<Result<_, _>>()?,
-                _ => Vec::new(),
+            let errors: Vec<String> = if calls.is_empty() {
+                Vec::new()
+            } else {
+                let at = params![row.get::<_, String>(0)?, row.get::<_, i64>(6)?];
+                refused
+                    .query_map(at, |row| row.get(0))?
+                    .collect::<Result<_, _>>()?
             };
             let failed = (0..calls.len())
                 .filter(|at| errors.contains(&calls[*at].id))
