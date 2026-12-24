@@ -207,6 +207,7 @@ impl App {
                 match key.code {
                     _ if cancel => {
                         self.composer.set(format!("/goal {goal}"));
+                        self.composer.command = true;
                         self.typed();
                         return vec![];
                     }

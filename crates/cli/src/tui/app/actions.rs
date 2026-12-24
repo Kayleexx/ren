@@ -188,6 +188,7 @@ impl App {
                 if goal.is_empty() {
                     self.view = View::Work;
                     self.composer.set("/goal ".to_owned());
+                    self.composer.command = true;
                     self.typed();
                     self.notice = Some("say what the objective is after /goal".to_owned());
                     return vec![];

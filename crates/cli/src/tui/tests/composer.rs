@@ -455,3 +455,21 @@ fn a_busy_model_offers_to_wait_switch_or_stop() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn a_command_ren_fills_in_stays_a_command() -> TestResult {
+    let mut app = app()?;
+    type_text(&mut app, "/goal");
+    press(&mut app, KeyCode::Enter);
+    type_text(&mut app, "find the codeword");
+    let effects = press(&mut app, KeyCode::Enter);
+    assert!(
+        effects.is_empty(),
+        "nothing is sent to the model: {effects:?}"
+    );
+    assert!(matches!(app.overlay, Some(Overlay::Goal { .. })));
+    press(&mut app, KeyCode::Esc);
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
+    assert!(matches!(app.overlay, Some(Overlay::Goal { .. })));
+    Ok(())
+}
