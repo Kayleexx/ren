@@ -636,7 +636,12 @@ fn a_note_written_by_a_discarded_step_is_no_longer_current() -> Outcome {
             request(2),
         )?
         .id;
-    let (run, execution) = super::context::start(&mut db, ws, "go", 1)?;
+    let (run, execution) = super::context::start(
+        &mut db,
+        ws,
+        "the task is about limits. requests stop at 10",
+        1,
+    )?;
     noted(&mut db, &execution, "before", "the task is about limits")?;
     let (searching, _) = call_model(&mut db, &execution)?;
     let search = call("recall_memory", serde_json::json!({}));

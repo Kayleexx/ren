@@ -3,7 +3,7 @@
 //! A note's head, its immutable revision, the search index, the revisions readers depend on and
 //! the event are written together, so a crash can never leave them disagreeing.
 
-use super::{Database, StorageError, Tx, graph, notice, parse_id, policy::enforce_in};
+use super::{Database, StorageError, Tx, graph, notice, parse_id, policy::enforce_in, trust};
 use crate::tool::evidence::Observation;
 use protocol::{
     AgentName, Author, ErrorKind, EventKind, MAX_MEMORY_CHARS, MAX_TOPICS, MemoryDraft, MemoryEdit,
@@ -523,6 +523,9 @@ impl Database {
                     .map(|found| (target.clone(), found)),
                 _ => None,
             };
+            if !accept {
+                trust::dismiss(tx, &proposal.workspace, &proposal.content)?;
+            }
             let mut closed = proposal.clone();
             if accept && let Some(content) = super::learned_relations::approved(tx, &id, &proposal, revision)? {
                 closed.content = content;
@@ -585,6 +588,7 @@ impl Database {
                     continue;
                 }
                 let runs = carriers(tx, &id)?;
+                trust::dismiss(tx, &note.workspace, &note.content)?;
                 let mut gone = note.clone();
                 gone.status = MemoryStatus::Forgotten;
                 gone.content.clear();

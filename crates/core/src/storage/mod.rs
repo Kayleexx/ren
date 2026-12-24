@@ -37,6 +37,7 @@ mod store;
 #[cfg(test)]
 mod tests;
 mod transcript;
+mod trust;
 mod workspaces;
 
 pub use attach::{Attached, Step, Unread};
@@ -219,6 +220,7 @@ impl Database {
             repair: Repair::default(),
             graph_steps,
         };
+        database.review_untrusted()?;
         database.erase_forgotten_from_copies()?;
         Ok((database, migration))
     }

@@ -13,6 +13,7 @@ use super::{
     memory::{Note, checked, duplicate, evidence, private_scope, save, shared_scope},
     notice, parse_id,
     policy::{grant_key, permission_of},
+    trust,
 };
 use crate::tool::Tool;
 use protocol::{
@@ -502,8 +503,21 @@ impl Database {
                             (true, "already remembered".to_owned())
                         }
                         None => {
+                            let said = trust::said(tx, &execution.session.to_string())?;
+                            if trust::dismissed(tx, &reader.workspace, &content, &said)? {
+                                return answer_call(
+                                    tx,
+                                    execution.run,
+                                    &execution.session.to_string(),
+                                    &operation.to_string(),
+                                    call,
+                                    true,
+                                    "the user removed this note; not saved",
+                                );
+                            }
                             let id = MemoryId::new(tx.new_id()).to_string();
-                            let review = super::graph::used(tx, execution.run)?;
+                            let review = super::graph::used(tx, execution.run)?
+                                || !trust::supported(&content, &said);
                             let note = Note {
                                 workspace: reader.workspace.clone(),
                                 owner: Some(reader.agent.clone()),

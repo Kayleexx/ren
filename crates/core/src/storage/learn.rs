@@ -8,6 +8,7 @@ use super::{
     parse_id,
     policy::permission_of,
     recall::{LEXICAL_SCORE, terms},
+    trust::{self, Said},
 };
 use crate::tool::Tool;
 use protocol::{
@@ -38,6 +39,7 @@ pub struct LearnJob {
     read: i64,
     /// What the user and tools said; a quote must come from here.
     sources: String,
+    said: Vec<Said>,
     runs: Vec<(String, String)>,
     relation_sources: Vec<Source>,
     shared: bool,
@@ -300,7 +302,7 @@ impl Database {
                     r.parent_run IS NULL AND NOT EXISTS (
                         SELECT 1 FROM tasks t JOIN tool_operations o ON o.task_id = t.id
                         WHERE t.run_id = r.id AND o.tool = 'remember' AND o.status = 'succeeded' AND NOT o.superseded),
-                    ({SOURCE_ELIGIBLE}), json_extract(r.config_json, '$.model')
+                    ({SOURCE_ELIGIBLE}), json_extract(r.config_json, '$.model'), r.parent_run IS NULL, r.created_at
                  FROM session_messages m
                  JOIN runs r ON r.id = m.run_id
                  WHERE m.session_id = ?1 AND m.seq > ?2 AND m.seq <= ?3
@@ -314,6 +316,7 @@ impl Database {
             let mut runs: Vec<(String, String)> = Vec::new();
             let mut excluded = std::collections::HashSet::new();
             let mut relation_sources = Vec::new();
+            let mut said = Vec::new();
             let mut deterministic_only = true;
             let mut covered = None;
             while let Some(row) = rows.next()? {
@@ -335,6 +338,12 @@ impl Database {
                     }
                     let input: String = row.get(3)?;
                     deterministic_only &= !row.get::<_, bool>(5)? || !worth_learning(&input);
+                    if row.get(8)? {
+                        said.push(Said {
+                            text: input.clone(),
+                            at: row.get(9)?,
+                        });
+                    }
                     runs.push((run.clone(), input));
                 }
                 if content.is_empty() {
@@ -395,6 +404,7 @@ impl Database {
                 upto: covered.unwrap_or(upto),
                 read: freshness::log_position(tx)?,
                 sources,
+                said,
                 runs,
                 relation_sources,
                 shared,
@@ -524,6 +534,11 @@ fn publish(tx: &Tx<'_>, job: &LearnJob, candidate: &Candidate) -> Result<bool, S
         return Ok(false);
     }
 
+    if trust::dismissed(tx, &job.workspace, &content, &job.said)? {
+        return Ok(false);
+    }
+    let heard = trust::supported(&content, &job.said);
+
     let target = match candidate.replaces.and_then(|n| job.known.get(n)) {
         Some(known) => load(tx, &known.id)?.map(|found| (known.id.clone(), found)),
         None => None,
@@ -532,6 +547,7 @@ fn publish(tx: &Tx<'_>, job: &LearnJob, candidate: &Candidate) -> Result<bool, S
     // A quoted change to the agent's own ordinary note is applied; anything else only proposes.
     if let Some((id, (before, revision))) = &target
         && quoted
+        && heard
         && before.owner.as_deref() == owner
         && before.author != Author::User
         && before.urgency == Urgency::Knowledge
@@ -556,7 +572,7 @@ fn publish(tx: &Tx<'_>, job: &LearnJob, candidate: &Candidate) -> Result<bool, S
         owner: Some(job.agent.clone()),
         kind: candidate.kind,
         urgency: Urgency::Knowledge,
-        status: if quoted && target.is_none() {
+        status: if quoted && heard && target.is_none() {
             MemoryStatus::Current
         } else {
             MemoryStatus::Proposed
