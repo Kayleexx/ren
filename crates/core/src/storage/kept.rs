@@ -318,16 +318,4 @@ impl Database {
             Ok(())
         })
     }
-
-    pub fn is_kept(&self, run: RunId) -> Result<bool, StorageError> {
-        Ok(self
-            .connection
-            .query_row(
-                "SELECT 1 FROM kept WHERE run_id = ?1",
-                [run.to_string()],
-                |_| Ok(()),
-            )
-            .optional()?
-            .is_some())
-    }
 }
