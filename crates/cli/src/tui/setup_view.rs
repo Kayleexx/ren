@@ -98,7 +98,10 @@ fn footer(setup: &Setup, theme: &Theme, width: u16, first: bool) -> Line<'static
         Step::Offer(_) => ("esc back".to_owned(), "enter download"),
         Step::Downloading { .. } => ("esc cancel download".to_owned(), ""),
         Step::Verifying | Step::Saving => ("esc back".to_owned(), ""),
-        Step::Confirm(_) => (format!("d details {sep} esc back"), "enter start"),
+        Step::Confirm(_) => (
+            format!("d details {sep} esc choose another model"),
+            "enter start",
+        ),
         Step::Place { .. } if first => (
             format!("{} select {sep} esc quit", g.arrows),
             "enter continue",

@@ -201,7 +201,9 @@ impl Harness<'_> {
                     return Ok(Generated::Unavailable(reason));
                 }
                 ModelError::Transient { .. } | ModelError::Interrupted(_) => {
-                    return failed(format!("{reason} (gave up after {MAX_RETRIES} retries)"));
+                    return failed(format!(
+                        "{reason} (gave up after {MAX_RETRIES} retries); try again later, or pick another model with /model"
+                    ));
                 }
                 ModelError::ContextOverflow(_) if tight < MAX_TIGHTENING => tight += 1,
                 ModelError::CutOff(_) if cuts < MAX_CUTS => {
