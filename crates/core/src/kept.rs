@@ -118,6 +118,12 @@ fn judge(sandbox: &Sandbox, claim: &Claim, reads: &[(&Read, String)]) -> KeptIte
         text: claim.text.clone(),
         holding,
         changed,
+        quote: claim
+            .quotes
+            .iter()
+            .chain(&claim.noted)
+            .next()
+            .map(|quote| unlabelled(quote).unwrap_or(quote).to_owned()),
     }
 }
 
@@ -151,6 +157,7 @@ pub(crate) fn check(sandbox: &Sandbox, kept: Kept, seen: &mut Seen, at: Timestam
             text: kept.input.clone(),
             holding,
             changed,
+            quote: None,
         }]
     } else {
         kept.claims

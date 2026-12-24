@@ -109,16 +109,16 @@ pub(crate) fn context_summary(view: &ContextView) -> String {
 
 pub(crate) fn holding_word(holding: Holding) -> &'static str {
     match holding {
-        Holding::Holds => "holds",
-        Holding::Unproven => "unproven",
-        Holding::Changed => "changed",
-        Holding::Broken => "broken",
+        Holding::Holds => "still true",
+        Holding::Unproven => "not tested",
+        Holding::Changed => "may be out of date",
+        Holding::Broken => "no longer true",
     }
 }
 
 pub(crate) fn kept_lines(view: &KeptView) -> Vec<String> {
     let mut lines = vec![format!(
-        "{:<8} {} @{} {}",
+        "{:<18} {} @{} {}",
         holding_word(view.holding),
         view.run,
         view.agent,
@@ -131,7 +131,7 @@ pub(crate) fn kept_lines(view: &KeptView) -> Vec<String> {
             _ => format!("  ({} changed)", item.changed.join(", ")),
         };
         lines.push(format!(
-            "  {:<8} {}{why}",
+            "  {:<18} {}{why}",
             holding_word(item.holding),
             line(&item.text, 60)
         ));

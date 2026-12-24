@@ -294,46 +294,22 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
     lines.push(Line::from(head));
     lines.push(Line::default());
     if let Some(kept) = &page.kept {
-        let how = if kept.unwatched {
-            "not watched, press k to check"
-        } else {
-            "watched"
-        };
-        let redo = if broke(Some(kept)).is_empty() {
-            String::new()
-        } else {
-            format!(" {} r to redo", theme.glyphs.sep)
-        };
-        let title = format!("KEPT {} {how}{redo}", theme.glyphs.sep);
-        lines.extend(plain(&title, theme.muted));
-        let auto = if kept.auto {
-            "redoes itself when a fact breaks, up to 3 times a day · a to stop"
-        } else {
-            "a to redo by itself when a fact breaks"
-        };
-        lines.extend(plain(auto, theme.muted));
-        if let Some(why) = &kept.blocked {
-            lines.extend(plain(&format!("waiting: {why}"), theme.attention));
-        }
-        for (item, line) in kept
-            .items
-            .iter()
-            .zip(output::kept_lines(kept).iter().skip(1))
-        {
-            let tone = if item.holding == Holding::Holds {
-                theme.muted
-            } else {
-                theme.attention
-            };
-            lines.extend(plain(line.trim_start(), tone));
-        }
-        lines.push(Line::default());
+        lines.extend(kept_section(theme, kept, width));
     }
-    if let Some(objective) = &report.objective {
+    let settled = report.objective.as_ref().is_some_and(|objective| {
+        run.status == RunState::Completed
+            && objective.shortfall().is_none()
+            && objective.stop.is_none()
+    });
+    if let Some(objective) = &report.objective
+        && !settled
+    {
         lines.extend(super::objective::lines(objective, run, theme, width));
     }
-    lines.push(sections(theme, page));
-    lines.push(Line::default());
+    if page.detail != Detail::Summary {
+        lines.push(sections(theme, page));
+        lines.push(Line::default());
+    }
     if let Some(approval) = app
         .attention
         .approvals()
@@ -350,9 +326,8 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
         .collect();
     match page.detail {
         Detail::Summary => {
-            if let Some((text, good)) = super::inspector::validity(report) {
-                let style = if good { theme.muted } else { theme.attention };
-                lines.extend(plain(&format!("context: {text}"), style));
+            if let Some((text, false)) = super::inspector::validity(report) {
+                lines.extend(plain(&format!("context: {text}"), theme.attention));
                 lines.push(Line::default());
             }
             match (&run.result, &run.error, &run.waiting) {
@@ -379,6 +354,12 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
             }
         }
         Detail::Steps => {
+            if let Some(objective) = &report.objective
+                && settled
+            {
+                lines.extend(super::objective::lines(objective, run, theme, width));
+                lines.push(Line::default());
+            }
             lines.push(Line::styled("WHAT IT DID", theme.muted));
             if tools.is_empty() {
                 lines.push(Line::styled("no tools used", theme.muted));
@@ -581,6 +562,14 @@ fn keys(page: &TaskPage, sep: &str) -> String {
     }
     let run = &page.report.run;
     let mut keys = vec!["c context".to_owned()];
+    if let Some(kept) = &page.kept {
+        let auto = if kept.auto {
+            "a stop redoing"
+        } else {
+            "a redo by itself"
+        };
+        keys.push(auto.to_owned());
+    }
     if !page.report.approvals.is_empty() {
         keys.push("a answer".to_owned());
     }
@@ -589,7 +578,7 @@ fn keys(page: &TaskPage, sep: &str) -> String {
     }
     keys.push(
         match page.detail {
-            Detail::Summary => "d steps",
+            Detail::Summary => "d details",
             Detail::Steps => "d diagnostics",
             Detail::Diagnostics => "d summary",
         }
@@ -674,6 +663,68 @@ pub(super) fn draw_page(
         Paragraph::new(keys),
         Rect::new(area.x, area.y + above, area.width, pinned),
     );
+}
+
+fn kept_section(theme: &Theme, kept: &KeptView, width: usize) -> Vec<Line<'static>> {
+    let g = theme.glyphs;
+    let tone = |holding| match holding {
+        Holding::Holds => theme.muted,
+        _ => theme.attention,
+    };
+    let mut changed: Vec<&str> = kept
+        .items
+        .iter()
+        .flat_map(|item| item.changed.iter().map(String::as_str))
+        .collect();
+    changed.sort_unstable();
+    changed.dedup();
+    let mut title = output::holding_word(kept.holding).to_owned();
+    if kept.holding != Holding::Holds && !changed.is_empty() {
+        title.push_str(&format!(" {} {} changed", g.sep, changed.join(", ")));
+    }
+    if kept.unwatched {
+        title.push_str(&format!(" {} not watched, press k to check", g.sep));
+    }
+    if !broke(Some(kept)).is_empty() {
+        title.push_str(&format!(" {} r to redo", g.sep));
+    }
+    let mut rows = vec![(title, tone(kept.holding))];
+    if kept.auto {
+        let auto = "redoes itself when this stops being true, up to 3 times a day";
+        rows.push((auto.to_owned(), theme.muted));
+    }
+    if let Some(why) = &kept.blocked {
+        rows.push((format!("waiting: {why}"), theme.attention));
+    }
+    if kept.items.len() > 1 || kept.items.iter().any(|item| item.quote.is_some()) {
+        for item in &kept.items {
+            let mark = match item.holding {
+                Holding::Holds => g.done,
+                Holding::Broken => g.failed,
+                Holding::Unproven | Holding::Changed => g.option,
+            };
+            let row = format!("  {mark} {}", item.text);
+            rows.push((row, tone(item.holding)));
+            if let Some(quote) = &item.quote {
+                let was = if item.holding == Holding::Broken {
+                    "was "
+                } else {
+                    ""
+                };
+                rows.push((format!("    {was}\"{quote}\""), theme.muted));
+            }
+        }
+    }
+    let mut lines: Vec<Line<'static>> = rows
+        .into_iter()
+        .flat_map(|(text, style)| {
+            wrap(&text, width)
+                .into_iter()
+                .map(move |line| Line::styled(line, style))
+        })
+        .collect();
+    lines.push(Line::default());
+    lines
 }
 
 fn sections(theme: &Theme, page: &TaskPage) -> Line<'static> {
