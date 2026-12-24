@@ -403,3 +403,13 @@ fn a_failed_check_says_why_on_the_step_it_returns_to() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn the_first_welcome_is_read_to_its_end() -> TestResult {
+    let mut app = app()?;
+    app.agents.truncate(1);
+    app.runs.clear();
+    let shown = screen(&app, 110, 34)?;
+    assert!(shown.contains("/new adds another."), "{shown}");
+    Ok(())
+}

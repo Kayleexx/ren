@@ -32,7 +32,7 @@ fn greeting(app: &App, theme: &Theme) -> (String, String) {
         let ready = if app.agents.len() > 1 {
             "Your agents are ready."
         } else {
-            "Main is ready. Another agent is optional: /new."
+            "Main is ready. /new adds another."
         };
         ("what are we working on?", ready.to_owned())
     } else if working == 0 {
