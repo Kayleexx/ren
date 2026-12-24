@@ -290,7 +290,6 @@ fn implied(
     Ok((shown && permitted(tx, root, call)?).then(|| call.clone()))
 }
 
-/// Names a requirement is about, such as `MAX_BYTES` or `Rejected`.
 fn names(text: &str) -> Vec<&str> {
     text.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'))
         .map(|word| word.trim_matches(':'))
@@ -322,7 +321,6 @@ fn whole_word(line: &str, word: &str) -> bool {
         .any(|(at, _)| !line[..at].ends_with(part) && !line[at + word.len()..].starts_with(part))
 }
 
-/// Lines of recent results that name what the requirement is about, with their calls.
 fn named_lines(
     tx: &Tx<'_>,
     root: RunId,

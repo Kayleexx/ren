@@ -14,8 +14,11 @@ use std::path::PathBuf;
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Args {
-    /// Let agents search the web: `tavily`, a SearXNG address, or `off`
-    #[arg(long, value_name = "SERVICE")]
+    #[arg(
+        help = "Let agents search the web: `tavily`, a SearXNG address, or `off`",
+        long,
+        value_name = "SERVICE"
+    )]
     search: Option<String>,
     /// List running local model servers and their models
     #[arg(long)]

@@ -120,7 +120,6 @@ fn earlier(tx: &Tx<'_>, execution: &Execution) -> Result<Vec<Earlier>, StorageEr
         .collect()
 }
 
-/// What a message answered ahead of the queue is told about the work it interrupted.
 fn paused(tx: &Tx<'_>, execution: &Execution) -> Result<Option<String>, StorageError> {
     let found: Option<(String, String)> = tx
         .query_row(

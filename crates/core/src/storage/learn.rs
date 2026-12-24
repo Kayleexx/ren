@@ -507,7 +507,6 @@ impl Database {
         })
     }
 
-    /// The oldest waiting job that may run now, with everything it reads.
     pub fn next_learn_job(&mut self) -> Result<Option<LearnJob>, StorageError> {
         let day = today(self.clock.now());
         self.write(|tx| {

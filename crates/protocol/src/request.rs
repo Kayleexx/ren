@@ -112,7 +112,6 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         run: Option<RunId>,
     },
-    /// Answers a queued message ahead of the agent's current task.
     Hurry {
         run: RunId,
     },
@@ -158,12 +157,10 @@ pub enum Request {
         operation: OperationId,
         decision: Decision,
     },
-    /// Lets a kept result redo itself when it stops holding, or stops it doing so.
     Auto {
         run: RunId,
         on: bool,
     },
-    /// Chooses the search service agents may use; `None` turns web search off.
     SetWebSearch {
         service: Option<String>,
     },

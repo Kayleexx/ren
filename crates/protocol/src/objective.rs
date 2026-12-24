@@ -10,7 +10,6 @@ pub struct Budget {
     pub helpers: u32,
     #[serde(default)]
     pub review: bool,
-    /// Whether it may raise its own token and call limits while it keeps finishing parts.
     #[serde(default)]
     pub grows: bool,
 }

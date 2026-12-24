@@ -785,7 +785,6 @@ fn every_creature_can_be_chosen_and_an_unchosen_one_is_valid_and_kept()
     Ok(())
 }
 
-/// What the agent's own `remember` call does with `content` in a task that asked `input`.
 fn noted(
     database: &mut Database,
     workspace: WorkspaceId,
