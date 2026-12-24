@@ -600,6 +600,11 @@ impl Setup {
                 KeyCode::Down | KeyCode::Tab => *field = (*field + 1).min(2),
                 KeyCode::Enter if *field < 2 => *field += 1,
                 KeyCode::Enter => {
+                    *field = values
+                        .iter()
+                        .take(2)
+                        .position(|value| value.trim().is_empty())
+                        .unwrap_or(*field);
                     let values = values.clone();
                     return self.verify(remote_settings(&values));
                 }

@@ -365,3 +365,22 @@ fn the_last_setup_screen_says_what_memory_will_cost() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn an_unfinished_endpoint_form_goes_back_to_the_missing_field() -> TestResult {
+    let mut app = app()?;
+    let form = |field| crate::tui::setup::Step::Form {
+        values: ["http://127.0.0.1:1/v1".into(), String::new(), String::new()],
+        field,
+    };
+    let mut setup = crate::tui::setup::Setup::new();
+    setup.step = form(2);
+    setup.key(KeyCode::Enter);
+    assert!(matches!(
+        setup.step,
+        crate::tui::setup::Step::Form { field: 1, .. }
+    ));
+    app.overlay = Some(Overlay::Setup(Box::new(setup)));
+    assert!(screen(&app, 100, 30)?.contains("model name must be"));
+    Ok(())
+}
