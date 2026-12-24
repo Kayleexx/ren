@@ -1,4 +1,5 @@
 use super::{Key, MemoryPage, Mode, Purpose};
+use crate::when;
 use crossterm::event::KeyCode;
 use protocol::{AgentName, ConnectionQuery, ConnectionsView};
 
@@ -19,14 +20,20 @@ impl MemoryPage {
         if self.graph_query.periods {
             return "Every period · dates are when each claim applied".to_owned();
         }
-        match (self.graph_query.valid_at, self.graph_query.recorded_through) {
+        let zone = when::zone();
+        let day = self
+            .graph_query
+            .valid_at
+            .map(|time| format!("As of {}", when::show(time.0, &zone)));
+        let record = self
+            .graph_query
+            .recorded_through
+            .map(|sequence| format!("through record {sequence}"));
+        match (day, record) {
             (None, None) => "Current information".to_owned(),
-            (Some(time), None) => format!("When it was true · {} Unix ms", time.0),
-            (None, Some(sequence)) => format!("What Ren knew · through record {sequence}"),
-            (Some(time), Some(sequence)) => format!(
-                "When it was true · {} Unix ms · through record {sequence}",
-                time.0
-            ),
+            (Some(day), None) => day,
+            (None, Some(record)) => format!("What Ren knew · {record}"),
+            (Some(day), Some(record)) => format!("{day} · {record}"),
         }
     }
 

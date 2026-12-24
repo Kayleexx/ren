@@ -1,7 +1,7 @@
 //! The Memory view: what is remembered, where it came from and how it changed. Every change is
 //! asked of the daemon and shown only once it has answered.
 
-use crate::client::ClientError;
+use crate::{client::ClientError, when};
 use crossterm::event::KeyCode;
 use protocol::{
     AgentName, Author, ConnectionQuery, ConnectionsView, EntitiesView, EntityMatch, LearningMode,
@@ -11,6 +11,8 @@ use protocol::{
 use std::cell::Cell;
 
 mod connections;
+
+const DAYS: [&str; 4] = ["yesterday", "1 week ago", "1 month ago", "now"];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -453,6 +455,15 @@ impl MemoryPage {
             return Key::Ignored;
         };
         match code {
+            KeyCode::Up | KeyCode::Down if *purpose == Purpose::Time => {
+                let count = DAYS.len();
+                let step = if code == KeyCode::Up { count - 1 } else { 1 };
+                let next = DAYS
+                    .iter()
+                    .position(|day| day == text)
+                    .map_or(0, |at| (at + step) % count);
+                DAYS[next].clone_into(text);
+            }
             KeyCode::Char(c) => text.push(c),
             KeyCode::Backspace => {
                 text.pop();
@@ -560,30 +571,22 @@ impl MemoryPage {
                 return self.follow(query, true);
             }
             Purpose::Time => {
-                let mut fields = text.split_whitespace();
-                let valid_at = fields
-                    .next()
-                    .filter(|value| *value != "*")
-                    .map(str::parse)
-                    .transpose();
-                let recorded = fields
-                    .next()
-                    .filter(|value| *value != "*")
-                    .map(str::parse)
-                    .transpose();
-                if let (Ok(valid), Ok(recorded_through), None) = (valid_at, recorded, fields.next())
-                {
-                    let query = ConnectionQuery {
-                        valid_at: valid.map(Timestamp),
-                        recorded_through,
-                        before: None,
-                        ..self.graph_query.clone()
-                    };
-                    return self.follow(query, true);
+                let zone = when::zone();
+                match when::parse(&text, when::today(&zone), &zone) {
+                    Ok(valid) => {
+                        let query = ConnectionQuery {
+                            valid_at: valid.map(Timestamp),
+                            recorded_through: None,
+                            before: None,
+                            ..self.graph_query.clone()
+                        };
+                        return self.follow(query, true);
+                    }
+                    Err(why) => {
+                        self.graph_error = Some(why);
+                        return Key::Done;
+                    }
                 }
-                self.graph_error =
-                    Some("Enter valid Unix milliseconds and a recorded sequence, or * for either");
-                return Key::Done;
             }
         };
         Key::Ask(self.ask(request))

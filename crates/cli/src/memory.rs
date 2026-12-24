@@ -3,7 +3,7 @@
 use crate::{
     client::{ClientError, expect_reply},
     commands::{Context, usage},
-    output,
+    output, when,
 };
 use clap::{Args, Subcommand};
 use protocol::{
@@ -32,8 +32,8 @@ pub(crate) enum MemoryCommand {
         entity: String,
         #[arg(long, default_value = "main")]
         agent: String,
-        #[arg(long, help = "Filter by valid time in Unix milliseconds")]
-        valid_at: Option<i64>,
+        #[arg(long, help = "When it was true: yesterday, 3 days ago or 2026-12-24")]
+        valid_at: Option<String>,
         #[arg(long, help = "Limit to claims recorded by this sequence")]
         recorded_through: Option<i64>,
         #[arg(long, help = "Continue with claims older than this entry")]
@@ -225,6 +225,14 @@ pub(crate) async fn run(
         }) => {
             let agent = AgentName::try_from(agent).map_err(usage)?;
             let names_for = agent.clone();
+            let zone = when::zone();
+            let valid_at = match valid_at {
+                None => None,
+                Some(typed) => match typed.parse() {
+                    Ok(ms) => Some(ms),
+                    Err(_) => when::parse(&typed, when::today(&zone), &zone).map_err(usage)?,
+                },
+            };
             let query = ConnectionQuery {
                 alias: Some(entity.clone()),
                 valid_at: valid_at.map(Timestamp),
@@ -261,7 +269,7 @@ pub(crate) async fn run(
                 output::json("connections", &view);
             } else {
                 if let Some(valid_at) = valid_at {
-                    println!("When it was true · {valid_at} ms since Unix epoch");
+                    println!("As of {}", when::show(valid_at, &zone));
                 }
                 if let Some(recorded_through) = recorded_through {
                     println!("What Ren knew · through recorded entry {recorded_through}");

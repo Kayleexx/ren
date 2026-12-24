@@ -249,3 +249,34 @@ fn a_short_screen_still_lists_the_notes() -> TestResult {
     assert!(shown.contains("y n"), "{shown}");
     Ok(())
 }
+
+#[test]
+fn the_connections_date_is_typed_as_a_date() -> TestResult {
+    let mut app = app()?;
+    app.show(View::Memory);
+    remembered(&mut app, MemoryStatus::Current)?;
+    app.memory.go(crate::tui::memory::Mode::Connections);
+
+    press(&mut app, KeyCode::Char('t'));
+    let asked = screen(&app, 120, 30)?;
+    assert!(asked.contains("When was it true?"), "{asked}");
+    type_text(&mut app, "yesterdy");
+    press(&mut app, KeyCode::Enter);
+    let refused = screen(&app, 120, 30)?;
+    assert!(refused.contains("Try yesterday"), "{refused}");
+
+    press(&mut app, KeyCode::Char('t'));
+    type_text(&mut app, "2024-02-29");
+    press(&mut app, KeyCode::Enter);
+    let shown = screen(&app, 120, 30)?;
+    assert!(shown.contains("As of 2024-02-29"), "{shown}");
+
+    press(&mut app, KeyCode::Char('t'));
+    press(&mut app, KeyCode::Down);
+    assert!(
+        matches!(&app.memory.typing, Some((_, text)) if text == "yesterday"),
+        "{:?}",
+        app.memory.typing
+    );
+    Ok(())
+}

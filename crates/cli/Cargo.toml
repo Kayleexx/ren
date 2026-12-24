@@ -23,6 +23,7 @@ rustix = { version = "1.1.6", features = ["param", "process", "stdio"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 unicode-segmentation = "1"
 clap_complete = "4"
+jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 
 [[bin]]
 name = "ren"

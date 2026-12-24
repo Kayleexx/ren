@@ -25,6 +25,7 @@ mod objective;
 mod output;
 mod settings;
 mod tui;
+mod when;
 
 use clap::{Parser, Subcommand};
 use std::{path::PathBuf, process::ExitCode};

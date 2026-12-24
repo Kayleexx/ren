@@ -1,3 +1,5 @@
+use crate::when;
+
 use super::{
     app::{App, Click, elapsed},
     kit,
@@ -523,7 +525,7 @@ fn detail(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
             Purpose::Topics => "topics",
             Purpose::Search => "search",
             Purpose::Entity => "find entity",
-            Purpose::Time => "When it was true (Unix ms) · What Ren knew (record) · * for either",
+            Purpose::Time => "When was it true? yesterday, 3 days ago, 2026-12-24 · ↑↓",
         };
         lines.push(Line::styled(label, theme.accent));
         lines.extend(
@@ -996,40 +998,12 @@ fn note(
 }
 
 fn moment(ms: i64) -> String {
-    let (days, rest) = (
-        ms.div_euclid(86_400_000),
-        ms.rem_euclid(86_400_000) / 60_000,
-    );
-    let shifted = days + 719_468;
-    let era = shifted.div_euclid(146_097);
-    let of_era = shifted.rem_euclid(146_097);
-    let year = (of_era - of_era / 1_460 + of_era / 36_524 - of_era / 146_096) / 365;
-    let of_year = of_era - (365 * year + year / 4 - year / 100);
-    let shifted_month = (5 * of_year + 2) / 153;
-    let day = of_year - (153 * shifted_month + 2) / 5 + 1;
-    let month = (shifted_month + 2) % 12 + 1;
-    let year = year + era * 400 + i64::from(month <= 2);
-    match rest {
-        0 => format!("{year}-{month:02}-{day:02}"),
-        _ => format!(
-            "{year}-{month:02}-{day:02} {:02}:{:02} UTC",
-            rest / 60,
-            rest % 60
-        ),
-    }
+    when::show(ms, &when::zone())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn moments_read_as_dates() {
-        assert_eq!(moment(0), "1970-01-01");
-        assert_eq!(moment(1_709_164_800_000), "2024-02-29");
-        assert_eq!(moment(1_700_000_000_000), "2023-11-14 22:13 UTC");
-        assert_eq!(moment(-86_400_000), "1969-12-31");
-    }
 
     #[test]
     fn a_title_is_the_first_clause_and_is_cut_between_words() {
