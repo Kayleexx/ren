@@ -162,6 +162,52 @@ fn paused(tx: &Tx<'_>, execution: &Execution) -> Result<Option<String>, StorageE
     )))
 }
 
+fn unfinished(tx: &Tx<'_>, execution: &Execution) -> Result<Option<String>, StorageError> {
+    let (session, run) = (execution.session.to_string(), execution.run.to_string());
+    let agent: String = tx
+        .query_row(
+            "SELECT agent_id FROM sessions s WHERE id = ?1 AND delegated = 0 AND NOT EXISTS
+         (SELECT 1 FROM runs r WHERE r.session_id = s.id AND r.id != ?2)",
+            [&session, &run],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or_default();
+    if agent.is_empty() {
+        return Ok(None);
+    }
+    let found = tx
+        .prepare_cached(
+            "SELECT r.id, substr(r.input, 1, 150), r.status FROM sessions s
+             INDEXED BY sessions_by_agent
+             CROSS JOIN runs r INDEXED BY runs_by_session ON r.session_id = s.id
+             WHERE s.agent_id = ?1 AND s.delegated = 0 AND r.status IN ('failed', 'cancelled')
+                 AND r.withheld = 0 AND r.rowid < (SELECT rowid FROM runs WHERE id = ?2)
+                 AND NOT EXISTS (SELECT 1 FROM runs c WHERE c.continues = r.id)
+             ORDER BY r.rowid DESC LIMIT 3",
+        )?
+        .query_map([&agent, &run], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let refusing = history::any_denied(tx)?;
+    let mut lines = String::new();
+    for (id, input, status) in found {
+        if refusing && history::barred(tx, &agent, super::parse_id(id)?)? {
+            continue;
+        }
+        let input = input.replace('\n', " ");
+        lines.push_str(&format!("\n- {input} ({status})"));
+    }
+    Ok((!lines.is_empty()).then(|| {
+        format!("Unfinished from earlier conversations, not to be resumed unless asked:{lines}")
+    }))
+}
+
 fn gather(
     tx: &Tx<'_>,
     execution: &Execution,
@@ -298,7 +344,10 @@ fn gather(
         connections,
         cited: Vec::new(),
         objective: None,
-        paused: paused(tx, execution)?,
+        paused: match paused(tx, execution)? {
+            Some(paused) => Some(paused),
+            None => unfinished(tx, execution)?,
+        },
         folded: folded(tx, run)?,
     }))))
 }

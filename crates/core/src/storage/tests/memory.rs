@@ -973,3 +973,79 @@ fn a_note_from_a_file_is_left_out_while_the_file_no_longer_says_it() -> Outcome 
     );
     Ok(())
 }
+
+#[test]
+fn copies_that_differ_only_in_punctuation_and_articles_are_one_note() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    db.remember(
+        workspace,
+        &draft("The deploy uses a blue theme."),
+        request(1),
+    )?;
+    let again = db.remember(workspace, &draft("deploy uses blue theme"), request(2));
+    assert_eq!(again.map_err(kind).err(), Some(Some(ErrorKind::Conflict)));
+    db.remember(workspace, &draft("run a.sh"), request(3))?;
+    db.remember(workspace, &draft("run sh"), request(4))?;
+    Ok(())
+}
+
+#[test]
+fn only_the_newest_automatic_records_stay_in_use() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    for n in 0..super::super::recall::MAX_KEPT_EXPERIENCES + 3 {
+        let run = started(
+            &mut db,
+            workspace,
+            "main",
+            &format!("task number {n}"),
+            1 + n as u128,
+        )?;
+        answered(&mut db, &run, "done")?;
+    }
+    let status = |status: &str| {
+        count(
+            &db,
+            &format!(
+                "SELECT count(*) FROM memories WHERE kind = 'experience' AND status = '{status}'"
+            ),
+        )
+    };
+    assert_eq!(
+        status("current")?,
+        super::super::recall::MAX_KEPT_EXPERIENCES as i64
+    );
+    assert_eq!(status("superseded")?, 3);
+    Ok(())
+}
+
+#[test]
+fn a_new_conversation_is_told_about_unfinished_work() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    let failed = started(&mut db, workspace, "main", "migrate the billing tables", 1)?;
+    db.fail(&failed, "the provider went away")?;
+    db.new_session(workspace, &name("main")?)?;
+    let later = started(&mut db, workspace, "main", "good morning", 2)?;
+    let told = |db: &mut Database, run: &Execution| -> Outcome<String> {
+        let begun = db.begin_invocation(run, usize::MAX, |snapshot| {
+            Ok((
+                snapshot.paused.unwrap_or_default(),
+                "{}".to_owned(),
+                Vec::new(),
+                Vec::new(),
+            ))
+        })?;
+        match begun {
+            Begin::Ready(_, text) => Ok(text),
+            _ => Err("revoked".into()),
+        }
+    };
+    let text = told(&mut db, &later)?;
+    assert!(
+        text.contains("migrate the billing tables (failed)"),
+        "{text}"
+    );
+    answered(&mut db, &later, "morning")?;
+    let next = started(&mut db, workspace, "main", "and another thing", 3)?;
+    assert_eq!(told(&mut db, &next)?, "", "only a new conversation is told");
+    Ok(())
+}

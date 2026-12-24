@@ -10,7 +10,7 @@ use super::{
     finish::answer_call,
     freshness::{Reads, log_position},
     history,
-    memory::{Note, checked, duplicate, evidence, private_scope, save, shared_scope},
+    memory::{Note, checked, duplicate, evidence, load, private_scope, save, shared_scope},
     notice, parse_id,
     policy::{grant_key, permission_of},
     sources, trust,
@@ -26,6 +26,8 @@ const MAX_EXPERIENCES: usize = 2;
 const MAX_DECISIONS: usize = 8;
 const MAX_SEARCHED: usize = 10;
 const MAX_TERMS: usize = 12;
+pub(super) const MAX_KEPT_EXPERIENCES: usize = 200;
+const MAX_ARCHIVED_AT_ONCE: usize = 32;
 
 pub(super) const LEXICAL_SCORE: &str =
     "(length(CAST(highlight(memory_text, 0, char(1), char(2)) AS BLOB))
@@ -573,6 +575,33 @@ fn clip(text: &str, chars: usize) -> String {
     clipped
 }
 
+fn archive_old_experiences(tx: &Tx<'_>, newest: &Note) -> Result<(), StorageError> {
+    let old = tx
+        .prepare_cached(
+            "SELECT id FROM memories WHERE workspace_id = ?1 AND agent_id = ?2
+             AND status = 'current' AND kind = 'experience'
+             ORDER BY updated_at DESC, id DESC LIMIT ?3 OFFSET ?4",
+        )?
+        .query_map(
+            params![
+                newest.workspace,
+                newest.owner,
+                MAX_ARCHIVED_AT_ONCE as i64,
+                MAX_KEPT_EXPERIENCES as i64
+            ],
+            |row| row.get::<_, String>(0),
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+    for id in old {
+        if let Some((note, revision)) = load(tx, &id)? {
+            let mut archived = note.clone();
+            archived.status = MemoryStatus::Superseded;
+            save(tx, &id, Some((&note, revision)), &archived, None, None)?;
+        }
+    }
+    Ok(())
+}
+
 /// Records what was asked and answered, as part of accepting the answer. No model is involved.
 pub(super) fn experience(tx: &Tx<'_>, run: RunId, answer: &str) -> Result<(), StorageError> {
     let (input, skipped): (String, bool) = tx.query_row(
@@ -601,5 +630,6 @@ pub(super) fn experience(tx: &Tx<'_>, run: RunId, answer: &str) -> Result<(), St
         replaces: None,
     };
     save(tx, &id, None, &note, None, None)?;
-    evidence(tx, &id, 1, Some(&run.to_string()), "", None)
+    evidence(tx, &id, 1, Some(&run.to_string()), "", None)?;
+    archive_old_experiences(tx, &note)
 }

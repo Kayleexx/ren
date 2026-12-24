@@ -498,7 +498,7 @@ pub(crate) fn build(
         .collect();
     if let Some(paused) = paused {
         let size = estimate(&paused);
-        let why = "the task paused while this is answered";
+        let why = "work that is paused or unfinished";
         blocks.push(block("conversation", "", 0, size, why));
         prefix.push(paused);
     }

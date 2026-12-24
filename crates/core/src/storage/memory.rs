@@ -35,12 +35,12 @@ pub(super) fn shared_scope(workspace: &str) -> String {
 }
 
 pub(super) fn normal(text: &str) -> String {
-    let words: Vec<&str> = text.split_whitespace().collect();
-    words
-        .join(" ")
-        .to_lowercase()
-        .trim_end_matches(['.', '!', ';', ','])
-        .to_owned()
+    let words: Vec<&str> = text
+        .split_whitespace()
+        .filter(|word| !matches!(*word, "a" | "an" | "the" | "A" | "An" | "The"))
+        .map(|word| word.trim_end_matches(['.', '!', ';', ',']))
+        .collect();
+    words.join(" ").to_lowercase()
 }
 
 pub(super) fn invalid(message: impl Into<String>) -> StorageError {
