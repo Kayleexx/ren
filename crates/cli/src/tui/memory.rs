@@ -328,6 +328,18 @@ impl MemoryPage {
         if self.open.is_some() {
             return self.note_key(code, workspace, agent);
         }
+        let shown = self.loaded.as_ref().and_then(|l| l.detail.as_ref());
+        if let KeyCode::Char(key @ ('y' | 'n' | 'e' | 'f' | 'p' | 'u' | 't')) = code
+            && self.wide.get()
+            && shown.is_some_and(|d| Some(d.memory.id) == self.selected())
+        {
+            self.open = self.selected();
+            let done = self.note_key(code, workspace, agent);
+            if matches!(key, 'y' | 'n') {
+                self.open = None;
+            }
+            return done;
+        }
         let step = match code {
             KeyCode::Up => {
                 self.index = self.index.saturating_sub(1);
@@ -365,6 +377,17 @@ impl MemoryPage {
             KeyCode::Char('a') => {
                 self.typing = Some((Purpose::Add, String::new()));
                 return Key::Done;
+            }
+            KeyCode::Char(key @ ('d' | 'D')) => {
+                let Some(loaded) = &self.loaded else {
+                    return Key::Done;
+                };
+                let request = Request::Dream {
+                    workspace,
+                    deep: key == 'D' && !loaded.learning.dreaming,
+                    stop: key == 'D' && loaded.learning.dreaming,
+                };
+                return Key::Ask(self.ask(Some(request)));
             }
             KeyCode::Char('l') => {
                 let Some(loaded) = &self.loaded else {

@@ -189,6 +189,10 @@ pub struct LearningView {
     pub hosted: bool,
     pub daily_limit: u64,
     pub used_today: u64,
+    pub last_dream: Option<crate::Timestamp>,
+    pub dream_suggestions: u32,
+    pub dream_tokens: u64,
+    pub dreaming: bool,
     pub pending: u32,
     #[serde(default)]
     pub agents: Vec<AgentName>,

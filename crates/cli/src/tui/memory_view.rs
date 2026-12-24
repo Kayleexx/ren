@@ -269,6 +269,21 @@ fn list(theme: &Theme, page: &MemoryPage, frame: &mut Frame<'_>, area: Rect) {
                 view.used_today, view.daily_limit
             )),
         };
+        if view.mode != protocol::LearningMode::Off {
+            let (keys, told) = if view.dreaming {
+                ("D stops", "  deep dreaming".to_owned())
+            } else {
+                let told = match view.last_dream {
+                    Some(at) => {
+                        format!("  dreamed {}, {} found", since(at), view.dream_suggestions)
+                    }
+                    None => "  not dreamed yet".to_owned(),
+                };
+                ("d dreams now", told)
+            };
+            let text = format!("{told} {} {keys}", g.sep);
+            foot.push(Line::styled(fit(&text, width, g.ellipsis), theme.muted));
+        }
         if let Some(cost) = cost {
             foot.push(Line::styled(fit(&cost, width, g.ellipsis), theme.muted));
         }

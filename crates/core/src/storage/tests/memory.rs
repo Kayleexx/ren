@@ -1085,3 +1085,33 @@ fn a_hosted_model_learns_only_within_the_daily_limit_the_user_set() -> Outcome {
     assert_eq!(db.learning(workspace)?.pending, 0);
     Ok(())
 }
+
+pub(super) fn set_mode(
+    database: &mut Database,
+    workspace: WorkspaceId,
+    mode: LearningMode,
+) -> Outcome {
+    Ok(database.set_learning(workspace, Some(mode), None)?)
+}
+
+pub(super) fn another_task(
+    database: &mut Database,
+    workspace: WorkspaceId,
+    agent: &str,
+    text: &str,
+    id: u128,
+) -> Outcome {
+    let run = started(database, workspace, agent, text, 500 + id)?;
+    answered(database, &run, "understood")
+}
+
+pub(super) fn propose(content: &str, quote: &str) -> Candidate {
+    candidate(content, quote, None)
+}
+
+pub(super) fn listed_notes(
+    database: &Database,
+    workspace: WorkspaceId,
+) -> Outcome<Vec<MemoryView>> {
+    listed(database, workspace)
+}

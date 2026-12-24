@@ -27,6 +27,16 @@ const RELATIONS: &str = "Optionally add `relations` with at most two objects con
     For 'Vault is required by Gateway' use Gateway, depends_on, Vault. Skip negation, plans, guesses, ambiguous references, \
     pronouns and past changes. Leave relations empty when unsure. Keep the field under 256 UTF-8 bytes.";
 
+const DREAM: &str = "You look back over an assistant's finished tasks with one user. Suggest \
+    only lasting facts or procedures that would help later and are not already known, or a known \
+    note that a newer task shows is outdated. A later task outranks an earlier one. Never guess, \
+    never repeat a task, keep nothing secret. Most batches hold nothing worth keeping.\n\
+    Reply with JSON only: {\"memories\":[{\"kind\":\"fact\" or \"procedure\",\
+    \"content\":\"one self-contained sentence\",\"quote\":\"words copied exactly from the \
+    tasks\",\"topics\":[\"short-tag\"],\"replaces\":number of a known note this one makes \
+    outdated, or null}]}\n\
+    Reply {\"memories\":[]} when there is nothing.";
+
 const INSTRUCTIONS: &str = "You keep long-term notes for an assistant. From the conversation, \
     pick only lasting facts and procedures worth knowing in a later conversation: preferences, \
     decisions, how things are set up, how to do something. Skip greetings, the task itself, \
@@ -113,8 +123,15 @@ fn request(job: &LearnJob) -> ModelRequest {
         // Writing to a String cannot fail.
         let _ = writeln!(text, "{}. {}", index + 1, known.content);
     }
-    let _ = write!(text, "\nConversation to learn from:\n{}", job.transcript);
-    let instructions = if may_offer(job.relation_sources()) {
+    let heading = if job.dream.is_some() {
+        "Finished tasks, oldest first"
+    } else {
+        "Conversation to learn from"
+    };
+    let _ = write!(text, "\n{heading}:\n{}", job.transcript);
+    let instructions = if job.dream.is_some() {
+        DREAM.to_owned()
+    } else if may_offer(job.relation_sources()) {
         format!("{INSTRUCTIONS}\n{RELATIONS}")
     } else {
         INSTRUCTIONS.to_owned()
@@ -182,6 +199,7 @@ impl Inner {
             tokio::select! {
                 () = self.shutdown.cancelled() => return,
                 changed = changes.changed() => if changed.is_err() { return },
+                () = self.learning_asked.notified() => {}
                 () = time::sleep(wait.unwrap_or_default()), if wait.is_some() => {}
             }
         }
@@ -216,7 +234,10 @@ impl Inner {
                 if db.has_foreground()? {
                     return Ok(None);
                 }
-                db.next_learn_job()
+                match db.next_learn_job()? {
+                    Some(job) => Ok(Some(job)),
+                    None => db.next_dream_job(),
+                }
             })
             .await?
         else {

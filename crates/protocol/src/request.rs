@@ -229,6 +229,11 @@ pub enum Request {
         set: Option<LearningMode>,
         limit: Option<u64>,
     },
+    Dream {
+        workspace: WorkspaceId,
+        deep: bool,
+        stop: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

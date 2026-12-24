@@ -26,3 +26,17 @@ CREATE TABLE learning_spend (
     tokens       INTEGER NOT NULL,
     PRIMARY KEY (workspace_id, day)
 ) STRICT;
+
+CREATE TABLE dreams (
+    agent_id  TEXT PRIMARY KEY REFERENCES agents (id),
+    done_seq  INTEGER NOT NULL DEFAULT 0,
+    deep_seq  INTEGER,
+    requested INTEGER NOT NULL DEFAULT 0,
+    attempts  INTEGER NOT NULL DEFAULT 0,
+    error     TEXT,
+    at        INTEGER,
+    suggested INTEGER NOT NULL DEFAULT 0,
+    tokens    INTEGER NOT NULL DEFAULT 0
+) STRICT;
+
+CREATE INDEX memories_by_agent ON memories (agent_id, kind, status);

@@ -54,6 +54,7 @@ pub(crate) struct Inner {
     pub(crate) gates: ServerGates,
     pub(crate) client: reqwest::Client,
     pub(crate) data_dir: PathBuf,
+    pub(crate) learning_asked: tokio::sync::Notify,
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -98,6 +99,7 @@ impl Runtime {
                 gates: ServerGates::default(),
                 client: local::client()?,
                 data_dir,
+                learning_asked: tokio::sync::Notify::new(),
             }),
         };
         for agent in runtime.inner.store.call(Database::recover).await? {
@@ -605,8 +607,8 @@ impl Runtime {
                 workspace,
                 set,
                 limit,
-            } => Response::Learning(
-                store
+            } => {
+                let view = store
                     .call(move |db| {
                         if set.is_some() || limit.is_some() {
                             db.set_learning(workspace, set, limit)?;
@@ -614,8 +616,25 @@ impl Runtime {
                         db.learning(workspace)
                     })
                     .await
-                    .map_err(storage_error)?,
-            ),
+                    .map_err(storage_error)?;
+                self.inner.learning_asked.notify_one();
+                Response::Learning(view)
+            }
+            Request::Dream {
+                workspace,
+                deep,
+                stop,
+            } => {
+                let view = store
+                    .call(move |db| {
+                        db.dream(workspace, deep, stop)?;
+                        db.learning(workspace)
+                    })
+                    .await
+                    .map_err(storage_error)?;
+                self.inner.learning_asked.notify_one();
+                Response::Learning(view)
+            }
             Request::NewSession { workspace, agent } => {
                 store
                     .call(move |db| db.new_session(workspace, &agent))

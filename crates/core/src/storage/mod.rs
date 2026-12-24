@@ -12,6 +12,7 @@ mod copies;
 #[cfg(debug_assertions)]
 mod crash;
 mod delegate;
+mod dream;
 mod events;
 mod execution;
 mod finish;
@@ -50,7 +51,7 @@ pub use execution::{
 };
 pub use freshness::{MAX_REDOS, Observed, Owner, Repair};
 pub use kept::{Claim, Kept, MAX_KEPT, Read};
-pub use learn::{Candidate, Known, LearnJob, Published};
+pub use learn::{Candidate, Dream, Known, LearnJob, Published};
 pub use migrate::{Migration, SCHEMA_VERSION};
 pub(crate) use objective::needle;
 pub use policy::Authorization;

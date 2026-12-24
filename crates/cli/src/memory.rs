@@ -63,6 +63,13 @@ pub(crate) enum MemoryCommand {
     /// Reject a proposed note or change
     Reject { id: String },
     /// Show or change whether agents learn from conversations
+    #[command(about = "Look back over finished tasks and suggest what to remember")]
+    Dream {
+        #[arg(long, help = "Go through all older tasks too, in batches")]
+        deep: bool,
+        #[arg(long, help = "Stop a dream that was asked for")]
+        stop: bool,
+    },
     Learning {
         switch: Option<Switch>,
         #[arg(long, help = "Tokens a hosted model may use for learning each day")]
@@ -358,6 +365,30 @@ pub(crate) async fn run(
         Some(MemoryCommand::Forget { id, yes }) => forget(context, workspace, &id, yes).await?,
         Some(MemoryCommand::Accept { id }) => review(context, workspace, &id, true).await?,
         Some(MemoryCommand::Reject { id }) => review(context, workspace, &id, false).await?,
+        Some(MemoryCommand::Dream { deep, stop }) => {
+            let request = Request::Dream {
+                workspace,
+                deep,
+                stop,
+            };
+            let view = expect_reply!(context.client.call(request).await, Learning)?;
+            if context.cli.json {
+                output::json("learning", &view);
+                return Ok(());
+            }
+            println!(
+                "{}",
+                match (stop, view.mode) {
+                    (true, _) => "dreaming stopped",
+                    (false, LearningMode::Off) =>
+                        "learning is off; `memory learning auto` turns it on",
+                    (false, LearningMode::Auto) if view.hosted =>
+                        "your model is hosted; `memory learning on` allows the cost",
+                    (false, _) =>
+                        "dreaming when nothing else is running; suggestions appear in Memory",
+                }
+            );
+        }
         Some(MemoryCommand::Learning { switch, limit }) => {
             let request = Request::Learning {
                 workspace,

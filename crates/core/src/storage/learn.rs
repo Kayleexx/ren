@@ -14,7 +14,7 @@ use super::{
 use crate::tool::Tool;
 use protocol::{
     AgentName, Author, LearningMode, LearningView, MemoryId, MemoryKind, MemoryStatus,
-    ModelSettings, Permission, RunId, SessionId, Urgency, WorkspaceId,
+    ModelSettings, Permission, RunId, SessionId, Timestamp, Urgency, WorkspaceId,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -51,6 +51,111 @@ pub struct LearnJob {
     shared: bool,
     day: i64,
     reserved: u64,
+    pub dream: Option<Dream>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Dream {
+    pub(super) upto: i64,
+    pub(super) deep: bool,
+}
+
+pub(super) fn today(now: Timestamp) -> i64 {
+    now.0.div_euclid(DAY_MS)
+}
+
+pub(super) fn reserve(tx: &Tx<'_>, job: &mut LearnJob, day: i64) -> Result<bool, StorageError> {
+    if !paid(&job.model) || job.deterministic_only || job.transcript.is_empty() {
+        return Ok(true);
+    }
+    let known: usize = job.known.iter().map(|known| known.content.len()).sum();
+    let input = (job.transcript.len() + known + PROMPT_BYTES).div_ceil(3) as u64;
+    let need = input + u64::from(job.model.token_limits().1.min(MAX_OUTPUT));
+    if used(tx, &job.workspace, day)?.saturating_add(need) > limit_of(tx, &job.workspace)? {
+        return Ok(false);
+    }
+    tx.execute(
+        "INSERT INTO learning_spend (workspace_id, day, tokens) VALUES (?1, ?2, ?3)
+         ON CONFLICT (workspace_id, day) DO UPDATE SET tokens = tokens + excluded.tokens",
+        params![job.workspace, day, signed(need)],
+    )?;
+    job.day = day;
+    job.reserved = need;
+    Ok(true)
+}
+
+fn known_notes(
+    tx: &Tx<'_>,
+    workspace: &str,
+    agent: &str,
+    shared: bool,
+    sources: &str,
+) -> Result<Vec<Known>, StorageError> {
+    let Some(terms) = terms(sources) else {
+        return Ok(Vec::new());
+    };
+    let mut statement = tx.prepare_cached(&format!(
+        "WITH hits AS MATERIALIZED (SELECT rowid, {LEXICAL_SCORE} AS score FROM memory_text
+                       WHERE memory_text MATCH ?1)
+         SELECT m.id, m.revision, m.content FROM hits
+         CROSS JOIN memory_revisions r ON r.seq = hits.rowid
+         CROSS JOIN memories m ON m.id = r.memory_id AND m.revision = r.revision
+         WHERE m.workspace_id = ?2 AND m.status = 'current'
+           AND m.kind != 'experience'
+           AND NOT EXISTS (SELECT 1 FROM knowledge_annotations ka WHERE ka.seq = r.seq)
+           AND (m.agent_id = ?3 OR (m.agent_id IS NULL AND ?4))
+         ORDER BY hits.score DESC, m.id LIMIT ?5",
+    ))?;
+    let known = statement
+        .query_map(
+            params![terms, workspace, agent, shared, MAX_KNOWN as i64],
+            |row| {
+                Ok(Known {
+                    id: row.get(0)?,
+                    revision: row.get(1)?,
+                    content: row.get(2)?,
+                })
+            },
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(known)
+}
+
+pub(super) fn dream_job(
+    tx: &Tx<'_>,
+    workspace: String,
+    agent: String,
+    model: ModelSettings,
+    transcript: String,
+    runs: Vec<(String, String)>,
+    dream: Dream,
+) -> Result<LearnJob, StorageError> {
+    let shared = permission_of(tx, &agent, Tool::SharedMemory.name())? == Permission::Allow;
+    let session: String = tx.query_row(
+        "SELECT id FROM sessions WHERE agent_id = ?1 ORDER BY rowid DESC LIMIT 1",
+        [&agent],
+        |row| row.get(0),
+    )?;
+    Ok(LearnJob {
+        session: parse_id(session)?,
+        model,
+        known: known_notes(tx, &workspace, &agent, shared, &transcript)?,
+        sources: transcript.clone(),
+        transcript,
+        deterministic_only: false,
+        workspace,
+        agent,
+        done: 0,
+        upto: dream.upto,
+        read: freshness::log_position(tx)?,
+        said: Vec::new(),
+        runs,
+        relation_sources: Vec::new(),
+        shared,
+        day: 0,
+        reserved: 0,
+        dream: Some(dream),
+    })
 }
 
 impl LearnJob {
@@ -84,7 +189,7 @@ pub enum Published {
     Stale,
 }
 
-fn model_of(
+pub(super) fn model_of(
     connection: &Connection,
     workspace: &str,
     agent: &str,
@@ -110,7 +215,7 @@ fn workspace_model(
     Ok(json.map(|json| serde_json::from_str(&json)).transpose()?)
 }
 
-fn mode(connection: &Connection, workspace: &str) -> Result<LearningMode, StorageError> {
+pub(super) fn mode(connection: &Connection, workspace: &str) -> Result<LearningMode, StorageError> {
     let chosen: Option<i64> = connection.query_row(
         "SELECT learning FROM workspaces WHERE id = ?1",
         [workspace],
@@ -128,7 +233,7 @@ fn paid(model: &ModelSettings) -> bool {
     !model.is_local()
 }
 
-fn allowed(mode: LearningMode, model: Option<&ModelSettings>) -> bool {
+pub(super) fn allowed(mode: LearningMode, model: Option<&ModelSettings>) -> bool {
     match mode {
         LearningMode::Off => false,
         LearningMode::On | LearningMode::Manual => true,
@@ -252,7 +357,7 @@ impl Database {
     }
 
     pub fn learning(&self, workspace: WorkspaceId) -> Result<LearningView, StorageError> {
-        let day = self.clock.now().0.div_euclid(DAY_MS);
+        let day = today(self.clock.now());
         let workspace = workspace.to_string();
         let model = workspace_model(&self.connection, &workspace)?;
         let mode = mode(&self.connection, &workspace)?;
@@ -262,6 +367,13 @@ impl Database {
             &format!("SELECT count(*) {jobs} AND {PENDING}"),
             params![MAX_ATTEMPTS, workspace],
             |row| row.get(0),
+        )?;
+        let dreamt: (u32, i64, bool, Option<i64>) = self.connection.query_row(
+            "SELECT coalesce(sum(d.suggested), 0), coalesce(sum(d.tokens), 0),
+                 coalesce(max(d.deep_seq IS NOT NULL), 0), max(d.at)
+             FROM dreams d JOIN agents a ON a.id = d.agent_id WHERE a.workspace_id = ?1",
+            [&workspace],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )?;
         let agents = self
             .connection
@@ -285,6 +397,10 @@ impl Database {
             )
             .optional()?;
         Ok(LearningView {
+            last_dream: dreamt.3.map(Timestamp),
+            dream_suggestions: dreamt.0,
+            dream_tokens: unsigned(Some(dreamt.1)).unwrap_or(0),
+            dreaming: dreamt.2,
             enabled: mode != LearningMode::Manual && allowed(mode, model.as_ref()),
             mode,
             hosted: model.as_ref().is_some_and(paid),
@@ -333,6 +449,14 @@ impl Database {
             }
             if mode == Some(LearningMode::Off) {
                 tx.execute(
+                    "INSERT INTO dreams (agent_id, done_seq)
+                     SELECT id, (SELECT coalesce(max(seq), 0) FROM memory_revisions)
+                     FROM agents WHERE workspace_id = ?1
+                     ON CONFLICT (agent_id) DO UPDATE
+                         SET done_seq = excluded.done_seq, deep_seq = NULL, requested = 0",
+                    [&workspace],
+                )?;
+                tx.execute(
                     "UPDATE learn_jobs SET done_seq = upto_seq WHERE session_id IN
                      (SELECT s.id FROM sessions s JOIN agents a ON a.id = s.agent_id
                       WHERE a.workspace_id = ?1)",
@@ -363,7 +487,7 @@ impl Database {
 
     /// The oldest waiting job that may run now, with everything it reads.
     pub fn next_learn_job(&mut self) -> Result<Option<LearnJob>, StorageError> {
-        let day = self.clock.now().0.div_euclid(DAY_MS);
+        let day = today(self.clock.now());
         self.write(|tx| {
             let waiting = tx
                 .prepare_cached(&format!(
@@ -391,25 +515,12 @@ impl Database {
                 if !allowed(mode, Some(&model)) || (mode == LearningMode::Manual && !requested) {
                     continue;
                 }
-                let Some(mut job) = gather(tx, session, done, upto, workspace, agent, model)? else {
+                let Some(mut job) = gather(tx, session, done, upto, workspace, agent, model)?
+                else {
                     continue;
                 };
-                if paid(&job.model) && !job.deterministic_only && !job.transcript.is_empty() {
-                    let known: usize = job.known.iter().map(|known| known.content.len()).sum();
-                    let input = (job.transcript.len() + known + PROMPT_BYTES).div_ceil(3) as u64;
-                    let need = input + u64::from(job.model.token_limits().1.min(MAX_OUTPUT));
-                    if used(tx, &job.workspace, day)?.saturating_add(need)
-                        > limit_of(tx, &job.workspace)?
-                    {
-                        continue;
-                    }
-                    tx.execute(
-                        "INSERT INTO learning_spend (workspace_id, day, tokens) VALUES (?1, ?2, ?3)
-                         ON CONFLICT (workspace_id, day) DO UPDATE SET tokens = tokens + excluded.tokens",
-                        params![job.workspace, day, signed(need)],
-                    )?;
-                    job.day = day;
-                    job.reserved = need;
+                if !reserve(tx, &mut job, day)? {
+                    continue;
                 }
                 return Ok(Some(job));
             }
@@ -497,35 +608,7 @@ fn gather(
     drop(rows);
     drop(statement);
     let shared = permission_of(tx, &agent, Tool::SharedMemory.name())? == Permission::Allow;
-    let known = match terms(&sources) {
-        Some(terms) => {
-            let mut statement = tx.prepare_cached(&format!(
-                        "WITH hits AS MATERIALIZED (SELECT rowid, {LEXICAL_SCORE} AS score FROM memory_text
-                                       WHERE memory_text MATCH ?1)
-                         SELECT m.id, m.revision, m.content FROM hits
-                         CROSS JOIN memory_revisions r ON r.seq = hits.rowid
-                         CROSS JOIN memories m ON m.id = r.memory_id AND m.revision = r.revision
-                         WHERE m.workspace_id = ?2 AND m.status = 'current'
-                           AND m.kind != 'experience'
-                           AND NOT EXISTS (SELECT 1 FROM knowledge_annotations ka WHERE ka.seq = r.seq)
-                           AND (m.agent_id = ?3 OR (m.agent_id IS NULL AND ?4))
-                         ORDER BY hits.score DESC, m.id LIMIT ?5",
-                    ))?;
-            statement
-                .query_map(
-                    params![terms, workspace, agent, shared, MAX_KNOWN as i64],
-                    |row| {
-                        Ok(Known {
-                            id: row.get(0)?,
-                            revision: row.get(1)?,
-                            content: row.get(2)?,
-                        })
-                    },
-                )?
-                .collect::<Result<Vec<_>, _>>()?
-        }
-        None => Vec::new(),
-    };
+    let known = known_notes(tx, &workspace, &agent, shared, &sources)?;
     Ok(Some(LearnJob {
         session: parse_id(session)?,
         model,
@@ -544,6 +627,7 @@ fn gather(
         shared,
         day: 0,
         reserved: 0,
+        dream: None,
     }))
 }
 
@@ -560,6 +644,19 @@ impl Database {
     ) -> Result<(), StorageError> {
         let session = job.session.to_string();
         self.write(|tx| {
+            if let Some(dream) = job.dream {
+                tx.execute(
+                    "INSERT INTO dreams (agent_id, attempts, error) VALUES (?1, 1, ?2)
+                     ON CONFLICT (agent_id) DO UPDATE SET attempts = attempts + 1, error = ?2",
+                    params![job.agent, reason],
+                )?;
+                tx.execute(
+                    "UPDATE dreams SET attempts = 0, done_seq = max(done_seq, ?2), deep_seq = NULL,
+                         requested = 0 WHERE agent_id = ?1 AND attempts >= ?3",
+                    params![job.agent, dream.upto, MAX_ATTEMPTS],
+                )?;
+                return Ok(());
+            }
             tx.execute(
                 "UPDATE learn_jobs SET attempts = attempts + 1, error = ?2, usage = coalesce(?4, usage)
                  WHERE session_id = ?1 AND done_seq = ?3",
@@ -589,14 +686,36 @@ impl Database {
         let session = job.session.to_string();
         self.write(|tx| {
             // Published already, switched off, or part of what was read has been forgotten.
-            let done: i64 = tx.query_row(
-                "SELECT done_seq FROM learn_jobs WHERE session_id = ?1",
-                [&session],
-                |row| row.get(0),
-            )?;
-            let shared = permission_of(tx, &job.agent, Tool::SharedMemory.name())? == Permission::Allow;
-            if done != job.done || !enabled(tx, &job.workspace, Some(job.model.clone()))? || shared != job.shared
-                || model_of(tx, &job.workspace, &job.agent)?.as_ref() != Some(&job.model) {
+            let done: i64 = match job.dream {
+                Some(dream) => {
+                    let (done, deep): (i64, Option<i64>) = tx
+                        .query_row(
+                            "SELECT done_seq, deep_seq FROM dreams WHERE agent_id = ?1",
+                            [&job.agent],
+                            |row| Ok((row.get(0)?, row.get(1)?)),
+                        )
+                        .optional()?
+                        .unwrap_or((0, None));
+                    let reached = if dream.deep { deep } else { Some(done) };
+                    if reached.is_some_and(|reached| reached < dream.upto) {
+                        job.done
+                    } else {
+                        -1
+                    }
+                }
+                None => tx.query_row(
+                    "SELECT done_seq FROM learn_jobs WHERE session_id = ?1",
+                    [&session],
+                    |row| row.get(0),
+                )?,
+            };
+            let shared =
+                permission_of(tx, &job.agent, Tool::SharedMemory.name())? == Permission::Allow;
+            if done != job.done
+                || !enabled(tx, &job.workspace, Some(job.model.clone()))?
+                || shared != job.shared
+                || model_of(tx, &job.workspace, &job.agent)?.as_ref() != Some(&job.model)
+            {
                 return Ok(Published::Stale);
             }
             for (run, _) in &job.runs {
@@ -626,12 +745,52 @@ impl Database {
             for candidate in candidates {
                 written += usize::from(publish(tx, job, candidate)?);
             }
-            let proposed_connections = learned_relations::publish(tx, &job.workspace, &job.agent, job.session, &job.relation_sources, relations)?;
-            written += proposed_connections;
-            tx.execute(
-                "UPDATE learn_jobs SET done_seq = ?2, error = ?4, attempts = 0, usage = coalesce(?3, usage) WHERE session_id = ?1",
-                params![session, job.upto, usage.map(|usage| serde_json::to_string(&usage.with_connections(proposed_connections))).transpose()?, error],
+            let proposed_connections = learned_relations::publish(
+                tx,
+                &job.workspace,
+                &job.agent,
+                job.session,
+                &job.relation_sources,
+                relations,
             )?;
+            written += proposed_connections;
+            if let Some(dream) = job.dream {
+                tx.execute(
+                    "INSERT INTO dreams (agent_id) VALUES (?1) ON CONFLICT DO NOTHING",
+                    [&job.agent],
+                )?;
+                tx.execute(
+                    "UPDATE dreams SET done_seq = max(done_seq, ?2),
+                         deep_seq = CASE WHEN ?3 THEN ?2 ELSE deep_seq END,
+                         requested = CASE WHEN ?3 THEN requested ELSE 0 END,
+                         attempts = 0, error = ?4, at = ?5, suggested = ?6, tokens = ?7
+                     WHERE agent_id = ?1",
+                    params![
+                        job.agent,
+                        dream.upto,
+                        dream.deep,
+                        error,
+                        tx.now().0,
+                        signed(written as u64),
+                        signed(usage.map_or(0, Usage::reported))
+                    ],
+                )?;
+            } else {
+                tx.execute(
+                    "UPDATE learn_jobs SET done_seq = ?2, error = ?4, attempts = 0, requested = 0,
+                         usage = coalesce(?3, usage) WHERE session_id = ?1",
+                    params![
+                        session,
+                        job.upto,
+                        usage
+                            .map(|usage| serde_json::to_string(
+                                &usage.with_connections(proposed_connections)
+                            ))
+                            .transpose()?,
+                        error
+                    ],
+                )?;
+            }
             Ok(Published::Done(written))
         })
     }
@@ -650,6 +809,10 @@ fn publish(tx: &Tx<'_>, job: &LearnJob, candidate: &Candidate) -> Result<bool, S
     };
     let quote = normal(&candidate.quote);
     let quoted = quote.chars().count() >= MIN_QUOTE_CHARS && normal(&job.sources).contains(&quote);
+    let dreamed = job.dream.is_some();
+    if dreamed && !quoted {
+        return Ok(false);
+    }
     // The turn that said it when the quote is from a request, else the latest one.
     let run = job
         .runs
@@ -673,7 +836,7 @@ fn publish(tx: &Tx<'_>, job: &LearnJob, candidate: &Candidate) -> Result<bool, S
     if trust::dismissed(tx, &job.workspace, &content, &job.said)? {
         return Ok(false);
     }
-    let heard = trust::supported(&content, &job.said);
+    let heard = !dreamed && trust::supported(&content, &job.said);
 
     let target = match candidate.replaces.and_then(|n| job.known.get(n)) {
         Some(known) => load(tx, &known.id)?.map(|found| (known.id.clone(), found)),
@@ -719,7 +882,12 @@ fn publish(tx: &Tx<'_>, job: &LearnJob, candidate: &Candidate) -> Result<bool, S
         replaces: target.map(|(id, _)| id),
     };
     save(tx, &id, None, &note, Some(&model), None)?;
-    evidence(tx, &id, 1, run, "", quote)?;
+    let origin = if dreamed {
+        "suggested while dreaming"
+    } else {
+        ""
+    };
+    evidence(tx, &id, 1, run, origin, quote)?;
     if let Some(quote) = quote.filter(|_| !heard) {
         let runs: Vec<&str> = job.runs.iter().map(|(id, _)| id.as_str()).collect();
         sources::link(tx, &id, &runs, quote)?;
