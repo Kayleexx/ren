@@ -171,6 +171,16 @@ impl App {
             "inbox" => {
                 self.attention.read = true;
                 self.overlay = Some(Overlay::Inbox { index: 0 });
+                return self
+                    .workspace
+                    .iter()
+                    .map(|w| {
+                        Effect::Send(Request::Check {
+                            workspace: w.id,
+                            run: None,
+                        })
+                    })
+                    .collect();
             }
             "switch" => {
                 self.picker(arguments.next().unwrap_or_default().trim_start_matches('@'));
