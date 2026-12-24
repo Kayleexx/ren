@@ -505,3 +505,21 @@ fn a_connection_note_is_found_by_the_words_written_in_it() -> Outcome {
     );
     Ok(())
 }
+
+#[test]
+fn a_badly_written_connection_is_told_how_to_write_one() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    let refused = db
+        .remember(
+            workspace,
+            &private("graph: gateway uses identity", "main")?,
+            request(1),
+        )
+        .err()
+        .ok_or("a bad connection was accepted")?;
+    assert!(
+        refused.to_string().contains("a connection is written like"),
+        "{refused}"
+    );
+    Ok(())
+}

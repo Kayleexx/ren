@@ -251,6 +251,21 @@ fn a_short_screen_still_lists_the_notes() -> TestResult {
 }
 
 #[test]
+fn a_long_learning_problem_wraps_instead_of_being_cut() -> TestResult {
+    let mut app = app()?;
+    app.show(View::Memory);
+    remembered(&mut app, MemoryStatus::Current)?;
+    if let Some(loaded) = app.memory.loaded.as_mut() {
+        loaded.learning.mode = protocol::LearningMode::On;
+        loaded.learning.last_error =
+            Some(format!("{}then restart", "the model was busy ".repeat(5)));
+    }
+    let shown = screen(&app, 80, 30)?;
+    assert!(shown.contains("then restart"), "{shown}");
+    Ok(())
+}
+
+#[test]
 fn the_connections_date_is_typed_as_a_date() -> TestResult {
     let mut app = app()?;
     app.show(View::Memory);

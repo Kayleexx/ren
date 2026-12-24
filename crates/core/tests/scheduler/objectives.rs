@@ -1508,6 +1508,19 @@ async fn a_folder_outside_the_project_is_asked_about_read_watched_and_closed() -
             permission: protocol::Permission::Ask,
         })
         .await?;
+    let Response::Permissions(rules) = client
+        .call(Request::Permissions {
+            workspace: client.workspace,
+            agent: protocol::AgentName::main(),
+        })
+        .await?
+    else {
+        return Err("no permissions".into());
+    };
+    assert!(
+        !rules.iter().any(|rule| rule.tool.starts_with("folder:")),
+        "asking again forgets the rule: {rules:?}"
+    );
     Ok(())
 }
 
