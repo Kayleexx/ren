@@ -15,12 +15,13 @@ Ren is written in Rust. It runs on Linux. It is early software: useful today, an
 - **Finishes big jobs.** Give it a goal and a budget. It breaks the goal into requirements, uses helpers, and only says "done" when each one is backed by evidence.
 - **Asks before acting.** Permissions are set per agent and per tool.
 - **Redoes only what went stale.** If a file or note a task relied on changes before the answer is accepted, the affected steps run again.
-- **Tells you when a finished answer stops being true.** A kept result is compared with the files it read, without using a model.
+- **Tells you when a finished answer stops being true.** It notices by itself when a file or web page the answer relied on changes, without using a model. One key redoes it, or it can redo itself.
+- **Looks things up on the web** when you give it a link, or when you have told it which search service to use.
 - **Works with local or hosted models.** Ollama or LM Studio with no key, or Anthropic, OpenAI, Gemini, DeepSeek, OpenRouter, Groq, Mistral, or any OpenAI-compatible server.
 
 ### What it cannot do yet
 
-Agents can **read** your project: list, read and search files, do arithmetic, and hash files. They **cannot** change files, run commands or browse the web. There is no HTTP API or SDK yet.
+Agents can **read** your project and web pages: list, read and search files, do arithmetic, and hash files. They **cannot** change files, run commands, log in to sites or fill in forms. There is no HTTP API or SDK yet.
 
 ## Install
 
@@ -88,13 +89,18 @@ If you send a message while a task is working, it waits its turn. To get an answ
 
 On the task page, `p` pauses or resumes, `r` doubles the budget, `e` changes the goal, `s` stops it and `y` confirms the result. Changing one part keeps the work done on the others.
 
-It stops and asks you when it is finished, out of budget or time, waiting for permission, or no longer making progress. A budget counts tokens, not money.
+It stops and asks you when it is finished, out of budget or time, waiting for permission, or no longer making progress. With a model on this computer, the token and call limits can rise up to four times while parts keep getting finished. A budget counts tokens, not money.
 
 ### Check that an answer still holds
 
 Finished goals are kept for you. For any other finished task, open it in **Activity** and press `k`.
 
-Ren reads the same files again and says for each part whether it **holds**, is **broken** (the line it relied on is gone) or has only **changed** (the files differ and there is no quoted line to look for). No model is called, so it costs nothing. It checks when you ask; it does not watch yet. It can tell that the files changed, not whether the answer was right in the first place.
+Ren watches what the answer read: files right away, web pages about once an hour. For each part it says whether it **holds**, is **broken** (the line it relied on is gone) or has only **changed** (the source differs and there is no quoted line to look for). No model is called, so noticing costs nothing. It can tell that a source changed, not whether the answer was right in the first place.
+
+On a broken result's task page:
+
+- `r` does it again. The new result replaces the broken one.
+- `a` lets it redo by itself from now on. This only uses a model on your computer, at most 3 times a day for one result, and stops if a redo does not finish.
 
 ### When an agent needs you
 
@@ -147,6 +153,7 @@ You can use `uses`, `depends_on`, `verifies_with`, `part_of`, `replaces`, `conne
 
 - `/model` changes the model. A key you type is kept in your desktop keyring (needs `secret-tool`). Ren never writes a key to its own files.
 - `/settings` changes the look, the mascot, the keys and the mouse.
+- Web pages: paste a link and the agent can read it. To let it search too, run `ren settings --search <address of your SearXNG>`, or `--search tavily` with `TAVILY_API_KEY` set; `--search off` turns it off. Search words leave your computer. `/permissions` turns web access off per agent.
 - `/status` shows what is running. `/shutdown` stops the background program.
 
 To select text with the mouse, hold `shift`, or press `f2` to turn mouse capture off. `ctrl+y` copies an answer or a code block.
@@ -172,10 +179,11 @@ ren shutdown                                  # stop the background program
 
 ## Privacy and safety
 
-- Agents can only read inside the folder you started in.
+- Agents read inside the folder you started in. For a folder outside it, they ask you first, unless you typed its path in your message.
+- Only web addresses you gave, search results and links on the same site are opened. Addresses on your own computer or private network are refused.
 - Hidden files such as `.env`, key files and links out of the folder are never read.
 - Keys, tokens, private keys and passwords that Ren recognises are shown to the model as `*`. **It cannot recognise every secret**, so keep real ones out of the folder if it matters. Values in the folder's `.env`, credential and key files are also masked wherever they are copied (three folders deep).
-- With a local model, nothing leaves your machine.
+- With a local model and web search off, nothing leaves your machine except pages you ask it to open.
 
 ## Your data
 
@@ -188,6 +196,8 @@ To go back, run `ren shutdown`, copy that file to `ren.db` inside a **new** priv
 ## Limits
 
 - Linux only.
+- A web page is judged by its text; pages that need a browser or a login cannot be read.
+- Folders on network drives are checked only when you ask.
 - Helpers can go two levels deep.
 - File search skips what `.gitignore` excludes, covers up to 200,000 files and stops after 8 seconds.
 - Memory search matches words, not meaning.
