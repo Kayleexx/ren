@@ -384,3 +384,22 @@ fn an_unfinished_endpoint_form_goes_back_to_the_missing_field() -> TestResult {
     assert!(screen(&app, 100, 30)?.contains("model name must be"));
     Ok(())
 }
+
+#[test]
+fn a_failed_check_says_why_on_the_step_it_returns_to() -> TestResult {
+    let mut app = app()?;
+    let mut setup = crate::tui::setup::Setup::new();
+    setup.step = crate::tui::setup::Step::Form {
+        values: ["http://127.0.0.1:1/v1".into(), "m".into(), String::new()],
+        field: 2,
+    };
+    setup.key(KeyCode::Enter);
+    app.overlay = Some(Overlay::Setup(Box::new(setup)));
+    app.update(Msg::Probed(Err(ClientError::Timeout)));
+    let shown = screen(&app, 100, 30)?;
+    assert!(
+        shown.contains(&ClientError::Timeout.to_string()) && shown.contains("endpoint"),
+        "{shown}"
+    );
+    Ok(())
+}

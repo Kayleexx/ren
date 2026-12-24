@@ -407,7 +407,6 @@ impl Setup {
 
     /// Returns to the step that led here, keeping what was typed.
     pub(super) fn failed(&mut self, error: String) {
-        self.error = Some(error);
         self.discovering = false;
         if matches!(
             self.step,
@@ -415,6 +414,7 @@ impl Setup {
         ) {
             self.back();
         }
+        self.error = Some(error);
     }
 
     /// Returns false when there is no earlier step.
