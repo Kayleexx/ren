@@ -317,6 +317,10 @@ fn list(theme: &Theme, page: &MemoryPage, frame: &mut Frame<'_>, area: Rect) {
     }
 
     let height = usize::from(area.height);
+    if height < head.len() + foot.len() + 3 {
+        foot.truncate(mode_row + 1);
+        head.retain(|line| line.width() > 0);
+    }
     let room = height.saturating_sub(head.len() + foot.len() + 1);
     let rows = rows(theme, page, width, (room / 3).max(1));
     let first_row = head.len();

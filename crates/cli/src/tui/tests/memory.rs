@@ -232,3 +232,13 @@ fn a_filtered_list_says_how_to_come_back_and_a_note_answers_the_help_key() -> Te
     );
     Ok(())
 }
+
+#[test]
+fn a_short_screen_still_lists_the_notes() -> TestResult {
+    let mut app = app()?;
+    app.show(View::Memory);
+    remembered(&mut app, MemoryStatus::Proposed)?;
+    let shown = screen(&app, 34, 12)?;
+    assert!(shown.contains("The database is"), "{shown}");
+    Ok(())
+}
