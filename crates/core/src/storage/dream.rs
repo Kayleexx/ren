@@ -40,7 +40,7 @@ fn episodes(
              FROM memories m JOIN memory_revisions v ON v.memory_id = m.id AND v.revision = 1
              JOIN evidence e ON e.memory_id = m.id AND e.revision = 1
              JOIN runs r ON r.id = e.run_id AND r.withheld = 0
-             WHERE m.agent_id = ?1 AND m.kind = 'experience' AND m.status != 'forgotten'
+             WHERE m.agent_id = ?1 AND m.kind = 'experience' AND m.status = 'current'
                  AND v.seq > ?2
              ORDER BY v.seq {order} LIMIT ?3"
         ))?
@@ -57,6 +57,14 @@ fn episodes(
         found.reverse();
     }
     Ok(found)
+}
+
+fn answered(tx: &Tx<'_>, agent: &str) -> Result<(), StorageError> {
+    tx.execute(
+        "UPDATE dreams SET deep_seq = NULL, requested = 0 WHERE agent_id = ?1",
+        [agent],
+    )?;
+    Ok(())
 }
 
 fn told_elsewhere(tx: &Tx<'_>, run: &str, model: &ModelSettings) -> Result<bool, StorageError> {
@@ -81,16 +89,26 @@ fn job(tx: &Tx<'_>, waiting: Waiting, day: i64) -> Result<Option<LearnJob>, Stor
         return Ok(None);
     };
     let mode = learn::mode(tx, &workspace)?;
-    if !learn::allowed(mode, Some(&model)) || (mode == LearningMode::Manual && !requested) {
+    if !learn::allowed(mode, Some(&model)) {
+        if requested {
+            answered(tx, &agent)?;
+        }
+        return Ok(None);
+    }
+    if mode == LearningMode::Manual && !requested {
         return Ok(None);
     }
     let suggestions: u32 = tx.query_row(
-        "SELECT count(*) FROM memories WHERE agent_id = ?1 AND status = 'proposed'
-         AND author = 'learned'",
+        "SELECT count(*) FROM memories m WHERE m.agent_id = ?1 AND m.status = 'proposed'
+         AND EXISTS (SELECT 1 FROM evidence e WHERE e.memory_id = m.id
+             AND e.source = 'suggested while dreaming')",
         [&agent],
         |row| row.get(0),
     )?;
     if suggestions >= MAX_WAITING_SUGGESTIONS {
+        if requested && deep.is_none() {
+            answered(tx, &agent)?;
+        }
         return Ok(None);
     }
     let found = match deep {
@@ -98,11 +116,8 @@ fn job(tx: &Tx<'_>, waiting: Waiting, day: i64) -> Result<Option<LearnJob>, Stor
         None => episodes(tx, &agent, done, true)?,
     };
     let Some(upto) = found.last().map(|episode| episode.seq) else {
-        if deep.is_some() {
-            tx.execute(
-                "UPDATE dreams SET deep_seq = NULL, requested = 0 WHERE agent_id = ?1",
-                [&agent],
-            )?;
+        if deep.is_some() || requested {
+            answered(tx, &agent)?;
         }
         return Ok(None);
     };
@@ -195,7 +210,7 @@ impl Database {
             tx.execute(
                 "UPDATE learn_jobs SET requested = 1, attempts = 0 WHERE session_id IN
                  (SELECT s.id FROM sessions s JOIN agents a ON a.id = s.agent_id
-                  WHERE a.workspace_id = ?1)",
+                  WHERE a.workspace_id = ?1) AND upto_seq > done_seq",
                 [&workspace],
             )?;
             Ok(())

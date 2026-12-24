@@ -2,7 +2,11 @@ use super::{Database, StorageError, copies};
 use rusqlite::{Connection, params};
 use std::path::{Path, PathBuf};
 
-const ERASE: [(&str, &str); 8] = [
+const ERASE: [(&str, &str); 9] = [
+    (
+        "note_sources",
+        "DELETE FROM note_sources WHERE memory_id = ?1",
+    ),
     (
         "learned_connections",
         "DELETE FROM learned_connections WHERE memory_id = ?1",

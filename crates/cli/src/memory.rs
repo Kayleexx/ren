@@ -62,7 +62,6 @@ pub(crate) enum MemoryCommand {
     Accept { id: String },
     /// Reject a proposed note or change
     Reject { id: String },
-    /// Show or change whether agents learn from conversations
     #[command(about = "Look back over finished tasks and suggest what to remember")]
     Dream {
         #[arg(long, help = "Go through all older tasks too, in batches")]
@@ -70,6 +69,7 @@ pub(crate) enum MemoryCommand {
         #[arg(long, help = "Stop a dream that was asked for")]
         stop: bool,
     },
+    /// Show or change whether agents learn from conversations
     Learning {
         switch: Option<Switch>,
         #[arg(long, help = "Tokens a hosted model may use for learning each day")]

@@ -26,7 +26,6 @@ const DAILY_LIMIT: u64 = 20_000;
 const DAY_MS: i64 = 86_400_000;
 const PROMPT_BYTES: usize = 2_000;
 const MAX_OUTPUT: u32 = 1024;
-const MAX_WAITING: u32 = 16;
 
 /// Everything one extraction reads, taken in one snapshot.
 #[derive(Clone, Debug)]
@@ -336,7 +335,7 @@ pub(super) fn enqueue(tx: &Tx<'_>, run: RunId, session: SessionId) -> Result<(),
                                             (SELECT min(seq) FROM session_messages WHERE run_id = ?2)), 0)
          FROM session_messages WHERE session_id = ?1
          ON CONFLICT (session_id) DO UPDATE
-             SET upto_seq = excluded.upto_seq, attempts = 0, error = NULL,
+             SET upto_seq = excluded.upto_seq, attempts = 0, error = NULL, requested = 0,
                  done_seq = min(done_seq,
                      coalesce((SELECT min(seq) - 1 FROM session_messages WHERE run_id = ?2), done_seq))",
         params![session.to_string(), run],
@@ -467,6 +466,20 @@ impl Database {
         })
     }
 
+    pub(crate) fn refund_learning(&mut self, job: &LearnJob) -> Result<(), StorageError> {
+        if job.reserved == 0 {
+            return Ok(());
+        }
+        self.write(|tx| {
+            tx.execute(
+                "UPDATE learning_spend SET tokens = max(0, tokens - ?3)
+                 WHERE workspace_id = ?1 AND day = ?2",
+                params![job.workspace, job.day, signed(job.reserved)],
+            )?;
+            Ok(())
+        })
+    }
+
     pub(crate) fn settle_learning(
         &mut self,
         job: &LearnJob,
@@ -494,9 +507,9 @@ impl Database {
                     "SELECT j.session_id, j.done_seq, j.upto_seq, a.workspace_id, a.id, j.requested
                      FROM learn_jobs j JOIN sessions s ON s.id = j.session_id
                      JOIN agents a ON a.id = s.agent_id
-                     WHERE {PENDING} ORDER BY j.requested DESC, j.rowid LIMIT ?2"
+                     WHERE {PENDING} ORDER BY j.requested DESC, j.rowid"
                 ))?
-                .query_map(params![MAX_ATTEMPTS, MAX_WAITING], |row| {
+                .query_map(params![MAX_ATTEMPTS], |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, i64>(1)?,
@@ -549,7 +562,8 @@ fn gather(
                  WHERE m.session_id = ?1 AND m.seq > ?2 AND m.seq <= ?3
                    AND r.status = 'completed' AND r.withheld = 0 AND m.superseded = 0
                    AND NOT EXISTS (SELECT 1 FROM evidence e JOIN memories n ON n.id = e.memory_id
-                       WHERE e.run_id = r.id AND (n.status = 'superseded' OR n.author = 'user'))
+                       WHERE e.run_id = r.id AND n.kind != 'experience'
+                           AND (n.status = 'superseded' OR n.author = 'user'))
                  ORDER BY m.seq LIMIT 64"),
             )?;
     let mut rows = statement.query(params![session, done, upto])?;

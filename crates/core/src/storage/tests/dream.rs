@@ -115,3 +115,57 @@ fn a_deep_dream_goes_through_older_work_in_batches_and_can_be_stopped() -> Outco
     assert!(db.next_dream_job()?.is_none(), "stopping did not stop it");
     Ok(())
 }
+
+#[test]
+fn asking_once_does_not_leave_anything_to_run_later_unasked() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    set_mode(&mut db, workspace, LearningMode::Manual)?;
+    another_task(&mut db, workspace, "main", "our staging host is marlin", 1)?;
+    db.dream(workspace, false, false)?;
+    let asked = db.next_learn_job()?.ok_or("asked for")?;
+    db.publish_learned(&asked, &[])?;
+    let dreamed = db.next_dream_job()?.ok_or("asked for")?;
+    db.publish_learned(&dreamed, &[])?;
+    another_task(&mut db, workspace, "main", "our cache lives in redis", 2)?;
+    assert!(
+        db.next_learn_job()?.is_none(),
+        "learned without being asked again"
+    );
+    assert!(db.next_dream_job()?.is_none());
+    Ok(())
+}
+
+#[test]
+fn a_request_with_nothing_to_read_is_forgotten() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    set_mode(&mut db, workspace, LearningMode::On)?;
+    db.dream(workspace, false, false)?;
+    assert!(db.next_dream_job()?.is_none());
+    another_task(&mut db, workspace, "main", "our staging host is marlin", 1)?;
+    assert!(
+        db.next_dream_job()?.is_none(),
+        "one task was enough after an old request"
+    );
+    Ok(())
+}
+
+#[test]
+fn waiting_work_that_cannot_run_does_not_block_work_that_can() -> Outcome {
+    let (temp, _lock, mut db, workspace) = configured()?;
+    set_mode(&mut db, workspace, LearningMode::Manual)?;
+    for n in 0..20 {
+        db.new_session(workspace, &name("main")?)?;
+        another_task(&mut db, workspace, "main", "our staging host is marlin", n)?;
+    }
+    let model = ModelSettings::Mock {
+        script: "/s".into(),
+    };
+    let elsewhere = temp.path().join("other");
+    std::fs::create_dir(&elsewhere)?;
+    let other = db.setup(&elsewhere, &model, false)?.id;
+    set_mode(&mut db, other, LearningMode::On)?;
+    another_task(&mut db, other, "main", "our cache lives in redis", 90)?;
+    let job = db.next_learn_job()?.ok_or("starved")?;
+    assert!(job.transcript.contains("redis"), "{}", job.transcript);
+    Ok(())
+}

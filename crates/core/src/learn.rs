@@ -244,6 +244,7 @@ impl Inner {
             return Ok(Outcome::Idle);
         };
         if self.governor.pressure() != Pressure::Normal {
+            self.store.call(move |db| db.refund_learning(&job)).await?;
             return Ok(Outcome::Pressed);
         }
         // Nothing may be left to read, for example after forgetting: no model call then.

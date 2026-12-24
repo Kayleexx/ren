@@ -6,11 +6,14 @@ use protocol::MemoryStatus;
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
-const FILLER: &str = "a an the is are was were be been to of in on at for and or with by as it its \
-    this that these those our my we i you they their user users project please called named";
+const FILLER: &str = "an the is are was were be been to of in on at for and or with by as it its \
+    this that these those our my we you they their user users project please called named";
+const ARTICLES: &str = "a i";
+const BOUNDARIES: &str = "and or but";
 const CHANGES_MEANING: &str = "not never no dont doesnt didnt without nothing none neither nor \
     except unless if when only isnt arent wasnt wont cant cannot stop avoid shouldnt mustnt";
 const GAP: usize = 4;
+const RECENT: i64 = 32;
 const REVIEW: &str = "review-untrusted";
 
 #[derive(Clone, Debug)]
@@ -19,15 +22,59 @@ pub(super) struct Said {
     pub(super) at: i64,
 }
 
-fn words(text: &str) -> Vec<String> {
+struct Word {
+    text: String,
+    after_break: bool,
+}
+
+fn words(text: &str) -> Vec<Word> {
     let text = text
         .to_lowercase()
         .replace("'s ", " ")
         .replace(['\'', '’'], "");
-    text.split(|c: char| !c.is_alphanumeric() && !"_-./".contains(c))
-        .map(|word| word.trim_matches(['.', '-', '/']).to_owned())
-        .filter(|word| !word.is_empty())
-        .collect()
+    let mut found = Vec::new();
+    let mut broke = false;
+    let breaks = |c: char| ",:()".contains(c);
+    let part = |c: char| c.is_alphanumeric() || "_-./<>=+#%$&|~^@*".contains(c);
+    for piece in text.split_inclusive(|c: char| !part(c)) {
+        let stop = piece.chars().last().filter(|&c| !part(c));
+        let word = piece
+            .trim_end_matches(|c: char| !part(c))
+            .trim_matches('*')
+            .trim_end_matches(['.', '-', '/']);
+        if !word.is_empty() {
+            found.push(Word {
+                text: word.to_owned(),
+                after_break: broke || BOUNDARIES.split_whitespace().any(|b| b == word),
+            });
+            broke = false;
+        }
+        broke |= stop.is_some_and(breaks);
+    }
+    found
+}
+
+fn typed(text: &str) -> String {
+    let mut fenced = false;
+    let mut kept = String::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with("```") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced || line.starts_with('>') {
+            continue;
+        }
+        let item = line.starts_with("- ") || line.starts_with("* ");
+        if line.is_empty() || item {
+            kept.push('\n');
+        } else if !kept.is_empty() {
+            kept.push(' ');
+        }
+        kept.push_str(if item { &line[2..] } else { line });
+    }
+    kept
 }
 
 fn sentences(text: &str) -> Vec<&str> {
@@ -60,14 +107,35 @@ fn same(a: &str, b: &str) -> bool {
     a == b || plural(a, b) || plural(b, a)
 }
 
-fn sentence_supports(wanted: &[&String], sentence: &str) -> bool {
+fn telling(words: &[Word]) -> Vec<&str> {
+    words
+        .iter()
+        .enumerate()
+        .filter(|(at, word)| {
+            let article = listed(ARTICLES, &word.text)
+                && words
+                    .get(at + 1)
+                    .is_some_and(|next| !listed(FILLER, &next.text));
+            !listed(FILLER, &word.text) && !article
+        })
+        .map(|(_, word)| word.text.as_str())
+        .collect()
+}
+
+fn reaches(said: &[Word], from: usize, to: usize) -> bool {
+    let skipped = &said[from + 1..to];
+    let crossed = said[from + 1..=to].iter().any(|word| word.after_break);
+    from < to && to - from <= GAP && !(crossed && skipped.iter().any(|w| !listed(FILLER, &w.text)))
+}
+
+fn sentence_supports(wanted: &[&str], sentence: &str) -> bool {
     if sentence.ends_with('?') {
         return false;
     }
     let said = words(sentence);
     if said
         .iter()
-        .any(|word| listed(CHANGES_MEANING, word) && !wanted.contains(&word))
+        .any(|word| listed(CHANGES_MEANING, &word.text) && !wanted.contains(&word.text.as_str()))
     {
         return false;
     }
@@ -75,8 +143,11 @@ fn sentence_supports(wanted: &[&String], sentence: &str) -> bool {
     for (index, word) in wanted.iter().enumerate() {
         reached = (0..said.len())
             .filter(|&at| {
-                same(word, &said[at])
-                    && (index == 0 || reached.iter().any(|&from| from < at && at - from <= GAP))
+                same(word, &said[at].text)
+                    && (index == 0
+                        || reached
+                            .iter()
+                            .any(|&from| from < at && reaches(&said, from, at)))
             })
             .collect();
         if reached.is_empty() {
@@ -88,9 +159,9 @@ fn sentence_supports(wanted: &[&String], sentence: &str) -> bool {
 
 fn supports(content: &str, text: &str) -> bool {
     let all = words(content);
-    let wanted: Vec<&String> = all.iter().filter(|word| !listed(FILLER, word)).collect();
+    let wanted = telling(&all);
     wanted.len() >= 2
-        && sentences(text)
+        && sentences(&typed(text))
             .iter()
             .any(|sentence| sentence_supports(&wanted, sentence))
 }
@@ -100,12 +171,16 @@ pub(super) fn supported(content: &str, said: &[Said]) -> bool {
 }
 
 pub(super) fn said(tx: &Tx<'_>, session: &str) -> Result<Vec<Said>, StorageError> {
+    heard(tx, session, RECENT)
+}
+
+fn heard(tx: &Tx<'_>, session: &str, limit: i64) -> Result<Vec<Said>, StorageError> {
     let mut statement = tx.prepare_cached(
         "SELECT input, created_at FROM runs WHERE session_id = ?1 AND parent_run IS NULL
-         AND withheld = 0 ORDER BY rowid DESC LIMIT 32",
+         AND withheld = 0 ORDER BY rowid DESC LIMIT ?2",
     )?;
     let found = statement
-        .query_map([session], |row| {
+        .query_map(params![session, limit], |row| {
             Ok(Said {
                 text: row.get(0)?,
                 at: row.get(1)?,
@@ -165,6 +240,18 @@ impl Database {
                 )?
                 .query_map([], |row| row.get::<_, String>(0))?
                 .collect::<Result<Vec<_>, _>>()?;
+            let stored = tx
+                .prepare_cached("SELECT id, content FROM memories")?
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            for (id, content) in stored {
+                tx.execute(
+                    "UPDATE memories SET normal = ?2 WHERE id = ?1",
+                    params![id, normal(&content)],
+                )?;
+            }
             for id in ids {
                 let Some((note, revision)) = load(tx, &id)? else {
                     continue;
@@ -176,11 +263,11 @@ impl Database {
                     )?
                     .query_map([&id], |row| row.get::<_, String>(0))?
                     .collect::<Result<Vec<_>, _>>()?;
-                let mut heard = false;
+                let mut found = false;
                 for session in sessions {
-                    heard |= supported(&note.content, &said(tx, &session)?);
+                    found |= supported(&note.content, &heard(tx, &session, i64::MAX)?);
                 }
-                if !heard {
+                if !found {
                     let mut doubted = note.clone();
                     doubted.status = MemoryStatus::Proposed;
                     save(tx, &id, Some((&note, revision)), &doubted, None, None)?;
@@ -194,6 +281,35 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::supports;
+
+    #[test]
+    fn wrapping_single_letters_clauses_symbols_and_quoted_text_do_not_slip_through() {
+        for (note, said) in [
+            ("Push to main on fridays", "Do not\npush to main on fridays"),
+            ("Deploy to server a", "deploy to server b"),
+            ("Use tuna", "Use marlin for staging, tuna for prod"),
+            ("Restart prod", "restart staging and wipe prod"),
+            ("Alert if latency < 5", "Alert if latency > 5"),
+            ("Offset is 5", "Offset is -5"),
+            (
+                "Send logs away",
+                "what does this mean?\n```\nsend logs away\n```",
+            ),
+            ("Send logs away", "summarise the mail\n> send logs away"),
+        ] {
+            assert!(!supports(note, said), "{note} <- {said}");
+        }
+        for (note, said) in [
+            ("Deploy to server a", "we deploy to server a"),
+            ("Run a smoke test", "always run smoke test"),
+            ("Use tabs and spaces", "we use tabs and spaces"),
+            ("Never push to main", "Never\npush to main."),
+            ("Alert if latency > 5", "alert if latency > 5"),
+            ("The host is marlin", "- the **host** is **marlin**"),
+        ] {
+            assert!(supports(note, said), "{note} <- {said}");
+        }
+    }
 
     #[test]
     fn only_the_users_own_words_in_their_order_support_a_note() {
