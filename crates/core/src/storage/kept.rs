@@ -57,7 +57,7 @@ fn reads(tx: &Tx<'_>, run: RunId) -> Result<Vec<Read>, StorageError> {
          SELECT o.call_id, tree.under, o.tool, o.arguments_json, o.outcome_json FROM tree
          JOIN tasks k ON k.run_id = tree.id JOIN tool_operations o ON o.task_id = k.id
          WHERE o.status = 'succeeded' AND o.superseded = 0
-           AND o.tool IN ('list_files', 'read_file', 'search_files')
+           AND o.tool IN ('list_files', 'read_file', 'search_files', 'web_fetch')
          ORDER BY o.rowid",
     )?;
     let rows = statement
@@ -230,7 +230,7 @@ impl Database {
             .collect()
     }
 
-    pub(super) fn verdict(&self, run: RunId) -> Result<Option<KeptView>, StorageError> {
+    pub fn verdict(&self, run: RunId) -> Result<Option<KeptView>, StorageError> {
         let verdict: Option<String> = self
             .connection
             .query_row(

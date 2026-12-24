@@ -14,6 +14,10 @@ const SPACING: Duration = Duration::from_secs(1);
 const RESULTS: usize = 5;
 const LINKS: usize = 40;
 const HOSTS: usize = 256;
+pub(crate) const PAGE_SHOWN: usize = 8 * 1024;
+const CACHED: usize = 256;
+pub(crate) const EVERY: Duration = Duration::from_secs(3600);
+const GONE: [&str; 2] = ["the site answered 404", "the site answered 410"];
 const TAVILY: &str = "https://api.tavily.com/search";
 
 #[derive(Clone, Debug)]
@@ -48,9 +52,21 @@ impl Search {
 #[derive(Debug, Default)]
 pub(crate) struct Web {
     visited: Mutex<HashMap<String, Instant>>,
+    pages: Mutex<HashMap<String, Cached>>,
+    every: Mutex<Option<Duration>>,
 }
 
+#[derive(Debug)]
+struct Cached {
+    found: Option<Found>,
+    at: Instant,
+    gone: Option<Instant>,
+}
+
+#[derive(Clone, Debug)]
 struct Found {
+    tag: Option<String>,
+    modified: Option<String>,
     url: Url,
     kind: String,
     body: String,
@@ -85,7 +101,7 @@ impl Web {
                 url.query_pairs_mut()
                     .append_pair("q", query)
                     .append_pair("format", "json");
-                self.get(url, search.own()).await?.body
+                self.get(url, search.own(), None).await?.body
             }
             Search::Tavily(key) => {
                 self.pace("api.tavily.com").await;
@@ -113,28 +129,84 @@ impl Web {
         from: usize,
     ) -> Result<String, String> {
         let url = Url::parse(address).map_err(|_| "that is not a web address".to_owned())?;
-        let found = self.get(url, search.and_then(Search::own)).await?;
-        let (text, links) = if found.kind.contains("html") {
-            readable(&found.body, &found.url)
-        } else {
-            (found.body, Vec::new())
-        };
-        let mut shown = format!("address: {}\n", found.url);
-        if !links.is_empty() {
-            shown.push_str("links on this site:\n");
-            for link in links {
-                shown.push_str(&format!("url: {link}\n"));
-            }
-        }
-        shown.push('\n');
-        shown.extend(text.chars().skip(from));
-        if found.cut {
-            shown.push_str("\n[the page was longer and was cut]");
-        }
-        Ok(shown)
+        let found = self.get(url, search.and_then(Search::own), None).await?;
+        self.remember(address, Some(found.clone()), None);
+        Ok(shown(found, from))
     }
 
-    async fn get(&self, mut url: Url, own: Option<&Url>) -> Result<Found, String> {
+    pub(crate) fn every(&self) -> Duration {
+        let every = self.every.lock().unwrap_or_else(PoisonError::into_inner);
+        every.unwrap_or(EVERY)
+    }
+
+    pub(crate) fn check_every(&self, every: Duration) {
+        *self.every.lock().unwrap_or_else(PoisonError::into_inner) = Some(every);
+    }
+
+    fn remember(&self, address: &str, found: Option<Found>, gone: Option<Instant>) {
+        let mut pages = self.pages.lock().unwrap_or_else(PoisonError::into_inner);
+        if pages.len() >= CACHED
+            && !pages.contains_key(address)
+            && let Some(oldest) = pages
+                .iter()
+                .min_by_key(|(_, page)| page.at)
+                .map(|(address, _)| address.clone())
+        {
+            pages.remove(&oldest);
+        }
+        pages.insert(
+            address.to_owned(),
+            Cached {
+                found,
+                at: Instant::now(),
+                gone,
+            },
+        );
+    }
+
+    pub(crate) async fn again(
+        &self,
+        address: &str,
+        search: Option<&Search>,
+        from: usize,
+        max_age: Duration,
+    ) -> Option<String> {
+        let (previous, gone) = {
+            let pages = self.pages.lock().unwrap_or_else(PoisonError::into_inner);
+            match pages.get(address) {
+                Some(page) if page.gone.is_none() && page.at.elapsed() < max_age => {
+                    return page.found.clone().map(|found| shown(found, from));
+                }
+                Some(page) => (page.found.clone(), page.gone),
+                None => (None, None),
+            }
+        };
+        let url = Url::parse(address).ok()?;
+        let own = search.and_then(Search::own);
+        match self.get(url, own, previous.as_ref()).await {
+            Ok(found) => {
+                self.remember(address, Some(found.clone()), None);
+                Some(shown(found, from))
+            }
+            Err(error) if GONE.contains(&error.as_str()) => match gone {
+                Some(first) if first.elapsed() >= self.every() / 12 => {
+                    Some("error: the page is gone".to_owned())
+                }
+                _ => {
+                    self.remember(address, previous, gone.or_else(|| Some(Instant::now())));
+                    None
+                }
+            },
+            Err(_) => None,
+        }
+    }
+
+    async fn get(
+        &self,
+        mut url: Url,
+        own: Option<&Url>,
+        previous: Option<&Found>,
+    ) -> Result<Found, String> {
         for _ in 0..=REDIRECTS {
             let (host, pinned) = pin(&url, own).await?;
             self.pace(&host).await;
@@ -142,13 +214,27 @@ impl Web {
                 .resolve(&host, pinned)
                 .build()
                 .map_err(|e| e.to_string())?;
-            let response = client
+            let mut request = client
                 .get(url.clone())
                 .header(header::ACCEPT, "text/html, text/plain, application/json")
-                .header(header::ACCEPT_ENCODING, "identity")
+                .header(header::ACCEPT_ENCODING, "identity");
+            if let Some(previous) = previous.filter(|previous| previous.url == url) {
+                if let Some(tag) = &previous.tag {
+                    request = request.header(header::IF_NONE_MATCH, tag);
+                }
+                if let Some(modified) = &previous.modified {
+                    request = request.header(header::IF_MODIFIED_SINCE, modified);
+                }
+            }
+            let response = request
                 .send()
                 .await
                 .map_err(|_| "the page could not be reached".to_owned())?;
+            if response.status() == StatusCode::NOT_MODIFIED
+                && let Some(previous) = previous
+            {
+                return Ok(previous.clone());
+            }
             if response.status().is_redirection() {
                 let next = response
                     .headers()
@@ -168,8 +254,15 @@ impl Web {
             if !["text/", "json", "xml"].iter().any(|ok| kind.contains(ok)) {
                 return Err("only text pages can be read".to_owned());
             }
+            let kept = |name| {
+                let value = response.headers().get(name)?.to_str().ok()?;
+                Some(value.to_owned())
+            };
+            let (tag, modified) = (kept(header::ETAG), kept(header::LAST_MODIFIED));
             let (body, cut) = read(response).await?;
             return Ok(Found {
+                tag,
+                modified,
                 url,
                 kind,
                 body,
@@ -178,6 +271,39 @@ impl Web {
         }
         Err("the page moved too many times".to_owned())
     }
+}
+
+fn shown(found: Found, from: usize) -> String {
+    let (text, links) = if found.kind.contains("html") {
+        readable(&found.body, &found.url)
+    } else {
+        (found.body, Vec::new())
+    };
+    let mut shown = format!("address: {}\n", found.url);
+    if !links.is_empty() {
+        shown.push_str("links on this site:\n");
+        for link in links {
+            shown.push_str(&format!("url: {link}\n"));
+        }
+    }
+    shown.push('\n');
+    shown.extend(text.chars().skip(from));
+    if found.cut {
+        shown.push_str("\n[the page was longer and was cut]");
+    }
+    shown
+}
+
+pub(crate) fn clip(mut output: String, limit: usize) -> String {
+    if output.len() > limit {
+        let mut end = limit.saturating_sub(40);
+        while !output.is_char_boundary(end) {
+            end -= 1;
+        }
+        output.truncate(end);
+        output.push_str("\n[cut; ask again with `from`]");
+    }
+    output
 }
 
 fn builder() -> reqwest::ClientBuilder {

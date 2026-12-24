@@ -41,6 +41,7 @@ struct Watches {
     runs: HashMap<RunId, (WorkspaceId, Vec<PathBuf>)>,
     folders: HashMap<PathBuf, Folder>,
     paths: HashMap<i32, PathBuf>,
+    pages: HashMap<RunId, (Instant, Duration)>,
 }
 
 fn listen() -> std::io::Result<(OwnedFd, mpsc::Receiver<(i32, ReadFlags)>)> {
@@ -169,6 +170,7 @@ impl Watches {
     }
 
     fn forget(&mut self, run: RunId) {
+        self.pages.remove(&run);
         if let Some((_, paths)) = self.runs.remove(&run) {
             self.release(run, paths);
         }
@@ -207,6 +209,13 @@ impl Watches {
     }
 }
 
+async fn next_page(at: Option<Instant>) {
+    match at {
+        Some(at) => sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
 fn remote(path: &std::path::Path) -> bool {
     const SHARED: [u64; 7] = [
         0x6969,
@@ -224,7 +233,7 @@ fn remote(path: &std::path::Path) -> bool {
 fn wanted(sandbox: &Sandbox, kept: &Kept) -> (Vec<PathBuf>, bool) {
     let mut folders = HashSet::new();
     let mut complete = true;
-    for read in &kept.reads {
+    for read in kept.reads.iter().filter(|read| read.tool != "web_fetch") {
         let arguments: serde_json::Value =
             serde_json::from_str(&read.arguments).unwrap_or_default();
         let path = arguments
@@ -256,6 +265,7 @@ impl Inner {
                 since = Some(Instant::now());
                 due = Instant::now() + QUIET;
             }
+            let page = watches.pages.values().map(|(at, _)| *at).min();
             tokio::select! {
                 () = self.shutdown.cancelled() => return,
                 changed = changes.changed() => {
@@ -269,6 +279,17 @@ impl Inner {
                         dirty.extend(touched);
                         let latest = since.unwrap_or_else(Instant::now) + LONGEST;
                         due = (Instant::now() + QUIET).min(latest);
+                    }
+                }
+                () = next_page(page) => {
+                    let now = Instant::now();
+                    let longest = self.web.every() * 24;
+                    for (run, (at, every)) in &mut watches.pages {
+                        if *at <= now {
+                            dirty.insert(*run);
+                            *every = (*every * 2).min(longest);
+                            *at = now + *every;
+                        }
                     }
                 }
                 () = sleep_until(due), if !dirty.is_empty() => {
@@ -333,7 +354,7 @@ impl Inner {
         Ok(())
     }
 
-    async fn look(&self, watches: &mut Watches, run: RunId) -> Result<(), String> {
+    async fn look(self: &Arc<Self>, watches: &mut Watches, run: RunId) -> Result<(), String> {
         let Some(workspace) = watches.runs.get(&run).map(|(workspace, _)| *workspace) else {
             return Ok(());
         };
@@ -350,6 +371,14 @@ impl Inner {
             .sandbox_for(&sandbox, run)
             .await
             .map_err(|e| e.message)?;
+        let paged = crate::kept::pages(&kept).next().is_some();
+        if paged {
+            let every = self.web.every();
+            watches
+                .pages
+                .entry(run)
+                .or_insert_with(|| (Instant::now() + every, every));
+        }
         let (folders, listed) = tokio::task::spawn_blocking(move || wanted(&sandbox, &kept))
             .await
             .map_err(|e| e.to_string())?;
@@ -359,7 +388,17 @@ impl Inner {
         } else {
             lock(&self.unwatched).insert(run);
         }
-        self.check(workspace, Some(run))
+        let max_age = self.web.every() / 2;
+        if paged {
+            let inner = Arc::clone(self);
+            self.tasks.spawn(async move {
+                if let Err(error) = inner.check(workspace, Some(run), max_age).await {
+                    tracing::warn!(error = %error.message, %run, "could not check a kept result");
+                }
+            });
+            return Ok(());
+        }
+        self.check(workspace, Some(run), max_age)
             .await
             .map_err(|e| e.message)?;
         Ok(())

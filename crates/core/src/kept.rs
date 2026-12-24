@@ -44,6 +44,10 @@ pub(crate) fn readable(sandbox: &Sandbox, kept: &Kept) -> bool {
     })
 }
 
+pub(crate) fn pages(kept: &Kept) -> impl Iterator<Item = &Read> {
+    kept.reads.iter().filter(|read| read.tool == "web_fetch")
+}
+
 pub(crate) fn still_says(sandbox: &Sandbox, arguments: &str, quote: &str) -> bool {
     let arguments = serde_json::from_str(arguments).unwrap_or_default();
     let now = run(sandbox, tool::Tool::ReadFile.name(), arguments, LIMIT);

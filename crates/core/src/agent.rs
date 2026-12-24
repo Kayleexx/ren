@@ -1,5 +1,7 @@
 //! The request service the daemon exposes. Execution itself belongs to the scheduler.
 
+use std::time::Duration;
+
 use crate::{
     clock::{Clock, SystemClock},
     config::resolve_secret,
@@ -10,6 +12,7 @@ use crate::{
     resource::{self, Governor, Sample},
     scheduler::Registry,
     secret::Secret,
+    storage::Kept,
     storage::{Database, StorageError, Store},
     tool::{MISSING, Sandbox, references},
 };
@@ -106,6 +109,7 @@ impl Inner {
         &self,
         workspace: WorkspaceId,
         run: Option<RunId>,
+        max_age: Duration,
     ) -> Result<Vec<KeptView>, ErrorBody> {
         let kept = self
             .store
@@ -126,10 +130,12 @@ impl Inner {
         for one in &kept {
             boxes.push(self.sandbox_for(&sandbox, one.run).await?);
         }
+        let (kept, boxes, seen, mut unread) =
+            self.fetch_pages(workspace, kept, boxes, max_age).await?;
         let at = SystemClock.now();
         let unwatched = lock(&self.unwatched).clone();
         let views = tokio::task::spawn_blocking(move || {
-            let mut seen = crate::kept::Seen::new();
+            let mut seen = seen;
             kept.into_iter()
                 .zip(boxes)
                 .filter(|(kept, sandbox)| crate::kept::readable(sandbox, kept))
@@ -147,11 +153,84 @@ impl Inner {
             .call(move |db| recorded.iter().try_for_each(|view| db.record_check(view)))
             .await
             .map_err(storage_error)?;
-        Ok(views)
+        unread.extend(views);
+        Ok(unread)
+    }
+
+    async fn fetch_pages(
+        &self,
+        workspace: WorkspaceId,
+        kept: Vec<Kept>,
+        boxes: Vec<Sandbox>,
+        max_age: Duration,
+    ) -> Result<(Vec<Kept>, Vec<Sandbox>, crate::kept::Seen, Vec<KeptView>), ErrorBody> {
+        let store = &self.store;
+        let service = store
+            .call(|db| db.web_search_service())
+            .await
+            .map_err(storage_error)?;
+        let search = service.and_then(|service| {
+            crate::web::Search::parse(&service, crate::harness::tavily_key()).ok()
+        });
+        let mut seen = crate::kept::Seen::new();
+        let (mut open, mut beside, mut unread) = (Vec::new(), Vec::new(), Vec::new());
+        for (one, sandbox) in kept.into_iter().zip(boxes) {
+            let mut known = true;
+            if crate::kept::pages(&one).next().is_some() {
+                let agent = one.agent.clone();
+                let rules = store
+                    .call(move |db| db.permissions(workspace, &agent))
+                    .await
+                    .map_err(storage_error)?;
+                let closed = rules.iter().any(|rule| {
+                    rule.tool == crate::tool::Tool::WebFetch.name()
+                        && rule.permission == Permission::Deny
+                });
+                for read in crate::kept::pages(&one) {
+                    let key = (one.limit, read.tool.clone(), read.arguments.clone());
+                    if closed || seen.contains_key(&key) {
+                        known &= !closed;
+                        continue;
+                    }
+                    let arguments: serde_json::Value =
+                        serde_json::from_str(&read.arguments).unwrap_or_default();
+                    let url = arguments["url"].as_str().unwrap_or_default();
+                    let from = arguments["from"].as_u64().unwrap_or_default();
+                    let from = usize::try_from(from).unwrap_or_default();
+                    let now = self.web.again(url, search.as_ref(), from, max_age).await;
+                    match now {
+                        Some(now) => {
+                            let limit = one.limit.min(crate::web::PAGE_SHOWN);
+                            seen.insert(key, crate::web::clip(now, limit));
+                        }
+                        None => known = false,
+                    }
+                }
+            }
+            if known {
+                open.push(one);
+                beside.push(sandbox);
+                continue;
+            }
+            let run = one.run;
+            let stored = store
+                .call(move |db| db.verdict(run))
+                .await
+                .map_err(storage_error)?;
+            unread.extend(stored.map(|view| KeptView {
+                unwatched: true,
+                ..view
+            }));
+        }
+        Ok((open, beside, seen, unread))
     }
 }
 
 impl Runtime {
+    pub fn recheck_pages_every(&self, every: Duration) {
+        self.inner.web.check_every(every);
+    }
+
     /// Recovers unfinished work and begins executing it.
     pub async fn start(store: Store, data_dir: PathBuf) -> Result<Self, StartError> {
         Self::start_sampled(store, data_dir, resource::sample).await
@@ -498,7 +577,7 @@ impl Runtime {
                 Response::Done
             }
             Request::Check { workspace, run } => {
-                Response::Kept(self.inner.check(workspace, run).await?)
+                Response::Kept(self.inner.check(workspace, run, Duration::ZERO).await?)
             }
             Request::Hurry { run } => {
                 let (view, agent) = store

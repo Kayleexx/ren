@@ -16,7 +16,7 @@ use crate::{
         Owner, StorageError, Store, ToolRequest,
     },
     tool::{self, Effect, Sandbox, Tool},
-    web::{Search, Web},
+    web::{PAGE_SHOWN, Search, Web, clip},
 };
 use protocol::{AgentName, InvocationId, MemoryKind, OperationId, Role, RunId, ToolStatus, Update};
 use sha2::{Digest, Sha256};
@@ -695,7 +695,6 @@ struct Pending {
 
 const SEARCHES: usize = 8;
 const PAGES: usize = 20;
-const PAGE_SHOWN: usize = 8 * 1024;
 
 struct Browse {
     web: Arc<Web>,
@@ -711,7 +710,7 @@ impl Browse {
         let search = self.search.as_ref().map(Result::as_ref).transpose();
         let search = search.map_err(|why| (*why).to_owned())?;
         let limit = limit.min(PAGE_SHOWN);
-        let mut output = if self.tool == Tool::WebSearch {
+        let output = if self.tool == Tool::WebSearch {
             if self.browsed.searches > SEARCHES {
                 return Err("this task has searched enough; use what it found".to_owned());
             }
@@ -735,19 +734,11 @@ impl Browse {
                 .unwrap_or(0);
             self.web.page(url, search, from).await?
         };
-        if output.len() > limit {
-            let mut end = limit.saturating_sub(40);
-            while !output.is_char_boundary(end) {
-                end -= 1;
-            }
-            output.truncate(end);
-            output.push_str("\n[cut; ask again with `from`]");
-        }
-        Ok(output)
+        Ok(clip(output, limit))
     }
 }
 
-fn tavily_key() -> Option<Secret> {
+pub(crate) fn tavily_key() -> Option<Secret> {
     std::env::var("TAVILY_API_KEY")
         .ok()
         .filter(|key| !key.is_empty())

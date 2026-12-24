@@ -1501,3 +1501,79 @@ async fn an_agent_searches_and_opens_only_addresses_it_was_given() -> TestResult
     assert_eq!(shown.matches("web_fetch").count(), 3, "{shown}");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_cited_page_is_rechecked_and_noticed_when_it_changes() -> TestResult {
+    let page = std::sync::Arc::new(std::sync::Mutex::new(Some("release 4.2")));
+    let base = served(std::sync::Arc::clone(&page))?;
+    let script = json!([
+        { "seen": "recorded r1", "reply": reply("it is 4.2") },
+        { "seen": "release 4.2", "reply": call("p2", "progress", json!({ "updates": [
+            { "id": "r1", "text": "the release", "state": "done",
+              "evidence": ["release 4.2"] } ] })) },
+        { "reply": call("p1", "web_fetch", json!({ "url": format!("{base}/release") })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    client
+        .runtime
+        .recheck_pages_every(std::time::Duration::from_secs(2));
+    let service = Some(base.clone());
+    client.call(Request::SetWebSearch { service }).await?;
+    let task = format!("what does {base}/release say");
+    let run = client.start("main", &task, Some(budget(8))).await?;
+    client.finished(run).await?;
+    broken(&client, 0).await?;
+    let set = |next: Option<&'static str>| -> TestResult {
+        *page.lock().map_err(|_| "poisoned")? = next;
+        Ok(())
+    };
+    set(Some("release 4.2 and new adverts"))?;
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    broken(&client, 0).await?;
+    set(Some("release 5.0"))?;
+    broken(&client, 1).await?;
+    set(Some("release 4.2"))?;
+    broken(&client, 0).await?;
+    set(None)?;
+    let request = || Request::Check {
+        workspace: client.workspace,
+        run: Some(run),
+    };
+    client.call(request()).await?;
+    broken(&client, 0).await?;
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    client.call(request()).await?;
+    broken(&client, 1).await?;
+    Ok(())
+}
+
+fn served(
+    page: std::sync::Arc<std::sync::Mutex<Option<&'static str>>>,
+) -> Result<String, std::io::Error> {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let base = format!("http://{}", listener.local_addr()?);
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut request = String::new();
+            if BufReader::new(&stream).read_line(&mut request).is_err() {
+                continue;
+            }
+            let body = page.lock().ok().and_then(|page| *page);
+            let status = if body.is_some() {
+                "200 OK"
+            } else {
+                "404 Not Found"
+            };
+            let body = body.unwrap_or_default();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    Ok(base)
+}
