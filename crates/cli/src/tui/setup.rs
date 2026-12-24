@@ -600,11 +600,13 @@ impl Setup {
                 KeyCode::Down | KeyCode::Tab => *field = (*field + 1).min(2),
                 KeyCode::Enter if *field < 2 => *field += 1,
                 KeyCode::Enter => {
-                    *field = values
-                        .iter()
-                        .take(2)
-                        .position(|value| value.trim().is_empty())
-                        .unwrap_or(*field);
+                    *field = if Endpoint::try_from(address(&values[0])).is_err() {
+                        0
+                    } else if ModelName::try_from(values[1].trim().to_owned()).is_err() {
+                        1
+                    } else {
+                        2
+                    };
                     let values = values.clone();
                     return self.verify(remote_settings(&values));
                 }
@@ -745,18 +747,31 @@ fn local_settings(
     Ok(settings)
 }
 
+fn address(typed: &str) -> String {
+    let typed = typed.trim();
+    if typed.is_empty() || typed.contains("://") {
+        return typed.to_owned();
+    }
+    let here = ["localhost", "127.", "[::1]"]
+        .iter()
+        .any(|host| typed.starts_with(host));
+    let scheme = if here { "http" } else { "https" };
+    format!("{scheme}://{typed}")
+}
+
 fn remote_settings(values: &[String; 3]) -> Result<ModelSettings, &'static str> {
     let [endpoint, model, key] = values;
     let key = (!key.trim().is_empty())
         .then(|| EnvVarName::try_from(key.trim().to_owned()))
         .transpose()?;
+    let endpoint = address(endpoint);
     let mut settings = ModelSettings::openai(
         ModelName::try_from(model.trim().to_owned())?,
-        Endpoint::try_from(endpoint.trim().to_owned())?,
+        Endpoint::try_from(endpoint.clone())?,
         key,
     );
     if let ModelSettings::OpenaiCompatible { server, .. } = &mut settings {
-        *server = kind_of(endpoint.trim());
+        *server = kind_of(&endpoint);
     }
     Ok(settings)
 }

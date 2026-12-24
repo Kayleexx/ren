@@ -386,6 +386,27 @@ fn an_unfinished_endpoint_form_goes_back_to_the_missing_field() -> TestResult {
 }
 
 #[test]
+fn a_typed_address_may_leave_out_http_and_a_bad_one_is_returned_to() {
+    let submit = |endpoint: &str| {
+        let mut setup = crate::tui::setup::Setup::new();
+        setup.step = crate::tui::setup::Step::Form {
+            values: [endpoint.into(), "m".into(), String::new()],
+            field: 2,
+        };
+        let effects = setup.key(KeyCode::Enter);
+        (effects.len(), setup)
+    };
+    let (effects, _) = submit("localhost:1234/v1");
+    assert_eq!(effects, 1, "the check starts");
+    let (effects, setup) = submit("ftp://somewhere");
+    assert_eq!(effects, 0);
+    assert!(matches!(
+        setup.step,
+        crate::tui::setup::Step::Form { field: 0, .. }
+    ));
+}
+
+#[test]
 fn a_failed_check_says_why_on_the_step_it_returns_to() -> TestResult {
     let mut app = app()?;
     let mut setup = crate::tui::setup::Setup::new();
