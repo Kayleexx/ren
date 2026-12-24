@@ -81,7 +81,7 @@ pub(super) fn build(
         ("|", "-", ">", "-")
     };
     let centre = fit(&label, width / 3, ellipsis);
-    let box_width = centre.chars().count() + 4;
+    let box_width = Span::raw(centre.as_str()).width() + 4;
     let side = width.saturating_sub(box_width + 2) / 2;
     if side < 14 {
         return None;
@@ -112,20 +112,21 @@ pub(super) fn build(
             );
             fit(&whole, side, ellipsis)
         });
-        let pad = side.saturating_sub(text_left.as_ref().map_or(0, |t| t.chars().count()));
+        let wide = |text: &str| Span::raw(text).width();
+        let pad = side.saturating_sub(text_left.as_deref().map_or(0, wide));
         spans.push(Span::raw(" ".repeat(pad)));
         at += pad;
         if let (Some(text), Some(i)) = (text_left, left) {
-            let width = text.chars().count();
+            let width = wide(&text);
             map.spots
                 .push((row, at as u16, width as u16, Click::Row(i)));
             spans.push(Span::styled(text, style(i)));
             at += width;
         }
         let joint = |links: &[usize]| match (links.is_empty(), row == mid) {
-            (true, _) => " ",
             (false, true) => bar,
-            (false, false) => rail,
+            (false, false) if row < mid || row < links.len().min(SIDE) => rail,
+            _ => " ",
         };
         spans.push(Span::styled(joint(&incoming), theme.border));
         at += 1;
@@ -137,7 +138,7 @@ pub(super) fn build(
             } else {
                 format!("[ {centre} ]")
             };
-            at += boxed.chars().count();
+            at += wide(&boxed);
             spans.push(Span::styled(boxed, theme.accent));
         } else {
             let gap = " ".repeat(box_width);
@@ -154,7 +155,7 @@ pub(super) fn build(
                 claim.object_label
             );
             let text = fit(&whole, side, ellipsis);
-            let width = text.chars().count();
+            let width = wide(&text);
             map.spots
                 .push((row, at as u16, width as u16, Click::Row(i)));
             spans.push(Span::styled(text, style(i)));
@@ -169,4 +170,79 @@ pub(super) fn build(
         ));
     }
     Some(map)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use protocol::{MemoryId, Timestamp};
+
+    fn claim(subject: &str, object: &str) -> ConnectionClaim {
+        ConnectionClaim {
+            memory: MemoryId::new(Default::default()),
+            revision: 1,
+            recorded_sequence: 1,
+            recorded_at: Timestamp(0),
+            subject: subject.to_owned(),
+            subject_label: subject.to_owned(),
+            predicate: "uses".to_owned(),
+            object: object.to_owned(),
+            object_label: object.to_owned(),
+            valid_from: None,
+            valid_until: None,
+            private: true,
+            conflicting: false,
+            evidence: None,
+        }
+    }
+
+    #[test]
+    fn wide_names_stay_aligned_and_no_bar_is_drawn_past_the_last_link() -> Result<(), &'static str>
+    {
+        let claims = [
+            claim("データベース 👩‍👩‍👧", "Hub"),
+            claim("Hub", "one"),
+            claim("Hub", "二番目"),
+            claim("Hub", "three"),
+        ];
+        let query = ConnectionQuery {
+            entity: Some("Hub".to_owned()),
+            ..ConnectionQuery::default()
+        };
+        let map = build(
+            &Theme::detect(Default::default(), true, |name| {
+                (name == "LANG").then(|| "C.UTF-8".into())
+            }),
+            &query,
+            &claims,
+            0,
+            100,
+        )
+        .ok_or("no diagram")?;
+        let rows: Vec<String> = map
+            .lines
+            .iter()
+            .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect();
+        let columns: Vec<usize> = rows
+            .iter()
+            .filter_map(|row| {
+                let at = row.rfind("── uses ─▸ ")?;
+                Some(Span::raw(&row[..at]).width())
+            })
+            .collect();
+        assert_eq!(columns.len(), 3, "{}", rows.join("\n"));
+        assert!(
+            columns.windows(2).all(|pair| pair[0] == pair[1]),
+            "{columns:?}\n{}",
+            rows.join("\n")
+        );
+        assert_eq!(
+            rows[2].matches('│').count(),
+            1,
+            "only the outgoing bar\n{}",
+            rows.join("\n")
+        );
+        Ok(())
+    }
 }
