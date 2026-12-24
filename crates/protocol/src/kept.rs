@@ -28,4 +28,8 @@ pub struct KeptView {
     pub checked_at: Timestamp,
     #[serde(default)]
     pub unwatched: bool,
+    #[serde(default)]
+    pub auto: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<String>,
 }

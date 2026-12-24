@@ -88,6 +88,7 @@ pub(super) enum Act {
     Continue(RunId),
     Keep(RunId),
     Redo(String),
+    Auto(RunId, bool),
 }
 
 impl TaskPage {
@@ -157,6 +158,9 @@ impl TaskPage {
             // A helper's conversation is private to the task that asked for it.
             KeyCode::Char('o') if run.parent.is_none() => return Act::Talk,
             KeyCode::Char('a') if !self.report.approvals.is_empty() => return Act::Answer,
+            KeyCode::Char('a') if let Some(kept) = &self.kept => {
+                return Act::Auto(run.id, !kept.auto);
+            }
             KeyCode::Char('s') if unfinished(run.status) => self.confirming = true,
             KeyCode::Char('u') if resumable(run) => return Act::Continue(run.id),
             KeyCode::Char('k' | 'K') if keepable(run) => return Act::Keep(run.id),
@@ -291,6 +295,15 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
         };
         let title = format!("KEPT {} {how}{redo}", theme.glyphs.sep);
         lines.extend(plain(&title, theme.muted));
+        let auto = if kept.auto {
+            "redoes itself when a fact breaks, up to 3 times a day · a to stop"
+        } else {
+            "a to redo by itself when a fact breaks"
+        };
+        lines.extend(plain(auto, theme.muted));
+        if let Some(why) = &kept.blocked {
+            lines.extend(plain(&format!("waiting: {why}"), theme.attention));
+        }
         for (item, line) in kept
             .items
             .iter()

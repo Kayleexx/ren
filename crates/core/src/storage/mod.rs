@@ -31,6 +31,8 @@ mod objective;
 mod policy;
 mod progress;
 mod recall;
+mod redo;
+pub use redo::Redo;
 mod repair;
 mod runs;
 mod sessions;

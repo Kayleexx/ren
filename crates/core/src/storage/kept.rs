@@ -7,7 +7,6 @@ use rusqlite::{OptionalExtension, params};
 use std::collections::BTreeMap;
 
 pub const MAX_KEPT: u32 = 1000;
-const REDO: &str = "\n\nNo longer true, check again:";
 
 #[derive(Clone, Debug)]
 pub struct Read {
@@ -51,6 +50,16 @@ pub(super) fn keep(tx: &Tx<'_>, run: RunId) -> Result<bool, StorageError> {
 }
 
 fn replace_redone(tx: &Tx<'_>, run: RunId) -> Result<(), StorageError> {
+    tx.execute(
+        "UPDATE kept SET auto = 1 WHERE run_id = ?1 AND EXISTS (
+             SELECT 1 FROM kept k JOIN runs o ON o.id = k.run_id
+             JOIN sessions os ON os.id = o.session_id
+             JOIN runs n ON n.id = ?1 JOIN sessions ns ON ns.id = n.session_id
+             WHERE o.id != n.id AND k.auto = 1 AND os.agent_id = ns.agent_id
+               AND substr(o.input, 1, instr(o.input || ?2, ?2) - 1)
+                 = substr(n.input, 1, instr(n.input || ?2, ?2) - 1))",
+        params![run.to_string(), super::redo::ASKED],
+    )?;
     let mut statement = tx.prepare_cached(
         "WITH asked (id, agent, question) AS (
              SELECT r.id, s.agent_id,
@@ -65,7 +74,7 @@ fn replace_redone(tx: &Tx<'_>, run: RunId) -> Result<(), StorageError> {
          RETURNING run_id",
     )?;
     let dropped = statement
-        .query_map(params![run.to_string(), REDO], |row| {
+        .query_map(params![run.to_string(), super::redo::ASKED], |row| {
             row.get::<_, String>(0)
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -260,16 +269,22 @@ impl Database {
     }
 
     pub fn verdict(&self, run: RunId) -> Result<Option<KeptView>, StorageError> {
-        let verdict: Option<String> = self
+        let found: Option<(Option<String>, bool, Option<String>)> = self
             .connection
             .query_row(
-                "SELECT verdict_json FROM kept WHERE run_id = ?1",
+                "SELECT verdict_json, auto, blocked FROM kept WHERE run_id = ?1",
                 [run.to_string()],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
-            .optional()?
-            .flatten();
-        Ok(verdict.map(|v| serde_json::from_str(&v)).transpose()?)
+            .optional()?;
+        let Some((Some(verdict), auto, blocked)) = found else {
+            return Ok(None);
+        };
+        Ok(Some(KeptView {
+            auto,
+            blocked,
+            ..serde_json::from_str(&verdict)?
+        }))
     }
 
     pub fn record_check(&mut self, view: &KeptView) -> Result<(), StorageError> {

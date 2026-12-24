@@ -120,6 +120,11 @@ impl App {
                     }
                     tasks::Act::Open(run) => self.open(run, false),
                     tasks::Act::Redo(goal) => self.redo(agent, goal),
+                    tasks::Act::Auto(run, on) => {
+                        let mut effects = vec![Effect::Send(Request::Auto { run, on })];
+                        effects.extend(self.open(run, false));
+                        effects
+                    }
                     tasks::Act::Plan => {
                         if let Some(Overlay::Task(page)) = &self.overlay
                             && let Some(objective) = &page.report.objective

@@ -564,6 +564,13 @@ impl Runtime {
                     .map_err(storage_error)?;
                 Response::Run(view)
             }
+            Request::Auto { run, on } => {
+                store
+                    .call(move |db| db.set_auto(run, on))
+                    .await
+                    .map_err(storage_error)?;
+                Response::Done
+            }
             Request::SetWebSearch { service } => {
                 if let Some(service) = &service {
                     let key = std::env::var("TAVILY_API_KEY").ok().map(Secret::new);

@@ -1,10 +1,12 @@
 use crate::{
     agent::{Inner, lock},
+    clock::{Clock, SystemClock},
+    id::{IdSource, SystemIds},
     resource::Pressure,
-    storage::{Kept, StorageError},
+    storage::{Kept, Redo, StorageError},
     tool::Sandbox,
 };
-use protocol::{RunId, WorkspaceId};
+use protocol::{RequestId, RunId, WorkspaceId};
 use rustix::{
     fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags},
     io::Errno,
@@ -42,6 +44,7 @@ struct Watches {
     folders: HashMap<PathBuf, Folder>,
     paths: HashMap<i32, PathBuf>,
     pages: HashMap<RunId, (Instant, Duration)>,
+    redos: HashMap<RunId, Instant>,
 }
 
 fn listen() -> std::io::Result<(OwnedFd, mpsc::Receiver<(i32, ReadFlags)>)> {
@@ -171,6 +174,7 @@ impl Watches {
 
     fn forget(&mut self, run: RunId) {
         self.pages.remove(&run);
+        self.redos.remove(&run);
         if let Some((_, paths)) = self.runs.remove(&run) {
             self.release(run, paths);
         }
@@ -209,7 +213,7 @@ impl Watches {
     }
 }
 
-async fn next_page(at: Option<Instant>) {
+async fn next_time(at: Option<Instant>) {
     match at {
         Some(at) => sleep_until(at).await,
         None => std::future::pending().await,
@@ -266,6 +270,7 @@ impl Inner {
                 due = Instant::now() + QUIET;
             }
             let page = watches.pages.values().map(|(at, _)| *at).min();
+            let redo = watches.redos.values().copied().min();
             tokio::select! {
                 () = self.shutdown.cancelled() => return,
                 changed = changes.changed() => {
@@ -281,7 +286,8 @@ impl Inner {
                         due = (Instant::now() + QUIET).min(latest);
                     }
                 }
-                () = next_page(page) => {
+                () = next_time(redo) => self.redo(&mut watches).await,
+                () = next_time(page) => {
                     let now = Instant::now();
                     let longest = self.web.every() * 24;
                     for (run, (at, every)) in &mut watches.pages {
@@ -345,6 +351,15 @@ impl Inner {
             dirty.remove(&run);
             lock(&self.unwatched).remove(&run);
         }
+        let due = self.store.call(|db| db.redo_due()).await?;
+        watches.redos.retain(|run, _| due.contains(run));
+        let quiet = self.web.every() / 60;
+        for run in due {
+            watches
+                .redos
+                .entry(run)
+                .or_insert_with(|| Instant::now() + quiet);
+        }
         for (run, workspace) in kept {
             watches.runs.entry(run).or_insert_with(|| {
                 dirty.insert(run);
@@ -352,6 +367,30 @@ impl Inner {
             });
         }
         Ok(())
+    }
+
+    async fn redo(self: &Arc<Self>, watches: &mut Watches) {
+        let now = Instant::now();
+        let ready: Vec<RunId> = watches
+            .redos
+            .iter()
+            .filter(|(_, at)| **at <= now)
+            .map(|(run, _)| *run)
+            .collect();
+        for run in ready {
+            watches.redos.remove(&run);
+            let request = RequestId::new(SystemIds.next_uuid());
+            match self.store.call(move |db| db.redo(run, request)).await {
+                Ok(Redo::Started(agent)) => self.asked(agent),
+                Ok(Redo::Waiting(at)) => {
+                    let wait = at.0.saturating_sub(SystemClock.now().0);
+                    let wait = Duration::from_millis(u64::try_from(wait).unwrap_or_default());
+                    watches.redos.insert(run, Instant::now() + wait);
+                }
+                Ok(Redo::Blocked | Redo::Nothing) => {}
+                Err(error) => tracing::warn!(%error, %run, "could not redo a result"),
+            }
+        }
     }
 
     async fn look(self: &Arc<Self>, watches: &mut Watches, run: RunId) -> Result<(), String> {

@@ -158,6 +158,11 @@ pub enum Request {
         operation: OperationId,
         decision: Decision,
     },
+    /// Lets a kept result redo itself when it stops holding, or stops it doing so.
+    Auto {
+        run: RunId,
+        on: bool,
+    },
     /// Chooses the search service agents may use; `None` turns web search off.
     SetWebSearch {
         service: Option<String>,
