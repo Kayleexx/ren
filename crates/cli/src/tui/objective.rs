@@ -470,6 +470,7 @@ pub(super) fn card(
     } else {
         "The limit is in tokens; the task page shows the most it can cost when the provider lists prices."
     };
+    let explained = lines.len();
     lines.extend(rows.prose(
         &format!(
             "@{} plans the work, asks helpers when it helps, and keeps going until it is done, \
@@ -478,6 +479,7 @@ pub(super) fn card(
         ),
         rows.theme.muted,
     ));
+    let explained = explained..lines.len();
     for agent in &app.agents {
         if let Some(own) = &agent.model
             && agent.name != app.selected
@@ -492,8 +494,9 @@ pub(super) fn card(
         }
     }
     lines.push(Line::default());
-    lines.push(rows.muted("enter start    left/right budget    tab review    esc back"));
+    lines.push(rows.muted("enter start    left/right budget    tab review"));
     if lines.len() > room {
+        lines.drain(explained);
         lines.retain(|line| line.width() > 0);
         let hint = lines.pop();
         lines.truncate(room.saturating_sub(1));

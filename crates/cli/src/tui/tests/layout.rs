@@ -494,6 +494,10 @@ fn a_goal_card_that_does_not_fit_still_says_how_to_start() -> TestResult {
     for (width, height) in [(40, 14), (60, 16), (100, 30)] {
         let shown = screen(&app, width, height)?;
         assert!(shown.contains("enter start"), "{width}x{height}\n{shown}");
+        assert!(
+            shown.contains("page. Runs") || !shown.contains("plans the work"),
+            "a sentence is cut off\n{shown}"
+        );
     }
     Ok(())
 }

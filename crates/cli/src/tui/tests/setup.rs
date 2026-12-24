@@ -340,3 +340,28 @@ fn a_local_model_that_cannot_keep_up_is_pointed_out_but_never_replaced() -> Test
     assert!(app.struggling().is_none());
     Ok(())
 }
+
+#[test]
+fn the_last_setup_screen_says_what_memory_will_cost() -> TestResult {
+    for (endpoint, expected) in [
+        ("http://127.0.0.1:9999/v1", "at no charge"),
+        (
+            "https://models.example.com/v1",
+            "until you turn learning on",
+        ),
+    ] {
+        let mut app = App::new(Start::Work(None), "/work".into());
+        app.onboard();
+        app.update(Msg::Discovered(Ok(found(None))));
+        press(&mut app, KeyCode::Enter);
+        app.update(Msg::Probed(Ok(protocol::ModelReport {
+            settings: serde_json::from_value(serde_json::json!({
+                "provider": "openai-compatible", "name": "m", "endpoint": endpoint
+            }))?,
+            findings: vec![],
+        })));
+        let shown = screen(&app, 100, 32)?.replace("  ", " ");
+        assert!(shown.contains(expected), "{expected}\n{shown}");
+    }
+    Ok(())
+}
