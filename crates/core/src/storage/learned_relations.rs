@@ -29,7 +29,7 @@ pub(crate) struct Suggestion {
     quote: String,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Source {
     pub(crate) sequence: i64,
     pub(crate) run: String,
@@ -53,6 +53,10 @@ impl Usage {
             reported_output: reported.then_some(usage.output_tokens),
             cached_input: usage.cached_input_tokens,
         }
+    }
+
+    pub(crate) fn reported(&self) -> u64 {
+        self.reported_input.unwrap_or(0) + self.reported_output.unwrap_or(0)
     }
 
     pub(crate) fn with_connections(&self, proposed_connections: usize) -> protocol::LearningUsage {

@@ -160,10 +160,35 @@ pub struct MemoryEdit {
     pub topics: Option<Vec<String>>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LearningMode {
+    #[default]
+    Auto,
+    On,
+    Manual,
+    Off,
+}
+
+impl LearningMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::On => "on",
+            Self::Manual => "manual",
+            Self::Off => "off",
+        }
+    }
+}
+
 /// Learning from finished conversations, which costs model calls.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LearningView {
     pub enabled: bool,
+    pub mode: LearningMode,
+    pub hosted: bool,
+    pub daily_limit: u64,
+    pub used_today: u64,
     pub pending: u32,
     #[serde(default)]
     pub agents: Vec<AgentName>,

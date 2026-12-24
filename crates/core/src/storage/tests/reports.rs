@@ -183,7 +183,7 @@ fn a_failed_helper_fails_the_request_with_its_reason() -> Outcome {
 fn an_asked_task_is_remembered_and_queued_for_learning() -> Outcome {
     let (_temp, _lock, mut db, ws) = configured()?;
     team(&mut db, ws)?;
-    db.set_learning(ws, true)?;
+    db.set_learning(ws, Some(protocol::LearningMode::On), None)?;
     let (parent, _) = db.ask_helper(
         ws,
         &AgentName::main(),

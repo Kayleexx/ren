@@ -40,9 +40,9 @@ pub use local::{
 };
 pub use memory::{
     Author, ConnectionClaim, ConnectionEvidence, ConnectionQuery, ConnectionsView, EntitiesView,
-    EntityMatch, EvidenceView, LearningUsage, LearningView, MAX_MEMORY_CHARS, MAX_TOPIC_CHARS,
-    MAX_TOPICS, MemoryChange, MemoryDetail, MemoryDraft, MemoryEdit, MemoryKind, MemoryStatus,
-    MemoryView, RevisionView, Urgency, UseView, topic,
+    EntityMatch, EvidenceView, LearningMode, LearningUsage, LearningView, MAX_MEMORY_CHARS,
+    MAX_TOPIC_CHARS, MAX_TOPICS, MemoryChange, MemoryDetail, MemoryDraft, MemoryEdit, MemoryKind,
+    MemoryStatus, MemoryView, RevisionView, Urgency, UseView, topic,
 };
 pub use model::{Endpoint, EnvVarName, ModelName, ModelSettings, ServerKind};
 pub use objective::{

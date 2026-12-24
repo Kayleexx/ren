@@ -4,9 +4,9 @@
 use crate::client::ClientError;
 use crossterm::event::KeyCode;
 use protocol::{
-    AgentName, Author, ConnectionQuery, ConnectionsView, EntitiesView, EntityMatch, LearningView,
-    MemoryChange, MemoryDetail, MemoryDraft, MemoryEdit, MemoryId, MemoryKind, MemoryStatus,
-    MemoryView, Request, RunId, Timestamp, Urgency, WorkspaceId,
+    AgentName, Author, ConnectionQuery, ConnectionsView, EntitiesView, EntityMatch, LearningMode,
+    LearningView, MemoryChange, MemoryDetail, MemoryDraft, MemoryEdit, MemoryId, MemoryKind,
+    MemoryStatus, MemoryView, Request, RunId, Timestamp, Urgency, WorkspaceId,
 };
 use std::cell::Cell;
 
@@ -372,7 +372,13 @@ impl MemoryPage {
                 };
                 let request = Request::Learning {
                     workspace,
-                    set: Some(!loaded.learning.enabled),
+                    set: Some(match loaded.learning.mode {
+                        LearningMode::Auto => LearningMode::On,
+                        LearningMode::On => LearningMode::Manual,
+                        LearningMode::Manual => LearningMode::Off,
+                        LearningMode::Off => LearningMode::Auto,
+                    }),
+                    limit: None,
                 };
                 return Key::Ask(self.ask(Some(request)));
             }
@@ -721,6 +727,7 @@ pub(super) async fn load(
     let request = Request::Learning {
         workspace,
         set: None,
+        limit: None,
     };
     let learning = expect_reply!(client.call(request).await, Learning)?;
     let detail = match ask.open {

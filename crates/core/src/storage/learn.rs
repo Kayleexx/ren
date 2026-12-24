@@ -13,8 +13,8 @@ use super::{
 };
 use crate::tool::Tool;
 use protocol::{
-    AgentName, Author, LearningView, MemoryId, MemoryKind, MemoryStatus, ModelSettings, Permission,
-    RunId, SessionId, Urgency, WorkspaceId,
+    AgentName, Author, LearningMode, LearningView, MemoryId, MemoryKind, MemoryStatus,
+    ModelSettings, Permission, RunId, SessionId, Urgency, WorkspaceId,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -22,9 +22,14 @@ const MAX_ATTEMPTS: u32 = 3;
 const MAX_TRANSCRIPT: usize = 12_000;
 const MAX_KNOWN: usize = 10;
 const MIN_QUOTE_CHARS: usize = 8;
+const DAILY_LIMIT: u64 = 20_000;
+const DAY_MS: i64 = 86_400_000;
+const PROMPT_BYTES: usize = 2_000;
+const MAX_OUTPUT: u32 = 1024;
+const MAX_WAITING: u32 = 16;
 
 /// Everything one extraction reads, taken in one snapshot.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct LearnJob {
     pub session: SessionId,
     pub model: ModelSettings,
@@ -44,6 +49,8 @@ pub struct LearnJob {
     runs: Vec<(String, String)>,
     relation_sources: Vec<Source>,
     shared: bool,
+    day: i64,
+    reserved: u64,
 }
 
 impl LearnJob {
@@ -52,7 +59,7 @@ impl LearnJob {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Known {
     pub id: String,
     pub revision: u32,
@@ -103,23 +110,68 @@ fn workspace_model(
     Ok(json.map(|json| serde_json::from_str(&json)).transpose()?)
 }
 
-// Unless the user chose, only a real model on this machine learns by itself.
+fn mode(connection: &Connection, workspace: &str) -> Result<LearningMode, StorageError> {
+    let chosen: Option<i64> = connection.query_row(
+        "SELECT learning FROM workspaces WHERE id = ?1",
+        [workspace],
+        |row| row.get(0),
+    )?;
+    Ok(match chosen {
+        None => LearningMode::Auto,
+        Some(0) => LearningMode::Off,
+        Some(1) => LearningMode::On,
+        Some(_) => LearningMode::Manual,
+    })
+}
+
+fn paid(model: &ModelSettings) -> bool {
+    !model.is_local()
+}
+
+fn allowed(mode: LearningMode, model: Option<&ModelSettings>) -> bool {
+    match mode {
+        LearningMode::Off => false,
+        LearningMode::On | LearningMode::Manual => true,
+        LearningMode::Auto => model.is_some_and(|model| {
+            matches!(model, ModelSettings::OpenaiCompatible { .. }) && !paid(model)
+        }),
+    }
+}
+
 fn enabled(
     connection: &Connection,
     workspace: &str,
     model: Option<ModelSettings>,
 ) -> Result<bool, StorageError> {
-    let chosen: Option<bool> = connection.query_row(
-        "SELECT learning FROM workspaces WHERE id = ?1",
+    Ok(allowed(mode(connection, workspace)?, model.as_ref()))
+}
+
+fn signed(tokens: u64) -> i64 {
+    i64::try_from(tokens).unwrap_or(i64::MAX)
+}
+
+fn unsigned(tokens: Option<i64>) -> Option<u64> {
+    tokens.and_then(|tokens| u64::try_from(tokens).ok())
+}
+
+fn limit_of(connection: &Connection, workspace: &str) -> Result<u64, StorageError> {
+    let chosen: Option<i64> = connection.query_row(
+        "SELECT learning_limit FROM workspaces WHERE id = ?1",
         [workspace],
         |row| row.get(0),
     )?;
-    if let Some(chosen) = chosen {
-        return Ok(chosen);
-    }
-    Ok(model.is_some_and(|model| {
-        matches!(model, ModelSettings::OpenaiCompatible { .. }) && model.is_local()
-    }))
+    Ok(unsigned(chosen).unwrap_or(DAILY_LIMIT))
+}
+
+fn used(connection: &Connection, workspace: &str, day: i64) -> Result<u64, StorageError> {
+    let tokens = connection
+        .query_row(
+            "SELECT tokens FROM learning_spend WHERE workspace_id = ?1 AND day = ?2",
+            params![workspace, day],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(unsigned(tokens).unwrap_or(0))
 }
 
 fn worth_learning(input: &str) -> bool {
@@ -200,7 +252,10 @@ impl Database {
     }
 
     pub fn learning(&self, workspace: WorkspaceId) -> Result<LearningView, StorageError> {
+        let day = self.clock.now().0.div_euclid(DAY_MS);
         let workspace = workspace.to_string();
+        let model = workspace_model(&self.connection, &workspace)?;
+        let mode = mode(&self.connection, &workspace)?;
         let jobs = "FROM learn_jobs j JOIN sessions s ON s.id = j.session_id
                     JOIN agents a ON a.id = s.agent_id WHERE a.workspace_id = ?2";
         let pending = self.connection.query_row(
@@ -230,11 +285,11 @@ impl Database {
             )
             .optional()?;
         Ok(LearningView {
-            enabled: enabled(
-                &self.connection,
-                &workspace,
-                workspace_model(&self.connection, &workspace)?,
-            )?,
+            enabled: mode != LearningMode::Manual && allowed(mode, model.as_ref()),
+            mode,
+            hosted: model.as_ref().is_some_and(paid),
+            daily_limit: limit_of(&self.connection, &workspace)?,
+            used_today: used(&self.connection, &workspace, day)?,
             pending,
             agents,
             last_error,
@@ -250,14 +305,33 @@ impl Database {
     }
 
     /// Turning learning off also drops what was waiting.
-    pub fn set_learning(&mut self, workspace: WorkspaceId, on: bool) -> Result<(), StorageError> {
+    pub fn set_learning(
+        &mut self,
+        workspace: WorkspaceId,
+        mode: Option<LearningMode>,
+        limit: Option<u64>,
+    ) -> Result<(), StorageError> {
         let workspace = workspace.to_string();
         self.write(|tx| {
-            tx.execute(
-                "UPDATE workspaces SET learning = ?2 WHERE id = ?1",
-                params![workspace, on],
-            )?;
-            if !on {
+            if let Some(mode) = mode {
+                let stored = match mode {
+                    LearningMode::Auto => None,
+                    LearningMode::Off => Some(0),
+                    LearningMode::On => Some(1),
+                    LearningMode::Manual => Some(2),
+                };
+                tx.execute(
+                    "UPDATE workspaces SET learning = ?2 WHERE id = ?1",
+                    params![workspace, stored],
+                )?;
+            }
+            if let Some(limit) = limit {
+                tx.execute(
+                    "UPDATE workspaces SET learning_limit = ?2 WHERE id = ?1",
+                    params![workspace, signed(limit)],
+                )?;
+            }
+            if mode == Some(LearningMode::Off) {
                 tx.execute(
                     "UPDATE learn_jobs SET done_seq = upto_seq WHERE session_id IN
                      (SELECT s.id FROM sessions s JOIN agents a ON a.id = s.agent_id
@@ -269,36 +343,91 @@ impl Database {
         })
     }
 
-    /// The oldest waiting job with everything it reads.
-    pub fn next_learn_job(&mut self) -> Result<Option<LearnJob>, StorageError> {
+    pub(crate) fn settle_learning(
+        &mut self,
+        job: &LearnJob,
+        spent: u64,
+    ) -> Result<(), StorageError> {
+        if job.reserved == 0 || spent == 0 {
+            return Ok(());
+        }
         self.write(|tx| {
-            let found: Option<(String, i64, i64, String, String)> = tx
-                .query_row(
-                    &format!(
-                        "SELECT j.session_id, j.done_seq, j.upto_seq, a.workspace_id, a.id
-                         FROM learn_jobs j JOIN sessions s ON s.id = j.session_id
-                         JOIN agents a ON a.id = s.agent_id
-                         WHERE {PENDING} ORDER BY j.rowid LIMIT 1"
-                    ),
-                    [MAX_ATTEMPTS],
-                    |row| {
-                        Ok((
-                            row.get(0)?,
-                            row.get(1)?,
-                            row.get(2)?,
-                            row.get(3)?,
-                            row.get(4)?,
-                        ))
-                    },
-                )
-                .optional()?;
-            let Some((session, done, upto, workspace, agent)) = found else {
-                return Ok(None);
-            };
-            let Some(model) = model_of(tx, &workspace, &agent)? else {
-                return Ok(None);
-            };
-            let mut statement = tx.prepare_cached(
+            tx.execute(
+                "UPDATE learning_spend SET tokens = max(0, tokens - ?3 + ?4)
+                 WHERE workspace_id = ?1 AND day = ?2",
+                params![job.workspace, job.day, signed(job.reserved), signed(spent)],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// The oldest waiting job that may run now, with everything it reads.
+    pub fn next_learn_job(&mut self) -> Result<Option<LearnJob>, StorageError> {
+        let day = self.clock.now().0.div_euclid(DAY_MS);
+        self.write(|tx| {
+            let waiting = tx
+                .prepare_cached(&format!(
+                    "SELECT j.session_id, j.done_seq, j.upto_seq, a.workspace_id, a.id, j.requested
+                     FROM learn_jobs j JOIN sessions s ON s.id = j.session_id
+                     JOIN agents a ON a.id = s.agent_id
+                     WHERE {PENDING} ORDER BY j.requested DESC, j.rowid LIMIT ?2"
+                ))?
+                .query_map(params![MAX_ATTEMPTS, MAX_WAITING], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, bool>(5)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            for (session, done, upto, workspace, agent, requested) in waiting {
+                let Some(model) = model_of(tx, &workspace, &agent)? else {
+                    continue;
+                };
+                let mode = mode(tx, &workspace)?;
+                if !allowed(mode, Some(&model)) || (mode == LearningMode::Manual && !requested) {
+                    continue;
+                }
+                let Some(mut job) = gather(tx, session, done, upto, workspace, agent, model)? else {
+                    continue;
+                };
+                if paid(&job.model) && !job.deterministic_only && !job.transcript.is_empty() {
+                    let known: usize = job.known.iter().map(|known| known.content.len()).sum();
+                    let input = (job.transcript.len() + known + PROMPT_BYTES).div_ceil(3) as u64;
+                    let need = input + u64::from(job.model.token_limits().1.min(MAX_OUTPUT));
+                    if used(tx, &job.workspace, day)?.saturating_add(need)
+                        > limit_of(tx, &job.workspace)?
+                    {
+                        continue;
+                    }
+                    tx.execute(
+                        "INSERT INTO learning_spend (workspace_id, day, tokens) VALUES (?1, ?2, ?3)
+                         ON CONFLICT (workspace_id, day) DO UPDATE SET tokens = tokens + excluded.tokens",
+                        params![job.workspace, day, signed(need)],
+                    )?;
+                    job.day = day;
+                    job.reserved = need;
+                }
+                return Ok(Some(job));
+            }
+            Ok(None)
+        })
+    }
+}
+
+fn gather(
+    tx: &Tx<'_>,
+    session: String,
+    done: i64,
+    upto: i64,
+    workspace: String,
+    agent: String,
+    model: ModelSettings,
+) -> Result<Option<LearnJob>, StorageError> {
+    let mut statement = tx.prepare_cached(
                 &format!("SELECT m.role, m.content, r.id, r.input, m.seq,
                     r.parent_run IS NULL AND NOT EXISTS (
                         SELECT 1 FROM tasks t JOIN tool_operations o ON o.task_id = t.id
@@ -312,61 +441,65 @@ impl Database {
                        WHERE e.run_id = r.id AND (n.status = 'superseded' OR n.author = 'user'))
                  ORDER BY m.seq LIMIT 64"),
             )?;
-            let mut rows = statement.query(params![session, done, upto])?;
-            let (mut transcript, mut sources) = (String::new(), String::new());
-            let mut runs: Vec<(String, String)> = Vec::new();
-            let mut excluded = std::collections::HashSet::new();
-            let mut relation_sources = Vec::new();
-            let mut said = Vec::new();
-            let mut deterministic_only = true;
-            let mut covered = None;
-            while let Some(row) = rows.next()? {
-                let seq: i64 = row.get(4)?;
-                covered = Some(seq);
-                let (role, content): (String, String) = (row.get(0)?, row.get(1)?);
-                let run: String = row.get(2)?;
-                if excluded.contains(&run) {
-                    continue;
-                }
-                if !runs.iter().any(|(id, _)| *id == run) {
-                    let told: Option<String> = row.get(7)?;
-                    let told: Option<ModelSettings> =
-                        told.map(|json| serde_json::from_str(&json)).transpose()?;
-                    let elsewhere = told.is_some_and(|told| told.place() != model.place());
-                    if elsewhere || super::graph::used(tx, super::parse_id(run.clone())?)? {
-                        excluded.insert(run);
-                        continue;
-                    }
-                    let input: String = row.get(3)?;
-                    deterministic_only &= !row.get::<_, bool>(5)? || !worth_learning(&input);
-                    if row.get(8)? {
-                        said.push(Said {
-                            text: input.clone(),
-                            at: row.get(9)?,
-                        });
-                    }
-                    runs.push((run.clone(), input));
-                }
-                if content.is_empty() {
-                    continue;
-                }
-                let room = MAX_TRANSCRIPT.saturating_sub(transcript.len());
-                let part = &content[..content.floor_char_boundary(room.min(4000))];
-                if role != "assistant" {
-                    sources.push_str(part);
-                    sources.push('\n');
-                    if row.get::<_, bool>(6)? && part.len() == content.len() {
-                        relation_sources.push(Source { sequence: seq, run, text: part.to_owned() });
-                    }
-                }
-                transcript.push_str(&format!("{role}: {part}\n"));
+    let mut rows = statement.query(params![session, done, upto])?;
+    let (mut transcript, mut sources) = (String::new(), String::new());
+    let mut runs: Vec<(String, String)> = Vec::new();
+    let mut excluded = std::collections::HashSet::new();
+    let mut relation_sources = Vec::new();
+    let mut said = Vec::new();
+    let mut deterministic_only = true;
+    let mut covered = None;
+    while let Some(row) = rows.next()? {
+        let seq: i64 = row.get(4)?;
+        covered = Some(seq);
+        let (role, content): (String, String) = (row.get(0)?, row.get(1)?);
+        let run: String = row.get(2)?;
+        if excluded.contains(&run) {
+            continue;
+        }
+        if !runs.iter().any(|(id, _)| *id == run) {
+            let told: Option<String> = row.get(7)?;
+            let told: Option<ModelSettings> =
+                told.map(|json| serde_json::from_str(&json)).transpose()?;
+            let elsewhere = told.is_some_and(|told| told.place() != model.place());
+            if elsewhere || super::graph::used(tx, super::parse_id(run.clone())?)? {
+                excluded.insert(run);
+                continue;
             }
-            drop(rows);
-            drop(statement);
-            let shared = permission_of(tx, &agent, Tool::SharedMemory.name())? == Permission::Allow;
-            let known = match terms(&sources) {
-                Some(terms) => {
-                    let mut statement = tx.prepare_cached(&format!(
+            let input: String = row.get(3)?;
+            deterministic_only &= !row.get::<_, bool>(5)? || !worth_learning(&input);
+            if row.get(8)? {
+                said.push(Said {
+                    text: input.clone(),
+                    at: row.get(9)?,
+                });
+            }
+            runs.push((run.clone(), input));
+        }
+        if content.is_empty() {
+            continue;
+        }
+        let room = MAX_TRANSCRIPT.saturating_sub(transcript.len());
+        let part = &content[..content.floor_char_boundary(room.min(4000))];
+        if role != "assistant" {
+            sources.push_str(part);
+            sources.push('\n');
+            if row.get::<_, bool>(6)? && part.len() == content.len() {
+                relation_sources.push(Source {
+                    sequence: seq,
+                    run,
+                    text: part.to_owned(),
+                });
+            }
+        }
+        transcript.push_str(&format!("{role}: {part}\n"));
+    }
+    drop(rows);
+    drop(statement);
+    let shared = permission_of(tx, &agent, Tool::SharedMemory.name())? == Permission::Allow;
+    let known = match terms(&sources) {
+        Some(terms) => {
+            let mut statement = tx.prepare_cached(&format!(
                         "WITH hits AS MATERIALIZED (SELECT rowid, {LEXICAL_SCORE} AS score FROM memory_text
                                        WHERE memory_text MATCH ?1)
                          SELECT m.id, m.revision, m.content FROM hits
@@ -378,41 +511,43 @@ impl Database {
                            AND (m.agent_id = ?3 OR (m.agent_id IS NULL AND ?4))
                          ORDER BY hits.score DESC, m.id LIMIT ?5",
                     ))?;
-                    statement
-                        .query_map(
-                            params![terms, workspace, agent, shared, MAX_KNOWN as i64],
-                            |row| {
-                                Ok(Known {
-                                    id: row.get(0)?,
-                                    revision: row.get(1)?,
-                                    content: row.get(2)?,
-                                })
-                            },
-                        )?
-                        .collect::<Result<Vec<_>, _>>()?
-                }
-                None => Vec::new(),
-            };
-            Ok(Some(LearnJob {
-                session: parse_id(session)?,
-                model,
-                transcript,
-                known,
-                deterministic_only,
-                workspace,
-                agent,
-                done,
-                upto: covered.unwrap_or(upto),
-                read: freshness::log_position(tx)?,
-                sources,
-                said,
-                runs,
-                relation_sources,
-                shared,
-            }))
-        })
-    }
+            statement
+                .query_map(
+                    params![terms, workspace, agent, shared, MAX_KNOWN as i64],
+                    |row| {
+                        Ok(Known {
+                            id: row.get(0)?,
+                            revision: row.get(1)?,
+                            content: row.get(2)?,
+                        })
+                    },
+                )?
+                .collect::<Result<Vec<_>, _>>()?
+        }
+        None => Vec::new(),
+    };
+    Ok(Some(LearnJob {
+        session: parse_id(session)?,
+        model,
+        transcript,
+        known,
+        deterministic_only,
+        workspace,
+        agent,
+        done,
+        upto: covered.unwrap_or(upto),
+        read: freshness::log_position(tx)?,
+        sources,
+        said,
+        runs,
+        relation_sources,
+        shared,
+        day: 0,
+        reserved: 0,
+    }))
+}
 
+impl Database {
     pub fn learn_failed(&mut self, job: &LearnJob, reason: &str) -> Result<(), StorageError> {
         self.learn_failed_with_usage(job, reason, None)
     }

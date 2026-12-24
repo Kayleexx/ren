@@ -601,11 +601,15 @@ impl Runtime {
                     .map_err(storage_error)?;
                 Response::Done
             }
-            Request::Learning { workspace, set } => Response::Learning(
+            Request::Learning {
+                workspace,
+                set,
+                limit,
+            } => Response::Learning(
                 store
                     .call(move |db| {
-                        if let Some(on) = set {
-                            db.set_learning(workspace, on)?;
+                        if set.is_some() || limit.is_some() {
+                            db.set_learning(workspace, set, limit)?;
                         }
                         db.learning(workspace)
                     })

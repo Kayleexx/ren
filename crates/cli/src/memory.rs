@@ -7,8 +7,8 @@ use crate::{
 };
 use clap::{Args, Subcommand};
 use protocol::{
-    AgentName, ConnectionQuery, MemoryDraft, MemoryEdit, MemoryId, MemoryKind, MemoryView, Request,
-    Timestamp, Urgency, WorkspaceId,
+    AgentName, ConnectionQuery, LearningMode, MemoryDraft, MemoryEdit, MemoryId, MemoryKind,
+    MemoryView, Request, Timestamp, Urgency, WorkspaceId,
 };
 use std::io::{self, BufRead, Write};
 
@@ -63,7 +63,11 @@ pub(crate) enum MemoryCommand {
     /// Reject a proposed note or change
     Reject { id: String },
     /// Show or change whether agents learn from conversations
-    Learning { switch: Option<Switch> },
+    Learning {
+        switch: Option<Switch>,
+        #[arg(long, help = "Tokens a hosted model may use for learning each day")]
+        limit: Option<u64>,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -95,7 +99,9 @@ fn kind(text: &str) -> Result<MemoryKind, &'static str> {
 
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
 pub(crate) enum Switch {
+    Auto,
     On,
+    Manual,
     Off,
 }
 
@@ -352,18 +358,33 @@ pub(crate) async fn run(
         Some(MemoryCommand::Forget { id, yes }) => forget(context, workspace, &id, yes).await?,
         Some(MemoryCommand::Accept { id }) => review(context, workspace, &id, true).await?,
         Some(MemoryCommand::Reject { id }) => review(context, workspace, &id, false).await?,
-        Some(MemoryCommand::Learning { switch }) => {
+        Some(MemoryCommand::Learning { switch, limit }) => {
             let request = Request::Learning {
                 workspace,
-                set: switch.map(|s| matches!(s, Switch::On)),
+                set: switch.map(|switch| match switch {
+                    Switch::Auto => LearningMode::Auto,
+                    Switch::On => LearningMode::On,
+                    Switch::Manual => LearningMode::Manual,
+                    Switch::Off => LearningMode::Off,
+                }),
+                limit,
             };
             let view = expect_reply!(context.client.call(request).await, Learning)?;
             if context.cli.json {
                 output::json("learning", &view);
                 return Ok(());
             }
-            let state = if view.enabled { "on" } else { "off" };
-            println!("learning {state} · {} waiting", view.pending);
+            println!("learning {} · {} waiting", view.mode.as_str(), view.pending);
+            if view.hosted && view.mode == LearningMode::Auto {
+                println!(
+                    "your model is hosted, so nothing is spent; `memory learning on` allows it"
+                );
+            } else if view.hosted && view.mode != LearningMode::Off {
+                println!(
+                    "{} of {} tokens used today",
+                    view.used_today, view.daily_limit
+                );
+            }
             if view.connection_proposals > 0 {
                 println!(
                     "{} suggested connections to review in Memory",

@@ -403,7 +403,10 @@ fn memory_survives_a_killed_daemon_and_is_managed_from_the_command_line() -> Tes
     ren.ok(&["memory", "forget", short, "--yes"])?;
     let left = ren.ok(&["memory", "search", "tuna marlin", "--history"])?;
     assert!(!left.contains("staging host is"), "{left}");
-    assert!(ren.ok(&["memory", "learning"])?.starts_with("learning on"));
+    assert!(
+        ren.ok(&["memory", "learning"])?
+            .starts_with("learning auto")
+    );
     assert!(
         ren.ok(&["memory", "learning", "off"])?
             .starts_with("learning off")

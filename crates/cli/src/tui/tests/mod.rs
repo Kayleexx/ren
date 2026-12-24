@@ -191,6 +191,10 @@ fn remembered(app: &mut App, status: MemoryStatus) -> TestResult {
         notes: vec![note.clone()],
         changes: Vec::new(),
         learning: LearningView {
+            mode: protocol::LearningMode::On,
+            hosted: false,
+            daily_limit: 0,
+            used_today: 0,
             enabled: true,
             pending: 1,
             agents: Vec::new(),

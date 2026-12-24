@@ -22,7 +22,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0015_hurried.sql"),
     include_str!("migrations/0016_current_messages.sql"),
     include_str!("migrations/0017_kept.sql"),
-    include_str!("migrations/0018_trust.sql"),
+    include_str!("migrations/0018_memory.sql"),
 ];
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
 

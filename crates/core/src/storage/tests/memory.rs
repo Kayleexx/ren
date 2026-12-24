@@ -2,7 +2,8 @@
 
 use super::*;
 use protocol::{
-    ErrorKind, MemoryDraft, MemoryEdit, MemoryId, MemoryKind, MemoryStatus, MemoryView, Urgency,
+    ErrorKind, LearningMode, MemoryDraft, MemoryEdit, MemoryId, MemoryKind, MemoryStatus,
+    MemoryView, Urgency,
 };
 
 type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -413,7 +414,7 @@ fn forgetting_erases_the_text_and_everything_that_carried_it() -> Outcome {
 
 /// A local run that is worth learning from, with learning switched on.
 fn spoke(db: &mut Database, workspace: WorkspaceId, text: &str, id: u128) -> Outcome<Execution> {
-    db.set_learning(workspace, true)?;
+    db.set_learning(workspace, Some(LearningMode::On), None)?;
     let run = started(db, workspace, "main", text, id)?;
     answered(db, &run, "understood")?;
     Ok(run)
@@ -544,7 +545,7 @@ fn learning_is_off_unless_asked_and_skips_questions() -> Outcome {
     let waiting = db.learning(workspace)?;
     assert_eq!(waiting.pending, 1);
     assert_eq!(waiting.agents, [AgentName::try_from("main".to_owned())?]);
-    db.set_learning(workspace, false)?;
+    db.set_learning(workspace, Some(LearningMode::Off), None)?;
     assert_eq!(db.learning(workspace)?.pending, 0);
     Ok(())
 }
@@ -1047,5 +1048,40 @@ fn a_new_conversation_is_told_about_unfinished_work() -> Outcome {
     answered(&mut db, &later, "morning")?;
     let next = started(&mut db, workspace, "main", "and another thing", 3)?;
     assert_eq!(told(&mut db, &next)?, "", "only a new conversation is told");
+    Ok(())
+}
+
+#[test]
+fn a_hosted_model_learns_only_within_the_daily_limit_the_user_set() -> Outcome {
+    let (temp, _lock, mut db, workspace) = configured()?;
+    let hosted = ModelSettings::openai(
+        "m".to_owned().try_into()?,
+        "https://api.example.com/v1".to_owned().try_into()?,
+        None,
+    );
+    db.setup(temp.path(), &hosted, false)?;
+    assert_eq!(db.learning(workspace)?.mode, LearningMode::Auto);
+    let unasked = started(&mut db, workspace, "main", "our staging host is marlin", 1)?;
+    answered(&mut db, &unasked, "understood")?;
+    assert!(
+        db.next_learn_job()?.is_none(),
+        "a paid model was used unasked"
+    );
+
+    spoke(&mut db, workspace, "our production host is tuna", 2)?;
+    db.set_learning(workspace, None, Some(100))?;
+    assert!(db.next_learn_job()?.is_none(), "over the limit");
+    db.set_learning(workspace, None, Some(20_000))?;
+    let job = db.next_learn_job()?.ok_or("nothing to learn")?;
+    let reserved = db.learning(workspace)?.used_today;
+    assert!(reserved > 1_000, "{reserved}");
+    db.settle_learning(&job, 700)?;
+    assert_eq!(db.learning(workspace)?.used_today, 700);
+
+    db.set_learning(workspace, Some(LearningMode::Manual), None)?;
+    assert!(db.next_learn_job()?.is_none(), "manual mode ran by itself");
+    assert_eq!(db.learning(workspace)?.pending, 1);
+    db.set_learning(workspace, Some(LearningMode::Off), None)?;
+    assert_eq!(db.learning(workspace)?.pending, 0);
     Ok(())
 }

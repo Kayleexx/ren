@@ -13,7 +13,7 @@ const CHANGES_MEANING: &str = "not never no dont doesnt didnt without nothing no
 const GAP: usize = 4;
 const REVIEW: &str = "review-untrusted";
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Said {
     pub(super) text: String,
     pub(super) at: i64,

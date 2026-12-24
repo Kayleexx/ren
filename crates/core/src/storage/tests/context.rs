@@ -440,7 +440,7 @@ fn a_helpers_answer_stops_holding_when_what_it_read_changes() -> Outcome {
 #[test]
 fn learning_from_notes_that_changed_meanwhile_publishes_nothing() -> Outcome {
     let (_temp, _lock, mut db, ws) = configured()?;
-    db.set_learning(ws, true)?;
+    db.set_learning(ws, Some(protocol::LearningMode::On), None)?;
     let (_, execution) = start(&mut db, ws, "our staging host is called marlin", 1)?;
     let (invocation, _) = call_model(&mut db, &execution)?;
     finish_with(&mut db, &execution, invocation)?;

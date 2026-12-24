@@ -243,6 +243,16 @@ impl Inner {
                 () = self.foreground_arrives() => return Ok(Outcome::Idle),
             }
         };
+        if let Ok(Extraction {
+            usage: Some(usage), ..
+        }) = &result
+        {
+            let spent = usage.reported();
+            let job = job.clone();
+            self.store
+                .call(move |db| db.settle_learning(&job, spent))
+                .await?;
+        }
         self.store
             .call(move |db| match result {
                 Ok(Extraction {

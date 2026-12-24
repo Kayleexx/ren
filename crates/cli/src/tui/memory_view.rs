@@ -258,9 +258,20 @@ fn list(theme: &Theme, page: &MemoryPage, frame: &mut Frame<'_>, area: Rect) {
     let mode_row = foot.len();
     foot.push(Line::from(modes));
     if let Some(view) = page.loaded.as_ref().map(|l| &l.learning) {
-        let on = if view.enabled { "on" } else { "off" };
-        let text = format!("  learning {on} {} l switches", g.sep);
+        let text = format!("  learning {} {} l switches", view.mode.as_str(), g.sep);
         foot.push(Line::styled(fit(&text, width, g.ellipsis), theme.muted));
+        let cost = match (view.hosted, view.mode) {
+            (_, protocol::LearningMode::Off) => None,
+            (false, _) => None,
+            (true, protocol::LearningMode::Auto) => Some("  hosted: costs nothing".to_owned()),
+            (true, _) => Some(format!(
+                "  tokens today {}/{}",
+                view.used_today, view.daily_limit
+            )),
+        };
+        if let Some(cost) = cost {
+            foot.push(Line::styled(fit(&cost, width, g.ellipsis), theme.muted));
+        }
         let waiting = match view.pending {
             0 => None,
             _ if !view.agents.is_empty() => {

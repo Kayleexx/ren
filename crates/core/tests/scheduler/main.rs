@@ -253,7 +253,14 @@ impl Client {
     async fn learning(&self, set: Option<bool>) -> TestResult<LearningView> {
         let request = Request::Learning {
             workspace: self.workspace,
-            set,
+            set: set.map(|on| {
+                if on {
+                    protocol::LearningMode::On
+                } else {
+                    protocol::LearningMode::Off
+                }
+            }),
+            limit: None,
         };
         match self.call(request).await? {
             Response::Learning(view) => Ok(view),

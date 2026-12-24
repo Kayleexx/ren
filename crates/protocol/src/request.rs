@@ -2,8 +2,8 @@ use crate::EventCursor;
 use crate::{
     ActivityView, AgentName, AgentView, AttachmentView, Avatar, Budget, ConnectionQuery,
     ConnectionsView, ContextView, DaemonStatus, Decision, Discovery, EntitiesView, HostedProvider,
-    LearningView, MemoryChange, MemoryDetail, MemoryDraft, MemoryEdit, MemoryId, MemoryView,
-    MessageView, ModelList, ModelReport, ModelSettings, ObjectiveAction, ObjectiveView,
+    LearningMode, LearningView, MemoryChange, MemoryDetail, MemoryDraft, MemoryEdit, MemoryId,
+    MemoryView, MessageView, ModelList, ModelReport, ModelSettings, ObjectiveAction, ObjectiveView,
     OperationId, Permission, PermissionView, PullProgress, Purpose, RunId, RunReport, RunView,
     SearchScope, SearchView, SessionChange, SessionId, SessionView, TaskText, Update, WorkspaceId,
     WorkspaceView,
@@ -226,7 +226,8 @@ pub enum Request {
     /// Reads, and with `set` changes, whether finished conversations are learned from.
     Learning {
         workspace: WorkspaceId,
-        set: Option<bool>,
+        set: Option<LearningMode>,
+        limit: Option<u64>,
     },
 }
 
