@@ -515,7 +515,10 @@ impl App {
             }
             Update::DraftDiscarded { reason } => {
                 live.draft.clear();
-                live.note(format!("retrying: {reason}"));
+                let line = format!("retrying: {reason}");
+                if live.activity.back() != Some(&line) {
+                    live.note(line);
+                }
             }
             Update::Tool { call, status } => {
                 live.draft.clear();
