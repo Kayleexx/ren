@@ -304,9 +304,12 @@ impl Database {
         tool: &str,
         permission: Permission,
     ) -> Result<Vec<RunId>, StorageError> {
-        if tool.starts_with(super::folders::PREFIX) && permission != Permission::Ask {
+        if tool.starts_with(super::folders::PREFIX) {
             let agent = self.agent(workspace, agent)?.id;
-            return self.write(|tx| grant(tx, agent, tool, permission));
+            return self.write(|tx| match permission {
+                Permission::Ask => forget(tx, agent, tool),
+                _ => grant(tx, agent, tool, permission),
+            });
         }
         let Some(tool) = Tool::named(tool) else {
             return Err(StorageError::rejected(
@@ -434,6 +437,15 @@ fn release(tx: &Tx<'_>, agent: AgentId, tool: &str) -> Result<(), StorageError> 
 }
 
 /// Stores a rule, advances its revision and names the unfinished runs that used it.
+fn forget(tx: &Tx<'_>, agent: AgentId, tool: &str) -> Result<Vec<RunId>, StorageError> {
+    tx.execute(
+        "DELETE FROM grants WHERE agent_id = ?1 AND tool = ?2",
+        params![agent.to_string(), tool],
+    )?;
+    tx.event(EventKind::PermissionChanged { agent })?;
+    notice::advance(tx, &grant_key(&agent.to_string(), tool))
+}
+
 fn grant(
     tx: &Tx<'_>,
     agent: AgentId,

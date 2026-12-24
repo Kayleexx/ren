@@ -340,7 +340,13 @@ impl Database {
                         Authorization::Outdated(reason) => Gate::Outdated(reason),
                         Authorization::Revoked => Gate::Revoked,
                         Authorization::Denied => {
-                            let refusal = format!("this agent is not allowed to use {tool}");
+                            let refusal = match super::folders::wanted(tx, &record.id.to_string())?
+                            {
+                                Some(folder) => {
+                                    format!("this agent is not allowed to read {folder}")
+                                }
+                                None => format!("this agent is not allowed to use {tool}"),
+                            };
                             refuse(tx, execution, record.id, &request.call.id, &refusal)?;
                             Gate::Refused
                         }
