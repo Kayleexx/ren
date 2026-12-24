@@ -1,8 +1,8 @@
 use super::{Database, StorageError, parse_id};
 use crate::clock::{Clock, SystemClock};
 use protocol::{
-    AgentId, Budget, ErrorKind, EventKind, Preset, RequestId, RunId, TaskText, Timestamp,
-    WorkspaceId,
+    AgentId, Budget, ErrorKind, EventKind, ModelSettings, Preset, RequestId, RunId, TaskText,
+    Timestamp, WorkspaceId,
 };
 use rusqlite::params;
 
@@ -14,6 +14,7 @@ const FLOOR_CALLS: u64 = 8;
 const MOST_CALLS: u64 = 60;
 const ACTIVE_SECS: u64 = 1800;
 pub(crate) const ASKED: &str = "\n\nNo longer true, check again:";
+const HOSTED: &str = "it only redoes by itself with a model on this computer; press r";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Redo {
@@ -24,7 +25,21 @@ pub enum Redo {
 }
 
 impl Database {
+    fn local_model(&self, run: RunId) -> Result<Option<ModelSettings>, StorageError> {
+        let (workspace, agent): (String, String) = self.connection.query_row(
+            "SELECT a.workspace_id, a.id FROM runs r JOIN sessions s ON s.id = r.session_id
+             JOIN agents a ON a.id = s.agent_id WHERE r.id = ?1",
+            [run.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let model = super::learn::model_of(&self.connection, &workspace, &agent)?;
+        Ok(model.filter(ModelSettings::is_local))
+    }
+
     pub fn set_auto(&mut self, run: RunId, on: bool) -> Result<(), StorageError> {
+        if on && self.run(run).is_ok() && self.local_model(run)?.is_none() {
+            return Err(StorageError::rejected(ErrorKind::InvalidInput, HOSTED));
+        }
         self.write(|tx| {
             let changed = tx.execute(
                 "UPDATE kept SET auto = ?2, blocked = NULL WHERE run_id = ?1",
@@ -94,13 +109,9 @@ impl Database {
         if earlier.iter().any(|(status, _)| unfinished(status)) {
             return Ok(Redo::Nothing);
         }
-        let model = self.workspace(workspace)?.model;
-        if !model.is_local() {
-            return self.blocked(
-                run,
-                "it only redoes by itself with a model on this computer; press r",
-            );
-        }
+        let Some(model) = self.local_model(run)? else {
+            return self.blocked(run, HOSTED);
+        };
         if earlier
             .first()
             .is_some_and(|(status, at)| at.is_some() && status != "completed")

@@ -237,3 +237,30 @@ async fn withdrawing_outside_work_stops_a_helper_that_was_already_working() -> T
     assert_eq!(helper.result, None);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_hosted_agent_is_never_left_to_redo_by_itself() -> TestResult {
+    let script = json!([{ "reply": reply("done") }]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    client.agent("sora").await?;
+    let run = client.start("sora", "say done", None).await?;
+    client.finished(run).await?;
+    let keep = Request::Keep { run, on: true };
+    client.call(keep).await?;
+    let hosted = OwnModel {
+        settings: serde_json::from_value(json!({
+            "provider": "openai-compatible",
+            "name": "far",
+            "endpoint": "https://api.example.com/v1",
+        }))?,
+        takes_outside_work: false,
+    };
+    give(&client, "sora", Some(hosted)).await?;
+    let refused = client.call(Request::Auto { run, on: true }).await;
+    assert!(
+        format!("{refused:?}").contains("on this computer"),
+        "{refused:?}"
+    );
+    Ok(())
+}
