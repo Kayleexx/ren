@@ -209,3 +209,26 @@ fn a_narrow_window_shows_the_note_being_written() -> TestResult {
     assert!(shown.contains("written blind"), "{shown}");
     Ok(())
 }
+
+#[test]
+fn a_filtered_list_says_how_to_come_back_and_a_note_answers_the_help_key() -> TestResult {
+    let mut app = app()?;
+    app.show(View::Memory);
+    app.update(Msg::Tick);
+    remembered(&mut app, MemoryStatus::Current)?;
+    press(&mut app, KeyCode::Char('v'));
+    press(&mut app, KeyCode::Char('v'));
+    let narrowed = screen(&app, 100, 30)?;
+    assert!(narrowed.contains("esc shows all"), "{narrowed}");
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.memory.kind, 0);
+
+    press(&mut app, KeyCode::Enter);
+    assert!(app.memory.open.is_some());
+    press(&mut app, KeyCode::Char('?'));
+    assert!(
+        matches!(app.overlay, Some(Overlay::Help(_))),
+        "? did nothing"
+    );
+    Ok(())
+}

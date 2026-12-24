@@ -380,10 +380,11 @@ fn rows(theme: &Theme, page: &MemoryPage, width: usize, room: usize) -> Vec<Line
     if page.mode != Mode::Changes {
         let notes = page.notes();
         if notes.is_empty() {
-            return quiet(if loaded.notes.is_empty() && page.query.is_empty() {
-                "No notes yet."
+            let narrowed = !page.query.is_empty() || page.kind != 0 || page.owner.is_some();
+            return quiet(if narrowed {
+                "No match, esc shows all."
             } else {
-                "No note matches."
+                "No notes yet."
             });
         }
         for at in window(page.index, notes.len(), room) {

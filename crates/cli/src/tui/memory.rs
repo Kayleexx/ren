@@ -406,8 +406,10 @@ impl MemoryPage {
                 };
                 return Key::Ask(self.ask(Some(request)));
             }
-            KeyCode::Esc if !self.query.is_empty() => {
+            KeyCode::Esc if !self.query.is_empty() || self.kind != 0 || self.owner.is_some() => {
                 self.query.clear();
+                self.kind = 0;
+                self.owner = None;
                 self.index = 0;
                 return Key::Ask(self.ask(None));
             }
@@ -600,6 +602,7 @@ impl MemoryPage {
 
     fn note_key(&mut self, code: KeyCode, workspace: WorkspaceId, agent: &AgentName) -> Key {
         match code {
+            KeyCode::Char('?') => return Key::Ignored,
             KeyCode::Esc => {
                 if let Some((open, scroll)) = self.graph_source_return.take() {
                     self.mode = Mode::Connections;
@@ -699,6 +702,9 @@ impl MemoryPage {
         }
         if self.graph_focused() {
             return format!("enter follow {sep} / search {sep} left/right views");
+        }
+        if self.mode == Mode::Changes {
+            return format!("/ search {sep} a add {sep} left/right views");
         }
         format!("/ search {sep} a add {sep} v kind {sep} o owner {sep} left/right views")
     }
