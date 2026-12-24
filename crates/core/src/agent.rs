@@ -88,6 +88,19 @@ impl Inner {
         Ok(Sandbox::new(root, self.data_dir.clone()))
     }
 
+    pub(crate) async fn sandbox_for(
+        &self,
+        sandbox: &Sandbox,
+        run: RunId,
+    ) -> Result<Sandbox, ErrorBody> {
+        let folders = self
+            .store
+            .call(move |db| db.folders_of(run))
+            .await
+            .map_err(storage_error)?;
+        Ok(sandbox.with_folders(folders))
+    }
+
     pub(crate) async fn check(
         &self,
         workspace: WorkspaceId,
@@ -108,12 +121,18 @@ impl Inner {
                 "the project folder cannot be read".to_owned(),
             ));
         }
+        let mut boxes = Vec::with_capacity(kept.len());
+        for one in &kept {
+            boxes.push(self.sandbox_for(&sandbox, one.run).await?);
+        }
         let at = SystemClock.now();
         let unwatched = lock(&self.unwatched).clone();
         let views = tokio::task::spawn_blocking(move || {
             let mut seen = crate::kept::Seen::new();
             kept.into_iter()
-                .map(|kept| {
+                .zip(boxes)
+                .filter(|(kept, sandbox)| crate::kept::readable(sandbox, kept))
+                .map(|(kept, sandbox)| {
                     let mut view = crate::kept::check(&sandbox, kept, &mut seen, at);
                     view.unwatched = unwatched.contains(&view.run);
                     view

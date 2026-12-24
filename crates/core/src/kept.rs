@@ -33,6 +33,17 @@ fn now(sandbox: &Sandbox, read: &Read, limit: usize) -> String {
     run(sandbox, &read.tool, arguments, limit)
 }
 
+pub(crate) fn readable(sandbox: &Sandbox, kept: &Kept) -> bool {
+    kept.reads.iter().all(|read| {
+        let arguments: serde_json::Value =
+            serde_json::from_str(&read.arguments).unwrap_or_default();
+        arguments
+            .get("path")
+            .and_then(|p| p.as_str())
+            .is_none_or(|path| sandbox.reaches(path))
+    })
+}
+
 pub(crate) fn still_says(sandbox: &Sandbox, arguments: &str, quote: &str) -> bool {
     let arguments = serde_json::from_str(arguments).unwrap_or_default();
     let now = run(sandbox, tool::Tool::ReadFile.name(), arguments, LIMIT);

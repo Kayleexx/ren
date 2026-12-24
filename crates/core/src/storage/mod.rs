@@ -16,6 +16,7 @@ mod dream;
 mod events;
 mod execution;
 mod finish;
+mod folders;
 mod freshness;
 pub(crate) mod graph;
 mod history;

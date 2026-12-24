@@ -69,6 +69,45 @@ fn forbidden(name: &str) -> bool {
         || SECRET_PREFIXES.iter().any(|p| lower.starts_with(p))
 }
 
+pub(crate) fn expand(path: &str) -> PathBuf {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    match (path.strip_prefix('~'), home) {
+        (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => {
+            home.join(rest.trim_start_matches('/'))
+        }
+        _ => PathBuf::from(path),
+    }
+}
+
+pub(crate) fn folder_of(path: &Path) -> Option<PathBuf> {
+    let found = std::fs::canonicalize(path).ok()?;
+    let folder = if found.is_dir() {
+        found
+    } else {
+        found.parent()?.to_path_buf()
+    };
+    let home = std::env::var_os("HOME").and_then(|home| std::fs::canonicalize(home).ok());
+    let broad = folder.parent().is_none() || home.is_some_and(|home| home.starts_with(&folder));
+    let hidden = folder.components().any(|part| match part {
+        Component::Normal(name) => name.to_str().is_none_or(forbidden),
+        _ => false,
+    });
+    (!broad && !hidden).then_some(folder)
+}
+
+pub(crate) fn outside(root: &Path, arguments: &str) -> Option<String> {
+    let arguments: serde_json::Value = serde_json::from_str(arguments).ok()?;
+    let path = expand(arguments.get("path")?.as_str()?);
+    if !path.is_absolute() || path.starts_with(root) {
+        return None;
+    }
+    let folder = folder_of(&path)?;
+    if folder.starts_with(root) {
+        return None;
+    }
+    folder.into_os_string().into_string().ok()
+}
+
 /// Says which file was opened, when it is not the one named.
 fn noted(note: Option<String>, text: String) -> String {
     match note {
@@ -83,6 +122,7 @@ pub struct Sandbox {
     /// Ren's own data, which is never readable even if it lies inside the root.
     excluded: PathBuf,
     known: Arc<OnceLock<Option<Regex>>>,
+    folders: Arc<[PathBuf]>,
 }
 
 impl Sandbox {
@@ -90,6 +130,7 @@ impl Sandbox {
         Self {
             root,
             excluded,
+            folders: Arc::from([]),
             known: Arc::default(),
         }
     }
@@ -189,7 +230,8 @@ impl Sandbox {
 
     /// Validates a requested path and returns it relative to the root.
     fn relative(&self, path: &str) -> Result<PathBuf, String> {
-        let requested = Path::new(path);
+        let expanded = expand(path);
+        let requested = expanded.as_path();
         // Models often send absolute paths inside the workspace.
         let requested = requested.strip_prefix(&self.root).unwrap_or(requested);
         let mut relative = PathBuf::new();
@@ -457,7 +499,45 @@ impl Sandbox {
         self.root.is_dir()
     }
 
+    pub(crate) fn with_folders(&self, folders: Vec<PathBuf>) -> Self {
+        Self {
+            folders: folders.into(),
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn mounted(&self, path: &str) -> Option<(&Path, String, Self)> {
+        let path = expand(path);
+        if !path.is_absolute() || path.starts_with(&self.root) {
+            return None;
+        }
+        let path = std::fs::canonicalize(&path)
+            .ok()
+            .or_else(|| {
+                let parent = std::fs::canonicalize(path.parent()?).ok()?;
+                Some(parent.join(path.file_name()?))
+            })
+            .unwrap_or(path);
+        let folder = self.folders.iter().find(|held| path.starts_with(held))?;
+        let rest = path.strip_prefix(folder).ok()?.to_str()?;
+        let rest = if rest.is_empty() { "." } else { rest };
+        let inner = Self::new(folder.clone(), self.excluded.clone());
+        Some((folder, rest.to_owned(), inner))
+    }
+
+    pub(crate) fn reaches(&self, path: &str) -> bool {
+        let full = expand(path);
+        !full.is_absolute()
+            || full.starts_with(&self.root)
+            || self
+                .mounted(path)
+                .is_some_and(|(_, _, inner)| inner.is_present())
+    }
+
     pub(crate) fn folders(&self, path: &str, deep: bool, limit: usize) -> (Vec<PathBuf>, bool) {
+        if let Some((_, rest, inner)) = self.mounted(path) {
+            return inner.folders(&rest, deep, limit);
+        }
         let Ok(mut start) = self.relative(path) else {
             return (Vec::new(), true);
         };
@@ -1143,6 +1223,41 @@ mod tests {
                 .read("blob", None, None, Some(2_999_000), 4096)
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_granted_folder_is_reached_by_its_path_and_never_left() -> TestResult {
+        let temp = tempfile::Builder::new().prefix("shared").tempdir()?;
+        let base = temp.path().canonicalize()?;
+        let (project, notes) = (base.join("project"), base.join("notes"));
+        std::fs::create_dir_all(&project)?;
+        std::fs::create_dir_all(&notes)?;
+        std::fs::write(notes.join("a.txt"), "plain")?;
+        std::fs::write(base.join("secret.txt"), "outside")?;
+        std::os::unix::fs::symlink(&notes, base.join("shortcut"))?;
+        std::os::unix::fs::symlink(base.join("secret.txt"), notes.join("out.txt"))?;
+        let plain = Sandbox::new(project, base.join("data"));
+        let granted = plain.with_folders(vec![notes.clone()]);
+        let path = |tail: &str| format!("{}/{tail}", base.display());
+
+        assert!(plain.mounted(&path("notes/a.txt")).is_none());
+        let Some((_, rest, inner)) = granted.mounted(&path("shortcut/a.txt")) else {
+            return Err("a link to the folder should reach it".into());
+        };
+        assert_eq!(
+            (
+                rest.as_str(),
+                inner.read(&rest, None, None, None, 4096)?.contains("plain")
+            ),
+            ("a.txt", true)
+        );
+        assert!(granted.mounted(&path("secret.txt")).is_none());
+        assert!(granted.mounted(&path("notes/out.txt")).is_none());
+        assert!(granted.mounted(&path("notes/../secret.txt")).is_none());
+        assert!(!granted.reaches(&path("secret.txt")));
+        std::fs::rename(&notes, base.join("moved"))?;
+        assert!(!granted.reaches(&path("notes/a.txt")));
         Ok(())
     }
 }

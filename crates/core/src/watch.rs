@@ -120,6 +120,10 @@ impl Watches {
                     complete = false;
                     continue;
                 }
+                if remote(&path) {
+                    complete = false;
+                    continue;
+                }
                 let Ok(watch) = inotify::add_watch(notify, &path, mask) else {
                     complete = false;
                     continue;
@@ -201,6 +205,20 @@ impl Watches {
         }
         touched
     }
+}
+
+fn remote(path: &std::path::Path) -> bool {
+    const SHARED: [u64; 7] = [
+        0x6969,
+        0x517B,
+        0x564C,
+        0xFF53_4D42,
+        0xFE53_4D42,
+        0x6573_5546,
+        0x0102_1997,
+    ];
+    rustix::fs::statfs(path)
+        .is_ok_and(|found| SHARED.contains(&u64::try_from(found.f_type).unwrap_or_default()))
 }
 
 fn wanted(sandbox: &Sandbox, kept: &Kept) -> (Vec<PathBuf>, bool) {
@@ -328,6 +346,10 @@ impl Inner {
             return Ok(());
         };
         let sandbox = self.sandbox(workspace).await.map_err(|e| e.message)?;
+        let sandbox = self
+            .sandbox_for(&sandbox, run)
+            .await
+            .map_err(|e| e.message)?;
         let (folders, listed) = tokio::task::spawn_blocking(move || wanted(&sandbox, &kept))
             .await
             .map_err(|e| e.to_string())?;

@@ -1370,3 +1370,72 @@ async fn a_kept_result_notices_by_itself_when_a_cited_file_changes() -> TestResu
     broken(&client, 1).await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn a_folder_outside_the_project_is_asked_about_read_watched_and_closed() -> TestResult {
+    let outer = tempfile::Builder::new().prefix("shared").tempdir()?;
+    let notes = outer.path().canonicalize()?;
+    let file = notes.join("ports.txt");
+    let line = "billing port 9443 heliotrope\n";
+    std::fs::write(&file, line)?;
+    std::fs::write(notes.join(".env"), "heliotrope secret\n")?;
+    let script = json!([
+        { "seen": "recorded r1", "reply": reply("the port is 9443") },
+        { "seen": "heliotrope", "reply": call("p2", "progress", json!({ "updates": [
+            { "id": "r1", "text": "the billing port", "state": "done",
+              "evidence": ["billing port 9443 heliotrope"] } ] })) },
+        { "reply": call("p1", "search_files",
+            json!({ "query": "heliotrope", "path": notes.to_string_lossy() })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client
+        .start("main", "find the billing port", Some(budget(8)))
+        .await?;
+    let asked = loop {
+        let request = Request::Activity {
+            workspace: client.workspace,
+            after: protocol::EventCursor::START,
+        };
+        let Response::Activity(view) = client.call(request).await? else {
+            return Err("no activity".into());
+        };
+        if let Some(asked) = view.approvals.first() {
+            break asked.clone();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    };
+    assert_eq!(asked.folder.as_deref(), notes.to_str());
+    client
+        .call(Request::Decide {
+            operation: asked.operation,
+            decision: protocol::Decision::AllowAlways,
+        })
+        .await?;
+    let report = client.finished(run).await?;
+    let shown = format!("{:?}", report.steps);
+    assert!(!shown.contains("secret"), "{shown}");
+    broken(&client, 0).await?;
+
+    std::fs::write(&file, "billing port 8000 heliotrope\n")?;
+    broken(&client, 1).await?;
+    std::fs::write(&file, line)?;
+    broken(&client, 0).await?;
+
+    client
+        .call(Request::SetPermission {
+            workspace: client.workspace,
+            agent: protocol::AgentName::main(),
+            tool: format!("folder:{}", notes.display()),
+            permission: protocol::Permission::Deny,
+        })
+        .await?;
+    std::fs::write(&file, "nothing\n")?;
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    assert!(
+        checked(&client, run).await.is_err(),
+        "a closed folder is not read"
+    );
+    broken(&client, 0).await?;
+    Ok(())
+}

@@ -62,6 +62,7 @@ fn questions_news_and_delegated_work_come_from_records_and_need_a_deliberate_ans
             proposals: 0,
             cursor: protocol::EventCursor(5),
             approvals: vec![protocol::ApprovalView {
+                folder: None,
                 operation,
                 run: parent.id,
                 agent: AgentName::main(),
@@ -208,6 +209,7 @@ fn enter_alone_never_answers_a_permission_question() -> TestResult {
         cursor: protocol::EventCursor::START,
         items: Vec::new(),
         approvals: vec![protocol::ApprovalView {
+            folder: None,
             operation: protocol::OperationId::new(Uuid::from_u128(2)),
             run,
             agent: AgentName::main(),
@@ -277,6 +279,7 @@ fn an_answer_only_ever_applies_to_the_request_on_screen() -> TestResult {
         proposals: 0,
         cursor: protocol::EventCursor(6),
         approvals: vec![protocol::ApprovalView {
+            folder: None,
             operation: protocol::OperationId::new(Uuid::from_u128(10)),
             run: RunId::new(Uuid::from_u128(2)),
             agent: AgentName::main(),
@@ -372,6 +375,7 @@ fn something_put_off_stays_listed_survives_a_restart_and_is_never_answered() -> 
     let data = tempfile::tempdir()?;
     let workspace = protocol::WorkspaceId::new(Uuid::from_u128(9));
     let question = protocol::ApprovalView {
+        folder: None,
         operation: protocol::OperationId::new(Uuid::from_u128(3)),
         run: RunId::new(Uuid::from_u128(1)),
         agent: AgentName::main(),

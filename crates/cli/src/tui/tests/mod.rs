@@ -337,6 +337,7 @@ fn asked(app: &mut App) -> TestResult {
         proposals: 0,
         cursor: protocol::EventCursor(5),
         approvals: vec![protocol::ApprovalView {
+            folder: None,
             operation: protocol::OperationId::new(Uuid::from_u128(9)),
             run: RunId::new(Uuid::from_u128(1)),
             agent: AgentName::try_from("main".to_owned())?,

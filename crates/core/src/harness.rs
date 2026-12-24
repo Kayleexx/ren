@@ -288,7 +288,7 @@ impl Harness<'_> {
                 };
                 self.publish_tool(execution.run, &call.summary(), ToolStatus::Started);
                 let governor = Arc::clone(&self.governor);
-                let sandbox = self.sandbox.clone();
+                let sandbox = self.files(execution.run).await?;
                 running.spawn(async move {
                     let ran = call.clone();
                     let outcome = governor
@@ -326,6 +326,11 @@ impl Harness<'_> {
         }
     }
 
+    async fn files(&self, run: RunId) -> Result<Sandbox, RunError> {
+        let folders = self.store.call(move |db| db.folders_of(run)).await?;
+        Ok(self.sandbox.with_folders(folders))
+    }
+
     async fn attach(&self, execution: &Execution) -> Result<(), RunError> {
         let unread = self
             .read(execution, |db, e| db.unread_attachments(e))
@@ -334,7 +339,7 @@ impl Harness<'_> {
             return Ok(());
         }
         let limit = output_limit(&execution.config);
-        let sandbox = self.sandbox.clone();
+        let sandbox = self.files(execution.run).await?;
         let keys: Vec<String> = self.key.iter().map(|k| k.expose().to_owned()).collect();
         let permit = self.governor.tool().await;
         let files = tokio::task::spawn_blocking(move || {
@@ -413,7 +418,7 @@ impl Harness<'_> {
             return Ok(());
         }
         let limit = output_limit(&execution.config);
-        let sandbox = self.sandbox.clone();
+        let sandbox = self.files(execution.run).await?;
         let keys: Vec<String> = self.key.iter().map(|k| k.expose().to_owned()).collect();
         let checked: Vec<RunId> = earlier.iter().map(|(run, _)| *run).collect();
         let stale = self
@@ -455,7 +460,7 @@ impl Harness<'_> {
         if sources.is_empty() {
             return Ok(());
         }
-        let sandbox = self.sandbox.clone();
+        let sandbox = self.files(execution.run).await?;
         let changed = self
             .governor
             .run_tool(TOOL_TIMEOUT, move || {
@@ -491,7 +496,7 @@ impl Harness<'_> {
             return Ok(Vec::new());
         }
         let limit = output_limit(&execution.config);
-        let sandbox = self.sandbox.clone();
+        let sandbox = self.files(execution.run).await?;
         let keys: Vec<String> = self.key.iter().map(|k| k.expose().to_owned()).collect();
         let stale = self
             .governor

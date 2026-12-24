@@ -10,6 +10,7 @@ fn choices(tool: &str) -> &'static [Permission] {
     match tool {
         // Notes are read before any model call, so there is no moment to ask.
         "shared_memory" => &[Permission::Allow, Permission::Deny],
+        folder if folder.starts_with("folder:") => &[Permission::Allow, Permission::Deny],
         _ => &[Permission::Allow, Permission::Ask, Permission::Deny],
     }
 }
@@ -82,6 +83,9 @@ impl Permissions {
 
 /// A tool's name and what allowing it means.
 pub(super) fn explained(tool: &str) -> (&str, &'static str) {
+    if let Some(folder) = tool.strip_prefix("folder:") {
+        return (folder, "A folder outside this project that it may read.");
+    }
     match tool {
         "list_files" => ("List folders", "See file names inside this project."),
         "read_file" => (

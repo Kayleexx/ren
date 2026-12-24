@@ -4,7 +4,7 @@ mod calc;
 pub(crate) mod evidence;
 mod files;
 
-pub(crate) use files::MISSING;
+pub(crate) use files::{MISSING, expand, folder_of, outside};
 pub use files::{Reference, Sandbox, references};
 
 use crate::model::{ToolCall, ToolSpec};
@@ -108,10 +108,12 @@ impl Tool {
 
     pub fn spec(self) -> ToolSpec {
         let path = json!({ "type": "string" });
+        let anywhere = json!({ "type": "string",
+                               "description": "~/ or / path: user is asked" });
         let (description, properties, required) = match self {
             Self::ListFiles => (
                 "List a workspace directory.",
-                json!({ "path": path }),
+                json!({ "path": anywhere }),
                 json!([]),
             ),
             Self::ReadFile => (
@@ -306,6 +308,25 @@ pub fn execute(sandbox: &Sandbox, call: &ToolCall, limit: usize) -> Result<Strin
             known.join(", ")
         ));
     };
+    if matches!(tool, Tool::ListFiles | Tool::ReadFile | Tool::SearchFiles)
+        && let Some(path) = call.arguments.get("path").and_then(|p| p.as_str())
+        && let Some((folder, rest, inner)) = sandbox.mounted(path)
+    {
+        let mut moved = call.clone();
+        moved.arguments["path"] = rest.into();
+        let found = execute(&inner, &moved, limit)?;
+        if tool != Tool::SearchFiles {
+            return Ok(found);
+        }
+        let lines = found.lines().map(|line| {
+            if line.starts_with('[') || !line.contains(':') {
+                line.to_owned()
+            } else {
+                format!("{}/{line}", folder.display())
+            }
+        });
+        return Ok(lines.collect::<Vec<_>>().join("\n"));
+    }
     let mut output = match tool {
         Tool::Delegate
         | Tool::RecallMemory

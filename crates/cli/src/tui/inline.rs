@@ -231,11 +231,17 @@ pub(super) fn permission(
     };
     let agent = &approval.agent;
     let title = match approval.kind {
-        ApprovalKind::Permission => format!(
-            "{} @{agent} wants to: {}",
-            theme.glyphs.alert,
-            explained(&approval.tool).0.to_lowercase()
-        ),
+        ApprovalKind::Permission => match &approval.folder {
+            Some(folder) => format!(
+                "{} @{agent} wants to read a folder outside this project: {folder}",
+                theme.glyphs.alert
+            ),
+            None => format!(
+                "{} @{agent} wants to: {}",
+                theme.glyphs.alert,
+                explained(&approval.tool).0.to_lowercase()
+            ),
+        },
         ApprovalKind::Outcome => format!(
             "{} This action may already have happened: @{agent} {}",
             theme.glyphs.alert, approval.tool

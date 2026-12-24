@@ -121,7 +121,7 @@ impl Database {
 
     fn approvals(&self, filter: &str, value: &str) -> Result<Vec<ApprovalView>, StorageError> {
         let mut statement = self.connection.prepare(&format!(
-            "SELECT p.operation_id, p.run_id, a.name, o.tool, o.arguments_json, p.kind
+            "SELECT p.operation_id, p.run_id, a.name, o.tool, o.arguments_json, p.kind, r.config_json
              FROM approvals p JOIN tool_operations o ON o.id = p.operation_id
              JOIN runs r ON r.id = p.run_id JOIN sessions s ON s.id = r.session_id
              JOIN agents a ON a.id = s.agent_id
@@ -132,12 +132,21 @@ impl Database {
         while let Some(row) = rows.next()? {
             let name: String = row.get(2)?;
             let kind: String = row.get(5)?;
+            let tool: String = row.get(3)?;
+            let arguments: String = row.get(4)?;
+            let config: serde_json::Value = serde_json::from_str(&row.get::<_, String>(6)?)?;
+            let folder = config
+                .get("root")
+                .and_then(|root| root.as_str())
+                .filter(|_| matches!(tool.as_str(), "list_files" | "read_file" | "search_files"))
+                .and_then(|root| crate::tool::outside(std::path::Path::new(root), &arguments));
             approvals.push(ApprovalView {
+                folder,
                 operation: parse_id(row.get(0)?)?,
                 run: parse_id(row.get(1)?)?,
                 agent: AgentName::try_from(name.clone()).map_err(|_| StorageError::Value(name))?,
-                tool: row.get(3)?,
-                arguments: row.get::<_, String>(4)?.chars().take(2000).collect(),
+                tool,
+                arguments: arguments.chars().take(2000).collect(),
                 kind: ApprovalKind::parse(&kind).ok_or(StorageError::Value(kind))?,
             });
         }

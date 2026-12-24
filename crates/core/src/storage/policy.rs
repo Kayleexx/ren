@@ -98,7 +98,12 @@ pub(super) fn enforce_in(tx: &Tx<'_>, run: RunId) -> Result<bool, StorageError> 
         else {
             return Err(StorageError::Value(changed_key));
         };
-        if permission_of(tx, &agent, tool)? == Permission::Deny {
+        let now = match tool.strip_prefix(super::folders::PREFIX) {
+            Some(folder) => super::folders::rule(tx, &agent, folder)?
+                .map_or(Permission::Allow, |(_, permission)| permission),
+            None => permission_of(tx, &agent, tool)?,
+        };
+        if now == Permission::Deny {
             let reason = format!(
                 "permission to use {tool} was withdrawn while this task ran, \
                  so its result was not accepted"
@@ -143,7 +148,24 @@ pub(super) fn authorize_in(
     if permission == Permission::Deny {
         return Ok(Authorization::Denied);
     }
-    if permission == Permission::Ask {
+    let mut ask = permission == Permission::Ask;
+    if let Some(folder) = super::folders::wanted(tx, &operation.to_string())? {
+        match super::folders::rule(tx, &agent, &folder)? {
+            Some((_, Permission::Deny)) => return Ok(Authorization::Denied),
+            Some((key, _)) => notice::depend(tx, execution.run, &grant_key(&agent, &key))?,
+            None if super::folders::named(tx, execution.run, &folder)? => {
+                tx.execute(
+                    "INSERT OR IGNORE INTO approvals
+                     VALUES (?1, ?2, 'permission', 'allowed', ?3)",
+                    params![operation.to_string(), execution.run.to_string(), tx.now().0],
+                )?;
+                let key = super::folders::key(&folder);
+                notice::depend(tx, execution.run, &grant_key(&agent, &key))?;
+            }
+            None => ask = true,
+        }
+    }
+    if ask {
         tx.execute(
             "INSERT OR IGNORE INTO approvals VALUES (?1, ?2, 'permission', 'pending', ?3)",
             params![operation.to_string(), execution.run.to_string(), tx.now().0],
@@ -254,7 +276,7 @@ impl Database {
         agent: &AgentName,
     ) -> Result<Vec<PermissionView>, StorageError> {
         let agent = self.agent(workspace, agent)?.id.to_string();
-        Tool::ALL
+        let mut views = Tool::ALL
             .into_iter()
             .map(|tool| {
                 Ok(PermissionView {
@@ -262,7 +284,9 @@ impl Database {
                     permission: permission_of(&self.connection, &agent, tool.name())?,
                 })
             })
-            .collect()
+            .collect::<Result<Vec<_>, StorageError>>()?;
+        views.extend(super::folders::listed(&self.connection, &agent)?);
+        Ok(views)
     }
 
     /// Changes what an agent may do and returns the unfinished runs that relied on the old rule.
@@ -273,6 +297,10 @@ impl Database {
         tool: &str,
         permission: Permission,
     ) -> Result<Vec<RunId>, StorageError> {
+        if tool.starts_with(super::folders::PREFIX) && permission != Permission::Ask {
+            let agent = self.agent(workspace, agent)?.id;
+            return self.write(|tx| grant(tx, agent, tool, permission));
+        }
         let Some(tool) = Tool::named(tool) else {
             return Err(StorageError::rejected(
                 ErrorKind::InvalidInput,
@@ -328,7 +356,9 @@ impl Database {
             let (status, told) = match (kind, decision) {
                 (ApprovalKind::Permission, Decision::AllowOnce) => ("allowed", None),
                 (ApprovalKind::Permission, Decision::AllowAlways) => {
-                    grant(tx, parse_id(agent)?, &tool, Permission::Allow)?;
+                    let folder = super::folders::wanted(tx, &operation.to_string())?;
+                    let granted = folder.map_or_else(|| tool.clone(), |f| super::folders::key(&f));
+                    grant(tx, parse_id(agent)?, &granted, Permission::Allow)?;
                     ("allowed", None)
                 }
                 (ApprovalKind::Permission, Decision::Deny) => (
