@@ -746,7 +746,8 @@ impl Sandbox {
         let (found, _) = self.locate(path)?;
         let deadline = Instant::now() + SEARCH_TIME;
         let file = self.open(&found)?;
-        let skim = skim(query, false);
+        let fold = !query.chars().any(char::is_uppercase);
+        let skim = skim(query, fold);
         let mut skipped = false;
         let (files, listed) = if file.metadata().is_ok_and(|m| m.is_file()) {
             (vec![found], true)
@@ -758,7 +759,7 @@ impl Sandbox {
             let _ = self.matching(
                 child,
                 query,
-                false,
+                fold,
                 skim.as_ref(),
                 deadline,
                 |number, at, line| {
@@ -1026,6 +1027,20 @@ mod tests {
         );
         let hidden = sandbox.search("no such text", ".")?;
         assert!(hidden.contains("were not searched"), "{hidden}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_lowercase_search_finds_any_case_and_capitals_stay_exact() -> TestResult {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("work");
+        fs::create_dir(&root)?;
+        fs::write(root.join("a.py"), "TIMEOUT_SECONDS = 7\nÜber = 1\n")?;
+        let sandbox = Sandbox::new(root, temp.path().join("data"));
+        assert!(sandbox.search("timeout", ".")?.contains("a.py:1:"));
+        assert!(sandbox.search("über", ".")?.contains("a.py:2:"));
+        assert!(sandbox.search("TIMEOUT", ".")?.contains("a.py:1:"));
+        assert_eq!(sandbox.search("Timeout", ".")?, "no matches");
         Ok(())
     }
 
