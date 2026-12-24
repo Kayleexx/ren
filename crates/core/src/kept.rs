@@ -1,6 +1,6 @@
 use crate::{
     model::ToolCall,
-    storage::{Claim, Kept, Read, needle},
+    storage::{Claim, Kept, Read, needle, unlabelled},
     tool::{self, Sandbox},
 };
 use protocol::{Holding, KeptItem, KeptView, Timestamp};
@@ -89,19 +89,19 @@ fn judge(sandbox: &Sandbox, claim: &Claim, reads: &[(&Read, String)]) -> KeptIte
     } else if changed.is_empty() {
         Holding::Holds
     } else {
-        let quotes: Vec<String> = claim
+        let quotes: Vec<[String; 2]> = claim
             .quotes
             .iter()
-            .map(|quote| needle(quote))
-            .filter(|quote| !quote.is_empty())
+            .map(|quote| [needle(quote), needle(unlabelled(quote).unwrap_or(quote))])
+            .filter(|[whole, _]| !whole.is_empty())
             .collect();
         let results: Vec<String> = cited.iter().map(|(_, now)| needle(now)).collect();
         if quotes.is_empty() {
             Holding::Changed
-        } else if quotes
-            .iter()
-            .all(|quote| results.iter().any(|result| result.contains(quote)))
-        {
+        } else if quotes.iter().all(|quote| {
+            let shown = |form: &String| results.iter().any(|result| result.contains(form));
+            quote.iter().any(shown)
+        }) {
             Holding::Holds
         } else {
             Holding::Broken

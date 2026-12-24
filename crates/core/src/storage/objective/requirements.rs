@@ -139,6 +139,12 @@ pub(crate) fn needle(quote: &str) -> String {
     flat
 }
 
+pub(crate) fn unlabelled(evidence: &str) -> Option<&str> {
+    let (label, rest) = evidence.split_once(": ")?;
+    let path = !label.contains(char::is_whitespace) && label.contains(['.', '/']);
+    path.then_some(rest)
+}
+
 fn unescaped(quote: &str) -> String {
     quote.replace("\\n", "\n").replace("\\t", "\t")
 }
@@ -179,6 +185,11 @@ fn found(tx: &Tx<'_>, root: RunId, evidence: &str) -> Result<Option<String>, Sto
         }
     }
     if let Some(call) = quoted_in(tx, root, &needle(evidence))? {
+        return Ok(Some(call));
+    }
+    if let Some(rest) = unlabelled(evidence)
+        && let Some(call) = quoted_in(tx, root, &needle(rest))?
+    {
         return Ok(Some(call));
     }
     let inner = evidence
@@ -956,6 +967,14 @@ mod tests {
         let batch = "recorded r1: done (revision 2); evidence c1\nerror: r2 not recorded: no\nrecorded r10: pending (revision 2)";
         assert_eq!(super::line_of(batch, "r2"), None);
         assert!(super::line_of(batch, "r1").is_some_and(|l| l.ends_with("c1")));
+        for (evidence, rest) in [
+            ("README.md: We deploy.", Some("We deploy.")),
+            ("src/main.rs:2: const A: u8 = 1;", Some("const A: u8 = 1;")),
+            ("port: 9443", None),
+            ("We ship: v1.2", None),
+        ] {
+            assert_eq!(super::unlabelled(evidence), rest, "{evidence}");
+        }
         assert_eq!(
             super::needle("req0.txt:92: Value:  OSPREY"),
             "req0.txt:92:value:osprey"

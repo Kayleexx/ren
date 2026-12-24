@@ -40,7 +40,7 @@ mod review;
 pub(super) use helpers::{
     active_helpers, assigned, deliver, parked, reported, same_work, taken, undelivered, wake,
 };
-pub(crate) use requirements::needle;
+pub(crate) use requirements::{needle, unlabelled};
 pub(super) use requirements::{outstanding, requirements, stated};
 pub(super) use review::{neutral, review_pending};
 
