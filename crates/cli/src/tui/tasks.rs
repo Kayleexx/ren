@@ -214,7 +214,10 @@ pub(super) fn described(label: &str) -> String {
         return label.to_owned();
     };
     let arguments: serde_json::Value = serde_json::from_str(arguments).unwrap_or_default();
-    let of = |key: &str| arguments[key].as_str().unwrap_or(".").to_owned();
+    let of = |key: &str| {
+        let text = arguments[key].as_str().filter(|text| !text.is_empty());
+        text.unwrap_or(".").to_owned()
+    };
     match tool {
         "read_file" => format!("read {}", of("path")),
         "list_files" if of("path") == "." => "listed the workspace".to_owned(),
@@ -230,6 +233,14 @@ pub(super) fn described(label: &str) -> String {
             n => format!("recorded progress on {n} requirements"),
         },
         "stop_helper" => "stopped a helper".to_owned(),
+        "web_search" => format!("searched the web for \"{}\"", of("query")),
+        "web_fetch" => {
+            let address = of("url");
+            let bare = address
+                .split_once("://")
+                .map_or(address.as_str(), |(_, rest)| rest);
+            format!("read {}", bare.trim_end_matches('/'))
+        }
         _ => label.to_owned(),
     }
 }
