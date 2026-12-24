@@ -1,7 +1,7 @@
 //! Remembered knowledge as clients see it.
 
 use crate::{AgentName, MemoryId, RunId, Timestamp};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 pub const MAX_MEMORY_CHARS: usize = 2_000;
 pub const MAX_TOPICS: usize = 5;
@@ -156,8 +156,19 @@ pub struct MemoryEdit {
     pub content: Option<String>,
     pub urgency: Option<Urgency>,
     /// `Some(None)` shares it with the project.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
     pub owner: Option<Option<AgentName>>,
     pub topics: Option<Vec<String>>,
+}
+
+fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+    value: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(value).map(Some)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -272,4 +283,23 @@ pub struct EntityMatch {
 pub struct EntitiesView {
     pub matches: Vec<EntityMatch>,
     pub more: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_edit_that_shares_a_note_survives_the_wire() -> Result<(), serde_json::Error> {
+        let named = serde_json::from_str("\"sora\"")?;
+        for owner in [None, Some(None), Some(Some(named))] {
+            let edit = MemoryEdit {
+                owner,
+                ..MemoryEdit::default()
+            };
+            let sent = serde_json::to_string(&edit)?;
+            assert_eq!(serde_json::from_str::<MemoryEdit>(&sent)?, edit, "{sent}");
+        }
+        Ok(())
+    }
 }
