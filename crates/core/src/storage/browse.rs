@@ -16,7 +16,7 @@ const MAX_LISTED: u32 = 200;
 const MAX_RELATED: u32 = 20;
 
 const COLUMNS: &str = "m.id, m.revision, m.kind, m.urgency, m.status, a.name, m.content,
-    m.topics, m.author, m.updated_at, m.replaces";
+    m.topics, m.author, m.updated_at, m.replaces, m.stale";
 
 struct Raw {
     id: String,
@@ -30,6 +30,7 @@ struct Raw {
     author: String,
     updated_at: i64,
     replaces: Option<String>,
+    stale: bool,
 }
 
 fn raw(row: &Row<'_>) -> rusqlite::Result<Raw> {
@@ -45,6 +46,7 @@ fn raw(row: &Row<'_>) -> rusqlite::Result<Raw> {
         author: row.get(8)?,
         updated_at: row.get(9)?,
         replaces: row.get(10)?,
+        stale: row.get(11)?,
     })
 }
 
@@ -74,6 +76,7 @@ impl Raw {
             author: Author::parse(&author).ok_or(StorageError::Value(author))?,
             updated_at: Timestamp(self.updated_at),
             replaces: self.replaces.map(parse_id).transpose()?,
+            stale: self.stale,
         })
     }
 }
@@ -174,7 +177,7 @@ impl Database {
              FROM evidence e LEFT JOIN runs r ON r.id = e.run_id AND r.withheld = 0
              WHERE e.memory_id = ?1 ORDER BY e.observed_at DESC LIMIT ?2",
         )?;
-        let evidence = statement
+        let mut evidence = statement
             .query_map(params![id, MAX_RELATED], |row| {
                 Ok((
                     row.get::<_, u32>(0)?,
@@ -196,6 +199,24 @@ impl Database {
                 })
             })
             .collect::<Result<Vec<_>, StorageError>>()?;
+        let files = self
+            .connection
+            .prepare(
+                "SELECT DISTINCT json_extract(s.arguments, '$.path'), m.updated_at
+                 FROM note_sources s JOIN memories m ON m.id = s.memory_id
+                 WHERE s.memory_id = ?1 LIMIT ?2",
+            )?
+            .query_map(params![id, MAX_RELATED], |row| {
+                Ok(EvidenceView {
+                    revision: 0,
+                    run: None,
+                    source: format!("read from {}", row.get::<_, String>(0)?),
+                    quote: None,
+                    observed_at: Timestamp(row.get(1)?),
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        evidence.splice(0..0, files);
         let mut statement = self.connection.prepare(
             "SELECT r.id, a.name, r.input,
                  (SELECT count(*) FROM repairs p WHERE p.run_id = r.id

@@ -33,6 +33,12 @@ fn now(sandbox: &Sandbox, read: &Read, limit: usize) -> String {
     run(sandbox, &read.tool, arguments, limit)
 }
 
+pub(crate) fn still_says(sandbox: &Sandbox, arguments: &str, quote: &str) -> bool {
+    let arguments = serde_json::from_str(arguments).unwrap_or_default();
+    let now = run(sandbox, tool::Tool::ReadFile.name(), arguments, LIMIT);
+    needle(&now).contains(&needle(quote))
+}
+
 fn judge(sandbox: &Sandbox, claim: &Claim, reads: &[(&Read, String)]) -> KeptItem {
     let cited: Vec<&(&Read, String)> = reads
         .iter()

@@ -90,6 +90,7 @@ pub struct MemoryView {
     pub updated_at: Timestamp,
     /// The note a proposal would change.
     pub replaces: Option<MemoryId>,
+    pub stale: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

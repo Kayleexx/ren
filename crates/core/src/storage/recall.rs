@@ -13,7 +13,7 @@ use super::{
     memory::{Note, checked, duplicate, evidence, private_scope, save, shared_scope},
     notice, parse_id,
     policy::{grant_key, permission_of},
-    trust,
+    sources, trust,
 };
 use crate::tool::Tool;
 use protocol::{
@@ -137,7 +137,7 @@ fn reader(tx: &Tx<'_>, run: RunId) -> Result<Reader, StorageError> {
 }
 
 // `?1` workspace, `?2` agent, `?3` whether shared notes may be read.
-const VISIBLE: &str = "m.workspace_id = ?1 AND m.status = 'current'
+const VISIBLE: &str = "m.workspace_id = ?1 AND m.status = 'current' AND NOT m.stale
     AND (m.agent_id = ?2 OR (m.agent_id IS NULL AND (?3 OR m.urgency = 'rule')))
     AND (NOT ?6 OR NOT EXISTS (SELECT 1 FROM memory_revisions mr
         JOIN knowledge_annotations ka ON ka.seq = mr.seq
@@ -536,6 +536,9 @@ impl Database {
                             let model = execution.config.model.identity();
                             save(tx, &id, None, &note, Some(&model), None)?;
                             evidence(tx, &id, 1, Some(&run), "", None)?;
+                            if review {
+                                sources::link(tx, &id, &[&run], &note.content)?;
+                            }
                             (
                                 true,
                                 if review {

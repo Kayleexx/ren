@@ -114,8 +114,9 @@ fn line(note: &MemoryView) -> String {
         protocol::MemoryStatus::Current => String::new(),
         status => format!("  [{}]", status.as_str()),
     };
+    let stale = if note.stale { "  [source changed]" } else { "" };
     format!(
-        "{}  {:<10} {:<9} {:<10} {}{mark}",
+        "{}  {:<10} {:<9} {:<10} {}{mark}{stale}",
         short(note.id),
         note.kind.as_str(),
         note.urgency.as_str(),

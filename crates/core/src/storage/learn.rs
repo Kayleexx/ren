@@ -8,6 +8,7 @@ use super::{
     parse_id,
     policy::permission_of,
     recall::{LEXICAL_SCORE, terms},
+    sources,
     trust::{self, Said},
 };
 use crate::tool::Tool;
@@ -584,5 +585,9 @@ fn publish(tx: &Tx<'_>, job: &LearnJob, candidate: &Candidate) -> Result<bool, S
     };
     save(tx, &id, None, &note, Some(&model), None)?;
     evidence(tx, &id, 1, run, "", quote)?;
+    if let Some(quote) = quote.filter(|_| !heard) {
+        let runs: Vec<&str> = job.runs.iter().map(|(id, _)| id.as_str()).collect();
+        sources::link(tx, &id, &runs, quote)?;
+    }
     Ok(true)
 }

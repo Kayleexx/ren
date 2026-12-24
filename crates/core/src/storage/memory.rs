@@ -88,6 +88,21 @@ fn read_keys(note: &Note, keys: &mut BTreeSet<String>) {
     }
 }
 
+pub(super) fn touched(tx: &Tx<'_>, id: &str) -> Result<(), StorageError> {
+    let Some((note, _)) = load(tx, id)? else {
+        return Ok(());
+    };
+    let mut keys = BTreeSet::from([format!("mem:{id}")]);
+    read_keys(&note, &mut keys);
+    for key in keys {
+        notice::advance(tx, &key)?;
+    }
+    tx.event(EventKind::MemoryChanged {
+        memory: parse_id(id.to_owned())?,
+    })?;
+    Ok(())
+}
+
 /// Writes the next revision of a note and returns the unfinished runs that relied on what moved.
 pub(super) fn save(
     tx: &Tx<'_>,
@@ -141,6 +156,10 @@ fn save_observed(
             )?;
         }
     } else {
+        if previous.is_some_and(|(before, _)| before.content != note.content) {
+            tx.execute("DELETE FROM note_sources WHERE memory_id = ?1", [id])?;
+            tx.execute("UPDATE memories SET stale = 0 WHERE id = ?1", [id])?;
+        }
         tx.execute(
             "UPDATE memories SET workspace_id = ?2, agent_id = ?3, kind = ?4, urgency = ?5,
                  status = ?6, revision = ?7, content = ?8, normal = ?9, topics = ?10,
@@ -653,6 +672,7 @@ fn carriers(tx: &Tx<'_>, id: &str) -> Result<Vec<String>, StorageError> {
 
 fn erase(tx: &Tx<'_>, id: &str) -> Result<(), StorageError> {
     tx.execute("DELETE FROM learned_connections WHERE memory_id = ?1", [id])?;
+    tx.execute("DELETE FROM note_sources WHERE memory_id = ?1", [id])?;
     graph::forget(tx, id)?;
     tx.execute(
         "DELETE FROM memory_text WHERE rowid IN

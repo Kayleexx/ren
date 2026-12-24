@@ -183,6 +183,7 @@ fn remembered(app: &mut App, status: MemoryStatus) -> TestResult {
         author: Author::Learned,
         updated_at: Timestamp(0),
         replaces: None,
+        stale: false,
     };
     let loaded = Loaded {
         graph: None,

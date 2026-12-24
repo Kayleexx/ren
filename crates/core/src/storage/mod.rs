@@ -33,6 +33,7 @@ mod repair;
 mod runs;
 mod sessions;
 mod snapshot;
+mod sources;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -57,6 +58,7 @@ pub use recall::{Recall, Recalled};
 pub use runs::MAX_PENDING_RUNS;
 pub(crate) use runs::is_terminal;
 pub use snapshot::{Begin, Block, Earlier, Snapshot};
+pub use sources::NoteSource;
 pub use store::Store;
 
 use crate::{

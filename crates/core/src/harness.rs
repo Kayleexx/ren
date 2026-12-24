@@ -63,6 +63,7 @@ use model_call::Generated;
 impl Harness<'_> {
     pub(crate) async fn drive(&self, execution: &Execution) -> Result<(), RunError> {
         self.recheck_earlier(execution).await?;
+        self.recheck_notes(execution).await?;
         loop {
             let latest = self.read(execution, |db, e| db.latest_turn(e)).await?;
             if let Some(batch) = pending_calls(&latest, execution.run) {
@@ -441,6 +442,41 @@ impl Harness<'_> {
             .unwrap_or(checked);
         if !stale.is_empty() {
             self.read(execution, move |db, e| db.mark_outdated(e, &stale))
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn recheck_notes(&self, execution: &Execution) -> Result<(), RunError> {
+        let run = execution.run;
+        let sources = self
+            .read(execution, move |db, _| db.note_sources(run))
+            .await?;
+        if sources.is_empty() {
+            return Ok(());
+        }
+        let sandbox = self.sandbox.clone();
+        let changed = self
+            .governor
+            .run_tool(TOOL_TIMEOUT, move || {
+                let mut holds = std::collections::BTreeMap::new();
+                for source in &sources {
+                    let holds = holds
+                        .entry(source.note.clone())
+                        .or_insert((source.stale, false));
+                    holds.1 |= crate::kept::still_says(&sandbox, &source.arguments, &source.quote);
+                }
+                holds
+                    .into_iter()
+                    .filter(|(_, (stale, held))| stale == held)
+                    .map(|(note, (stale, _))| (note, !stale))
+                    .collect::<Vec<_>>()
+            })
+            .await;
+        if let Ok(changed) = changed
+            && !changed.is_empty()
+        {
+            self.read(execution, move |db, _| db.set_stale(&changed))
                 .await?;
         }
         Ok(())

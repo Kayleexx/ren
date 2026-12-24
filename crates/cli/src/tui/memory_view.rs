@@ -368,6 +368,12 @@ fn rows(theme: &Theme, page: &MemoryPage, width: usize, room: usize) -> Vec<Line
                     theme.attention,
                 ));
             }
+            if note.stale {
+                about.push(Span::styled(
+                    format!("{} source changed {} ", g.alert, g.sep),
+                    theme.attention,
+                ));
+            }
             about.push(Span::styled(
                 format!(
                     "{} {} {}",
@@ -805,10 +811,17 @@ fn note(
         let topics: Vec<String> = note.topics.iter().map(|t| format!("#{t}")).collect();
         sheet.say(&topics.join("  "), style);
     }
+    if note.stale {
+        sheet.gap();
+        sheet.say(
+            "Not used now: the file it came from no longer says this. It returns if the file does.",
+            theme.attention,
+        );
+    }
     if note.status == MemoryStatus::Proposed {
         let what = match note.replaces {
             Some(_) => "A proposed change. Accepting it updates the note it is about.",
-            None => "Proposed: nothing quoted shows it, so it is not used yet.",
+            None => "Suggested: your own words do not show this, so it is not used yet.",
         };
         sheet.gap();
         sheet.say(what, theme.attention);

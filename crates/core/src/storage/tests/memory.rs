@@ -920,3 +920,56 @@ fn upgrading_sends_unproven_model_notes_to_review_and_leaves_accepted_ones() -> 
     assert_eq!(status("Use the blue theme"), Some(MemoryStatus::Current));
     Ok(())
 }
+
+#[test]
+fn a_note_from_a_file_is_left_out_while_the_file_no_longer_says_it() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    let asked = "what is the staging host in hosts.txt";
+    let run = started(&mut db, workspace, "main", asked, 1)?;
+    let read = call("read_file", serde_json::json!({ "path": "hosts.txt" }));
+    let invocation = begin(&mut db, &run)?.ok_or("revoked")?;
+    db.record_tool_turn(&run, invocation, &answer("", vec![read.clone()]))?;
+    let operation = db.begin_tool(&run, invocation, &read, Effect::ReadOnly)?.id;
+    db.finish_tool(&run, operation, &read.id, true, "staging = marlin")?;
+    let remember = call("remember", serde_json::json!({}));
+    let invocation = begin(&mut db, &run)?.ok_or("revoked")?;
+    db.record_tool_turn(&run, invocation, &answer("", vec![remember.clone()]))?;
+    let operation = db
+        .begin_tool(&run, invocation, &remember, Effect::Internal)?
+        .id;
+    db.remember_tool(
+        &run,
+        operation,
+        &remember.id,
+        MemoryKind::Fact,
+        "staging = marlin",
+        &[],
+    )?;
+    answered(&mut db, &run, "marlin")?;
+    let proposal = listed(&db, workspace)?
+        .into_iter()
+        .find(|m| m.status == MemoryStatus::Proposed)
+        .ok_or("no proposal")?;
+    db.review(workspace, proposal.id, true)?;
+
+    db.new_session(workspace, &name("main")?)?;
+    let later = started(&mut db, workspace, "main", "where is staging", 2)?;
+    let sources = db.note_sources(later.run)?;
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0].quote, "staging = marlin");
+    let seen = |db: &mut Database| -> Outcome<bool> {
+        Ok(recalled(db, &later)?.contains("] staging = marlin"))
+    };
+    assert!(seen(&mut db)?);
+    db.set_stale(&[(sources[0].note.clone(), true)])?;
+    assert!(!seen(&mut db)?, "a note whose source changed was recalled");
+    assert!(db.memory(workspace, proposal.id)?.memory.stale);
+    db.set_stale(&[(sources[0].note.clone(), false)])?;
+    assert!(seen(&mut db)?);
+    db.revise(workspace, proposal.id, 2, &edit("staging = tuna"))?;
+    assert!(
+        db.note_sources(later.run)?.is_empty(),
+        "the user's words have no file source"
+    );
+    Ok(())
+}
