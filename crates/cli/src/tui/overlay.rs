@@ -17,7 +17,7 @@ use ratatui::{
     widgets::{Clear, Paragraph},
 };
 
-const KEYS: [(&str, &str); 22] = [
+const KEYS: [(&str, &str); 24] = [
     ("enter", "send or open"),
     ("alt+enter", "new line (also ctrl+j)"),
     ("@", "mention an agent or attach a file (path#10-40)"),
@@ -36,6 +36,8 @@ const KEYS: [(&str, &str); 22] = [
     ("ctrl+g", "say hi to ren, or click it"),
     ("ctrl+a", "answer what an agent is asking"),
     ("t  p  s", "in Team: tasks, permissions, stop"),
+    ("y  n", "in Memory: accept or reject a suggestion"),
+    ("d  l", "in Memory: dream now, switch learning"),
     ("esc", "close"),
     ("ctrl+l", "runs: what the shown task did"),
     ("ctrl+c", "cancel the shown task"),
@@ -201,13 +203,16 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
         | Overlay::History { .. }
         | Overlay::Task(_) => return,
         Overlay::Chats(chats) => ("find previous work", chats.lines(theme, rows.width, room)),
-        Overlay::Help => (
+        Overlay::Help(_) => (
             "keys",
             KEYS.iter()
                 .map(|(key, action)| {
                     Line::from(vec![
                         Span::styled(format!("{key:<14}"), theme.accent),
-                        Span::styled(*action, theme.muted),
+                        Span::styled(
+                            fit(action, rows.width.saturating_sub(14), theme.glyphs.ellipsis),
+                            theme.muted,
+                        ),
                     ])
                 })
                 .collect(),
@@ -361,7 +366,7 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
             lines.push(rows.muted("enter change    esc close"));
             ("settings", lines)
         }
-        Overlay::Status(status) => (
+        Overlay::Status(status, _) => (
             "status",
             status
                 .iter()
@@ -445,6 +450,22 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
         ),
     };
 
+    let mut lines = lines;
+    if let Overlay::Help(skip) | Overlay::Status(_, skip) = open {
+        let fits = lines.len() <= room;
+        let shown = if fits {
+            room
+        } else {
+            room.saturating_sub(1).max(1)
+        };
+        let furthest = lines.len().saturating_sub(shown);
+        app.furthest.set(furthest);
+        lines.drain(..(*skip).min(furthest));
+        if lines.len() > shown {
+            lines.truncate(shown);
+            lines.push(rows.muted("more below: arrows or pgdn"));
+        }
+    }
     let mut page = vec![Line::styled(title.to_owned(), theme.muted)];
     page.extend(lines);
     let button_row = page.len() as u16 - 1;

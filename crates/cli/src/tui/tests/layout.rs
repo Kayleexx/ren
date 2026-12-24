@@ -290,7 +290,7 @@ fn every_screen_fits_every_size_with_awkward_text() -> TestResult {
     assert!(matches!(app.overlay, Some(Overlay::Task(_))));
     check(&app)?;
     for overlay in [
-        Overlay::Help,
+        Overlay::Help(0),
         Overlay::Question(protocol::OperationId::new(Uuid::nil())),
         Overlay::Settings { index: 0 },
         Overlay::History {
@@ -452,6 +452,33 @@ fn the_budget_card_and_an_objective_page_fit_every_size_and_say_what_they_mean()
         "reused from cache",
     ] {
         assert!(shown.contains(expected), "{expected}\n{shown}");
+    }
+    Ok(())
+}
+
+#[test]
+fn help_and_status_scroll_on_a_small_screen_and_say_there_is_more() -> TestResult {
+    let mut app = populated()?;
+    for open in [
+        Overlay::Help(0),
+        Overlay::Status((1..40).map(|n| format!("line {n}")).collect(), 0),
+    ] {
+        app.overlay = Some(open);
+        let top = screen(&app, 40, 14)?;
+        assert!(top.contains("more below"), "{top}");
+        for _ in 0..80 {
+            press(&mut app, KeyCode::Down);
+        }
+        let end = screen(&app, 40, 14)?;
+        assert!(!end.contains("more below"), "{end}");
+        assert!(
+            end.contains("cancel the shown") || end.contains("line 39") || end.contains("detach"),
+            "{end}"
+        );
+        press(&mut app, KeyCode::PageUp);
+        assert!(app.overlay.is_some(), "scrolling closed it");
+        press(&mut app, KeyCode::Char('x'));
+        assert!(app.overlay.is_none());
     }
     Ok(())
 }

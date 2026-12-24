@@ -34,7 +34,7 @@ impl App {
                     index: 0,
                 });
             }
-            KeyCode::Char('?') => self.overlay = Some(Overlay::Help),
+            KeyCode::Char('?') => self.overlay = Some(Overlay::Help(0)),
             _ => {}
         }
         vec![]
@@ -216,7 +216,7 @@ impl App {
                     View::Runs => self.runs_key(code),
                     View::Memory => {
                         if code == KeyCode::Char('?') {
-                            self.overlay = Some(Overlay::Help);
+                            self.overlay = Some(Overlay::Help(0));
                         }
                         vec![]
                     }
@@ -331,7 +331,7 @@ impl App {
                 self.composer.command = true;
             }
             KeyCode::Backspace if self.composer.is_empty() => self.composer.helper = None,
-            KeyCode::Char('?') if self.composer.is_empty() => self.overlay = Some(Overlay::Help),
+            KeyCode::Char('?') if self.composer.is_empty() => self.overlay = Some(Overlay::Help(0)),
             KeyCode::Char('j') if control => self.composer.insert("\n"),
             KeyCode::Char('w') if control => self.composer.erase(Move::WordLeft),
             KeyCode::Char('u') if control => self.composer.erase(Move::LineStart),
@@ -420,7 +420,7 @@ impl App {
                     self.overlay = Some(Overlay::NewAgent(NewAgent::edit(agent)));
                 }
             }
-            KeyCode::Char('?') => self.overlay = Some(Overlay::Help),
+            KeyCode::Char('?') => self.overlay = Some(Overlay::Help(0)),
             _ => {}
         }
         vec![]

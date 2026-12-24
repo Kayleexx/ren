@@ -1,6 +1,17 @@
 use super::*;
 
 impl App {
+    fn scrolled(&self, skip: usize, code: KeyCode) -> Option<usize> {
+        let skip = match code {
+            KeyCode::Up => skip.saturating_sub(1),
+            KeyCode::PageUp => skip.saturating_sub(8),
+            KeyCode::Down => skip + 1,
+            KeyCode::PageDown => skip + 8,
+            _ => return None,
+        };
+        Some(skip.min(self.furthest.get()))
+    }
+
     pub(super) fn new_agent(&mut self, form: NewAgent) -> Vec<Effect> {
         if self.exploring {
             return self.need_model("Choose a model before creating agents.");
@@ -134,7 +145,16 @@ impl App {
             ref other if cancel && !matches!(other, Overlay::Chats(_) | Overlay::Goal { .. }) => {
                 vec![]
             }
-            Overlay::Help | Overlay::Status(_) => vec![],
+            Overlay::Help(skip) => {
+                self.overlay = self.scrolled(skip, key.code).map(Overlay::Help);
+                vec![]
+            }
+            Overlay::Status(lines, skip) => {
+                self.overlay = self
+                    .scrolled(skip, key.code)
+                    .map(|skip| Overlay::Status(lines, skip));
+                vec![]
+            }
             Overlay::Settings { mut index } => {
                 match key.code {
                     KeyCode::Up => index = index.saturating_sub(1),
@@ -483,7 +503,7 @@ impl App {
             5 => self.set_motion(!self.prefs.motion),
             6 => self.prefs.vim = !self.prefs.vim,
             7 => {
-                self.overlay = Some(Overlay::Help);
+                self.overlay = Some(Overlay::Help(0));
                 return vec![];
             }
             8 => self.prefs.mouse = !self.prefs.mouse,

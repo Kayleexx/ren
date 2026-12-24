@@ -3,7 +3,7 @@ use super::{
     kit,
     memory::{KINDS, MODES, MemoryPage, Mode, Purpose, ago, scope, who},
     memory_map,
-    theme::{Figure, Theme, ends, fit, window, wrap},
+    theme::{Figure, Theme, fit, window, wrap},
 };
 use protocol::{
     MemoryDetail, MemoryKind, MemoryStatus, MemoryView, Timestamp, Urgency, state::RunState,
@@ -275,11 +275,11 @@ fn list(theme: &Theme, page: &MemoryPage, frame: &mut Frame<'_>, area: Rect) {
             } else {
                 let told = match view.last_dream {
                     Some(at) => {
-                        format!("  dreamed {}, {} found", since(at), view.dream_suggestions)
+                        format!("  dreamed {}", since(at))
                     }
                     None => "  not dreamed yet".to_owned(),
                 };
-                ("d dreams now", told)
+                ("d dreams", told)
             };
             let text = format!("{told} {} {keys}", g.sep);
             foot.push(Line::styled(fit(&text, width, g.ellipsis), theme.muted));
@@ -686,9 +686,15 @@ impl Sheet<'_> {
 
     fn led(&mut self, lead: &str, tone: Style, text: &str, style: Style) {
         let indent = Span::raw(lead).width();
-        for part in wrap(text, self.width.saturating_sub(indent)) {
+        let parts = wrap(text, self.width.saturating_sub(indent));
+        for (n, part) in parts.into_iter().enumerate() {
+            let lead = if n == 0 {
+                lead.to_owned()
+            } else {
+                " ".repeat(indent)
+            };
             self.lines.push(Line::from(vec![
-                Span::styled(lead.to_owned(), tone),
+                Span::styled(lead, tone),
                 Span::styled(part, style),
             ]));
         }
@@ -876,14 +882,17 @@ fn note(
         "make private"
     };
     sheet.gap();
-    sheet.lines.push(ends(
-        vec![Span::styled(
-            format!("e correct   f forget   p {sharing}   u urgency   t topics"),
-            theme.muted,
-        )],
-        Vec::new(),
-        width as u16,
-    ));
+    let actions = format!("e correct   f forget   p {sharing}   u urgency   t topics");
+    if Span::raw(actions.as_str()).width() <= width {
+        sheet.say(&actions, theme.muted);
+    } else {
+        for part in wrap(
+            &actions.replace("   ", &format!(" {} ", theme.glyphs.sep)),
+            width,
+        ) {
+            sheet.say(&part, theme.muted);
+        }
+    }
     sheet.section("WHERE IT CAME FROM");
     let bar = if theme.unicode { "┃ " } else { "| " };
     if detail.evidence.is_empty() {

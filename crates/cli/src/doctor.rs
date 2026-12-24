@@ -166,11 +166,14 @@ pub(crate) fn system_lines() -> Vec<String> {
         lines.push(format!("memory stalls   {stall:.1}% of the last 10 s"));
     }
     lines.extend(resource::gpus().into_iter().map(|gpu| {
+        let used = gpu
+            .vram_used
+            .map(|_| format!(" ({} used)", gib(gpu.vram_used)));
         format!(
-            "gpu             {}, memory {} ({} used)",
+            "gpu             {}, memory {}{}",
             gpu.vendor,
             gib(gpu.vram_total),
-            gib(gpu.vram_used)
+            used.unwrap_or_default()
         )
     }));
     lines

@@ -298,10 +298,10 @@ impl App {
                 return self.permissions(agent);
             }
             "status" => {
-                self.overlay = Some(Overlay::Status(vec!["checking…".to_owned()]));
+                self.overlay = Some(Overlay::Status(vec!["checking…".to_owned()], 0));
                 return vec![Effect::Status];
             }
-            "help" => self.overlay = Some(Overlay::Help),
+            "help" => self.overlay = Some(Overlay::Help(0)),
             "copy" => {
                 if self.copyable().is_empty() {
                     self.notice = Some("nothing to copy yet".to_owned());

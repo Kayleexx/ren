@@ -177,7 +177,7 @@ impl App {
             }
             Msg::Status(lines) => {
                 // Ignored if the user already closed it.
-                if let Some(Overlay::Status(shown)) = &mut self.overlay {
+                if let Some(Overlay::Status(shown, _)) = &mut self.overlay {
                     *shown = lines;
                 }
                 vec![]

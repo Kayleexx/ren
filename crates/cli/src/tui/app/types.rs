@@ -36,8 +36,8 @@ pub(in crate::tui) enum Overlay {
     },
     Palette(Box<Finder>),
     Chats(Chats),
-    Help,
-    Status(Vec<String>),
+    Help(usize),
+    Status(Vec<String>, usize),
     Settings {
         index: usize,
     },
