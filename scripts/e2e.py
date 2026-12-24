@@ -341,7 +341,7 @@ def connections():
     shows("Gateway → verifies with → Identity")
     tmux("resize-window", "-t", "e", "-x", "130", "-y", "40")
     keys("t")
-    shows("When it was true")
+    shows("When was it true?")
     keys("Escape")
     enter()
     shows("Gateway → verifies with → Identity")
@@ -388,7 +388,7 @@ def temporal_evidence():
     assert current["object_label"] == "Amber" and historical["object_label"] == "Cobalt"
     assert not indexed("Portal", "--valid-at", "400")
     view = ren("memory", "connections", "Portal", "--valid-at", "200", "--recorded-through", str(original["recorded_sequence"]))
-    assert "When it was true" in view and "What Ren knew" in view and "Cobalt" in view
+    assert "As of 1970-01-01" in view and "What Ren knew" in view and "Cobalt" in view
     (work / "store.txt").write_text("Portal uses Amber.\n")
     observed = json.loads(ren(
         "memory", "add", "graph: portal=Portal | uses | amber=Amber\ngraph-evidence: file store.txt", "--json",
