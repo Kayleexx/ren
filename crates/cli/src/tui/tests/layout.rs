@@ -482,3 +482,18 @@ fn help_and_status_scroll_on_a_small_screen_and_say_there_is_more() -> TestResul
     }
     Ok(())
 }
+
+#[test]
+fn a_goal_card_that_does_not_fit_still_says_how_to_start() -> TestResult {
+    let mut app = populated()?;
+    app.overlay = Some(Overlay::Goal {
+        goal: "check every log line".to_owned(),
+        preset: 0,
+        review: false,
+    });
+    for (width, height) in [(40, 14), (60, 16), (100, 30)] {
+        let shown = screen(&app, width, height)?;
+        assert!(shown.contains("enter start"), "{width}x{height}\n{shown}");
+    }
+    Ok(())
+}

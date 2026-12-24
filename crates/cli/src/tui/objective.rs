@@ -427,6 +427,7 @@ pub(super) fn card(
     goal: &str,
     chosen: usize,
     review: bool,
+    room: usize,
 ) -> Vec<Line<'static>> {
     let mut lines = rows.prose(goal, Style::new());
     lines.push(Line::default());
@@ -491,7 +492,13 @@ pub(super) fn card(
         }
     }
     lines.push(Line::default());
-    lines.push(rows.muted("left/right budget    tab review    enter start    esc back"));
+    lines.push(rows.muted("enter start    left/right budget    tab review    esc back"));
+    if lines.len() > room {
+        lines.retain(|line| line.width() > 0);
+        let hint = lines.pop();
+        lines.truncate(room.saturating_sub(1));
+        lines.extend(hint);
+    }
     lines
 }
 
