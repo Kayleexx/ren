@@ -12,6 +12,7 @@ pub use anthropic::AnthropicModel;
 pub use mock::{MockModel, MockScriptError};
 pub use openai::OpenAiModel;
 pub use protocol::Role;
+use protocol::{HostedProvider, ModelSettings};
 
 use serde::{Deserialize, Serialize};
 use std::{future::Future, time::Duration};
@@ -201,6 +202,44 @@ impl ModelProvider for Provider {
             Self::OpenAi(model) => model.generate(request, draft).await,
             Self::Anthropic(model) => model.generate(request, draft).await,
         }
+    }
+}
+
+pub async fn check(settings: &ModelSettings) -> Result<(), String> {
+    let ModelSettings::OpenaiCompatible {
+        name,
+        endpoint,
+        api_key_env,
+        stored_key,
+        server,
+        ..
+    } = settings
+    else {
+        return Ok(());
+    };
+    let provider = HostedProvider {
+        endpoint: endpoint.clone(),
+        server: *server,
+        api_key_env: api_key_env.clone(),
+        stored_key: *stored_key,
+    };
+    let key = crate::agent::key_for(settings).await?;
+    let client = local::client().map_err(|error| error.to_string())?;
+    let wait = std::time::Duration::from_secs(5);
+    let asked = remote::serves(&client, &provider, key.as_ref(), name.as_str());
+    match tokio::time::timeout(wait, asked)
+        .await
+        .map_err(|_| format!("{} did not answer in 5 seconds", endpoint.url()))?
+    {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(format!(
+            "{} does not list {}; open `ren` and type /model",
+            endpoint.url(),
+            name.as_str()
+        )),
+        Err(error) => Err(format!(
+            "{error}; start the model server, or open `ren` and type /model"
+        )),
     }
 }
 

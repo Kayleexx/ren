@@ -9,6 +9,7 @@ use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
+    os::unix::net::UnixStream,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     sync::{
@@ -102,25 +103,34 @@ impl Ren {
     }
 
     fn pid(&self) -> TestResult<Option<String>> {
-        let report = String::from_utf8(self.run(&["doctor"])?.stdout)?;
-        Ok(report
-            .split("pid ")
-            .nth(1)
-            .and_then(|rest| rest.split(',').next())
-            .map(str::to_owned))
+        if UnixStream::connect(self.data().join("rend.sock")).is_err() {
+            return Ok(None);
+        }
+        let lock = fs::read_to_string(self.data().join("rend.lock"))?;
+        Ok(Some(lock.trim().to_owned()))
     }
 
     /// SIGKILL, so nothing gets a chance to clean up.
     fn kill_daemon(&self) -> TestResult {
-        if let Some(pid) = self.pid()? {
-            Command::new("kill").args(["-KILL", &pid]).status()?;
-            let deadline = Instant::now() + DEADLINE;
-            while self.pid()?.as_ref() == Some(&pid) {
-                assert!(Instant::now() < deadline, "daemon survived");
-                thread::sleep(Duration::from_millis(20));
-            }
+        let pid = self.pid()?;
+        if let Some(pid) = &pid {
+            Command::new("kill").args(["-KILL", pid]).status()?;
         }
-        Ok(())
+        let Ok(lock) = fs::File::open(self.data().join("rend.lock")) else {
+            return Ok(());
+        };
+        let deadline = Instant::now() + DEADLINE;
+        loop {
+            let now = self.pid()?;
+            if now.is_some() && now != pid {
+                return Ok(());
+            }
+            if now.is_none() && lock.try_lock().is_ok() {
+                return Ok(lock.unlock()?);
+            }
+            assert!(Instant::now() < deadline, "daemon survived");
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// Stored conversation of `main`; the daemon must be stopped.
@@ -233,5 +243,51 @@ fn use_endpoint(ren: &Ren, endpoint: &str) -> TestResult {
         endpoint,
         "--no-verify",
     ])?;
+    Ok(())
+}
+
+#[test]
+fn doctor_checks_the_model_this_folder_actually_uses() -> TestResult {
+    let ren = Ren::new()?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let endpoint = format!("http://{}/v1", listener.local_addr()?);
+    thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(&stream);
+            let mut line = String::new();
+            while matches!(reader.read_line(&mut line), Ok(read) if read > 2) {}
+            let body = r#"{"data":[{"id":"m1:latest"}]}"#;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    let doctor = |model: &str, endpoint: &str| -> TestResult<(bool, String)> {
+        ren.ok(&[
+            "settings",
+            "--model",
+            model,
+            "--endpoint",
+            endpoint,
+            "--no-verify",
+        ])?;
+        let output = ren.run(&["doctor"])?;
+        Ok((output.status.success(), String::from_utf8(output.stdout)?))
+    };
+
+    let (passed, report) = doctor("m1", &endpoint)?;
+    assert!(
+        passed && report.contains("ok    workspace model"),
+        "{report}"
+    );
+
+    let (passed, report) = doctor("m2", &endpoint)?;
+    assert!(!passed && report.contains("does not list m2"), "{report}");
+    assert!(report.contains("/model"), "{report}");
+
+    let (passed, report) = doctor("m1", "http://127.0.0.1:1/v1")?;
+    assert!(!passed && report.contains("cannot connect"), "{report}");
     Ok(())
 }

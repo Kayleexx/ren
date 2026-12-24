@@ -3,7 +3,7 @@ use protocol::{
     AgentId, AgentName, Avatar, ErrorKind, EventKind, ModelSettings, WorkspaceId, WorkspaceView,
     state::AgentState,
 };
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::path::{Path, PathBuf};
 
 const MAIN_PURPOSE: &str = "General assistant.";
@@ -50,28 +50,8 @@ impl Database {
 
     /// The nearest registered ancestor of `directory`; otherwise the default unless `explicit`.
     pub fn resolve(&self, directory: &Path, explicit: bool) -> Result<WorkspaceView, StorageError> {
-        let mut statement = self
-            .connection
-            .prepare("SELECT id, root, is_default FROM workspaces")?;
-        let all = statement
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    PathBuf::from(row.get::<_, String>(1)?),
-                    row.get::<_, bool>(2)?,
-                ))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        let nearest = all
-            .iter()
-            .filter(|(_, root, _)| directory.starts_with(root))
-            .max_by_key(|(_, root, _)| root.components().count());
-        let chosen = nearest.or_else(|| {
-            all.iter()
-                .find(|(_, _, is_default)| *is_default && !explicit)
-        });
-        match chosen {
-            Some((id, _, _)) => self.workspace(parse_id(id.clone())?),
+        match chosen(&self.connection, directory, explicit)? {
+            Some(id) => self.workspace(parse_id(id)?),
             None => Err(StorageError::rejected(
                 ErrorKind::NotSetUp,
                 format!("no workspace is set up for {}", directory.display()),
@@ -208,4 +188,47 @@ fn set_default(tx: &Tx<'_>, id: WorkspaceId, requested: bool) -> Result<bool, St
     )?;
     tx.execute("UPDATE workspaces SET is_default = 1 WHERE id = ?1", [id])?;
     Ok(true)
+}
+
+fn chosen(
+    connection: &Connection,
+    directory: &Path,
+    explicit: bool,
+) -> Result<Option<String>, StorageError> {
+    let mut statement = connection.prepare("SELECT id, root, is_default FROM workspaces")?;
+    let all = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                PathBuf::from(row.get::<_, String>(1)?),
+                row.get::<_, bool>(2)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let nearest = all
+        .iter()
+        .filter(|(_, root, _)| directory.starts_with(root))
+        .max_by_key(|(_, root, _)| root.components().count());
+    let found = nearest.or_else(|| {
+        all.iter()
+            .find(|(_, _, is_default)| *is_default && !explicit)
+    });
+    Ok(found.map(|(id, _, _)| id.clone()))
+}
+
+impl Database {
+    pub fn model_in(path: &Path, directory: &Path) -> Result<Option<ModelSettings>, StorageError> {
+        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        connection.busy_timeout(super::BUSY_TIMEOUT)?;
+        let Some(id) = chosen(&connection, directory, false)? else {
+            return Ok(None);
+        };
+        let model: String = connection.query_row(
+            "SELECT model_json FROM workspace_models WHERE workspace_id = ?1
+             ORDER BY version DESC LIMIT 1",
+            [id],
+            |row| row.get(0),
+        )?;
+        Ok(Some(serde_json::from_str(&model)?))
+    }
 }

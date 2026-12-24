@@ -4,7 +4,7 @@ use crate::client::{Client, ClientError, expect_reply};
 use protocol::{ErrorCategory, ModelSettings, Request};
 use runtime::{
     config::{Config, ConfigPath, resolve_secret},
-    model::MockModel,
+    model::{self, MockModel},
     paths::{self, DataDir},
     resource,
     storage::{Database, Inspection, SCHEMA_VERSION},
@@ -125,6 +125,7 @@ async fn check_data(report: &mut Report, directory: &DataDir) {
         })
         .map_err(|error| failure(ErrorCategory::Storage)(&error));
     report.check("database", database);
+    check_workspace_model(report, directory).await;
 
     let client = Client::new(directory.clone(), None);
     let daemon = match expect_reply!(client.call(Request::Status).await, Status) {
@@ -143,6 +144,28 @@ async fn check_data(report: &mut Report, directory: &DataDir) {
         Err(error) => Err(failure(ErrorCategory::DaemonUnavailable)(&error)),
     };
     report.check("daemon", daemon);
+}
+
+async fn check_workspace_model(report: &mut Report, directory: &DataDir) {
+    let path = directory.database_path();
+    if !matches!(Database::inspect(&path), Ok(Inspection::Current)) {
+        return;
+    }
+    let found = env::current_dir()
+        .and_then(fs::canonicalize)
+        .map_err(|error| error.to_string())
+        .and_then(|here| Database::model_in(&path, &here).map_err(|error| error.to_string()));
+    let checked = match found {
+        Ok(None) => return,
+        Ok(Some(model)) => model::check(&model)
+            .await
+            .map(|()| model.describe().to_string()),
+        Err(error) => Err(error),
+    };
+    report.check(
+        "workspace model",
+        checked.map_err(|error| failure(ErrorCategory::Config)(&error)),
+    );
 }
 
 /// Read-only facts about this machine; Ren adapts to them by itself.

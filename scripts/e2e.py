@@ -942,7 +942,7 @@ def zero_inference():
     keys("Down", "Enter")
     wait(lambda t: not home_text(t), "a task page")
     keys("Escape")
-    keys("t")
+    keys("Up", "Up")
     shows("YOUR TEAM")
     keys("Escape")
     click_on("home")

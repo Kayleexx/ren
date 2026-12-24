@@ -46,11 +46,7 @@ pub(crate) async fn list(
     if provider.endpoint.url().host_str() == Some("openrouter.ai") {
         get(client, provider, key, "key").await?;
     }
-    let path = if provider.server == ServerKind::Anthropic {
-        "models?limit=1000"
-    } else {
-        "models"
-    };
+    let path = listing(provider.server);
     let list = ModelList {
         models: parse(&get(client, provider, key, path).await?),
         fetched_at: UNIX_EPOCH.elapsed().map_or(0, |t| t.as_millis() as u64),
@@ -66,6 +62,25 @@ pub(crate) async fn list(
         Err(error) => tracing::warn!(%error, "could not cache the model list"),
     }
     Ok(list)
+}
+
+pub(crate) async fn serves(
+    client: &Client,
+    provider: &HostedProvider,
+    key: Option<&Secret>,
+    name: &str,
+) -> Result<bool, ModelError> {
+    let models = parse(&get(client, provider, key, listing(provider.server)).await?);
+    let tagged = format!("{name}:latest");
+    Ok(models.is_empty() || models.iter().any(|m| m.id == name || m.id == tagged))
+}
+
+fn listing(server: ServerKind) -> &'static str {
+    if server == ServerKind::Anthropic {
+        "models?limit=1000"
+    } else {
+        "models"
+    }
 }
 
 async fn get(
