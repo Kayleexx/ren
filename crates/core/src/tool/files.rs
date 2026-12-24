@@ -550,7 +550,7 @@ impl Sandbox {
                 .is_ok_and(|m| m.is_dir())
         };
         while !is_folder(&start) {
-            if !start.pop() {
+            if start == Path::new(".") || !start.pop() {
                 return (Vec::new(), false);
             }
             if start.as_os_str().is_empty() {
@@ -1223,6 +1223,16 @@ mod tests {
                 .read("blob", None, None, Some(2_999_000), 4096)
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_missing_project_folder_has_nothing_to_watch() -> TestResult {
+        let temp = tempfile::tempdir()?;
+        let gone = Sandbox::new(temp.path().join("gone"), temp.path().join("data"));
+        for path in [".", "a/b.txt"] {
+            assert_eq!(gone.folders(path, true, 8), (Vec::new(), false), "{path}");
+        }
         Ok(())
     }
 
