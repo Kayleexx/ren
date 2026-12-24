@@ -9,7 +9,10 @@ use rusqlite::params;
 const ENOUGH: usize = 5;
 const BATCH: usize = 10;
 const EPISODE_CHARS: usize = 600;
-const MAX_WAITING_SUGGESTIONS: u32 = 10;
+pub(super) const MAX_WAITING_SUGGESTIONS: u32 = 10;
+pub(super) const WAITING: &str = "(SELECT count(*) FROM memories m WHERE m.agent_id = a.id
+    AND m.status = 'proposed' AND EXISTS (SELECT 1 FROM evidence e WHERE e.memory_id = m.id
+        AND e.source = 'suggested while dreaming'))";
 
 struct Episode {
     seq: i64,
@@ -99,9 +102,7 @@ fn job(tx: &Tx<'_>, waiting: Waiting, day: i64) -> Result<Option<LearnJob>, Stor
         return Ok(None);
     }
     let suggestions: u32 = tx.query_row(
-        "SELECT count(*) FROM memories m WHERE m.agent_id = ?1 AND m.status = 'proposed'
-         AND EXISTS (SELECT 1 FROM evidence e WHERE e.memory_id = m.id
-             AND e.source = 'suggested while dreaming')",
+        &format!("SELECT {WAITING} FROM agents a WHERE a.id = ?1"),
         [&agent],
         |row| row.get(0),
     )?;

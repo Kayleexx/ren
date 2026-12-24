@@ -270,7 +270,9 @@ fn list(theme: &Theme, page: &MemoryPage, frame: &mut Frame<'_>, area: Rect) {
             )),
         };
         if view.mode != protocol::LearningMode::Off {
-            let (keys, told) = if view.dreaming {
+            let (keys, told) = if view.review_first {
+                ("y n", "  review suggestions to dream more".to_owned())
+            } else if view.dreaming {
                 ("D stops", "  deep dreaming".to_owned())
             } else {
                 let told = match view.last_dream {

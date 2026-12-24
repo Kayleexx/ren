@@ -384,6 +384,8 @@ pub(crate) async fn run(
                         "learning is off; `memory learning auto` turns it on",
                     (false, LearningMode::Auto) if view.hosted =>
                         "your model is hosted; `memory learning on` allows the cost",
+                    (false, _) if view.review_first =>
+                        "too many suggestions are waiting; accept or reject some in Memory first",
                     (false, _) =>
                         "dreaming when nothing else is running; suggestions appear in Memory",
                 }

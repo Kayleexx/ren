@@ -169,3 +169,30 @@ fn waiting_work_that_cannot_run_does_not_block_work_that_can() -> Outcome {
     assert!(job.transcript.contains("redis"), "{}", job.transcript);
     Ok(())
 }
+
+#[test]
+fn a_full_review_pile_says_why_nothing_is_dreamed() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    set_mode(&mut db, workspace, LearningMode::On)?;
+    assert!(!db.learning(workspace)?.review_first);
+    for round in 0..5 {
+        for n in 0..5 {
+            another_task(
+                &mut db,
+                workspace,
+                "main",
+                "the staging host is marlin and the cache is redis",
+                round * 10 + n,
+            )?;
+        }
+        let Some(job) = db.next_dream_job()? else {
+            break;
+        };
+        let found: Vec<_> = (0..2)
+            .map(|k| propose(&format!("Guess {round} {k}"), "staging host is marlin"))
+            .collect();
+        db.publish_learned(&job, &found)?;
+    }
+    assert!(db.learning(workspace)?.review_first);
+    Ok(())
+}

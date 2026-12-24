@@ -374,6 +374,14 @@ impl Database {
             [&workspace],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )?;
+        let review_first = self.connection.query_row(
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM agents a WHERE a.workspace_id = ?1 AND {} >= ?2)",
+                super::dream::WAITING
+            ),
+            params![workspace, super::dream::MAX_WAITING_SUGGESTIONS],
+            |row| row.get(0),
+        )?;
         let agents = self
             .connection
             .prepare_cached(&format!(
@@ -400,6 +408,7 @@ impl Database {
             dream_suggestions: dreamt.0,
             dream_tokens: unsigned(Some(dreamt.1)).unwrap_or(0),
             dreaming: dreamt.2,
+            review_first,
             enabled: mode != LearningMode::Manual && allowed(mode, model.as_ref()),
             mode,
             hosted: model.as_ref().is_some_and(paid),

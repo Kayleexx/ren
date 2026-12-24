@@ -199,6 +199,7 @@ fn remembered(app: &mut App, status: MemoryStatus) -> TestResult {
             dream_suggestions: 0,
             dream_tokens: 0,
             dreaming: false,
+            review_first: false,
             enabled: true,
             pending: 1,
             agents: Vec::new(),

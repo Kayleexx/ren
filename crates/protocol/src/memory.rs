@@ -193,6 +193,7 @@ pub struct LearningView {
     pub dream_suggestions: u32,
     pub dream_tokens: u64,
     pub dreaming: bool,
+    pub review_first: bool,
     pub pending: u32,
     #[serde(default)]
     pub agents: Vec<AgentName>,
