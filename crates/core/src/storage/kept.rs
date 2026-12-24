@@ -23,6 +23,7 @@ pub struct Claim {
     pub text: String,
     pub cited: Vec<String>,
     pub quotes: Vec<String>,
+    pub noted: Vec<String>,
     pub check: Option<(String, String)>,
 }
 
@@ -128,6 +129,7 @@ fn claims(tx: &Tx<'_>, run: RunId) -> Result<Vec<Claim>, StorageError> {
     }
     let mut quotes: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut checks: BTreeMap<String, (String, String)> = BTreeMap::new();
+    let mut noted: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut statement = tx.prepare_cached(
         "SELECT o.arguments_json FROM tool_operations o JOIN tasks t ON t.id = o.task_id
          WHERE t.run_id = ?1 AND o.tool = 'progress' AND o.status = 'succeeded'
@@ -140,6 +142,9 @@ fn claims(tx: &Tx<'_>, run: RunId) -> Result<Vec<Claim>, StorageError> {
         for update in objective::stated(&arguments) {
             if !update.evidence.is_empty() {
                 quotes.insert(update.id.clone(), update.evidence);
+            }
+            if !update.noted.is_empty() {
+                noted.insert(update.id.clone(), update.noted);
             }
             if let Some(check) = update.check {
                 checks.insert(update.id, check);
@@ -156,6 +161,7 @@ fn claims(tx: &Tx<'_>, run: RunId) -> Result<Vec<Claim>, StorageError> {
                 .into_iter()
                 .filter(|quote| !r.evidence.contains(quote))
                 .collect(),
+            noted: noted.remove(&r.id).unwrap_or_default(),
             check: r.check.as_ref().and_then(|_| checks.remove(&r.id)),
             cited: r.evidence,
             id: r.id,

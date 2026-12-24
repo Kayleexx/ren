@@ -55,6 +55,7 @@ pub(in crate::storage) struct Stated {
     pub id: String,
     pub evidence: Vec<String>,
     pub check: Option<(String, String)>,
+    pub noted: Vec<String>,
 }
 
 pub(in crate::storage) fn stated(arguments: &serde_json::Value) -> Vec<Stated> {
@@ -65,7 +66,17 @@ pub(in crate::storage) fn stated(arguments: &serde_json::Value) -> Vec<Stated> {
             id: update.id.trim().to_owned(),
             check: update.check.map(|check| (check.path, check.contains)),
             evidence: update.evidence,
+            noted: update.note.as_deref().map_or_else(Vec::new, sentences),
         })
+        .collect()
+}
+
+fn sentences(note: &str) -> Vec<String> {
+    note.split(['"', '\u{201c}', '\u{201d}'])
+        .skip(1)
+        .step_by(2)
+        .filter(|part| needle(part).chars().count() >= MIN_QUOTE)
+        .map(str::to_owned)
         .collect()
 }
 

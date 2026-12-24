@@ -1281,6 +1281,32 @@ async fn a_kept_goal_says_which_part_stopped_holding_without_asking_a_model() ->
 }
 
 #[tokio::test]
+async fn a_sentence_quoted_in_the_note_is_what_gets_rechecked() -> TestResult {
+    let script = json!([
+        { "seen": "recorded r1", "reply": reply("the burst is 10") },
+        { "seen": "BURST", "reply": call("p2", "progress", json!({ "updates": [
+            { "id": "r1", "text": "the burst size", "state": "done", "evidence": ["p1"],
+              "note": "it says \"pub const BURST_SIZE: u32 = 10;\" and \"never on the page\"" } ] })) },
+        { "reply": call("p1", "read_file", json!({ "path": "limits.rs" })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let file = fixture.temp.path().join("work/limits.rs");
+    let burst = "pub const BURST_SIZE: u32 = 10;\n";
+    std::fs::write(&file, burst)?;
+    let client = fixture.start().await?;
+    let run = client
+        .start("main", "read the limits", Some(budget(8)))
+        .await?;
+    client.finished(run).await?;
+
+    std::fs::write(&file, format!("// an advert\n{burst}"))?;
+    assert_eq!(checked(&client, run).await?.holding, Holding::Holds);
+    std::fs::write(&file, "pub const BURST_SIZE: u32 = 25;\n")?;
+    assert_eq!(checked(&client, run).await?.holding, Holding::Broken);
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_quote_sent_line_by_line_counts_only_when_the_lines_are_together() -> TestResult {
     let script = json!([
         { "seen": "not usable as evidence: invented", "reply": reply("noted") },

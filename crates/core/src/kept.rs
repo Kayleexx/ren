@@ -89,9 +89,15 @@ fn judge(sandbox: &Sandbox, claim: &Claim, reads: &[(&Read, String)]) -> KeptIte
     } else if changed.is_empty() {
         Holding::Holds
     } else {
+        let was: Vec<String> = cited.iter().map(|(read, _)| needle(&read.before)).collect();
+        let noted = claim.noted.iter().filter(|quote| {
+            let quote = needle(quote);
+            was.iter().any(|result| result.contains(&quote))
+        });
         let quotes: Vec<[String; 2]> = claim
             .quotes
             .iter()
+            .chain(noted)
             .map(|quote| [needle(quote), needle(unlabelled(quote).unwrap_or(quote))])
             .filter(|[whole, _]| !whole.is_empty())
             .collect();
