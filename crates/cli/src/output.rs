@@ -131,9 +131,8 @@ pub(crate) fn kept_lines(view: &KeptView) -> Vec<String> {
             _ => format!("  ({} changed)", item.changed.join(", ")),
         };
         lines.push(format!(
-            "  {:<8} {:<8} {}{why}",
+            "  {:<8} {}{why}",
             holding_word(item.holding),
-            item.id,
             line(&item.text, 60)
         ));
     }
