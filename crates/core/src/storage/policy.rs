@@ -153,7 +153,9 @@ pub(super) fn authorize_in(
         match super::folders::rule(tx, &agent, &folder)? {
             Some((_, Permission::Deny)) => return Ok(Authorization::Denied),
             Some((key, _)) => notice::depend(tx, execution.run, &grant_key(&agent, &key))?,
-            None if super::folders::named(tx, execution.run, &folder)? => {
+            None if super::folders::named(tx, execution.run, &folder)?
+                || super::folders::allowed_in_task(tx, execution.run, &folder)? =>
+            {
                 tx.execute(
                     "INSERT OR IGNORE INTO approvals
                      VALUES (?1, ?2, 'permission', 'allowed', ?3)",

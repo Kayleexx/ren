@@ -73,23 +73,60 @@ pub(super) fn listed(
 }
 
 pub(super) fn named(tx: &Tx<'_>, run: RunId, folder: &str) -> Result<bool, StorageError> {
-    let typed: Option<String> = tx
+    let typed: Option<(String, String)> = tx
         .query_row(
-            "SELECT r.input FROM runs r JOIN sessions s ON s.id = r.session_id
+            "SELECT r.input, r.config_json FROM runs r JOIN sessions s ON s.id = r.session_id
              WHERE r.id = ?1 AND r.parent_run IS NULL AND s.delegated = 0",
             [run.to_string()],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
-    Ok(typed.is_some_and(|input| {
+    let Some((input, config)) = typed else {
+        return Ok(false);
+    };
+    let config: serde_json::Value = serde_json::from_str(&config)?;
+    let root = Path::new(config["root"].as_str().unwrap_or("/"));
+    Ok({
         input
             .split_whitespace()
             .map(|word| word.trim_matches(|c| "\"'`()[]<>,;:!?".contains(c)))
             .map(|word| word.trim_end_matches('.'))
-            .filter(|word| word.starts_with('/') || word.starts_with("~/"))
-            .filter_map(|word| tool::folder_of(&tool::expand(word)))
+            .filter(|word| {
+                ["/", "~/", "../"]
+                    .iter()
+                    .any(|start| word.starts_with(start))
+            })
+            .filter_map(|word| tool::folder_of(&tool::full(root, word)))
             .any(|named| Path::new(folder).starts_with(named))
-    }))
+    })
+}
+
+pub(super) fn allowed_in_task(tx: &Tx<'_>, run: RunId, folder: &str) -> Result<bool, StorageError> {
+    let mut allowed = tx.prepare_cached(
+        "WITH RECURSIVE up (id, parent) AS (SELECT id, parent_run FROM runs WHERE id = ?1
+             UNION ALL SELECT r.id, r.parent_run FROM runs r JOIN up ON r.id = up.parent),
+         tree (id) AS (SELECT id FROM up WHERE parent IS NULL
+             UNION ALL SELECT r.id FROM runs r JOIN tree t ON r.parent_run = t.id)
+         SELECT o.arguments_json, r.config_json FROM tree
+         JOIN runs r ON r.id = tree.id JOIN approvals p ON p.run_id = r.id
+         JOIN tool_operations o ON o.id = p.operation_id
+         WHERE p.status = 'allowed' AND p.kind = 'permission'
+           AND o.tool IN ('list_files', 'read_file', 'search_files')",
+    )?;
+    let asked = allowed
+        .query_map([run.to_string()], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (arguments, config) in asked {
+        let config: serde_json::Value = serde_json::from_str(&config)?;
+        let root = config.get("root").and_then(|root| root.as_str());
+        let held = root.and_then(|root| tool::outside(Path::new(root), &arguments));
+        if held.is_some_and(|held| Path::new(folder).starts_with(held)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 impl Database {

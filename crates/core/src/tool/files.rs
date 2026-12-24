@@ -79,6 +79,24 @@ pub(crate) fn expand(path: &str) -> PathBuf {
     }
 }
 
+pub(crate) fn full(root: &Path, path: &str) -> PathBuf {
+    let path = expand(path);
+    if !path.components().any(|part| part == Component::ParentDir) {
+        return path;
+    }
+    let mut full = PathBuf::new();
+    for part in root.join(&path).components() {
+        match part {
+            Component::ParentDir => {
+                full.pop();
+            }
+            Component::CurDir => {}
+            other => full.push(other),
+        }
+    }
+    full
+}
+
 pub(crate) fn folder_of(path: &Path) -> Option<PathBuf> {
     let found = std::fs::canonicalize(path).ok()?;
     let folder = if found.is_dir() {
@@ -97,7 +115,7 @@ pub(crate) fn folder_of(path: &Path) -> Option<PathBuf> {
 
 pub(crate) fn outside(root: &Path, arguments: &str) -> Option<String> {
     let arguments: serde_json::Value = serde_json::from_str(arguments).ok()?;
-    let path = expand(arguments.get("path")?.as_str()?);
+    let path = full(root, arguments.get("path")?.as_str()?);
     if !path.is_absolute() || path.starts_with(root) {
         return None;
     }
@@ -230,7 +248,7 @@ impl Sandbox {
 
     /// Validates a requested path and returns it relative to the root.
     fn relative(&self, path: &str) -> Result<PathBuf, String> {
-        let expanded = expand(path);
+        let expanded = full(&self.root, path);
         let requested = expanded.as_path();
         // Models often send absolute paths inside the workspace.
         let requested = requested.strip_prefix(&self.root).unwrap_or(requested);
@@ -507,7 +525,7 @@ impl Sandbox {
     }
 
     pub(crate) fn mounted(&self, path: &str) -> Option<(&Path, String, Self)> {
-        let path = expand(path);
+        let path = full(&self.root, path);
         if !path.is_absolute() || path.starts_with(&self.root) {
             return None;
         }
@@ -526,7 +544,7 @@ impl Sandbox {
     }
 
     pub(crate) fn reaches(&self, path: &str) -> bool {
-        let full = expand(path);
+        let full = full(&self.root, path);
         !full.is_absolute()
             || full.starts_with(&self.root)
             || self
@@ -1266,6 +1284,11 @@ mod tests {
         assert!(granted.mounted(&path("notes/out.txt")).is_none());
         assert!(granted.mounted(&path("notes/../secret.txt")).is_none());
         assert!(!granted.reaches(&path("secret.txt")));
+        assert!(granted.reaches("../notes/a.txt"));
+        assert!(granted.mounted("../notes/a.txt").is_some());
+        assert!(granted.mounted("../secret.txt").is_none());
+        let asked = outside(&base.join("project"), r#"{"path":"../notes"}"#);
+        assert_eq!(asked, notes.to_str().map(str::to_owned));
         std::fs::rename(&notes, base.join("moved"))?;
         assert!(!granted.reaches(&path("notes/a.txt")));
         Ok(())

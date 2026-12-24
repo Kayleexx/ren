@@ -283,6 +283,9 @@ pub(super) fn permission(
         )
     };
     let about = match (approval.kind, chosen) {
+        (ApprovalKind::Permission, Some(0)) if approval.folder.is_some() => {
+            "Allow once: this folder, for this task only.".to_owned()
+        }
         (ApprovalKind::Permission, Some(0)) => "Allow once: this request only.".to_owned(),
         (ApprovalKind::Permission, Some(1)) => format!("Always allow: {always}"),
         (ApprovalKind::Permission, Some(_)) => "Deny: the agent is told no.".to_owned(),

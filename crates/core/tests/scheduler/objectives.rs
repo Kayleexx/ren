@@ -1442,6 +1442,64 @@ async fn a_folder_outside_the_project_is_asked_about_read_watched_and_closed() -
     Ok(())
 }
 
+#[tokio::test]
+async fn allowing_a_folder_once_covers_the_rest_of_that_task_only() -> TestResult {
+    let outer = tempfile::Builder::new().prefix("shared").tempdir()?;
+    let notes = outer.path().canonicalize()?;
+    let file = notes.join("ports.txt");
+    std::fs::write(&file, "billing port 9443 heliotrope\n")?;
+    let list = call(
+        "p1",
+        "list_files",
+        json!({ "path": notes.to_string_lossy() }),
+    );
+    let read = call("p2", "read_file", json!({ "path": file.to_string_lossy() }));
+    let script = json!([
+        { "seen": "heliotrope", "reply": reply("the port is 9443"), "times": 1 },
+        { "seen": "ports.txt", "reply": read, "times": 1 },
+        { "reply": list }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client.start("main", "find the billing port", None).await?;
+    let asked = first_question(&client).await?;
+    client
+        .call(Request::Decide {
+            operation: asked.operation,
+            decision: protocol::Decision::AllowOnce,
+        })
+        .await?;
+    let report = client.finished(run).await?;
+    let shown = format!("{:?}", report.steps);
+    assert!(shown.contains("read_file"), "{shown}");
+
+    client
+        .start("main", "find the billing port again", None)
+        .await?;
+    let again = first_question(&client).await?;
+    assert_eq!(again.folder, asked.folder, "a new task asks again");
+    Ok(())
+}
+
+async fn first_question(
+    client: &Client,
+) -> Result<protocol::ApprovalView, Box<dyn std::error::Error>> {
+    for _ in 0..200 {
+        let request = Request::Activity {
+            workspace: client.workspace,
+            after: protocol::EventCursor::START,
+        };
+        let Response::Activity(view) = client.call(request).await? else {
+            return Err("no activity".into());
+        };
+        if let Some(asked) = view.approvals.first() {
+            return Ok(asked.clone());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    Err("nothing was asked".into())
+}
+
 fn site() -> Result<String, std::io::Error> {
     use std::io::{BufRead, BufReader, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;

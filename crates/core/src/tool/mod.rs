@@ -4,7 +4,7 @@ mod calc;
 pub(crate) mod evidence;
 mod files;
 
-pub(crate) use files::{MISSING, expand, folder_of, outside};
+pub(crate) use files::{MISSING, folder_of, full, outside};
 pub use files::{Reference, Sandbox, references};
 
 use crate::model::{ToolCall, ToolSpec};
