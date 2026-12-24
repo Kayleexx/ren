@@ -21,11 +21,12 @@ fn run(sandbox: &Sandbox, name: &str, arguments: serde_json::Value, limit: usize
 
 fn source(read: &Read) -> String {
     let arguments: serde_json::Value = serde_json::from_str(&read.arguments).unwrap_or_default();
-    ["path", "url", "query"]
-        .iter()
-        .find_map(|key| arguments.get(key).and_then(|value| value.as_str()))
-        .unwrap_or(".")
-        .to_owned()
+    let text = |key| arguments.get(key).and_then(|value| value.as_str());
+    match (text("path").or(text("url")), text("query")) {
+        (Some(place), _) if place != "." => place.to_owned(),
+        (_, Some(query)) => format!("the search for “{query}”"),
+        (place, None) => place.unwrap_or(".").to_owned(),
+    }
 }
 
 fn now(sandbox: &Sandbox, read: &Read, limit: usize) -> String {
@@ -199,5 +200,15 @@ mod tests {
             before: String::new(),
         };
         assert_eq!(source(&read), "http://example.org/release");
+
+        let search = |arguments: &str| {
+            source(&Read {
+                arguments: arguments.to_owned(),
+                ..read.clone()
+            })
+        };
+        assert_eq!(search(r#"{"query":"timeout"}"#), "the search for “timeout”");
+        assert_eq!(search(r#"{"query":"x","path":"."}"#), "the search for “x”");
+        assert_eq!(search(r#"{"query":"x","path":"src"}"#), "src");
     }
 }
