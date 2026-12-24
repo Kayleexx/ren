@@ -77,7 +77,7 @@ If you send a message while a task is working, it waits its turn. To get an answ
 ### Make and manage agents
 
 - `/new sora Help me research storage` creates an agent.
-- Press `t` on Home (or type `/team`) to see your team: what each one is doing, what it may use and what it remembers. There, `enter` talks, `t` shows tasks, `m` memory, `p` permissions, `e` edits, `+` adds one.
+- Press `↑` on Home (or type `/team`) to see your team: what each one is doing, what it may use and what it remembers. There, `enter` talks, `t` shows tasks, `m` memory, `p` permissions, `e` edits, `+` adds one.
 - `ctrl+t` opens a side list of agents next to your chat.
 - `/ask @sora read the config` gives part of your work to Sora. The report comes back to your chat.
 
@@ -107,7 +107,7 @@ On a broken result's task page:
 Ren tells you at the bottom of the screen. Press `ctrl+a` to answer.
 
 - `o` allows it once, `a` always allows it, `d` says no, `esc` decides later.
-- `/inbox` lists everything waiting and what happened while you were away. `l` puts something off, `x` clears finished news.
+- `/activity` lists what needs you, what is running and what finished. `l` puts something off.
 - `/permissions` shows and changes what each agent may do.
 
 Nothing is ever approved for you.
@@ -215,6 +215,30 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-The code is in `crates/`: `cli` is the `ren` command and terminal screen, `daemon` is `rend`, `core` does the work, and `protocol` is how they talk.
+### How it fits together
+
+```
+ren (screen and commands)  --  rend.sock  --  rend (background program)
+                                                |
+                          scheduler -> agent loop -> model provider
+                                |            |
+                            ren.db      read-only tools
+```
+
+| Crate | What it holds |
+|---|---|
+| `protocol` | The messages `ren` and `rend` exchange |
+| `daemon` | `rend`: the socket and its clients |
+| `core` | Everything that does the work |
+| `cli` | The `ren` command and the terminal screen |
+
+Inside `crates/core/src`:
+
+- `storage/` is the only code that touches the database. Each change is one transaction, and published migrations are never edited.
+- `scheduler.rs` picks which task runs next. A task holds a claim, so after a crash it resumes once and steps already recorded are not repeated.
+- `harness.rs` is the loop: build the context, call the model, check the reply, run tools, save.
+- `model/` has one interface, `ModelProvider`, with an OpenAI-style and an Anthropic implementation. `tests/providers.rs` runs the same checks against each supported provider with a fake server.
+- `tool/` reads files inside the workspace and nowhere else unless you allow a folder.
+- `watch.rs` and `kept.rs` notice when a saved answer stops being true, without calling a model.
 
 No license has been chosen yet, so all rights are reserved.
