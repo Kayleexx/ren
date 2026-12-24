@@ -1551,6 +1551,28 @@ async fn allowing_a_folder_once_covers_the_rest_of_that_task_only() -> TestResul
     Ok(())
 }
 
+#[tokio::test]
+async fn a_goal_tool_called_by_an_ordinary_task_is_refused_not_fatal() -> TestResult {
+    for name in ["progress", "stop_helper"] {
+        let script = json!([
+            { "role": "tool", "contains": "only for a goal", "reply": reply("carried on") },
+            { "role": "user", "reply": calls(name, json!({ "call": "x", "updates": [
+                { "id": "r1", "text": "t", "state": "pending" } ] })) }
+        ]);
+        let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+        let client = fixture.start().await?;
+        let run = client.submit("main", "hello").await?;
+        let report = client.finished(run).await?;
+        assert_eq!(
+            report.run.result.as_deref(),
+            Some("carried on"),
+            "{report:?}"
+        );
+        client.runtime.shutdown().await;
+    }
+    Ok(())
+}
+
 async fn marked(client: &Client, run: protocol::RunId) -> Result<bool, Box<dyn std::error::Error>> {
     let Response::Report(report) = client.call(Request::Inspect { run }).await? else {
         return Err("no report".into());

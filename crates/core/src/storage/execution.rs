@@ -333,6 +333,12 @@ impl Database {
                     );
                     refuse(tx, execution, record.id, &request.call.id, &refusal)?;
                     Gate::Refused
+                } else if matches!(request.tool, Some("progress" | "stop_helper"))
+                    && !super::objective::coordinator(tx, execution.run)?
+                {
+                    let refusal = format!("{} is only for a goal", request.call.name);
+                    refuse(tx, execution, record.id, &request.call.id, &refusal)?;
+                    Gate::Refused
                 } else if let Some(tool) = request.tool {
                     match authorize_in(tx, execution, record.id, tool)? {
                         Authorization::Allowed => Gate::Run(record.id),
