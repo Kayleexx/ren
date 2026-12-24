@@ -20,7 +20,9 @@ const MESSAGE_BYTES: usize = 32 * 1024;
 // CROSS JOIN keeps `runs` outermost, so listing walks newest first and stops at the limit.
 pub(super) const SELECT_RUN: &str =
     "SELECT r.id, a.name, r.input, r.status, r.result, r.error, r.created_at, r.parent_run,
-        (SELECT wait_reason FROM tasks WHERE run_id = r.id), r.generation > 0, r.outdated
+        (SELECT wait_reason FROM tasks WHERE run_id = r.id), r.generation > 0,
+        r.outdated OR coalesce((SELECT json_extract(k.verdict_json, '$.holding')
+            IN ('changed', 'broken') FROM kept k WHERE k.run_id = r.id), 0)
     FROM runs r CROSS JOIN sessions s ON s.id = r.session_id
     CROSS JOIN agents a ON a.id = s.agent_id";
 

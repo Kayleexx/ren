@@ -1421,8 +1421,10 @@ async fn a_folder_outside_the_project_is_asked_about_read_watched_and_closed() -
 
     std::fs::write(&file, "billing port 8000 heliotrope\n")?;
     broken(&client, 1).await?;
+    assert!(marked(&client, run).await?, "the task list says so");
     std::fs::write(&file, line)?;
     broken(&client, 0).await?;
+    assert!(!marked(&client, run).await?);
 
     client
         .call(Request::SetPermission {
@@ -1479,6 +1481,13 @@ async fn allowing_a_folder_once_covers_the_rest_of_that_task_only() -> TestResul
     let again = first_question(&client).await?;
     assert_eq!(again.folder, asked.folder, "a new task asks again");
     Ok(())
+}
+
+async fn marked(client: &Client, run: protocol::RunId) -> Result<bool, Box<dyn std::error::Error>> {
+    let Response::Report(report) = client.call(Request::Inspect { run }).await? else {
+        return Err("no report".into());
+    };
+    Ok(report.run.outdated)
 }
 
 async fn first_question(
