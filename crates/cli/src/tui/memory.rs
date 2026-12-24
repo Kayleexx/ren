@@ -331,6 +331,7 @@ impl MemoryPage {
         let shown = self.loaded.as_ref().and_then(|l| l.detail.as_ref());
         if let KeyCode::Char(key @ ('y' | 'n' | 'e' | 'f' | 'p' | 'u' | 't')) = code
             && self.wide.get()
+            && self.mode != Mode::Connections
             && shown.is_some_and(|d| Some(d.memory.id) == self.selected())
         {
             self.open = self.selected();
