@@ -110,7 +110,10 @@ pub(crate) fn folder_of(path: &Path) -> Option<PathBuf> {
         Component::Normal(name) => name.to_str().is_none_or(forbidden),
         _ => false,
     });
-    (!broad && !hidden).then_some(folder)
+    let kernel = ["/proc", "/sys", "/dev"]
+        .iter()
+        .any(|top| folder.starts_with(top));
+    (!broad && !hidden && !kernel).then_some(folder)
 }
 
 pub(crate) fn outside(root: &Path, arguments: &str) -> Option<String> {
@@ -943,6 +946,18 @@ mod tests {
     use std::{fs, os::unix::fs::symlink};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn kernel_folders_are_never_offered() {
+        for path in [
+            "/proc/self/environ",
+            "/proc/self/status",
+            "/sys/class",
+            "/dev/shm",
+        ] {
+            assert_eq!(folder_of(Path::new(path)), None, "{path}");
+        }
+    }
 
     #[test]
     fn settings_files_are_read_as_written_and_source_files_are_not_mistaken_for_them() -> TestResult
