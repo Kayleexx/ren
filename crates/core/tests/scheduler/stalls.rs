@@ -18,6 +18,7 @@ pub(super) fn budget() -> Budget {
         deadline: None,
         helpers: 2,
         review: false,
+        grows: false,
     }
 }
 

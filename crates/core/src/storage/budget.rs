@@ -275,7 +275,7 @@ fn elapsed(intervals: &[(i64, i64)]) -> (i64, i64) {
     (active, worker)
 }
 
-pub(super) fn check(tx: &Tx<'_>, run: RunId, reserve: u64) -> Result<Option<Limit>, StorageError> {
+fn reached(tx: &Tx<'_>, run: RunId, reserve: u64) -> Result<Option<Limit>, StorageError> {
     let scope = scope(tx, run)?;
     let limits = limits(tx, scope)?;
     let spent = spent(tx, scope)?;
@@ -290,6 +290,17 @@ pub(super) fn check(tx: &Tx<'_>, run: RunId, reserve: u64) -> Result<Option<Limi
     } else {
         None
     })
+}
+
+pub(super) fn check(tx: &Tx<'_>, run: RunId, reserve: u64) -> Result<Option<Limit>, StorageError> {
+    let mut limit = reached(tx, run, reserve)?;
+    while let Some(hit) = limit
+        && let Scope::Objective(root) = scope(tx, run)?
+        && super::objective::grow(tx, root, hit)?
+    {
+        limit = reached(tx, run, reserve)?;
+    }
+    Ok(limit)
 }
 
 pub(super) fn time_left(tx: &Tx<'_>, run: RunId) -> Result<i64, StorageError> {

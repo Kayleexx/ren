@@ -144,6 +144,7 @@ impl Database {
             deadline: None,
             helpers: 2,
             review: false,
+            grows: false,
         };
         let broken: Vec<String> = self
             .verdict(run)?

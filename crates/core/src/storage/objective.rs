@@ -1,5 +1,5 @@
 use super::{
-    Database, Execution, StorageError, Tx, budget,
+    Database, Execution, Limit, StorageError, Tx, budget,
     execution::{append, owned, run_status, set_task},
     finish::finish,
     parse_id,
@@ -49,6 +49,28 @@ const LISTED_WHOLE: usize = 12;
 const SETTLED_TEXT: usize = 60;
 const RECENT_READS: u32 = 400;
 
+const GROWTHS: u32 = 2;
+
+pub(super) fn grow(tx: &Tx<'_>, root: RunId, limit: Limit) -> Result<bool, StorageError> {
+    let column = match limit {
+        Limit::Tokens => "tokens",
+        Limit::Calls => "calls",
+        _ => return Ok(false),
+    };
+    let done = requirements(tx, root)?
+        .iter()
+        .filter(|r| r.state == RequirementState::Done && !r.removed)
+        .count() as i64;
+    let grown = tx.execute(
+        &format!(
+            "UPDATE objectives SET {column} = {column} * 2, grows = grows - 1, grown_done = ?2
+             WHERE run_id = ?1 AND grows > 0 AND grown_done < ?2"
+        ),
+        params![root.to_string(), done],
+    )?;
+    Ok(grown > 0)
+}
+
 pub(super) fn create(
     tx: &Tx<'_>,
     run: RunId,
@@ -60,7 +82,8 @@ pub(super) fn create(
         .map_err(|reason| StorageError::rejected(ErrorKind::InvalidInput, reason))?;
     tx.execute(
         "INSERT INTO objectives (run_id, goal, tokens, calls, active_ms, deadline_at, helpers,
-             created_at, review) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+             created_at, review, grows)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             run.to_string(),
             goal,
@@ -70,7 +93,8 @@ pub(super) fn create(
             budget.deadline.map(|at| at.0),
             budget.helpers,
             tx.now().0,
-            budget.review
+            budget.review,
+            if budget.grows { GROWTHS } else { 0 }
         ],
     )?;
     Ok(())
@@ -444,6 +468,11 @@ fn view(tx: &Tx<'_>, root: RunId, detailed: bool) -> Result<Option<ObjectiveView
             deadline: deadline.map(Timestamp),
             helpers,
             review,
+            grows: tx.query_row(
+                "SELECT grows > 0 FROM objectives WHERE run_id = ?1",
+                [root.to_string()],
+                |row| row.get(0),
+            )?,
         },
         spent: Spent {
             tokens: spent.tokens,

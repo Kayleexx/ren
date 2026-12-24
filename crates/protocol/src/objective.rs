@@ -10,6 +10,9 @@ pub struct Budget {
     pub helpers: u32,
     #[serde(default)]
     pub review: bool,
+    /// Whether it may raise its own token and call limits while it keeps finishing parts.
+    #[serde(default)]
+    pub grows: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +48,7 @@ impl Preset {
             deadline: None,
             helpers: if model.is_local() { 2 } else { 4 },
             review: false,
+            grows: model.is_local(),
         }
     }
 }

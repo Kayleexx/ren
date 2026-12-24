@@ -184,6 +184,7 @@ async fn an_objective_runs_a_thousand_turns_with_a_bounded_prompt() -> TestResul
         deadline: None,
         helpers: 1,
         review: false,
+        grows: false,
     };
     let run = client
         .start("main", "read the book page by page", Some(budget))
@@ -413,6 +414,7 @@ pub(super) fn budget(calls: u64) -> Budget {
         deadline: None,
         helpers: 2,
         review: false,
+        grows: false,
     }
 }
 
@@ -1738,5 +1740,62 @@ async fn a_redo_that_fails_is_not_tried_again() -> TestResult {
     };
     assert!(blocked.contains("did not finish"), "{blocked}");
     assert_eq!(runs().await?.len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_limit_grows_only_while_parts_are_being_finished() -> TestResult {
+    let part = |id: &str, state: &str| {
+        json!({ "id": id, "text": format!("part {id}"), "state": state,
+                "evidence": ["heliotrope"] })
+    };
+    let steps = json!([
+        call("a", "read_file", json!({ "path": "note.txt" })),
+        call(
+            "b",
+            "progress",
+            json!({ "updates": [part("r1", "done"),
+            { "id": "r2", "text": "part r2", "state": "pending" }] })
+        ),
+        call("c", "progress", json!({ "updates": [part("r2", "done")] })),
+        reply("both done")
+    ]);
+    let once = |reply: &serde_json::Value| json!({ "times": 1, "reply": reply });
+    let script = steps.as_array().into_iter().flatten().map(once).collect();
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), serde_json::Value::Array(script))?;
+    let client = fixture.start().await?;
+    let growing = Budget {
+        grows: true,
+        ..budget(2)
+    };
+    let run = client.start("main", "two parts", Some(growing)).await?;
+    let report = client.finished(run).await?;
+    let objective = report.objective.ok_or("no objective")?;
+    assert_eq!(
+        report.run.status,
+        RunState::Completed,
+        "{:?}",
+        objective.stop
+    );
+    assert_eq!(objective.budget.calls, Some(4));
+
+    let script = json!([{ "reply": call("x", "calculate", json!({ "expression": "1+1" })) }]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let growing = Budget {
+        grows: true,
+        ..budget(2)
+    };
+    let run = client.start("main", "going nowhere", Some(growing)).await?;
+    let stopped = loop {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let Response::Report(report) = client.call(Request::Inspect { run }).await? else {
+            return Err("no report".into());
+        };
+        if let Some(objective) = report.objective.filter(|o| o.stop.is_some()) {
+            break objective;
+        }
+    };
+    assert_eq!(stopped.budget.calls, Some(2));
     Ok(())
 }

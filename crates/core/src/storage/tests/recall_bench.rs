@@ -301,6 +301,7 @@ async fn tool_commits_under_mixed_load() -> TestResult {
                     deadline: None,
                     helpers: 1,
                     review: false,
+                    grows: false,
                 };
                 let (run, _) = db.submit_with(
                     workspace,

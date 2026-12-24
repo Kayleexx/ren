@@ -30,6 +30,7 @@ pub(super) fn steer(
                     deadline: None,
                     helpers: b.helpers,
                     review: b.review,
+                    grows: b.grows,
                 },
             })
         }
@@ -456,6 +457,11 @@ pub(super) fn card(
     for line in [
         format!("up to {} tokens", grouped(budget.tokens)),
         format!("up to {calls} model calls"),
+        if budget.grows {
+            "up to 4× more while it keeps finishing parts".to_owned()
+        } else {
+            "these limits stay as they are".to_owned()
+        },
         format!("up to {} of working time", minutes(budget.active_secs)),
         format!("{} helpers at once", budget.helpers),
         if review {
