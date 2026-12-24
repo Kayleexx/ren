@@ -224,3 +224,17 @@ fn dense_text_is_not_mistaken_for_prose() {
     assert!(estimate(&"9f86d081884c7d659a2feaa0c55ad015".repeat(10)) >= 320);
     assert!(estimate(&"the quick brown fox ".repeat(100)) <= 700);
 }
+
+#[test]
+fn the_date_is_told_in_calendar_terms() {
+    for (seconds, expected) in [
+        (0, "Thu 1970-01-01"),
+        (951_782_400, "Tue 2000-02-29"),
+        (1_798_070_400, "Thu 2026-12-24"),
+        (1_798_761_599, "Thu 2026-12-31"),
+        (1_798_761_600, "Fri 2027-01-01"),
+    ] {
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+        assert_eq!(super::today(at), expected);
+    }
+}
