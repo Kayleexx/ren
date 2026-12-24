@@ -145,12 +145,14 @@ pub(super) fn lines(
         (">", "v")
     };
     let failed = &turn.failed;
+    let pending = |n: usize| turn.unfinished.contains(&n);
     let mut at = 0;
     for group in groups(&turn.tools) {
         let first = at;
         at += group.calls.len();
         let lost = failed.iter().filter(|n| (first..at).contains(*n)).count();
         let (mark, note) = match lost {
+            0 if (first..at).any(pending) => (g.ellipsis, String::new()),
             0 => (g.done, String::new()),
             _ if group.calls.len() == 1 => (g.failed, String::new()),
             _ => (g.failed, format!(" {} {lost} failed", g.sep)),
@@ -194,6 +196,8 @@ pub(super) fn lines(
         for (offset, (call, args)) in group.calls.iter().enumerate() {
             let mark = if failed.contains(&(first + offset)) {
                 g.failed
+            } else if pending(first + offset) {
+                g.ellipsis
             } else {
                 " "
             };

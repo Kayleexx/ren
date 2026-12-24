@@ -265,6 +265,7 @@ fn a_snapshot_for_the_agent_left_behind_changes_nothing() -> TestResult {
             content: "main's answer".into(),
             tools: vec![],
             failed: Vec::new(),
+            unfinished: Vec::new(),
         }]),
         activity: None,
     };

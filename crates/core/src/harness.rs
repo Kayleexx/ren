@@ -488,8 +488,13 @@ impl Harness<'_> {
         let changed = self
             .governor
             .run_tool(TOOL_TIMEOUT, move || {
+                let unknown: std::collections::BTreeSet<_> = sources
+                    .iter()
+                    .filter(|source| !crate::kept::reachable(&sandbox, &source.arguments))
+                    .map(|source| source.note.clone())
+                    .collect();
                 let mut holds = std::collections::BTreeMap::new();
-                for source in &sources {
+                for source in sources.iter().filter(|s| !unknown.contains(&s.note)) {
                     let holds = holds
                         .entry(source.note.clone())
                         .or_insert((source.stale, false));
@@ -644,6 +649,9 @@ fn changed(sandbox: &Sandbox, keys: &[String], observed: &Observed, limit: usize
         origin: None,
         extra: None,
     };
+    if !crate::kept::reachable(sandbox, &observed.arguments) {
+        return false;
+    }
     let now = tool::execute(sandbox, &call, limit);
     let now = now.unwrap_or_else(|error| format!("error: {error}"));
     redact(&now, keys.iter().map(String::as_str)) != observed.before

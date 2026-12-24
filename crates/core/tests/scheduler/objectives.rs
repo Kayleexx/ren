@@ -1400,6 +1400,39 @@ async fn a_kept_result_notices_by_itself_when_a_cited_file_changes() -> TestResu
 }
 
 #[tokio::test]
+async fn an_answer_from_a_folder_allowed_once_is_not_called_outdated_later() -> TestResult {
+    let outer = tempfile::Builder::new().prefix("shared").tempdir()?;
+    let file = outer.path().canonicalize()?.join("ports.txt");
+    std::fs::write(&file, "billing port 9443\n")?;
+    let script = json!([
+        { "role": "user", "seen": "[outdated", "reply": reply("flagged") },
+        { "role": "user", "contains": "read the port", "times": 1,
+          "reply": calls("read_file", json!({ "path": file.to_string_lossy() })) },
+        { "role": "tool", "reply": reply("the port is 9443") },
+        { "role": "user", "reply": reply("plain") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client.submit("main", "read the port").await?;
+    let asked = first_question(&client).await?;
+    assert_eq!(unfinished(&client).await?, [0], "nothing has been read yet");
+    client
+        .call(Request::Decide {
+            operation: asked.operation,
+            decision: Decision::AllowOnce,
+        })
+        .await?;
+    client.finished(run).await?;
+    assert_eq!(unfinished(&client).await?, [0usize; 0]);
+    let later = client.submit("main", "thanks").await?;
+    let report = client.finished(later).await?;
+    assert_eq!(report.run.result.as_deref(), Some("plain"));
+    assert!(!marked(&client, run).await?);
+    client.runtime.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_folder_outside_the_project_is_asked_about_read_watched_and_closed() -> TestResult {
     let outer = tempfile::Builder::new().prefix("shared").tempdir()?;
     let notes = outer.path().canonicalize()?;
@@ -1467,6 +1500,14 @@ async fn a_folder_outside_the_project_is_asked_about_read_watched_and_closed() -
         "a closed folder is not read"
     );
     broken(&client, 0).await?;
+    client
+        .call(Request::SetPermission {
+            workspace: client.workspace,
+            agent: protocol::AgentName::main(),
+            tool: format!("folder:{}", notes.display()),
+            permission: protocol::Permission::Ask,
+        })
+        .await?;
     Ok(())
 }
 
@@ -1483,6 +1524,7 @@ async fn allowing_a_folder_once_covers_the_rest_of_that_task_only() -> TestResul
     );
     let read = call("p2", "read_file", json!({ "path": file.to_string_lossy() }));
     let script = json!([
+        { "role": "user", "contains": "again", "times": 1, "reply": list },
         { "seen": "heliotrope", "reply": reply("the port is 9443"), "times": 1 },
         { "seen": "ports.txt", "reply": read, "times": 1 },
         { "reply": list }
@@ -1514,6 +1556,21 @@ async fn marked(client: &Client, run: protocol::RunId) -> Result<bool, Box<dyn s
         return Err("no report".into());
     };
     Ok(report.run.outdated)
+}
+
+async fn unfinished(client: &Client) -> Result<Vec<usize>, Box<dyn std::error::Error>> {
+    let request = Request::Conversation {
+        workspace: client.workspace,
+        agent: protocol::AgentName::main(),
+    };
+    let Response::Conversation(messages) = client.call(request).await? else {
+        return Err("no conversation".into());
+    };
+    Ok(messages
+        .into_iter()
+        .find(|message| !message.tools.is_empty())
+        .ok_or("no step")?
+        .unfinished)
 }
 
 async fn first_question(

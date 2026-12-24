@@ -21,7 +21,7 @@ fn run(sandbox: &Sandbox, name: &str, arguments: serde_json::Value, limit: usize
 
 fn source(read: &Read) -> String {
     let arguments: serde_json::Value = serde_json::from_str(&read.arguments).unwrap_or_default();
-    ["path", "query"]
+    ["path", "url", "query"]
         .iter()
         .find_map(|key| arguments.get(key).and_then(|value| value.as_str()))
         .unwrap_or(".")
@@ -33,15 +33,18 @@ fn now(sandbox: &Sandbox, read: &Read, limit: usize) -> String {
     run(sandbox, &read.tool, arguments, limit)
 }
 
+pub(crate) fn reachable(sandbox: &Sandbox, arguments: &str) -> bool {
+    let arguments: serde_json::Value = serde_json::from_str(arguments).unwrap_or_default();
+    arguments
+        .get("path")
+        .and_then(|p| p.as_str())
+        .is_none_or(|path| sandbox.reaches(path))
+}
+
 pub(crate) fn readable(sandbox: &Sandbox, kept: &Kept) -> bool {
-    kept.reads.iter().all(|read| {
-        let arguments: serde_json::Value =
-            serde_json::from_str(&read.arguments).unwrap_or_default();
-        arguments
-            .get("path")
-            .and_then(|p| p.as_str())
-            .is_none_or(|path| sandbox.reaches(path))
-    })
+    kept.reads
+        .iter()
+        .all(|read| reachable(sandbox, &read.arguments))
 }
 
 pub(crate) fn pages(kept: &Kept) -> impl Iterator<Item = &Read> {
@@ -179,5 +182,22 @@ pub(crate) fn check(sandbox: &Sandbox, kept: Kept, seen: &mut Seen, at: Timestam
         auto: false,
         blocked: None,
         checked_at: at,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_changed_page_is_named_by_its_address() {
+        let read = Read {
+            call: "c1".to_owned(),
+            under: None,
+            tool: "web_fetch".to_owned(),
+            arguments: r#"{"url":"http://example.org/release"}"#.to_owned(),
+            before: String::new(),
+        };
+        assert_eq!(source(&read), "http://example.org/release");
     }
 }

@@ -151,6 +151,8 @@ pub struct MessageView {
     /// Which of `tools` were refused or failed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failed: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unfinished: Vec<usize>,
     pub report: Option<ReportView>,
 }
 

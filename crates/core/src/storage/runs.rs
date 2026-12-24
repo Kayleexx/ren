@@ -266,10 +266,10 @@ impl Database {
              ORDER BY 6 DESC, 7 DESC",
         )?;
         let mut rows = statement.query([agent.id.to_string()])?;
-        let mut refused = self.connection.prepare_cached(
-            "SELECT tool_call_id FROM session_messages INDEXED BY session_messages_by_run
+        let mut answered = self.connection.prepare_cached(
+            "SELECT tool_call_id, content LIKE 'error: %' FROM session_messages INDEXED BY session_messages_by_run
              WHERE run_id = ?1 AND seq > ?2 AND role = 'tool' AND superseded = 0
-                 AND content LIKE 'error: %' AND seq < coalesce(
+                 AND seq < coalesce(
                      (SELECT min(seq) FROM session_messages INDEXED BY session_messages_by_run
                       WHERE run_id = ?1 AND seq > ?2 AND role = 'assistant' AND superseded = 0),
                      9223372036854775807)",
@@ -287,16 +287,20 @@ impl Database {
                 None => Vec::new(),
             };
             let tools = calls.iter().map(crate::model::ToolCall::summary).collect();
-            let errors: Vec<String> = if calls.is_empty() {
+            let results: Vec<(String, bool)> = if calls.is_empty() {
                 Vec::new()
             } else {
                 let at = params![row.get::<_, String>(0)?, row.get::<_, i64>(6)?];
-                refused
-                    .query_map(at, |row| row.get(0))?
+                answered
+                    .query_map(at, |row| Ok((row.get(0)?, row.get(1)?)))?
                     .collect::<Result<_, _>>()?
             };
+            let result = |at: usize| results.iter().find(|(id, _)| *id == calls[at].id);
             let failed = (0..calls.len())
-                .filter(|at| errors.contains(&calls[*at].id))
+                .filter(|at| result(*at).is_some_and(|(_, error)| *error))
+                .collect();
+            let unfinished = (0..calls.len())
+                .filter(|at| result(*at).is_none())
                 .collect();
             bytes += content.len();
             if bytes > CONVERSATION_BYTES {
@@ -317,6 +321,7 @@ impl Database {
                 content,
                 tools,
                 failed,
+                unfinished,
             });
         }
         messages.reverse();
