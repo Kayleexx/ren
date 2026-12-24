@@ -116,7 +116,10 @@ impl Database {
                 };
                 let sql = format!(
                     "WITH hits AS MATERIALIZED (SELECT rowid, {LEXICAL_SCORE} AS score FROM memory_text
-                                   WHERE memory_text MATCH ?2)
+                                   WHERE memory_text MATCH ?2
+                                   UNION ALL SELECT seq, 0 FROM knowledge_annotations
+                                   WHERE instr(subject_alias || ' ' || predicate || ' ' || object_alias,
+                                               ?4) > 0)
                      SELECT {COLUMNS} FROM hits
                      CROSS JOIN memory_revisions r ON r.seq = hits.rowid
                      CROSS JOIN memories m ON m.id = r.memory_id {revision}
@@ -126,7 +129,10 @@ impl Database {
                 );
                 let mut statement = self.connection.prepare(&sql)?;
                 statement
-                    .query_map(params![workspace.to_string(), terms, limit], raw)?
+                    .query_map(
+                        params![workspace.to_string(), terms, limit, query.to_lowercase()],
+                        raw,
+                    )?
                     .collect::<Result<Vec<_>, _>>()?
             }
             None => {

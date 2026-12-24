@@ -485,3 +485,23 @@ fn periods_from_separate_notes_read_together_and_only_overlaps_are_disputed() ->
     assert_eq!(disputed, ["mysql", "sqlite"]);
     Ok(())
 }
+
+#[test]
+fn a_connection_note_is_found_by_the_words_written_in_it() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    let note = private(
+        "graph: gateway=Edge Gateway | depends_on | cache=Cache",
+        "main",
+    )?;
+    let note = db.remember(workspace, &note, request(1))?;
+    for query in ["Edge Gateway", "cache", "depends_on"] {
+        let found = db.memories(workspace, Some(query), false, 10)?;
+        assert_eq!(found.len(), 1, "{query}");
+        assert_eq!(found[0].id, note.id, "{query}");
+    }
+    assert!(
+        db.memories(workspace, Some("nowhere"), false, 10)?
+            .is_empty()
+    );
+    Ok(())
+}
