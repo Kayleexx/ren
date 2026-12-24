@@ -339,7 +339,7 @@ fn runs_lists_by_state_previews_the_chosen_task_and_follows_ctrl_l() -> TestResu
     let listed = screen(&app, 140, 36)?;
     let at = |text: &str| listed.find(text);
     assert!(
-        at("RUNNING") < at("FINISHED") && at("FINISHED") < at("job 3"),
+        at("WORKING") < at("EARLIER") && at("EARLIER") < at("job 3"),
         "{listed}"
     );
     press(&mut app, KeyCode::Down);

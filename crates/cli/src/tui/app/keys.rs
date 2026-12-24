@@ -2,17 +2,32 @@ use super::*;
 
 impl App {
     pub(super) fn runs_key(&mut self, code: KeyCode) -> Vec<Effect> {
-        let found = tasks::matching(&self.runs, "");
+        let found = crate::tui::runs::listed(self, "");
         let last = found.len().saturating_sub(1);
         let at = self.run_index.min(last);
-        let chosen = found.get(at).map(|run| (run.id, run.status));
+        let needed = match found.get(at) {
+            Some(crate::tui::runs::Listed::Need { needed, .. }) => Some(*needed),
+            _ => None,
+        };
+        let chosen = found
+            .get(at)
+            .and_then(|item| item.run(self))
+            .map(|id| (id, self.runs.iter().find(|run| run.id == id)));
         self.run_index = at;
         match code {
             KeyCode::Up => self.run_index = at.saturating_sub(1),
             KeyCode::Down => self.run_index = (at + 1).min(last),
             KeyCode::Enter => {
+                if let Some(needed) = needed {
+                    return self.attend(needed);
+                }
                 if let Some((run, _)) = chosen {
                     return self.open(run, false);
+                }
+            }
+            KeyCode::Char('l') => {
+                if let Some(needed) = needed {
+                    self.attention.postpone(needed);
                 }
             }
             KeyCode::Char('c') => {
@@ -22,8 +37,8 @@ impl App {
                 }
             }
             KeyCode::Char('s') => {
-                if let Some((run, status)) = chosen
-                    && unfinished(status)
+                if let Some((run, Some(shown))) = chosen
+                    && unfinished(shown.status)
                 {
                     return self.open(run, true);
                 }

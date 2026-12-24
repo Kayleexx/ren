@@ -3,7 +3,7 @@ use super::{
     attention::Needed,
     inline::Asked,
     permissions::explained,
-    tasks,
+    runs,
     theme::{Theme, fit},
 };
 use protocol::{ActivityKind, RunId, state::RunState};
@@ -97,7 +97,7 @@ pub(super) fn entries(app: &App) -> Vec<Entry> {
             mark: Mark::Needs,
             age: None,
             who: format!("@{}", held.agent),
-            what: format!("no longer holds, {claims}: {}", quoted(&held.input)),
+            what: format!("no longer true, {claims}: {}", quoted(&held.input)),
             link: "open",
             click: Click::Run(held.run),
         });
@@ -315,7 +315,7 @@ impl App {
                 match self.view {
                     View::Memory => self.memory.pick(at),
                     View::Runs => {
-                        let last = tasks::matching(&self.runs, "").len().saturating_sub(1);
+                        let last = runs::listed(self, "").len().saturating_sub(1);
                         self.run_index = at.min(last);
                     }
                     View::Team => self.team_index = at.min(self.agents.len()),

@@ -3,7 +3,7 @@ use super::*;
 /// Palette actions as `(command, description)`.
 pub(super) const CANCELLING: &str = "cancelling…";
 
-pub(in crate::tui) const ACTIONS: [(&str, &str); 33] = [
+pub(in crate::tui) const ACTIONS: [(&str, &str); 34] = [
     (
         "goal",
         "long work: approve a budget once and ren keeps going",
@@ -38,6 +38,10 @@ pub(in crate::tui) const ACTIONS: [(&str, &str); 33] = [
     ("resume", "unfinished tasks: watch or stop"),
     ("permissions", "what each agent may do"),
     ("approvals", "answer what agents are asking"),
+    (
+        "activity",
+        "what needs you, what is running and what finished",
+    ),
     ("inbox", "what happened while you were away"),
     ("status", "daemon, model and this machine"),
     ("help", "keys and commands"),
@@ -85,20 +89,25 @@ pub(super) fn aliases(action: &str) -> &'static str {
         "memory" => "notes knowledge remember correct forget",
         "model" => "provider change llm",
         "permissions" => "allow deny access rules",
-        "inbox" => "activity notifications news",
+        "activity" => "inbox notifications news history runs resume previous work",
         "status" => "doctor runtime health",
         "detach" => "quit exit leave",
         _ => "",
     }
 }
 
+const OLDER: [&str; 5] = ["inbox", "runs", "history", "resume", "inspect"];
+
 pub(super) fn matching_actions(input: &str) -> Vec<(&'static str, &'static str)> {
     let word = input.split_whitespace().next().unwrap_or("");
     // Names that start with the word come first, then descriptions that mention it.
-    let named = ACTIONS
-        .into_iter()
-        .filter(|(name, _)| name.starts_with(word));
-    let described = ACTIONS.into_iter().filter(|(name, about)| {
+    let offered = || {
+        ACTIONS
+            .into_iter()
+            .filter(|(name, _)| !OLDER.contains(name) || *name == word)
+    };
+    let named = offered().filter(|(name, _)| name.starts_with(word));
+    let described = offered().filter(|(name, about)| {
         !name.starts_with(word) && (about.contains(word) || aliases(name).contains(word))
     });
     named.chain(described).collect()
@@ -127,7 +136,7 @@ impl App {
             "approvals" => {
                 (self.attention.needs() == 0).then(|| match attention::postponed(self).is_empty() {
                     true => "nothing is being asked",
-                    false => "you put it off; find it in /inbox",
+                    false => "you put it off; find it in /activity",
                 })
             }
             "context" => self.conversation.is_empty().then_some("no task here yet"),
@@ -189,9 +198,10 @@ impl App {
                     review: false,
                 });
             }
-            "inbox" => {
+            "activity" | "inbox" => {
                 self.attention.read = true;
-                self.overlay = Some(Overlay::Inbox { index: 0 });
+                self.show(View::Runs);
+                self.run_index = 0;
                 return self
                     .workspace
                     .iter()
@@ -299,9 +309,9 @@ impl App {
                 let shown = (self.view == View::Work).then(|| self.latest()).flatten();
                 self.show(View::Runs);
                 if let Some((run, _)) = shown {
-                    self.run_index = tasks::matching(&self.runs, "")
+                    self.run_index = crate::tui::runs::listed(self, "")
                         .iter()
-                        .position(|r| r.id == run)
+                        .position(|item| item.run(self) == Some(run))
                         .unwrap_or(0);
                     return self.open(run, false);
                 }

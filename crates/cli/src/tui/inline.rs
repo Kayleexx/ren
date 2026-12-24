@@ -2,7 +2,7 @@ use super::{
     app::{App, Click, Effect},
     attention::{readable, under},
     permissions::explained,
-    tasks,
+    runs,
     theme::{Theme, wrap},
 };
 use protocol::{
@@ -233,9 +233,9 @@ impl App {
             3 => self.open(run, false),
             _ => {
                 self.show(super::app::View::Runs);
-                self.run_index = tasks::matching(&self.runs, "")
+                self.run_index = runs::listed(self, "")
                     .iter()
-                    .position(|r| r.id == run)
+                    .position(|item| item.run(self) == Some(run))
                     .unwrap_or(0);
                 self.open(run, false)
             }

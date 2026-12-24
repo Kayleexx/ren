@@ -45,7 +45,9 @@ impl App {
             Some(Overlay::History { query, index }) => (query.as_str(), *index),
             _ => return None,
         };
-        let run = tasks::matching(&self.runs, query).get(index)?.id;
+        let run = crate::tui::runs::listed(self, query)
+            .get(index)?
+            .run(self)?;
         if self.peeking == Some(run) {
             return None;
         }

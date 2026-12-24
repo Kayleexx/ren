@@ -117,9 +117,9 @@ fn questions_news_and_delegated_work_come_from_records_and_need_a_deliberate_ans
     assert!(screen(&app, 100, 30)?.contains("1 update while you were away"));
 
     press(&mut app, KeyCode::Char('/'));
-    type_text(&mut app, "inbox");
+    type_text(&mut app, "activity");
     press(&mut app, KeyCode::Enter);
-    assert!(screen(&app, 100, 30)?.contains("@sora finished"));
+    assert!(matches!(app.view, crate::tui::app::View::Runs));
 
     let data = tempfile::tempdir()?;
     let workspace = WorkspaceId::new(Uuid::nil());
@@ -347,15 +347,15 @@ fn quiet_hides_finished_work_but_never_what_needs_the_user() -> TestResult {
     app.prefs.quiet = true;
     let shown = screen(&app, 100, 30)?;
     assert!(shown.contains("@main's objective stopped"), "{shown}");
-    app.act("inbox", "/inbox");
+    app.act("activity", "/activity");
     let shown = screen(&app, 100, 30)?;
     assert!(
-        shown.contains("NEEDS YOU") && shown.contains("ship it"),
+        shown.contains("NEEDS YOU") && shown.contains("ship"),
         "{shown}"
     );
     let effects = press(&mut app, KeyCode::Enter);
     assert!(
-        matches!(effects.as_slice(), [Effect::Open(_)]),
+        effects.iter().all(|e| matches!(e, Effect::Open(_))) && !effects.is_empty(),
         "{effects:?}"
     );
     assert_eq!(app.attention.needs(), 1);
@@ -410,11 +410,14 @@ fn something_put_off_stays_listed_survives_a_restart_and_is_never_answered() -> 
     let mut app = app()?;
     app.attention.load(data.path(), workspace);
     app.attention.apply(Some(view(vec![question.clone()])));
-    app.act("inbox", "/inbox");
+    app.act("activity", "/activity");
     let shown = screen(&app, 100, 30)?;
-    assert!(shown.contains("3 tasks"), "{shown}");
+    assert!(shown.contains("NEEDS YOU"), "{shown}");
     let effects = press(&mut app, KeyCode::Char('l'));
-    assert!(effects.is_empty(), "{effects:?}");
+    assert!(
+        effects.iter().all(|e| matches!(e, Effect::Open(_))),
+        "{effects:?}"
+    );
     let shown = screen(&app, 100, 30)?;
     assert!(
         shown.contains("LATER") && !shown.contains("NEEDS YOU"),
@@ -423,29 +426,19 @@ fn something_put_off_stays_listed_survives_a_restart_and_is_never_answered() -> 
     assert_eq!(app.attention.needs(), 0);
     assert_eq!(
         app.refusal("approvals"),
-        Some("you put it off; find it in /inbox")
+        Some("you put it off; find it in /activity")
     );
-    press(&mut app, KeyCode::Down);
-    press(&mut app, KeyCode::Enter);
-    assert!(
-        matches!(&app.overlay, Some(Overlay::History { query, .. }) if query == "@main "),
-        "a group opens every task in it"
-    );
-
     let mut reopened = self::app()?;
     reopened.attention.load(data.path(), workspace);
     reopened.attention.apply(Some(view(vec![question.clone()])));
     assert_eq!(reopened.attention.needs(), 0);
-    reopened.act("inbox", "/inbox");
+    reopened.act("activity", "/activity");
     let effects = press(&mut reopened, KeyCode::Char('l'));
-    assert!(effects.is_empty(), "{effects:?}");
+    assert!(
+        effects.iter().all(|e| matches!(e, Effect::Open(_))),
+        "{effects:?}"
+    );
     assert_eq!(reopened.attention.needs(), 1);
-    press(&mut reopened, KeyCode::Down);
-    assert!(press(&mut reopened, KeyCode::Char('x')).is_empty());
-    assert!(reopened.attention.items().is_empty());
-    assert_eq!(reopened.attention.approvals().len(), 1);
-
-    press(&mut reopened, KeyCode::Up);
     press(&mut reopened, KeyCode::Char('l'));
     reopened.attention.apply(Some(view(Vec::new())));
     reopened.attention.apply(Some(view(vec![question])));

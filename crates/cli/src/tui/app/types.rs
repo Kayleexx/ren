@@ -45,9 +45,6 @@ pub(in crate::tui) enum Overlay {
     ConfirmShutdown,
     /// The oldest open question.
     Question(OperationId),
-    Inbox {
-        index: usize,
-    },
     /// Latest tasks of every agent, narrowed by what is typed.
     History {
         query: String,

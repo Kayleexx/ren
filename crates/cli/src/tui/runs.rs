@@ -1,11 +1,13 @@
 use super::{
     app::{App, Click, Overlay, elapsed, unfinished},
+    attention::{self, Needed},
     kit,
     memory::ago,
     tasks,
-    theme::{Theme, fit},
+    theme::{Theme, fit, wrap},
 };
 use protocol::{RunId, RunView};
+use ratatui::crossterm::event::KeyCode;
 use ratatui::{
     Frame,
     layout::Rect,
@@ -38,13 +40,13 @@ pub(super) fn draw(app: &App, theme: &Theme, frame: &mut Frame<'_>, body: Rect) 
     let split = kit::split_rail(theme, frame, body, RAIL);
     let chosen = page.map_or(Chosen::At(index), |page| Chosen::Run(page.report.run.id));
     list(app, theme, frame, padded(split.rail), query, chosen, typing);
-    let found = tasks::matching(&app.runs, query);
+    let found = listed(app, query);
     let mut main = padded(split.main);
     main.width = main.width.min(118);
-    let preview = app
-        .peek
-        .as_deref()
-        .filter(|peek| found.get(index).is_some_and(|r| r.id == peek.report.run.id));
+    let preview = app.peek.as_deref().filter(|peek| {
+        let chosen = found.get(index).and_then(|item| item.run(app));
+        chosen == Some(peek.report.run.id)
+    });
     match (page, preview) {
         (Some(page), _) => tasks::draw_page(app, page, theme, frame, main, true),
         (None, Some(peek)) => tasks::draw_page(app, peek, theme, frame, main, false),
@@ -60,6 +62,68 @@ pub(super) fn draw(app: &App, theme: &Theme, frame: &mut Frame<'_>, body: Rect) 
         }
     }
     vec![split.joint]
+}
+
+pub(super) enum Listed<'a> {
+    Need {
+        needed: Needed,
+        label: String,
+        later: bool,
+    },
+    Run(&'a RunView),
+}
+
+impl Listed<'_> {
+    pub(super) fn run(&self, app: &App) -> Option<RunId> {
+        match self {
+            Self::Run(run) => Some(run.id),
+            Self::Need { needed, .. } => match *needed {
+                Needed::Answer(operation) => app.attention.approval(operation).map(|a| a.run),
+                Needed::Decide(run) | Needed::Broke(run) => Some(run),
+            },
+        }
+    }
+
+    fn group(&self) -> &'static str {
+        match self {
+            Self::Need { later: false, .. } => "  NEEDS YOU",
+            Self::Run(run) if unfinished(run.status) => "  WORKING",
+            Self::Run(_) => "  EARLIER",
+            Self::Need { later: true, .. } => "  LATER",
+        }
+    }
+}
+
+pub(super) fn listed<'a>(app: &'a App, query: &str) -> Vec<Listed<'a>> {
+    let found = tasks::matching(&app.runs, query);
+    if !query.is_empty() {
+        return found.into_iter().map(Listed::Run).collect();
+    }
+    let need = |later| {
+        move |(label, needed)| Listed::Need {
+            needed,
+            label,
+            later,
+        }
+    };
+    let now: Vec<Listed<'_>> = attention::needed(app)
+        .into_iter()
+        .map(need(false))
+        .collect();
+    let later: Vec<Listed<'_>> = attention::postponed(app)
+        .into_iter()
+        .map(need(true))
+        .collect();
+    let shown: Vec<RunId> = now
+        .iter()
+        .chain(&later)
+        .filter_map(|item| item.run(app))
+        .collect();
+    let rest = found
+        .into_iter()
+        .filter(|run| !shown.contains(&run.id))
+        .map(Listed::Run);
+    now.into_iter().chain(later).chain(rest).collect()
 }
 
 #[derive(Clone, Copy)]
@@ -79,7 +143,7 @@ fn list(
 ) {
     let g = theme.glyphs;
     let width = usize::from(area.width);
-    let found = tasks::matching(&app.runs, query);
+    let found = listed(app, query);
     let search = match (typing, query.is_empty()) {
         (false, true) => Line::styled("  / search tasks", theme.muted),
         (true, true) => Line::from(vec![
@@ -94,32 +158,48 @@ fn list(
     let mut lines = Vec::new();
     let mut spots = Vec::new();
     let mut at = 0;
-    let mut group = None;
-    for (position, run) in found.iter().enumerate() {
-        let running = unfinished(run.status);
-        if group != Some(running) {
-            group = Some(running);
+    let mut group = "";
+    for (position, item) in found.iter().enumerate() {
+        if group != item.group() {
+            group = item.group();
             if position > 0 {
                 lines.push(Line::default());
             }
-            let name = if running { "  RUNNING" } else { "  FINISHED" };
-            lines.push(kit::section(theme, name));
+            lines.push(kit::section(theme, group));
         }
         let selected = match chosen {
             Chosen::At(index) => index == position,
-            Chosen::Run(id) => id == run.id,
+            Chosen::Run(id) => item.run(app) == Some(id),
         };
         if selected {
             at = lines.len();
         }
-        spots.push((
-            lines.len(),
-            match chosen {
-                Chosen::At(_) => Click::Row(position),
-                Chosen::Run(_) => Click::Run(run.id),
-            },
-        ));
-        lines.push(row(app, theme, run, selected, width));
+        let click = match (chosen, item.run(app)) {
+            (Chosen::Run(_), Some(id)) => Click::Run(id),
+            _ => Click::Row(position),
+        };
+        spots.push((lines.len(), click));
+        match item {
+            Listed::Run(run) => lines.push(row(app, theme, run, selected, width)),
+            Listed::Need { label, later, .. } => {
+                let tone = if *later { theme.muted } else { theme.attention };
+                let mut parts = wrap(label, width.saturating_sub(6).max(6)).into_iter();
+                let head = vec![
+                    Span::styled(format!("{} ", g.alert), tone),
+                    Span::raw(parts.next().unwrap_or_default()),
+                ];
+                lines.push(kit::row(theme, selected, head, width));
+                if let Some(rest) = parts.next() {
+                    let rest = fit(&rest, width.saturating_sub(6), g.ellipsis);
+                    lines.push(Line::styled(format!("    {rest}"), theme.muted));
+                }
+            }
+        }
+        let next = found.get(position + 1).map(Listed::group);
+        if matches!(item, Listed::Need { .. }) && next != Some(group) {
+            spots.push((lines.len(), Click::Key(KeyCode::Char('l'))));
+            lines.push(Line::styled("    enter open, l later", theme.muted));
+        }
     }
     if found.is_empty() {
         let none = if app.runs.is_empty() {

@@ -242,8 +242,8 @@ impl App {
                 mut query,
                 mut index,
             } => {
-                let found = tasks::matching(&self.runs, &query);
-                let chosen = found.get(index).map(|run| run.id);
+                let found = crate::tui::runs::listed(self, &query);
+                let chosen = found.get(index).and_then(|item| item.run(self));
                 match key.code {
                     KeyCode::Up => index = index.saturating_sub(1),
                     KeyCode::Down => index = (index + 1).min(found.len().saturating_sub(1)),
@@ -358,45 +358,6 @@ impl App {
                     operation,
                     decision,
                 })]
-            }
-            Overlay::Inbox { mut index } => {
-                if key.code == KeyCode::Esc {
-                    return vec![];
-                }
-                let mut rows = attention::rows(self);
-                let last = rows.len().saturating_sub(1);
-                index = match key.code {
-                    KeyCode::Up => index.saturating_sub(1),
-                    KeyCode::Down => index + 1,
-                    _ => index,
-                }
-                .min(last);
-                self.overlay = Some(Overlay::Inbox { index });
-                if index >= rows.len() {
-                    return vec![];
-                }
-                match (rows.swap_remove(index), key.code) {
-                    (attention::Row::Need(needed), KeyCode::Enter) => self.attend(needed),
-                    (attention::Row::Need(needed), KeyCode::Char('l')) => {
-                        self.attention.postpone(needed);
-                        vec![]
-                    }
-                    (attention::Row::News(news), KeyCode::Enter) => {
-                        let run = &self.attention.items()[news.at].run;
-                        if news.runs.len() > 1 {
-                            let query = format!("@{} ", run.agent);
-                            self.overlay = Some(Overlay::History { query, index: 0 });
-                            return vec![];
-                        }
-                        let run = run.id;
-                        self.open(run, false)
-                    }
-                    (attention::Row::News(news), KeyCode::Char('x')) => {
-                        self.attention.dismiss(&news.runs);
-                        vec![]
-                    }
-                    _ => vec![],
-                }
             }
             Overlay::Palette(mut finder) => {
                 let mut items = finder.items(self);

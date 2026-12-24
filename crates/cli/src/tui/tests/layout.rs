@@ -297,7 +297,6 @@ fn every_screen_fits_every_size_with_awkward_text() -> TestResult {
             query: String::new(),
             index: 1,
         },
-        Overlay::Inbox { index: 0 },
     ] {
         app.overlay = Some(overlay);
         check(&app)?;

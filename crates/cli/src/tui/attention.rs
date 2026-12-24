@@ -139,12 +139,6 @@ impl Attention {
         pressing
     }
 
-    pub(super) fn dismiss(&mut self, runs: &[RunId]) {
-        if let Some(activity) = &mut self.activity {
-            activity.items.retain(|item| !runs.contains(&item.run.id));
-        }
-    }
-
     pub(super) fn approvals(&self) -> &[ApprovalView] {
         self.activity.as_ref().map_or(&[], |a| &a.approvals)
     }
@@ -194,7 +188,7 @@ impl Attention {
                     1 => "1 update".to_owned(),
                     n => format!("{n} updates"),
                 };
-                Some(format!("{what} while you were away {sep} /inbox"))
+                Some(format!("{what} while you were away {sep} /activity"))
             }
             [(agent, Needed::Answer(_))] => {
                 Some(format!("@{agent} needs your answer {sep} ctrl+a"))
@@ -203,9 +197,9 @@ impl Attention {
                 Some(format!("@{agent}'s objective stopped {sep} ctrl+a"))
             }
             [(agent, Needed::Broke(_))] => Some(format!(
-                "@{agent}'s kept result no longer holds {sep} ctrl+a"
+                "@{agent}'s kept result is no longer true {sep} ctrl+a"
             )),
-            several => Some(format!("{} things need you {sep} /inbox", several.len())),
+            several => Some(format!("{} things need you {sep} /activity", several.len())),
         }
     }
 
@@ -395,10 +389,7 @@ fn listed(app: &App) -> Vec<(String, Needed)> {
         (label, Needed::Decide(held.run))
     });
     let broken = app.attention.broken().iter().map(|held| {
-        let label = format!(
-            "@{} no longer holds, {} of {} broke: {}",
-            held.agent, held.broken, held.total, held.input
-        );
+        let label = format!("@{} no longer true: {}", held.agent, held.input);
         (label, Needed::Broke(held.run))
     });
     approvals.chain(stopped).chain(broken).collect()
@@ -444,71 +435,6 @@ pub(super) fn news(items: &[ActivityItem]) -> Vec<News> {
         }
     }
     groups
-}
-
-pub(super) enum Row {
-    Need(Needed),
-    News(News),
-}
-
-pub(super) fn rows(app: &App) -> Vec<Row> {
-    let needs = needed(app).into_iter().chain(postponed(app));
-    needs
-        .map(|(_, needed)| Row::Need(needed))
-        .chain(news(app.attention.items()).into_iter().map(Row::News))
-        .collect()
-}
-
-pub(super) fn inbox(
-    app: &App,
-    theme: &Theme,
-    width: usize,
-    room: usize,
-    chosen: usize,
-) -> Vec<Line<'static>> {
-    let (now, later) = (needed(app), postponed(app));
-    let total = now.len() + later.len();
-    let mut lines = Vec::new();
-    let mut shown = window(
-        chosen.min(total.saturating_sub(1)),
-        total,
-        room.saturating_sub(2).max(1),
-    );
-    let mut list = |lines: &mut Vec<Line<'static>>,
-                    heading: &str,
-                    all: &[(String, Needed)],
-                    first: usize,
-                    tone: Style| {
-        let visible: Vec<usize> = shown
-            .clone()
-            .filter(|at| (first..first + all.len()).contains(at))
-            .collect();
-        if visible.is_empty() {
-            return;
-        }
-        let heading = format!("{heading} {} {}", theme.glyphs.sep, all.len());
-        lines.push(Line::styled(heading, tone));
-        for at in visible {
-            let mark = if at == chosen {
-                format!("{} ", theme.glyphs.pointer)
-            } else {
-                "  ".to_owned()
-            };
-            let text = format!("{mark}{}", all[at - first].0);
-            lines.push(Line::styled(fit(&text, width, theme.glyphs.ellipsis), tone));
-        }
-        shown.start = shown.start.max(first);
-    };
-    list(&mut lines, "NEEDS YOU", &now, 0, theme.attention);
-    list(&mut lines, "LATER", &later, now.len(), theme.muted);
-    let news = chosen.checked_sub(total);
-    let room = room.saturating_sub(lines.len() + 1);
-    let after = away(app, theme, width, room, Some(news.unwrap_or(usize::MAX)));
-    if !lines.is_empty() && !after.is_empty() {
-        lines.push(Line::default());
-    }
-    lines.extend(after);
-    lines
 }
 
 pub(super) fn away(

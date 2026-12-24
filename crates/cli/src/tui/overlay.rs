@@ -418,32 +418,6 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
             spots = found;
             ("change the goal", lines)
         }
-        Overlay::Inbox { index } => {
-            let mut lines = attention::inbox(app, theme, rows.width, room, *index);
-            if lines.is_empty() {
-                lines.push(rows.muted("nothing new since your last visit"));
-            } else {
-                lines.push(Line::default());
-                let listed = attention::rows(app);
-                use ratatui::crossterm::event::KeyCode;
-                let mut shown = vec![("open", KeyCode::Enter)];
-                match listed.get(*index) {
-                    Some(attention::Row::Need(needed)) if app.attention.postponed(*needed) => {
-                        shown.push(("restore l", KeyCode::Char('l')));
-                    }
-                    Some(attention::Row::Need(_)) => shown.push(("later l", KeyCode::Char('l'))),
-                    Some(attention::Row::News(_)) => {
-                        shown.push(("dismiss x", KeyCode::Char('x')));
-                    }
-                    None => {}
-                }
-                shown.push(("back", KeyCode::Esc));
-                let (line, found) = super::objective::buttons(&rows, &shown);
-                lines.push(line);
-                spots = found;
-            }
-            ("inbox", lines)
-        }
         Overlay::Permissions(page) => (
             "permissions",
             permissions::lines(page, theme, readable(content).width, room),
