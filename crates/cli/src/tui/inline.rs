@@ -5,7 +5,10 @@ use super::{
     tasks,
     theme::{Theme, wrap},
 };
-use protocol::{ApprovalKind, ApprovalView, Decision, OperationId, ReportView, Request, RunId};
+use protocol::{
+    ApprovalKind, ApprovalView, Decision, OperationId, ReportView, Request, Role, RunId,
+    state::RunState,
+};
 use ratatui::{
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
     style::{Modifier, Style},
@@ -18,7 +21,11 @@ pub(super) type Hit = (usize, u16, u16, Click);
 pub(super) enum Asked {
     Approval(OperationId),
     Report(RunId),
+    Busy(RunId),
 }
+
+pub(super) const BUSY: &str = "busy or rate limited";
+const PATIENCE: u8 = 3;
 
 impl App {
     pub(super) fn pending_here(&self) -> Option<&ApprovalView> {
@@ -43,6 +50,15 @@ impl App {
             let names = names.iter().map(|n| (*n).to_owned()).collect();
             return Some((Asked::Approval(approval.operation), names));
         }
+        if let Some((run, failed)) = self.busy_here() {
+            let names: &[&str] = if failed {
+                &["Try again", "Switch model"]
+            } else {
+                &["Keep trying", "Switch model", "Stop"]
+            };
+            let names = names.iter().map(|n| (*n).to_owned()).collect();
+            return Some((Asked::Busy(run), names));
+        }
         let (run, report) = self.latest_report()?;
         let owner = &self.selected;
         Some((
@@ -55,6 +71,66 @@ impl App {
                 "Follow in activity".to_owned(),
             ],
         ))
+    }
+
+    fn busy_here(&self) -> Option<(RunId, bool)> {
+        let last = self.conversation.last()?.run;
+        let run = self.runs.iter().find(|run| run.id == last)?;
+        match run.status {
+            RunState::Failed => {
+                let busy = run.error.as_ref().is_some_and(|e| e.contains(BUSY));
+                busy.then_some((last, true))
+            }
+            RunState::Running | RunState::Waiting => {
+                let waited = self.live.get(&last).is_some_and(|l| l.busy >= PATIENCE);
+                waited.then_some((last, false))
+            }
+            RunState::Queued | RunState::Completed | RunState::Cancelled => None,
+        }
+    }
+
+    fn after_busy(&mut self, run: RunId, at: usize) -> Vec<Effect> {
+        let Some((_, failed)) = self.busy_here() else {
+            return Vec::new();
+        };
+        let said = self
+            .conversation
+            .iter()
+            .find(|m| m.run == run && m.role == Role::User)
+            .map(|m| m.content.clone())
+            .unwrap_or_default();
+        let goal = self
+            .conversation
+            .iter()
+            .filter(|m| m.run == run)
+            .flat_map(|m| &m.tools)
+            .any(|call| call.starts_with("progress"));
+        let again = if goal {
+            format!("/goal {said}")
+        } else {
+            said.clone()
+        };
+        let stop = Effect::Send(Request::Cancel { run });
+        match (failed, at) {
+            (true, 0) => self.send(self.selected.clone(), None, &said, None),
+            (false, 0) => {
+                if let Some(live) = self.live.get_mut(&run) {
+                    live.busy = 0;
+                }
+                Vec::new()
+            }
+            (_, 1) => {
+                self.composer.set(again);
+                self.typed();
+                self.onboard();
+                let mut effects = vec![Effect::Discover { refresh: false }];
+                if !failed {
+                    effects.push(stop);
+                }
+                effects
+            }
+            _ => vec![stop],
+        }
     }
 
     pub(super) fn focused(&self, asked: Asked) -> Option<usize> {
@@ -89,6 +165,7 @@ impl App {
                 return Some(match asked {
                     Asked::Approval(operation) => self.decide(operation, at),
                     Asked::Report(_) => self.follow_report(at),
+                    Asked::Busy(run) => self.after_busy(run, at),
                 });
             }
             _ => return None,
@@ -106,6 +183,7 @@ impl App {
                 match asked {
                     Asked::Approval(operation) => self.decide(operation, at),
                     Asked::Report(_) => self.follow_report(at),
+                    Asked::Busy(run) => self.after_busy(run, at),
                 }
             }
             _ => Vec::new(),
@@ -321,6 +399,48 @@ pub(super) fn report_actions(
         }
         _ => (Vec::new(), Vec::new()),
     }
+}
+
+pub(super) fn busy_actions(
+    app: &App,
+    theme: &Theme,
+    width: usize,
+) -> (Vec<Line<'static>>, Vec<Hit>) {
+    let Some((asked @ Asked::Busy(run), names)) = app.offer() else {
+        return (Vec::new(), Vec::new());
+    };
+    let failed = names.len() == 2;
+    let inner = width.saturating_sub(2).max(1);
+    let chosen = app.focused(asked);
+    let said = if failed {
+        "The model is busy. Your message is saved."
+    } else {
+        "The model is busy. Your task is saved."
+    };
+    let mut lines: Vec<Line<'static>> = wrap(said, inner)
+        .into_iter()
+        .map(|line| Line::styled(line, theme.attention))
+        .collect();
+    let first = lines.len();
+    let (rows, hits) = buttons(theme, &names, chosen, inner, |n| Click::Busy(run, n));
+    lines.extend(rows);
+    let hits = hits
+        .into_iter()
+        .map(|(line, x, width, click)| (first + line, x + 4, width, click))
+        .collect();
+    let about = match (failed, chosen) {
+        (true, Some(0)) => "Try again: sends the same message once more.",
+        (false, Some(0)) => "Keep trying: ren waits and carries on where it left off.",
+        (_, Some(1)) => "Switch model: puts your message back to send with another model.",
+        (_, Some(_)) => "Stop: ends this task.",
+        (_, None) => "left/right choose, then enter.",
+    };
+    lines.extend(
+        wrap(about, inner)
+            .into_iter()
+            .map(|line| Line::styled(line, theme.muted)),
+    );
+    (barred(theme, theme.attention, lines), hits)
 }
 
 pub(super) fn report_header(app: &App, theme: &Theme, report: &ReportView) -> Vec<Line<'static>> {

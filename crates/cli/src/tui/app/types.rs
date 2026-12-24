@@ -14,6 +14,7 @@ pub(in crate::tui) enum Click {
     Key(KeyCode),
     Ctrl(char),
     Act(&'static str),
+    Busy(RunId, usize),
     Picker,
     View(View),
     Tile(usize),
@@ -191,6 +192,7 @@ pub(in crate::tui) struct Live {
     pub activity: VecDeque<String>,
     pub earlier: usize,
     pub waiting: Option<String>,
+    pub busy: u8,
 }
 
 pub(super) const ACTIVITY_KEPT: usize = 200;

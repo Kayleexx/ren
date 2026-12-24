@@ -412,3 +412,46 @@ fn slash_now_alone_moves_the_waiting_message_ahead() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn a_busy_model_offers_to_wait_switch_or_stop() -> TestResult {
+    let id = RunId::new(Uuid::from_u128(1));
+    let why = "the model server is busy or rate limited (HTTP 429)";
+    let mut app = app()?;
+    let mut run = task(1, "main", RunState::Failed)?;
+    run.error = Some(why.to_owned());
+    app.runs = vec![run];
+    let mut asked = said(id, None);
+    asked.role = Role::User;
+    asked.content = "what port is it".to_owned();
+    asked.run_status = RunState::Failed;
+    app.conversation = vec![asked.clone()];
+    let shown = screen(&app, 110, 30)?;
+    for expected in ["The model is busy", "Try again", "Switch model"] {
+        assert!(shown.contains(expected), "{expected}\n{shown}");
+    }
+    press(&mut app, KeyCode::Right);
+    let effects = press(&mut app, KeyCode::Enter);
+    assert_eq!(
+        sent(submitted(&effects)).map(|sent| sent.2),
+        Some("what port is it")
+    );
+
+    let mut run = task(1, "main", RunState::Running)?;
+    run.waiting = Some("the model server is busy; trying again shortly".to_owned());
+    app.runs = vec![run];
+    app.conversation[0].run_status = RunState::Running;
+    app.live.entry(id).or_default().busy = 2;
+    assert!(!screen(&app, 110, 30)?.contains("Keep trying"));
+    app.live.entry(id).or_default().busy = 3;
+    assert!(screen(&app, 110, 30)?.contains("Keep trying"));
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Right);
+    }
+    let effects = press(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(effects.as_slice(), [Effect::Send(Request::Cancel { run })] if *run == id),
+        "{effects:?}"
+    );
+    Ok(())
+}

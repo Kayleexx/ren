@@ -65,7 +65,7 @@ impl App {
         self.select(agent)
     }
 
-    pub(super) fn send(
+    pub(in crate::tui) fn send(
         &mut self,
         agent: AgentName,
         helper: Option<AgentName>,

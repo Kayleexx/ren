@@ -515,6 +515,9 @@ impl App {
             }
             Update::DraftDiscarded { reason } => {
                 live.draft.clear();
+                if reason.contains(BUSY) {
+                    live.busy = live.busy.saturating_add(1);
+                }
                 let line = format!("retrying: {reason}");
                 if live.activity.back() != Some(&line) {
                     live.note(line);

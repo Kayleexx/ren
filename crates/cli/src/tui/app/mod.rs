@@ -19,7 +19,7 @@ use super::{
     chats::{self, Chats},
     composer::{Composer, Move},
     finder::{Finder, Item},
-    inline::Asked,
+    inline::{Asked, BUSY},
     inspector::Inspected,
     intent::{self, Intent},
     motion,
