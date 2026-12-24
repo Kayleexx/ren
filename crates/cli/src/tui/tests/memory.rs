@@ -238,7 +238,14 @@ fn a_short_screen_still_lists_the_notes() -> TestResult {
     let mut app = app()?;
     app.show(View::Memory);
     remembered(&mut app, MemoryStatus::Proposed)?;
+    if let Some(loaded) = app.memory.loaded.as_mut() {
+        loaded.learning.mode = protocol::LearningMode::On;
+        loaded.learning.review_first = true;
+        loaded.learning.last_error = Some("the model did not answer".to_owned());
+    }
     let shown = screen(&app, 34, 12)?;
     assert!(shown.contains("The database is"), "{shown}");
+    assert!(shown.contains("1 to review"), "{shown}");
+    assert!(shown.contains("y n"), "{shown}");
     Ok(())
 }

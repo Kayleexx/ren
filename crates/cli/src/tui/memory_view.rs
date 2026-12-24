@@ -201,6 +201,41 @@ fn filters(theme: &Theme, page: &MemoryPage, width: usize) -> Line<'static> {
     Line::from(spans)
 }
 
+fn summary(theme: &Theme, page: &MemoryPage, width: usize) -> Option<Line<'static>> {
+    let g = theme.glyphs;
+    let loaded = page.loaded.as_ref()?;
+    let view = &loaded.learning;
+    let proposals = loaded
+        .notes
+        .iter()
+        .filter(|n| n.status == MemoryStatus::Proposed)
+        .count();
+    let learning = view.mode != protocol::LearningMode::Off;
+    let parts = [
+        (proposals > 0).then(|| format!("{} {proposals} to review", g.alert)),
+        (learning && view.review_first).then(|| "dream y n".to_owned()),
+        (learning && view.dreaming).then(|| "dreaming D stops".to_owned()),
+        view.last_error
+            .as_deref()
+            .map(|problem| format!("problem: {}", fit(problem, width / 2, g.ellipsis))),
+        Some(format!("learning {}", view.mode.as_str())),
+    ];
+    let style = if proposals > 0 || view.last_error.is_some() {
+        theme.attention
+    } else {
+        theme.muted
+    };
+    let text = parts
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(&format!(" {} ", g.sep));
+    Some(Line::styled(
+        fit(&format!("  {text}"), width, g.ellipsis),
+        style,
+    ))
+}
+
 fn list(theme: &Theme, page: &MemoryPage, frame: &mut Frame<'_>, area: Rect) {
     let g = theme.glyphs;
     let width = usize::from(area.width);
@@ -319,7 +354,9 @@ fn list(theme: &Theme, page: &MemoryPage, frame: &mut Frame<'_>, area: Rect) {
     let height = usize::from(area.height);
     if height < head.len() + foot.len() + 3 {
         foot.truncate(mode_row + 1);
+        foot.drain(..mode_row);
         head.retain(|line| line.width() > 0);
+        foot.extend(summary(theme, page, width));
     }
     let room = height.saturating_sub(head.len() + foot.len() + 1);
     let rows = rows(theme, page, width, (room / 3).max(1));
