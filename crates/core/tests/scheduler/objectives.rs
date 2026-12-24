@@ -1577,3 +1577,48 @@ fn served(
     });
     Ok(base)
 }
+
+#[tokio::test]
+async fn a_redone_result_replaces_the_broken_one() -> TestResult {
+    let turn = |id: &str, quote: &str| {
+        json!([
+            call(
+                &format!("{id}a"),
+                "read_file",
+                json!({ "path": "note.txt" })
+            ),
+            call(
+                &format!("{id}b"),
+                "progress",
+                json!({ "updates": [
+                { "id": "r1", "text": "the word", "state": "done", "evidence": [quote] } ] })
+            ),
+            reply(quote)
+        ])
+    };
+    let (first, second) = (turn("x", "heliotrope"), turn("y", "vermilion"));
+    let once = |reply: &serde_json::Value| json!({ "times": 1, "reply": reply });
+    let steps = first.as_array().into_iter().chain(second.as_array());
+    let script = serde_json::Value::Array(steps.flatten().map(once).collect());
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client
+        .start("main", "what is the word", Some(budget(8)))
+        .await?;
+    client.finished(run).await?;
+    std::fs::write(fixture.temp.path().join("work/note.txt"), "vermilion")?;
+    broken(&client, 1).await?;
+    let again = "what is the word\n\nNo longer true, check again: the word";
+    let redo = client.start("main", again, Some(budget(8))).await?;
+    client.finished(redo).await?;
+    broken(&client, 0).await?;
+    let all = Request::Check {
+        workspace: client.workspace,
+        run: None,
+    };
+    let Response::Kept(kept) = client.call(all).await? else {
+        return Err("no kept list".into());
+    };
+    assert_eq!(kept.iter().map(|k| k.run).collect::<Vec<_>>(), [redo]);
+    Ok(())
+}

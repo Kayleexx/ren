@@ -7,6 +7,7 @@ use rusqlite::{OptionalExtension, params};
 use std::collections::BTreeMap;
 
 pub const MAX_KEPT: u32 = 1000;
+const REDO: &str = "\n\nNo longer true, check again:";
 
 #[derive(Clone, Debug)]
 pub struct Read {
@@ -45,7 +46,35 @@ pub(super) fn keep(tx: &Tx<'_>, run: RunId) -> Result<bool, StorageError> {
         "INSERT OR IGNORE INTO kept (run_id, kept_at) VALUES (?1, ?2)",
         params![run.to_string(), tx.now().0],
     )?;
+    replace_redone(tx, run)?;
     Ok(true)
+}
+
+fn replace_redone(tx: &Tx<'_>, run: RunId) -> Result<(), StorageError> {
+    let mut statement = tx.prepare_cached(
+        "WITH asked (id, agent, question) AS (
+             SELECT r.id, s.agent_id,
+                    substr(r.input, 1, instr(r.input || ?2, ?2) - 1)
+             FROM runs r JOIN sessions s ON s.id = r.session_id
+             WHERE r.id = ?1 OR r.id IN (SELECT run_id FROM kept
+                 WHERE json_extract(verdict_json, '$.holding') = 'broken'))
+         DELETE FROM kept WHERE run_id IN (
+             SELECT old.id FROM asked old JOIN asked new
+             ON new.id = ?1 AND old.id != ?1
+                 AND old.agent = new.agent AND old.question = new.question)
+         RETURNING run_id",
+    )?;
+    let dropped = statement
+        .query_map(params![run.to_string(), REDO], |row| {
+            row.get::<_, String>(0)
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for old in dropped {
+        tx.event(EventKind::KeptChanged {
+            run: parse_id(old)?,
+        })?;
+    }
+    Ok(())
 }
 
 fn reads(tx: &Tx<'_>, run: RunId) -> Result<Vec<Read>, StorageError> {

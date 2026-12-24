@@ -119,6 +119,7 @@ impl App {
                         vec![]
                     }
                     tasks::Act::Open(run) => self.open(run, false),
+                    tasks::Act::Redo(goal) => self.redo(agent, goal),
                     tasks::Act::Plan => {
                         if let Some(Overlay::Task(page)) = &self.overlay
                             && let Some(objective) = &page.report.objective

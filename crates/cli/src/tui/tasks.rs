@@ -87,6 +87,7 @@ pub(super) enum Act {
     Objective(RunId, protocol::ObjectiveAction),
     Continue(RunId),
     Keep(RunId),
+    Redo(String),
 }
 
 impl TaskPage {
@@ -159,6 +160,10 @@ impl TaskPage {
             KeyCode::Char('s') if unfinished(run.status) => self.confirming = true,
             KeyCode::Char('u') if resumable(run) => return Act::Continue(run.id),
             KeyCode::Char('k' | 'K') if keepable(run) => return Act::Keep(run.id),
+            KeyCode::Char('r') if keepable(run) && !broke(self.kept.as_deref()).is_empty() => {
+                let broken = broke(self.kept.as_deref()).join("; ");
+                return Act::Redo(format!("{}{REDO} {broken}", redone(&run.input)));
+            }
             KeyCode::Char('e') if unfinished(run.status) && self.report.objective.is_some() => {
                 return Act::Plan;
             }
@@ -176,6 +181,20 @@ impl TaskPage {
         }
         Act::Stay
     }
+}
+
+pub(super) const REDO: &str = "\n\nNo longer true, check again:";
+
+pub(super) fn redone(input: &str) -> &str {
+    input.split(REDO).next().unwrap_or(input)
+}
+
+fn broke(kept: Option<&KeptView>) -> Vec<&str> {
+    let items = kept.iter().flat_map(|kept| &kept.items);
+    items
+        .filter(|item| item.holding == Holding::Broken)
+        .map(|item| item.text.as_str())
+        .collect()
 }
 
 fn resumable(run: &RunView) -> bool {
@@ -265,7 +284,12 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
         } else {
             "watched"
         };
-        let title = format!("KEPT {} {how}", theme.glyphs.sep);
+        let redo = if broke(Some(kept)).is_empty() {
+            String::new()
+        } else {
+            format!(" {} r to redo", theme.glyphs.sep)
+        };
+        let title = format!("KEPT {} {how}{redo}", theme.glyphs.sep);
         lines.extend(plain(&title, theme.muted));
         for (item, line) in kept
             .items

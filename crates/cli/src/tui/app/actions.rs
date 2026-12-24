@@ -135,6 +135,27 @@ impl App {
         }
     }
 
+    pub(in crate::tui) fn redo(&mut self, agent: AgentName, goal: String) -> Vec<Effect> {
+        let base = tasks::redone(&goal);
+        let running = self.runs.iter().find(|run| {
+            run.agent == agent && unfinished(run.status) && tasks::redone(&run.input) == base
+        });
+        if let Some(run) = running.map(|run| run.id) {
+            return self.open(run, false);
+        }
+        if self.exploring {
+            return self.need_model("Choose a model to redo this.");
+        }
+        self.overlay = None;
+        let effects = self.select(agent);
+        self.overlay = Some(Overlay::Goal {
+            goal,
+            preset: 1,
+            review: false,
+        });
+        effects
+    }
+
     pub(in crate::tui) fn act(&mut self, action: &str, input: &str) -> Vec<Effect> {
         let mut arguments = input.split_whitespace().skip(1);
         match action {
