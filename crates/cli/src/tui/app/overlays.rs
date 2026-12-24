@@ -95,6 +95,11 @@ impl App {
                     }
                 }
             }
+            Overlay::Task(page) if key.code == KeyCode::Char('?') => {
+                self.under = Some(Box::new(page));
+                self.overlay = Some(Overlay::Help(0));
+                vec![]
+            }
             Overlay::Task(mut page) => {
                 // Ctrl+C backs out here; it never stops the task being read.
                 let code = if cancel { KeyCode::Esc } else { key.code };
@@ -142,11 +147,14 @@ impl App {
                         .collect(),
                 }
             }
-            ref other if cancel && !matches!(other, Overlay::Chats(_) | Overlay::Goal { .. }) => {
+            Overlay::Help(skip) => {
+                self.overlay = match self.scrolled(skip, key.code) {
+                    Some(skip) => Some(Overlay::Help(skip)),
+                    None => self.under.take().map(|page| Overlay::Task(*page)),
+                };
                 vec![]
             }
-            Overlay::Help(skip) => {
-                self.overlay = self.scrolled(skip, key.code).map(Overlay::Help);
+            ref other if cancel && !matches!(other, Overlay::Chats(_) | Overlay::Goal { .. }) => {
                 vec![]
             }
             Overlay::Status(lines, skip) => {

@@ -299,10 +299,12 @@ pub(super) fn lines(
     } else {
         String::new()
     };
-    lines.push(Line::from(vec![
-        Span::styled(format!("objective{revision} "), theme.strong),
-        Span::styled(state.0, state.1),
-    ]));
+    let head = format!("objective{revision} ");
+    let mut label = Span::styled(head.clone(), theme.strong);
+    for line in wrap(&state.0, width.saturating_sub(head.len())) {
+        lines.push(Line::from(vec![label, Span::styled(line, state.1)]));
+        label = Span::raw(" ".repeat(head.len()));
+    }
     if let Some(detail) = &objective.stop_detail {
         for line in wrap(detail, width.saturating_sub(2)) {
             lines.push(Line::styled(format!("  {line}"), theme.muted));

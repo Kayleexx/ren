@@ -432,6 +432,12 @@ fn the_budget_card_and_an_objective_page_fit_every_size_and_say_what_they_mean()
         models: Vec::new(),
         review: Some("supported by c4".to_owned()),
     });
+    if let Some(view) = &opened.objective {
+        let mut waiting = run.clone();
+        waiting.status = protocol::state::RunState::Waiting;
+        let lines = crate::tui::objective::lines(view, &waiting, &plain, 40);
+        assert!(lines.iter().all(|line| line.width() <= 40), "{lines:?}");
+    }
     app.overlay = Some(Overlay::Task(crate::tui::tasks::TaskPage::new(opened)));
     for theme in [&plain, &fancy] {
         for (width, height) in [(1, 1), (20, 6), (40, 12), (76, 24), (160, 44)] {

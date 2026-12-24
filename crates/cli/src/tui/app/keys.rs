@@ -115,6 +115,7 @@ impl App {
             None | Some(Overlay::Setup(_) | Overlay::NewAgent(_))
         );
         if page && control && key.code == KeyCode::Char('k') {
+            self.under = None;
             self.overlay = Some(Overlay::Palette(Box::default()));
             return vec![];
         }

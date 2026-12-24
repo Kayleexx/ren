@@ -67,6 +67,10 @@ fn any_task_is_found_read_and_stopped_without_typing_an_id() -> TestResult {
     // Plain answer first, then what it did, then the raw record.
     let summary = screen(&app, 100, 30)?;
     assert!(summary.contains("No answer yet.") && !summary.contains("Cargo.toml"));
+    press(&mut app, KeyCode::Char('?'));
+    assert!(screen(&app, 100, 30)?.contains("ctrl+w ctrl+u"));
+    press(&mut app, KeyCode::Esc);
+    assert!(screen(&app, 100, 30)?.contains("No answer yet."));
     press(&mut app, KeyCode::Char('d'));
     assert!(screen(&app, 100, 30)?.contains("read Cargo.toml"));
     press(&mut app, KeyCode::Char('d'));
