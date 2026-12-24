@@ -91,6 +91,7 @@ pub(super) enum Act {
 
 impl TaskPage {
     pub(super) fn new(report: Box<RunReport>) -> Self {
+        let kept = report.kept.clone().map(Box::new);
         Self {
             report,
             detail: Detail::default(),
@@ -98,7 +99,7 @@ impl TaskPage {
             helper: 0,
             confirming: false,
             lens: None,
-            kept: None,
+            kept,
         }
     }
 
@@ -259,7 +260,13 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
     lines.push(Line::from(head));
     lines.push(Line::default());
     if let Some(kept) = &page.kept {
-        lines.extend(plain("KEPT, checked just now without a model", theme.muted));
+        let how = if kept.unwatched {
+            "not watched, press k to check"
+        } else {
+            "watched"
+        };
+        let title = format!("KEPT {} {how}", theme.glyphs.sep);
+        lines.extend(plain(&title, theme.muted));
         for (item, line) in kept
             .items
             .iter()

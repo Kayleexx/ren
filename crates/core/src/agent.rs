@@ -19,6 +19,7 @@ use protocol::{
     SearchView, Update, WorkspaceId, state::RunState,
 };
 use std::{
+    collections::HashSet,
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -55,6 +56,7 @@ pub(crate) struct Inner {
     pub(crate) client: reqwest::Client,
     pub(crate) data_dir: PathBuf,
     pub(crate) learning_asked: tokio::sync::Notify,
+    pub(crate) unwatched: Mutex<HashSet<RunId>>,
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -72,6 +74,60 @@ fn storage_error(error: StorageError) -> ErrorBody {
     match error {
         StorageError::Rejected { kind, message } => refuse(kind, message),
         other => refuse(ErrorKind::Storage, other),
+    }
+}
+
+impl Inner {
+    pub(crate) async fn sandbox(&self, workspace: WorkspaceId) -> Result<Sandbox, ErrorBody> {
+        let root = self
+            .store
+            .call(move |db| db.workspace(workspace))
+            .await
+            .map_err(storage_error)?
+            .root;
+        Ok(Sandbox::new(root, self.data_dir.clone()))
+    }
+
+    pub(crate) async fn check(
+        &self,
+        workspace: WorkspaceId,
+        run: Option<RunId>,
+    ) -> Result<Vec<KeptView>, ErrorBody> {
+        let kept = self
+            .store
+            .call(move |db| db.kept(workspace, run))
+            .await
+            .map_err(storage_error)?;
+        if kept.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sandbox = self.sandbox(workspace).await?;
+        if !sandbox.is_present() {
+            return Err(refuse(
+                ErrorKind::Storage,
+                "the project folder cannot be read".to_owned(),
+            ));
+        }
+        let at = SystemClock.now();
+        let unwatched = lock(&self.unwatched).clone();
+        let views = tokio::task::spawn_blocking(move || {
+            let mut seen = crate::kept::Seen::new();
+            kept.into_iter()
+                .map(|kept| {
+                    let mut view = crate::kept::check(&sandbox, kept, &mut seen, at);
+                    view.unwatched = unwatched.contains(&view.run);
+                    view
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .map_err(|e| refuse(ErrorKind::Storage, e.to_string()))?;
+        let recorded = views.clone();
+        self.store
+            .call(move |db| recorded.iter().try_for_each(|view| db.record_check(view)))
+            .await
+            .map_err(storage_error)?;
+        Ok(views)
     }
 }
 
@@ -100,6 +156,7 @@ impl Runtime {
                 client: local::client()?,
                 data_dir,
                 learning_asked: tokio::sync::Notify::new(),
+                unwatched: Mutex::default(),
             }),
         };
         for agent in runtime.inner.store.call(Database::recover).await? {
@@ -109,6 +166,10 @@ impl Runtime {
             .inner
             .tasks
             .spawn(Arc::clone(&runtime.inner).learner());
+        runtime
+            .inner
+            .tasks
+            .spawn(Arc::clone(&runtime.inner).watcher());
         Ok(runtime)
     }
 
@@ -403,7 +464,9 @@ impl Runtime {
                     .map_err(storage_error)?;
                 Response::Run(view)
             }
-            Request::Check { workspace, run } => Response::Kept(self.check(workspace, run).await?),
+            Request::Check { workspace, run } => {
+                Response::Kept(self.inner.check(workspace, run).await?)
+            }
             Request::Hurry { run } => {
                 let (view, agent) = store
                     .call(move |db| {
@@ -646,50 +709,6 @@ impl Runtime {
         Ok(response)
     }
 
-    async fn sandbox(&self, workspace: WorkspaceId) -> Result<Sandbox, ErrorBody> {
-        let root = self
-            .inner
-            .store
-            .call(move |db| db.workspace(workspace))
-            .await
-            .map_err(storage_error)?
-            .root;
-        Ok(Sandbox::new(root, self.inner.data_dir.clone()))
-    }
-
-    async fn check(
-        &self,
-        workspace: WorkspaceId,
-        run: Option<RunId>,
-    ) -> Result<Vec<KeptView>, ErrorBody> {
-        let kept = self
-            .inner
-            .store
-            .call(move |db| db.kept(workspace, run))
-            .await
-            .map_err(storage_error)?;
-        if kept.is_empty() {
-            return Ok(Vec::new());
-        }
-        let sandbox = self.sandbox(workspace).await?;
-        let at = SystemClock.now();
-        let views = tokio::task::spawn_blocking(move || {
-            let mut seen = crate::kept::Seen::new();
-            kept.into_iter()
-                .map(|kept| crate::kept::check(&sandbox, kept, &mut seen, at))
-                .collect::<Vec<_>>()
-        })
-        .await
-        .map_err(|e| refuse(ErrorKind::Storage, e.to_string()))?;
-        let recorded = views.clone();
-        self.inner
-            .store
-            .call(move |db| recorded.iter().try_for_each(|view| db.record_check(view)))
-            .await
-            .map_err(storage_error)?;
-        Ok(views)
-    }
-
     async fn graph_evidence(
         &self,
         workspace: WorkspaceId,
@@ -700,7 +719,7 @@ impl Runtime {
         let Some(target) = target else {
             return Ok(None);
         };
-        let sandbox = self.sandbox(workspace).await?;
+        let sandbox = self.inner.sandbox(workspace).await?;
         let observing = target.observe(sandbox, &self.inner.governor);
         tokio::time::timeout(crate::tool::evidence::LIMIT, observing)
             .await
@@ -715,7 +734,7 @@ impl Runtime {
         query: String,
         scope: SearchScope,
     ) -> Result<SearchView, ErrorBody> {
-        let sandbox = self.sandbox(workspace).await?;
+        let sandbox = self.inner.sandbox(workspace).await?;
         let contents = scope == SearchScope::Everything;
         let wanted = query.clone();
         let files = tokio::task::spawn_blocking(move || sandbox.find(&wanted, contents))
@@ -773,7 +792,7 @@ impl Runtime {
         if references.is_empty() {
             return Ok(Vec::new());
         }
-        let sandbox = self.sandbox(workspace).await?;
+        let sandbox = self.inner.sandbox(workspace).await?;
         let name = agent.clone();
         let denied = self
             .inner

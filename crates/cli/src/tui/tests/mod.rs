@@ -124,6 +124,7 @@ fn download(name: &str, fit: Fit, recommended: bool) -> Download {
 
 fn report(run: protocol::RunView) -> Box<protocol::RunReport> {
     Box::new(protocol::RunReport {
+        kept: None,
         redone: 0,
         reason: None,
         repairs: Vec::new(),
@@ -331,6 +332,7 @@ fn file_found(app: &mut App, query: &str, path: &str) {
 
 fn asked(app: &mut App) -> TestResult {
     app.attention.apply(Some(protocol::ActivityView {
+        broken: Vec::new(),
         stopped: Vec::new(),
         proposals: 0,
         cursor: protocol::EventCursor(5),

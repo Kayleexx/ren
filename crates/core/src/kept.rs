@@ -147,6 +147,7 @@ pub(crate) fn check(sandbox: &Sandbox, kept: Kept, seen: &mut Seen, at: Timestam
             .max()
             .unwrap_or(Holding::Unproven),
         items,
+        unwatched: false,
         checked_at: at,
     }
 }

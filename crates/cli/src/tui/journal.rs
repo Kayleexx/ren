@@ -87,6 +87,21 @@ pub(super) fn entries(app: &App) -> Vec<Entry> {
             click: Click::Run(held.run),
         });
     }
+    for held in app.attention.broken() {
+        told.insert(held.run);
+        if app.attention.postponed(Needed::Broke(held.run)) {
+            continue;
+        }
+        let claims = format!("{} of {} broke", held.broken, held.total);
+        found.push(Entry {
+            mark: Mark::Needs,
+            age: None,
+            who: format!("@{}", held.agent),
+            what: format!("no longer holds, {claims}: {}", quoted(&held.input)),
+            link: "open",
+            click: Click::Run(held.run),
+        });
+    }
     for item in app.attention.items() {
         let (mark, what, link) = match item.kind {
             ActivityKind::Recovered => (Mark::Again, "carried on after an interruption", "open"),

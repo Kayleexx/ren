@@ -190,6 +190,9 @@ impl App {
                     Some(Overlay::Task(page)) if page.report.run.id == id => {
                         page.helper = page.helper.min(report.children.len().saturating_sub(1));
                         page.confirming &= unfinished(report.run.status);
+                        if let Some(kept) = &report.kept {
+                            page.kept = Some(Box::new(kept.clone()));
+                        }
                         page.report = report;
                     }
                     _ => {
@@ -451,7 +454,9 @@ impl App {
             .collect();
         // An open page follows the records it shows.
         match &self.overlay {
-            Some(Overlay::Task(page)) if unfinished(page.report.run.status) => {
+            Some(Overlay::Task(page))
+                if unfinished(page.report.run.status) || page.kept.is_some() =>
+            {
                 effects.push(Effect::Open(page.report.run.id));
             }
             Some(Overlay::Permissions(page)) => effects.push(Effect::Permissions {

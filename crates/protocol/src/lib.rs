@@ -52,8 +52,8 @@ pub use objective::{
 pub use request::{Request, Response};
 pub use view::{
     ActivityItem, ActivityKind, ActivityView, AgentView, ApprovalKind, ApprovalView, Avatar,
-    BlockState, BlockView, ContextView, DaemonStatus, Decision, MessageView, OwnModel, Permission,
-    PermissionView, RepairStep, RepairView, ReportView, Role, RunReport, RunStep, RunView, Spend,
-    StepAction, StoppedView, ToolStatus, Update, WorkspaceView,
+    BlockState, BlockView, BrokenView, ContextView, DaemonStatus, Decision, MessageView, OwnModel,
+    Permission, PermissionView, RepairStep, RepairView, ReportView, Role, RunReport, RunStep,
+    RunView, Spend, StepAction, StoppedView, ToolStatus, Update, WorkspaceView,
 };
 pub use work::{AttachmentView, FileHit, SearchScope, SearchView, SessionChange, SessionView};

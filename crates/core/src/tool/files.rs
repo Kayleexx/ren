@@ -453,6 +453,65 @@ impl Sandbox {
         Ok(true)
     }
 
+    pub(crate) fn is_present(&self) -> bool {
+        self.root.is_dir()
+    }
+
+    pub(crate) fn folders(&self, path: &str, deep: bool, limit: usize) -> (Vec<PathBuf>, bool) {
+        let Ok(mut start) = self.relative(path) else {
+            return (Vec::new(), true);
+        };
+        if let Ok((found, _)) = self.locate(path) {
+            start = found;
+        }
+        let is_folder = |at: &Path| {
+            self.open(at)
+                .and_then(|file| file.metadata().map_err(|e| e.to_string()))
+                .is_ok_and(|m| m.is_dir())
+        };
+        while !is_folder(&start) {
+            if !start.pop() {
+                return (Vec::new(), false);
+            }
+            if start.as_os_str().is_empty() {
+                start.push(".");
+            }
+        }
+        let mut found = Vec::new();
+        let mut pending = vec![(start, 0, ignore::Chain::new())];
+        while let Some((directory, depth, mut chain)) = pending.pop() {
+            if found.len() >= limit {
+                return (found, false);
+            }
+            found.push(if directory == Path::new(".") {
+                self.root.clone()
+            } else {
+                self.root.join(&directory)
+            });
+            if !deep {
+                continue;
+            }
+            self.rules_in(&directory, &mut chain);
+            let Ok(entries) = self.entries(&directory) else {
+                continue;
+            };
+            for (name, is_directory) in entries {
+                if !is_directory || depth >= MAX_DEPTH || GENERATED.contains(&name.as_str()) {
+                    continue;
+                }
+                let child = if directory == Path::new(".") {
+                    PathBuf::from(&name)
+                } else {
+                    directory.join(&name)
+                };
+                if !ignore::ignored(&chain, &child, true) {
+                    pending.push((child, depth + 1, chain.clone()));
+                }
+            }
+        }
+        (found, true)
+    }
+
     /// Every file under `start` in the order it is searched, and whether that is all of them.
     fn files(
         &self,

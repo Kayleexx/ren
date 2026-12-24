@@ -57,6 +57,7 @@ fn questions_news_and_delegated_work_come_from_records_and_need_a_deliberate_ans
             failed: Vec::new(),
         }]),
         activity: Some(protocol::ActivityView {
+            broken: Vec::new(),
             stopped: Vec::new(),
             proposals: 0,
             cursor: protocol::EventCursor(5),
@@ -201,6 +202,7 @@ fn enter_alone_never_answers_a_permission_question() -> TestResult {
     let run = RunId::new(Uuid::from_u128(1));
     app.conversation = vec![said(run, None)];
     app.attention.apply(Some(protocol::ActivityView {
+        broken: Vec::new(),
         stopped: Vec::new(),
         proposals: 0,
         cursor: protocol::EventCursor::START,
@@ -270,6 +272,7 @@ fn an_answer_only_ever_applies_to_the_request_on_screen() -> TestResult {
     asked(&mut app)?;
     control(&mut app, 'a');
     let replaced = protocol::ActivityView {
+        broken: Vec::new(),
         stopped: Vec::new(),
         proposals: 0,
         cursor: protocol::EventCursor(6),
@@ -323,6 +326,7 @@ fn quiet_hides_finished_work_but_never_what_needs_the_user() -> TestResult {
         },
     };
     let view = |stopped| protocol::ActivityView {
+        broken: Vec::new(),
         cursor: protocol::EventCursor(1),
         approvals: Vec::new(),
         stopped,
@@ -392,6 +396,7 @@ fn something_put_off_stays_listed_survives_a_restart_and_is_never_answered() -> 
         },
     };
     let view = |approvals| protocol::ActivityView {
+        broken: Vec::new(),
         cursor: protocol::EventCursor(1),
         approvals,
         stopped: Vec::new(),
@@ -467,6 +472,7 @@ fn a_goal_stopped_for_you_is_not_cancelled_by_clearing_a_draft_or_shown_as_worki
     }];
     app.conversation = vec![said(run, None)];
     app.attention.apply(Some(protocol::ActivityView {
+        broken: Vec::new(),
         proposals: 0,
         cursor: protocol::EventCursor::START,
         items: Vec::new(),

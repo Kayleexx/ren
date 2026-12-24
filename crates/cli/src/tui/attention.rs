@@ -6,8 +6,8 @@ use super::{
     theme::{Theme, fit, window, wrap},
 };
 use protocol::{
-    ActivityItem, ActivityKind, ActivityView, ApprovalKind, ApprovalView, Decision, EventCursor,
-    ObjectiveStop, OperationId, RunId, StoppedView, WorkspaceId, state::RunState,
+    ActivityItem, ActivityKind, ActivityView, ApprovalKind, ApprovalView, BrokenView, Decision,
+    EventCursor, ObjectiveStop, OperationId, RunId, StoppedView, WorkspaceId, state::RunState,
 };
 use ratatui::{
     crossterm::event::KeyCode,
@@ -106,6 +106,10 @@ impl Attention {
                     stop.map_or(("", 0), |held| (briefly(held.stop), held.episode));
                 format!("{run} {episode} {stop}")
             }
+            Needed::Broke(run) => {
+                let held = self.broken().iter().find(|held| held.run == run);
+                format!("{run} broke {}", held.map_or(0, |held| held.broken))
+            }
         }
     }
 
@@ -122,7 +126,11 @@ impl Attention {
             .stopped()
             .iter()
             .map(|held| (held.agent.clone(), Needed::Decide(held.run)));
-        approvals.chain(stopped).collect()
+        let broken = self
+            .broken()
+            .iter()
+            .map(|held| (held.agent.clone(), Needed::Broke(held.run)));
+        approvals.chain(stopped).chain(broken).collect()
     }
 
     fn pressing(&self) -> Vec<(protocol::AgentName, Needed)> {
@@ -194,8 +202,15 @@ impl Attention {
             [(agent, Needed::Decide(_))] => {
                 Some(format!("@{agent}'s objective stopped {sep} ctrl+a"))
             }
+            [(agent, Needed::Broke(_))] => Some(format!(
+                "@{agent}'s kept result no longer holds {sep} ctrl+a"
+            )),
             several => Some(format!("{} things need you {sep} /inbox", several.len())),
         }
+    }
+
+    pub(super) fn broken(&self) -> &[BrokenView] {
+        self.activity.as_ref().map_or(&[], |a| &a.broken)
     }
 
     pub(super) fn stopped(&self) -> &[StoppedView] {
@@ -379,7 +394,14 @@ fn listed(app: &App) -> Vec<(String, Needed)> {
         let label = format!("@{} {}: {}", held.agent, briefly(held.stop), held.goal);
         (label, Needed::Decide(held.run))
     });
-    approvals.chain(stopped).collect()
+    let broken = app.attention.broken().iter().map(|held| {
+        let label = format!(
+            "@{} no longer holds, {} of {} broke: {}",
+            held.agent, held.broken, held.total, held.input
+        );
+        (label, Needed::Broke(held.run))
+    });
+    approvals.chain(stopped).chain(broken).collect()
 }
 
 pub(super) const fn briefly(stop: ObjectiveStop) -> &'static str {
@@ -396,6 +418,7 @@ pub(super) const fn briefly(stop: ObjectiveStop) -> &'static str {
 pub(super) enum Needed {
     Answer(OperationId),
     Decide(RunId),
+    Broke(RunId),
 }
 
 pub(super) struct News {

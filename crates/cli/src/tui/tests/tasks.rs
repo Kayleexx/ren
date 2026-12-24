@@ -257,6 +257,7 @@ fn a_repair_is_shown_from_the_record_and_a_redone_helper_is_listed_once() -> Tes
         action,
     };
     let report = protocol::RunReport {
+        kept: None,
         run: parent,
         attempts: 1,
         recoveries: 0,

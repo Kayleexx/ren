@@ -1309,3 +1309,64 @@ async fn a_quote_sent_line_by_line_counts_only_when_the_lines_are_together() -> 
     assert!(requirement(&objective, "r3").is_err(), "{objective:?}");
     Ok(())
 }
+
+async fn broken(client: &Client, wanted: usize) -> TestResult<Vec<protocol::BrokenView>> {
+    for _ in 0..200 {
+        let request = Request::Activity {
+            workspace: client.workspace,
+            after: protocol::EventCursor::START,
+        };
+        let Response::Activity(view) = client.call(request).await? else {
+            return Err("no activity".into());
+        };
+        if view.broken.len() == wanted {
+            return Ok(view.broken);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    Err(format!("never saw {wanted} broken results").into())
+}
+
+#[tokio::test]
+async fn a_kept_result_notices_by_itself_when_a_cited_file_changes() -> TestResult {
+    let script = json!([
+        { "seen": "recorded r1", "reply": reply("the burst is 10") },
+        { "seen": "BURST", "reply": call("p2", "progress", json!({ "updates": [
+            { "id": "r1", "text": "the value of BURST_SIZE", "state": "done",
+              "evidence": ["pub const BURST_SIZE: u32 = 10;"] } ] })) },
+        { "reply": call("p1", "read_file", json!({ "path": "src/limits.rs" })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let folder = fixture.temp.path().join("work/src");
+    let file = folder.join("limits.rs");
+    let burst = "pub const BURST_SIZE: u32 = 10;\n";
+    std::fs::create_dir_all(&folder)?;
+    std::fs::write(&file, burst)?;
+    let client = fixture.start().await?;
+    let run = client
+        .start("main", "read the limits", Some(budget(8)))
+        .await?;
+    client.finished(run).await?;
+    broken(&client, 0).await?;
+
+    std::fs::write(folder.join("next"), "pub const BURST_SIZE: u32 = 25;\n")?;
+    std::fs::rename(folder.join("next"), &file)?;
+    let found = broken(&client, 1).await?;
+    assert_eq!((found[0].run, found[0].broken, found[0].total), (run, 1, 1));
+
+    std::fs::write(&file, burst)?;
+    broken(&client, 0).await?;
+
+    std::fs::remove_dir_all(&folder)?;
+    broken(&client, 1).await?;
+    std::fs::create_dir_all(&folder)?;
+    std::fs::write(&file, burst)?;
+    broken(&client, 0).await?;
+
+    client.runtime.shutdown().await;
+    drop(client);
+    std::fs::write(&file, "gone\n")?;
+    let client = fixture.start().await?;
+    broken(&client, 1).await?;
+    Ok(())
+}

@@ -278,12 +278,23 @@ pub struct ActivityItem {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrokenView {
+    pub run: RunId,
+    pub agent: AgentName,
+    pub input: String,
+    pub broken: u32,
+    pub total: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActivityView {
     /// Pass back to hear only what is newer.
     pub cursor: EventCursor,
     pub approvals: Vec<ApprovalView>,
     #[serde(default)]
     pub stopped: Vec<StoppedView>,
+    #[serde(default)]
+    pub broken: Vec<BrokenView>,
     pub items: Vec<ActivityItem>,
     #[serde(default)]
     pub proposals: u32,
@@ -394,4 +405,6 @@ pub struct RunReport {
     pub failures: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub objective: Option<crate::ObjectiveView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<crate::KeptView>,
 }

@@ -1,9 +1,12 @@
 use super::{Database, RunConfig, StorageError, Tx, objective, parse_id};
-use protocol::{AgentName, ErrorKind, KeptView, RunId, WorkspaceId, state::RunState};
+use protocol::{
+    AgentName, BrokenView, ErrorKind, EventKind, Holding, KeptView, RunId, WorkspaceId,
+    state::RunState,
+};
 use rusqlite::{OptionalExtension, params};
 use std::collections::BTreeMap;
 
-pub const MAX_KEPT: u32 = 100;
+pub const MAX_KEPT: u32 = 1000;
 
 #[derive(Clone, Debug)]
 pub struct Read {
@@ -135,6 +138,7 @@ impl Database {
             } else if !keep(tx, run)? {
                 return Err(refuse("too many results are kept; stop keeping one first"));
             }
+            tx.event(EventKind::KeptChanged { run })?;
             Ok(())
         })
     }
@@ -182,9 +186,81 @@ impl Database {
         })
     }
 
+    pub fn kept_runs(&self) -> Result<Vec<(WorkspaceId, RunId)>, StorageError> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT a.workspace_id, r.id FROM kept k JOIN runs r ON r.id = k.run_id
+             JOIN sessions s ON s.id = r.session_id JOIN agents a ON a.id = s.agent_id
+             WHERE r.withheld = 0",
+        )?;
+        let found = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        found
+            .into_iter()
+            .map(|(workspace, run)| Ok((parse_id(workspace)?, parse_id(run)?)))
+            .collect()
+    }
+
+    pub(super) fn broken(&self, workspace: WorkspaceId) -> Result<Vec<BrokenView>, StorageError> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT k.verdict_json FROM kept k JOIN runs r ON r.id = k.run_id
+             JOIN sessions s ON s.id = r.session_id JOIN agents a ON a.id = s.agent_id
+             WHERE a.workspace_id = ?1 AND r.withheld = 0
+               AND json_extract(k.verdict_json, '$.holding') = 'broken'
+             ORDER BY k.kept_at, r.rowid LIMIT 50",
+        )?;
+        let found = statement
+            .query_map([workspace.to_string()], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        found
+            .into_iter()
+            .map(|verdict| {
+                let view: KeptView = serde_json::from_str(&verdict)?;
+                let broken = view.items.iter().filter(|i| i.holding == Holding::Broken);
+                Ok(BrokenView {
+                    broken: u32::try_from(broken.count()).unwrap_or(u32::MAX),
+                    total: u32::try_from(view.items.len()).unwrap_or(u32::MAX),
+                    run: view.run,
+                    agent: view.agent,
+                    input: view.input,
+                })
+            })
+            .collect()
+    }
+
+    pub(super) fn verdict(&self, run: RunId) -> Result<Option<KeptView>, StorageError> {
+        let verdict: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT verdict_json FROM kept WHERE run_id = ?1",
+                [run.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(verdict.map(|v| serde_json::from_str(&v)).transpose()?)
+    }
+
     pub fn record_check(&mut self, view: &KeptView) -> Result<(), StorageError> {
         let verdict = serde_json::to_string(view)?;
         self.write(|tx| {
+            let before: Option<String> = tx
+                .query_row(
+                    "SELECT verdict_json FROM kept WHERE run_id = ?1",
+                    [view.run.to_string()],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .flatten();
+            let before: Option<KeptView> = before.map(|v| serde_json::from_str(&v)).transpose()?;
+            let same = before.as_ref().map_or(view.holding == Holding::Holds, |b| {
+                b.items == view.items && b.unwatched == view.unwatched
+            });
+            if !same {
+                tx.event(EventKind::KeptChanged { run: view.run })?;
+            }
             tx.execute(
                 "UPDATE kept SET checked_at = ?2, verdict_json = ?3 WHERE run_id = ?1",
                 params![view.run.to_string(), view.checked_at.0, verdict],

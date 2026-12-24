@@ -26,4 +26,6 @@ pub struct KeptView {
     pub holding: Holding,
     pub items: Vec<KeptItem>,
     pub checked_at: Timestamp,
+    #[serde(default)]
+    pub unwatched: bool,
 }

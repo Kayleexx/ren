@@ -31,6 +31,7 @@ pub enum EventKind {
     RunStarted { run: RunId },
     RunRecovered { run: RunId },
     RunCompleted { run: RunId },
+    KeptChanged { run: RunId },
     RunFailed { run: RunId },
     RunCancelled { run: RunId },
     RunWaiting { run: RunId },

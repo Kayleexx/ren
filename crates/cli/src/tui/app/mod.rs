@@ -383,7 +383,7 @@ impl App {
                 self.overlay = Some(Overlay::Question(operation));
                 vec![]
             }
-            attention::Needed::Decide(run) => self.open(run, false),
+            attention::Needed::Decide(run) | attention::Needed::Broke(run) => self.open(run, false),
         }
     }
 

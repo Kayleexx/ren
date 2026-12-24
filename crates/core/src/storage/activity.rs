@@ -65,6 +65,7 @@ impl Database {
             cursor,
             approvals,
             stopped: self.stopped(workspace)?,
+            broken: self.broken(workspace)?,
             items,
             proposals,
         })
@@ -197,6 +198,7 @@ impl Database {
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
         Ok(RunReport {
+            kept: self.verdict(run)?,
             redone,
             reason,
             repairs: self.repairs(run)?,
