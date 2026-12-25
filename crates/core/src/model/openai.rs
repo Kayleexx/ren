@@ -92,6 +92,7 @@ impl OpenAiModel {
         };
         let streaming = self.streaming;
         let body = exchange(call, &self.endpoint, self.key.as_ref(), |line| {
+            draft("");
             if streaming {
                 stream.line(line, draft)?;
             }

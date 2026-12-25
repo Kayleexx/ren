@@ -387,6 +387,7 @@ impl Inner {
             use_tools: connected.use_tools,
             governor: Arc::clone(&self.governor),
             local_model: connected.local,
+            silence: Duration::from_millis(self.silence.load(Ordering::Relaxed)),
             admission,
             woken,
             web: Arc::clone(&self.web),

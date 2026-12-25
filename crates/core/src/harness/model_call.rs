@@ -1,8 +1,12 @@
 use super::*;
+use crate::model;
+use protocol::ModelSettings;
+use std::sync::{Mutex, PoisonError};
 
 const MAX_RETRIES: u32 = 3;
 const MAX_TIGHTENING: u32 = 2;
 const MAX_CUTS: u32 = 2;
+const NO_REPLY: &str = "no reply yet";
 const PATIENCE: Duration = Duration::from_secs(2 * 60);
 const PATIENCE_IN_OBJECTIVE: Duration = Duration::from_secs(6 * 60 * 60);
 
@@ -71,6 +75,53 @@ impl Harness<'_> {
         }
     }
 
+    async fn unless_silent<T>(
+        &self,
+        execution: &Execution,
+        heard: &Mutex<Instant>,
+        generating: impl Future<Output = T>,
+    ) -> Result<T, String> {
+        let model = &execution.config.model;
+        let limit = match model {
+            ModelSettings::OpenaiCompatible {
+                streaming: false, ..
+            } => self.silence * 5 / 2,
+            _ => self.silence,
+        };
+        let note = self.silence / 12;
+        let mut noted = false;
+        tokio::pin!(generating);
+        loop {
+            tokio::select! {
+                answered = &mut generating => return Ok(answered),
+                () = tokio::time::sleep(note) => {}
+            }
+            let quiet = heard
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .elapsed();
+            if quiet >= limit
+                && (quiet >= self.silence * 5
+                    || !self.local_model
+                    || model::check(model).await.is_err())
+            {
+                let server = match model {
+                    ModelSettings::OpenaiCompatible { endpoint, .. } => endpoint.url().as_str(),
+                    ModelSettings::Mock { .. } => "the script",
+                };
+                return Err(format!(
+                    "no reply from the model server at {server} for {} seconds; check that it is \
+                     running, or pick another model with /model",
+                    quiet.as_secs()
+                ));
+            }
+            if (quiet >= note) != noted {
+                noted = !noted;
+                self.waiting(execution.run, noted.then_some(NO_REPLY));
+            }
+        }
+    }
+
     /// Calls the model, retrying transient failures a bounded number of times.
     pub(super) async fn generate(
         &self,
@@ -80,6 +131,7 @@ impl Harness<'_> {
         self.attach(execution).await?;
         let patient = self.read(execution, |db, e| db.in_objective(e)).await?;
         let mut retries = 0;
+        let mut silent = false;
         let mut broken = 0;
         let mut directly = false;
         let mut cuts = 0;
@@ -134,15 +186,25 @@ impl Harness<'_> {
                 if cuts > 0 {
                     ask_for_less(&mut request, self.provider.appends());
                 }
+                let heard = Mutex::new(Instant::now());
                 let draft = |text: &str| {
-                    self.gate.open();
-                    let text = text.to_owned();
-                    self.hub.publish(execution.run, Update::Draft { text });
+                    *heard.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+                    if !text.is_empty() {
+                        self.gate.open();
+                        let text = text.to_owned();
+                        self.hub.publish(execution.run, Update::Draft { text });
+                    }
                 };
                 if !self.local_model {
                     self.admission.release();
                 }
-                match self.provider.generate(&request, &draft).await {
+                let generating = self.provider.generate(&request, &draft);
+                let answered = self.unless_silent(execution, &heard, generating).await;
+                let answered = answered.unwrap_or_else(|reason| {
+                    silent = true;
+                    Err(ModelError::Interrupted(reason))
+                });
+                match answered {
                     Ok(mut response) => {
                         self.gate.open();
                         response.tool_calls.truncate(MAX_CALLS_ACCEPTED);
@@ -192,6 +254,10 @@ impl Harness<'_> {
                 },
             );
             match error {
+                ModelError::Interrupted(_) if silent && patient => {
+                    return Ok(Generated::Unavailable(reason));
+                }
+                ModelError::Interrupted(_) if silent => return failed(reason),
                 ModelError::Transient { .. } if patient || retries < MAX_RETRIES => retries += 1,
                 ModelError::Interrupted(_) if broken < MAX_RETRIES => {
                     broken += 1;

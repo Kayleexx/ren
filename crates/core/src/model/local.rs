@@ -38,7 +38,7 @@ fn client_with(env: impl Fn(&str) -> Option<String>) -> Result<Client, reqwest::
     let builder = Client::builder()
         .connect_timeout(Duration::from_secs(10))
         // Idle time between chunks; local models can be slow to produce the first one.
-        .read_timeout(Duration::from_secs(300))
+        .read_timeout(Duration::from_secs(600))
         // A redirect must not carry prompts or credentials to another host.
         .redirect(reqwest::redirect::Policy::none());
     // Loopback never goes through a proxy, or local inference would not be local.

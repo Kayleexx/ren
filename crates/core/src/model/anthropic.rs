@@ -141,7 +141,10 @@ impl AnthropicModel {
             authorize(call, self.key.as_ref()),
             &self.endpoint,
             self.key.as_ref(),
-            |line| stream.line(line, draft),
+            |line| {
+                draft("");
+                stream.line(line, draft)
+            },
         )
         .await?;
         stream.finish()

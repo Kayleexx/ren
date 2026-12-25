@@ -355,3 +355,131 @@ async fn slow_replies_from_one_server_leave_places_for_another() -> TestResult {
     client.finished(note).await?;
     client.all_rest().await
 }
+
+#[derive(Clone, Copy, PartialEq)]
+enum Server {
+    Hung,
+    Dripping,
+    SlowToStart,
+}
+
+fn serve(how: Server) -> TestResult<String> {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let endpoint = format!("http://{}/v1", listener.local_addr()?);
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            std::thread::spawn(move || -> std::io::Result<()> {
+                let mut reader = BufReader::new(stream.try_clone()?);
+                let mut stream = stream;
+                let (mut first, mut length) = (String::new(), 0);
+                reader.read_line(&mut first)?;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line)? <= 2 {
+                        break;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap_or_default();
+                    }
+                }
+                reader.read_exact(&mut vec![0; length])?;
+                if how == Server::Hung {
+                    std::thread::sleep(Duration::from_secs(60));
+                    return Ok(());
+                }
+                if first.starts_with("GET") {
+                    let body = r#"{"data":[{"id":"m"}]}"#;
+                    return write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                }
+                if how == Server::SlowToStart {
+                    std::thread::sleep(Duration::from_millis(1500));
+                }
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
+                )?;
+                for _ in 0..8 {
+                    if how == Server::Dripping {
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
+                    writeln!(
+                        stream,
+                        r#"data: {{"choices":[{{"delta":{{"content":"a"}}}}]}}"#
+                    )?;
+                }
+                writeln!(
+                    stream,
+                    "data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\ndata: [DONE]"
+                )
+            });
+        }
+    });
+    Ok(endpoint)
+}
+
+async fn answered_by(how: Server) -> TestResult<(RunReport, Vec<String>, Duration)> {
+    let fixture = Fixture::new(
+        Machine::with(4, 8 * GIB),
+        json!([{ "reply": reply("unused") }]),
+    )?;
+    let client = fixture.start().await?;
+    client
+        .runtime
+        .fail_silent_models_after(Duration::from_millis(600));
+    let model = ModelSettings::openai(
+        protocol::ModelName::try_from("m".to_owned())?,
+        protocol::Endpoint::try_from(serve(how)?)?,
+        None,
+    );
+    client
+        .call(Request::Setup {
+            root: fixture.temp.path().join("work"),
+            model,
+            make_default: true,
+        })
+        .await?;
+    let began = Instant::now();
+    let run = client.submit("main", "hello").await?;
+    let mut live = client.runtime.follow(run).await.map_err(|e| e.message)?;
+    let mut waited = Vec::new();
+    while let Some(update) = timeout(DEADLINE, live.next()).await? {
+        if let protocol::Update::Waiting {
+            reason: Some(reason),
+        } = update
+        {
+            waited.push(reason);
+        }
+    }
+    let took = began.elapsed();
+    Ok((client.finished(run).await?, waited, took))
+}
+
+#[tokio::test]
+async fn a_hung_model_server_fails_soon_with_the_reason_and_says_it_is_waiting() -> TestResult {
+    let (report, waited, took) = answered_by(Server::Hung).await?;
+    assert_eq!(report.run.status, RunState::Failed);
+    let error = report.run.error.unwrap_or_default();
+    assert!(
+        error.contains("no reply from the model server at http://127.0.0.1:"),
+        "{error}"
+    );
+    assert!(waited.iter().any(|w| w == "no reply yet"), "{waited:?}");
+    assert_eq!(report.spent.model_calls, 1, "a silent call is not repeated");
+    assert!(took < Duration::from_secs(12), "{took:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_model_still_sending_or_still_loading_is_not_cut_off() -> TestResult {
+    for how in [Server::Dripping, Server::SlowToStart] {
+        let (report, _, took) = answered_by(how).await?;
+        assert_eq!(report.run.result.as_deref(), Some("aaaaaaaa"));
+        assert!(took > Duration::from_millis(1400), "{took:?}");
+    }
+    Ok(())
+}

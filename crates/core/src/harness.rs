@@ -53,6 +53,7 @@ pub(crate) struct Harness<'a> {
     pub use_tools: bool,
     pub governor: Arc<Governor>,
     pub local_model: bool,
+    pub silence: Duration,
     pub woken: &'a Notify,
     pub web: Arc<Web>,
 }

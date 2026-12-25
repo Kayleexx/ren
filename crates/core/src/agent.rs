@@ -25,7 +25,10 @@ use std::{
     collections::HashSet,
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -41,6 +44,8 @@ pub enum StartError {
     #[error("cannot create the HTTP client: {0}")]
     Http(#[from] reqwest::Error),
 }
+
+const SILENCE: Duration = Duration::from_secs(2 * 60);
 
 #[derive(Clone, Debug)]
 pub struct Runtime {
@@ -61,6 +66,7 @@ pub(crate) struct Inner {
     pub(crate) learning_asked: tokio::sync::Notify,
     pub(crate) unwatched: Mutex<HashSet<RunId>>,
     pub(crate) web: Arc<crate::web::Web>,
+    pub(crate) silence: AtomicU64,
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -231,6 +237,11 @@ impl Inner {
 }
 
 impl Runtime {
+    pub fn fail_silent_models_after(&self, silence: Duration) {
+        let silence = silence.as_millis() as u64;
+        self.inner.silence.store(silence, Ordering::Relaxed);
+    }
+
     pub fn recheck_pages_every(&self, every: Duration) {
         self.inner.web.check_every(every);
     }
@@ -261,6 +272,7 @@ impl Runtime {
                 learning_asked: tokio::sync::Notify::new(),
                 unwatched: Mutex::default(),
                 web: Arc::default(),
+                silence: AtomicU64::new(SILENCE.as_millis() as u64),
             }),
         };
         for agent in runtime.inner.store.call(Database::recover).await? {
