@@ -687,8 +687,12 @@ fn kept_section(theme: &Theme, kept: &KeptView, width: usize) -> Vec<Line<'stati
     changed.sort_unstable();
     changed.dedup();
     let mut title = output::holding_word(kept.holding).to_owned();
-    if kept.holding != Holding::Holds && !changed.is_empty() {
-        title.push_str(&format!(" {} {} changed", g.sep, changed.join(", ")));
+    if !changed.is_empty() {
+        let how = match kept.holding {
+            Holding::Holds => ", but not the quoted lines",
+            _ => "",
+        };
+        title.push_str(&format!(" {} {} changed{how}", g.sep, changed.join(", ")));
     }
     if kept.unwatched {
         title.push_str(&format!(" {} not watched, press k to check", g.sep));

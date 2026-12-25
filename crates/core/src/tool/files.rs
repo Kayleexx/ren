@@ -45,6 +45,8 @@ const GENERATED: [&str; 6] = [
     "__pycache__",
     "venv",
 ];
+const SWEPT: usize = 256 * 1024;
+const OVERLAP: usize = 16 * 1024;
 const SEARCH_TIME: Duration = Duration::from_secs(8);
 pub(crate) const MISSING: &str = "no such file or directory";
 const SECRET_SUFFIXES: [&str; 5] = [".pem", ".key", ".p12", ".pfx", ".keystore"];
@@ -786,6 +788,58 @@ impl Sandbox {
             matches.push("[search stopped at its limit; narrow the path]".to_owned());
         }
         Ok(matches.join("\n"))
+    }
+
+    pub(crate) fn sweep(
+        &self,
+        path: &str,
+        mut each: impl FnMut(&str, usize) -> bool,
+    ) -> Result<bool, String> {
+        if let Some((_, rest, inner)) = self.mounted(path) {
+            return inner.sweep(&rest, each);
+        }
+        let (found, _) = self.locate(path)?;
+        let file = self.open(&found)?;
+        if !file.metadata().is_ok_and(|m| m.is_file()) {
+            return Err("not a regular file".to_owned());
+        }
+        let deadline = Instant::now() + SEARCH_TIME;
+        let (mut held, mut start, mut overlap) = (Vec::new(), 0, 0);
+        let mut show = |held: &[u8], start: u64, overlap: usize| {
+            let mut shown = held.to_vec();
+            stream::masked(&file, start, &mut shown, self.known())?;
+            let skip = String::from_utf8_lossy(&shown[..overlap]).len();
+            Ok::<_, String>(each(&String::from_utf8_lossy(&shown), skip))
+        };
+        let mut failed = None;
+        let ended = stream::pieces(&file, |piece| {
+            held.extend_from_slice(piece.bytes);
+            if held.len() < SWEPT || !piece.ends_line {
+                return held.len() < MAX_FILE_BYTES as usize;
+            }
+            match show(&held, start, overlap) {
+                Ok(true) => {}
+                Ok(false) => return false,
+                Err(error) => {
+                    failed = Some(error);
+                    return false;
+                }
+            }
+            let tail = held.len() - OVERLAP;
+            let lines = held[tail..].iter().position(|byte| *byte == b'\n');
+            let dropped = lines.map_or(held.len(), |at| tail + at + 1);
+            held.drain(..dropped);
+            start += dropped as u64;
+            overlap = held.len();
+            Instant::now() < deadline
+        })?;
+        if let Some(error) = failed {
+            return Err(error);
+        }
+        if ended && held.len() > overlap {
+            show(&held, start, overlap)?;
+        }
+        Ok(ended)
     }
 
     pub fn find(&self, query: &str, contents: bool) -> Vec<FileHit> {

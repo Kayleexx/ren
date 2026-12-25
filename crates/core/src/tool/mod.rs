@@ -428,7 +428,7 @@ pub(crate) fn omit_middle(text: &mut String, limit: usize) {
 pub(crate) fn matched(output: &str, text: &str) -> bool {
     output.lines().any(|line| {
         line.split_once(": ")
-            .is_some_and(|(_, shown)| shown.contains(text))
+            .is_some_and(|(_, shown)| crate::quote::contains_whole(shown, text))
     })
 }
 
