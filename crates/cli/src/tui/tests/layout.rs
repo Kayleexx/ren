@@ -8,6 +8,7 @@ fn renders_draft_memory_offline_and_sanitizes_output() -> TestResult {
 
     let run = RunId::new(Uuid::from_u128(1));
     app.update(Msg::Snapshot(Ok(Box::new(Snapshot {
+        workspace: None,
         activity: None,
         agent: AgentName::main(),
         agents: app.agents.clone(),
@@ -22,6 +23,7 @@ fn renders_draft_memory_offline_and_sanitizes_output() -> TestResult {
             parent: None,
             waiting: None,
             repaired: false,
+            unmet: false,
             outdated: false,
             kept: None,
         }],

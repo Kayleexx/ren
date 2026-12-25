@@ -14,8 +14,8 @@ use crate::{
     scheduler::Registry,
     secret::Secret,
     storage::Kept,
-    storage::{Database, StorageError, Store},
-    tool::{MISSING, Sandbox, references},
+    storage::{Database, StorageError, Store, moved},
+    tool::{MAX_REFERENCES, MISSING, Sandbox, references},
 };
 use protocol::{
     AgentName, AttachmentView, Endpoint, EnvVarName, ErrorBody, ErrorKind, KeptView, ModelSettings,
@@ -107,12 +107,34 @@ impl Inner {
         sandbox: &Sandbox,
         run: RunId,
     ) -> Result<Sandbox, ErrorBody> {
-        let folders = self
+        let allowed = self
             .store
-            .call(move |db| db.folders_of(run))
+            .call(move |db| db.allowed_for(run))
             .await
             .map_err(storage_error)?;
-        Ok(sandbox.with_folders(folders))
+        Ok(sandbox.allowing(allowed))
+    }
+
+    async fn recheck_notes(&self, workspace: WorkspaceId) -> Result<(), ErrorBody> {
+        let sources = self
+            .store
+            .call(move |db| db.workspace_sources(workspace))
+            .await
+            .map_err(storage_error)?;
+        let sandbox = self.sandbox(workspace).await?;
+        if sources.is_empty() || !sandbox.is_present() {
+            return Ok(());
+        }
+        let changed = tokio::task::spawn_blocking(move || moved(&sandbox, &sources))
+            .await
+            .map_err(|e| refuse(ErrorKind::Storage, e.to_string()))?;
+        if changed.is_empty() {
+            return Ok(());
+        }
+        self.store
+            .call(move |db| db.set_stale(&changed))
+            .await
+            .map_err(storage_error)
     }
 
     pub(crate) async fn check(
@@ -434,12 +456,15 @@ impl Runtime {
                     .map_err(storage_error)?;
                 Response::Workspace(view)
             }
-            Request::Resolve {
-                directory,
-                explicit,
-            } => Response::Workspace(
+            Request::Resolve { directory } => Response::Workspace(
                 store
-                    .call(move |db| db.resolve(&directory, explicit))
+                    .call(move |db| db.resolve(&directory))
+                    .await
+                    .map_err(storage_error)?,
+            ),
+            Request::DefaultWorkspace => Response::Workspace(
+                store
+                    .call(|db| db.default_workspace())
                     .await
                     .map_err(storage_error)?,
             ),
@@ -739,18 +764,24 @@ impl Runtime {
                 query,
                 history,
                 limit,
-            } => Response::Memories(
-                store
-                    .call(move |db| db.memories(workspace, query.as_deref(), history, limit))
-                    .await
-                    .map_err(storage_error)?,
-            ),
-            Request::Memory { workspace, memory } => Response::MemoryDetail(Box::new(
-                store
-                    .call(move |db| db.memory(workspace, memory))
-                    .await
-                    .map_err(storage_error)?,
-            )),
+            } => {
+                self.inner.recheck_notes(workspace).await?;
+                Response::Memories(
+                    store
+                        .call(move |db| db.memories(workspace, query.as_deref(), history, limit))
+                        .await
+                        .map_err(storage_error)?,
+                )
+            }
+            Request::Memory { workspace, memory } => {
+                self.inner.recheck_notes(workspace).await?;
+                Response::MemoryDetail(Box::new(
+                    store
+                        .call(move |db| db.memory(workspace, memory))
+                        .await
+                        .map_err(storage_error)?,
+                ))
+            }
             Request::Connections {
                 workspace,
                 agent,
@@ -979,8 +1010,13 @@ impl Runtime {
         tokio::task::spawn_blocking(move || {
             references
                 .into_iter()
-                .map(|reference| {
-                    let measured = if denied {
+                .enumerate()
+                .map(|(place, reference)| {
+                    let measured = if place >= MAX_REFERENCES {
+                        Err(format!(
+                            "one message can attach at most {MAX_REFERENCES} files"
+                        ))
+                    } else if denied {
                         Err(format!("@{agent} may not read files"))
                     } else {
                         sandbox.measure(&reference)

@@ -250,3 +250,54 @@ fn the_first_command_says_a_background_program_was_started() -> TestResult {
     assert!(!again.contains("rend"), "{again}");
     Ok(())
 }
+
+#[test]
+fn a_copy_of_the_project_is_never_answered_from_the_original() -> TestResult {
+    let ren = Ren::new()?;
+    use_mock(&ren)?;
+    let copy = ren.temp.path().join("copy");
+    fs::create_dir(&copy)?;
+    fs::write(copy.join("storage.toml"), "database = \"Other\"\n")?;
+    let inside = ren.work().join("tree");
+    fs::create_dir(&inside)?;
+    fs::create_dir(ren.work().join(".git"))?;
+    fs::write(inside.join(".git"), "gitdir: /x/.git/worktrees/tree\n")?;
+    for folder in [&copy, &inside] {
+        for arguments in [&["team"][..], &["which database is used?"], &["settings"]] {
+            let output = ren.command(arguments).current_dir(folder).output()?;
+            let told = String::from_utf8(output.stderr)?;
+            assert_eq!(output.status.code(), Some(2), "{arguments:?} {told}");
+            assert!(told.contains(&*folder.to_string_lossy()), "{told}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_strict_check_fails_when_ren_cannot_tell() -> TestResult {
+    let ren = Ren::new()?;
+    use_mock(&ren)?;
+    assert_eq!(ren.code(&["check"])?, Some(0));
+    assert_eq!(
+        ren.code(&["check", "--strict"])?,
+        Some(1),
+        "nothing is kept"
+    );
+    let task = ren.json(&["which database is used?", "--json"])?;
+    let run = task["report"]["run"]["id"]
+        .as_str()
+        .or(task["run"]["id"].as_str())
+        .ok_or_else(|| format!("no id in {task}"))?
+        .to_owned();
+    assert_eq!(ren.code(&["check", &run])?, Some(2), "it is not kept");
+    ren.ok(&["check", &run, "--keep"])?;
+    let strict = ren.run(&["check", "--strict"])?;
+    assert_eq!(strict.status.code(), Some(0), "{strict:?}");
+    fs::write(ren.work().join("storage.toml"), "engine = \"other\"\n")?;
+    let checked = ren.run(&["check", &run])?;
+    let shown = String::from_utf8(checked.stdout)?;
+    assert!(shown.contains("can't verify"), "{shown}");
+    assert_eq!(checked.status.code(), Some(0));
+    assert_eq!(ren.code(&["check", "--strict"])?, Some(1));
+    Ok(())
+}

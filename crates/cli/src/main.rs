@@ -117,7 +117,7 @@ pub(crate) enum Command {
     /// List recent tasks
     Work,
     #[command(
-        about = "Compare kept results with the files now, without a model; exit 3 if one broke, 1 if one could not be read"
+        about = "Compare kept results with the files now, without a model; exit 3 if one is no longer true, 1 if a file could not be read"
     )]
     Check {
         #[arg(help = "One kept task; without it, all of them")]
@@ -131,6 +131,12 @@ pub(crate) enum Command {
         keep: bool,
         #[arg(long, requires = "run", help = "Stop checking this result")]
         off: bool,
+        #[arg(
+            long,
+            conflicts_with_all = ["keep", "off"],
+            help = "Also exit 1 if Ren can't verify one, or nothing is kept"
+        )]
+        strict: bool,
     },
     #[command(about = "Hand a task to another agent; its report returns to your conversation")]
     Ask {

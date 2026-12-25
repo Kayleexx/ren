@@ -152,6 +152,7 @@ fn task(n: u128, agent: &str, status: RunState) -> Result<protocol::RunView, &'s
         parent: None,
         waiting: None,
         repaired: false,
+        unmet: false,
         outdated: false,
         kept: None,
     })
@@ -341,6 +342,7 @@ fn asked(app: &mut App) -> TestResult {
         cursor: protocol::EventCursor(5),
         approvals: vec![protocol::ApprovalView {
             folder: None,
+            target: None,
             operation: protocol::OperationId::new(Uuid::from_u128(9)),
             run: RunId::new(Uuid::from_u128(1)),
             agent: AgentName::try_from("main".to_owned())?,

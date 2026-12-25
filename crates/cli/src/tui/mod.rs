@@ -69,7 +69,7 @@ use ratatui::backend::Backend as _;
 use runtime::{credential, secret::Secret};
 use std::{
     io::{self, Write},
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 use tokio::{
@@ -135,7 +135,7 @@ fn mouse(capture: bool) -> io::Result<()> {
 }
 
 pub(crate) async fn run(context: &Context, start: Start) -> Result<(), ClientError> {
-    let (directory, _) = context.directory()?;
+    let directory = context.directory()?;
     let home = !matches!(start, Start::Work(Some(_)));
     let mut app = App::new(start, directory);
     app.home = home;
@@ -156,7 +156,6 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
         )
         .into());
     }
-    let (_, explicit) = context.directory()?;
     let data = context.client.data_dir().to_path_buf();
     let theme_for = |prefs: &prefs::Prefs| {
         theme::Theme::detect(prefs.theme, context.cli.no_color, |name| {
@@ -178,7 +177,10 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
             app.opened(workspace);
         }
         Err(ClientError::Refused(body)) if body.kind == ErrorKind::NotSetUp => {
-            if app.prefs.explore {
+            let known = context.client.call(Request::DefaultWorkspace).await;
+            if let Ok(known) = expect_reply!(known, Workspace) {
+                app.new_folder(known);
+            } else if app.prefs.explore {
                 app.exploring = true;
             } else {
                 app.onboard();
@@ -245,7 +247,7 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
                 }
                 effect => {
                     let pulling = matches!(effect, Effect::Pull(_) | Effect::SignIn);
-                    let task = perform(effect, app, context, explicit, &messages);
+                    let task = perform(effect, app, context, &messages);
                     if pulling {
                         download = Some(task);
                     }
@@ -366,12 +368,12 @@ fn perform(
     effect: Effect,
     app: &App,
     context: &Context,
-    explicit: bool,
     messages: &mpsc::Sender<Msg>,
 ) -> AbortHandle {
     let client = context.client.clone();
     let messages = messages.clone();
     let workspace = app.workspace.as_ref().map(|w| w.id);
+    let root = app.workspace.as_ref().map(|w| w.root.clone());
     let directory = app.directory.clone();
     let agent = app.selected.clone();
     let since = app.attention.since();
@@ -380,9 +382,9 @@ fn perform(
     });
     tokio::spawn(async move {
         let message = match effect {
-            Effect::Refresh => match workspace {
-                Some(workspace) => Msg::Snapshot(
-                    snapshot(&client, workspace, agent, since)
+            Effect::Refresh => match workspace.zip(root) {
+                Some((workspace, root)) => Msg::Snapshot(
+                    snapshot(&client, root, workspace, agent, since)
                         .await
                         .map(Box::new),
                 ),
@@ -394,10 +396,7 @@ fn perform(
             )),
             Effect::Reconnect => Msg::Reconnected(client.ensure_daemon().await),
             Effect::Resolve => {
-                let request = Request::Resolve {
-                    directory,
-                    explicit,
-                };
+                let request = Request::Resolve { directory };
                 Msg::Resolved(expect_reply!(client.call(request).await, Workspace))
             }
             Effect::Submit { id, request } => {
@@ -758,6 +757,7 @@ async fn rules(
 
 async fn snapshot(
     client: &Client,
+    root: PathBuf,
     workspace: WorkspaceId,
     agent: AgentName,
     since: EventCursor,
@@ -774,7 +774,9 @@ async fn snapshot(
         workspace,
         after: since,
     };
-    let (agents, runs, conversation, activity) = tokio::join!(
+    let place = Request::Resolve { directory: root };
+    let (place, agents, runs, conversation, activity) = tokio::join!(
+        client.call(place),
         client.call(Request::ListAgents { workspace }),
         client.call(runs_request),
         client.call(conversation_request),
@@ -787,7 +789,9 @@ async fn snapshot(
         other => Some(other?),
     };
     let activity = expect_reply!(activity, Activity)?;
+    let place = expect_reply!(place, Workspace)?;
     Ok(Snapshot {
+        workspace: (place.id == workspace).then_some(place),
         activity: Some(activity),
         agent,
         agents,

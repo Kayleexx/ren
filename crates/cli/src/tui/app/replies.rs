@@ -412,6 +412,7 @@ impl App {
         if snapshot.agent != self.selected {
             return self.refresh().into_iter().collect();
         }
+        self.workspace = snapshot.workspace.or(self.workspace.take());
         self.agents = snapshot.agents;
         self.announce(&snapshot.runs);
         self.runs = snapshot.runs;
@@ -504,6 +505,7 @@ impl App {
             return;
         };
         let how = match run.status {
+            RunState::Completed if run.unmet => "stopped before all was done on",
             RunState::Completed => "finished",
             RunState::Cancelled => "was stopped on",
             _ => "could not finish",

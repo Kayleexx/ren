@@ -3,7 +3,12 @@
 //! A note's head, its immutable revision, the search index, the revisions readers depend on and
 //! the event are written together, so a crash can never leave them disagreeing.
 
-use super::{Database, StorageError, Tx, graph, notice, parse_id, policy::enforce_in, trust};
+use super::{
+    Database, StorageError, Tx, graph, notice, parse_id,
+    policy::enforce_in,
+    recall::{LEXICAL_SCORE, terms},
+    trust,
+};
 use crate::tool::evidence::Observation;
 use protocol::{
     AgentName, Author, ErrorKind, EventKind, MAX_MEMORY_CHARS, MAX_TOPICS, MemoryDraft, MemoryEdit,
@@ -362,6 +367,48 @@ pub(super) fn duplicate(
         .optional()?)
 }
 
+pub(super) fn corrected(
+    tx: &Tx<'_>,
+    note: &Note,
+    id: &str,
+) -> Result<Vec<(String, Note, u32)>, StorageError> {
+    let Some(terms) = terms(&note.content) else {
+        return Ok(Vec::new());
+    };
+    let near = tx
+        .prepare_cached(&format!(
+            "SELECT m.id FROM memory_text
+             CROSS JOIN memory_revisions r ON r.seq = memory_text.rowid
+             CROSS JOIN memories m ON m.id = r.memory_id AND m.revision = r.revision
+             WHERE memory_text MATCH ?1 AND m.workspace_id = ?2 AND m.agent_id IS ?3
+                 AND m.id != ?4 AND m.kind != 'experience'
+                 AND m.status IN ('current', 'proposed')
+             ORDER BY {LEXICAL_SCORE} DESC, m.id LIMIT 32"
+        ))?
+        .query_map(params![terms, note.workspace, note.owner, id], |row| {
+            row.get::<_, String>(0)
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut found = Vec::new();
+    for id in near {
+        if let Some((old, revision)) = load(tx, &id)?
+            && trust::corrects(&note.content, &old.content)
+        {
+            found.push((id, old, revision));
+        }
+    }
+    Ok(found)
+}
+
+pub(super) fn retire(tx: &Tx<'_>, id: &str, note: &Note) -> Result<(), StorageError> {
+    for (old, before, revision) in corrected(tx, note, id)? {
+        let mut after = before.clone();
+        after.status = MemoryStatus::Superseded;
+        save(tx, &old, Some((&before, revision)), &after, None, None)?;
+    }
+    Ok(())
+}
+
 fn owner_id(
     connection: &Connection,
     workspace: &str,
@@ -458,6 +505,7 @@ impl Database {
             };
             save_observed(tx, &id, None, &note, None, Some(request), observation)?;
             evidence(tx, &id, 1, None, "you wrote this", None)?;
+            retire(tx, &id, &note)?;
             Ok(id)
         })?;
         self.memory_view(&id)
@@ -564,6 +612,9 @@ impl Database {
                 MemoryStatus::Superseded
             };
             save(tx, &id, Some((&proposal, revision)), &closed, None, None)?;
+            if closed.status == MemoryStatus::Current {
+                retire(tx, &id, &closed)?;
+            }
             let Some((target, (before, at))) = target else {
                 return Ok(());
             };
@@ -576,6 +627,12 @@ impl Database {
                  FROM evidence WHERE memory_id = ?3",
                 params![target, next, id],
             )?;
+            tx.execute(
+                "INSERT INTO note_sources SELECT ?1, arguments, quote FROM note_sources
+                 WHERE memory_id = ?2",
+                params![target, id],
+            )?;
+            retire(tx, &target, &after)?;
             Ok(())
         })
     }

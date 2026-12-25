@@ -37,6 +37,7 @@ fn a_stopping_or_vanished_daemon_is_watched_for_until_it_is_back() -> TestResult
         let retry = app.update(Msg::Tick);
         assert!(matches!(retry.as_slice(), [Effect::Refresh]));
         let back = app.update(Msg::Snapshot(Ok(Box::new(Snapshot {
+            workspace: None,
             activity: None,
             agent: AgentName::main(),
             agents: app.agents.clone(),
@@ -431,6 +432,7 @@ fn slash_now_alone_moves_the_waiting_message_ahead() -> TestResult {
         parent: None,
         waiting: None,
         repaired: false,
+        unmet: false,
         outdated: false,
         kept: None,
     }];

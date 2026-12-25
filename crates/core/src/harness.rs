@@ -13,7 +13,7 @@ use crate::{
     secret::{Secret, redact},
     storage::{
         Attached, Begin, Browsed, Committed, EXCESS_CALLS, Entry, Execution, Gate, Limit, Observed,
-        Owner, StorageError, Store, ToolRequest,
+        Owner, StorageError, Store, ToolRequest, moved,
     },
     tool::{self, Effect, Sandbox, Tool},
     web::{PAGE_SHOWN, Search, Web, clip},
@@ -352,8 +352,8 @@ impl Harness<'_> {
     }
 
     async fn files(&self, run: RunId) -> Result<Sandbox, RunError> {
-        let folders = self.store.call(move |db| db.folders_of(run)).await?;
-        Ok(self.sandbox.with_folders(folders))
+        let allowed = self.store.call(move |db| db.allowed_for(run)).await?;
+        Ok(self.sandbox.allowing(allowed))
     }
 
     async fn attach(&self, execution: &Execution) -> Result<(), RunError> {
@@ -488,25 +488,7 @@ impl Harness<'_> {
         let sandbox = self.files(execution.run).await?;
         let changed = self
             .governor
-            .run_tool(TOOL_TIMEOUT, move || {
-                let unknown: std::collections::BTreeSet<_> = sources
-                    .iter()
-                    .filter(|source| !crate::kept::reachable(&sandbox, &source.arguments))
-                    .map(|source| source.note.clone())
-                    .collect();
-                let mut holds = std::collections::BTreeMap::new();
-                for source in sources.iter().filter(|s| !unknown.contains(&s.note)) {
-                    let holds = holds
-                        .entry(source.note.clone())
-                        .or_insert((source.stale, false));
-                    holds.1 |= crate::kept::still_says(&sandbox, &source.arguments, &source.quote);
-                }
-                holds
-                    .into_iter()
-                    .filter(|(_, (stale, held))| stale == held)
-                    .map(|(note, (stale, _))| (note, !stale))
-                    .collect::<Vec<_>>()
-            })
+            .run_tool(TOOL_TIMEOUT, move || moved(&sandbox, &sources))
             .await;
         if let Ok(changed) = changed
             && !changed.is_empty()
@@ -650,7 +632,7 @@ fn changed(sandbox: &Sandbox, keys: &[String], observed: &Observed, limit: usize
         origin: None,
         extra: None,
     };
-    if !crate::kept::reachable(sandbox, &observed.arguments) {
+    if !crate::kept::reachable(sandbox, &observed.tool, &observed.arguments) {
         return false;
     }
     let now = tool::execute(sandbox, &call, limit);

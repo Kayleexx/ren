@@ -306,6 +306,7 @@ dependencies = [
  "protocol",
  "pulldown-cmark",
  "ratatui",
+ "regex",
  "runtime",
  "rusqlite",
  "rustix",

@@ -237,11 +237,20 @@ pub(crate) async fn keep(context: &Context, run: &str, on: bool) -> Result<(), C
     Ok(())
 }
 
-pub(crate) async fn check(context: &Context, run: Option<String>) -> Result<u8, ClientError> {
+pub(crate) async fn check(
+    context: &Context,
+    run: Option<String>,
+    strict: bool,
+) -> Result<u8, ClientError> {
     let run = run.as_deref().map(run_id).transpose()?;
     let workspace = context.workspace().await?.id;
     let request = Request::Check { workspace, run };
     let checked = expect_reply!(context.client.call(request).await, Kept)?;
+    if let Some(run) = run.filter(|_| checked.is_empty()) {
+        return Err(crate::commands::usage(format!(
+            "{run} is not kept in this folder; `ren check {run} --keep` keeps a finished result"
+        )));
+    }
     if context.cli.json {
         output::json("kept", &checked);
     } else if checked.is_empty() {
@@ -254,20 +263,24 @@ pub(crate) async fn check(context: &Context, run: Option<String>) -> Result<u8, 
     if !context.cli.json && checked.len() >= MAX_KEPT as usize {
         println!("{MAX_KEPT} results are kept, the most Ren checks; stop keeping one to add more");
     }
-    let code = exit_code(&checked);
-    let unsure = checked.iter().any(|view| view.holding == Holding::Changed);
-    if !context.cli.json && code == 0 && unsure {
-        println!("only a result that is no longer true makes this command fail");
+    let code = exit_code(&checked, strict);
+    if !context.cli.json && code == 0 && checked.iter().any(unsure) {
+        println!("this passes what Ren can't verify; `ren check --strict` fails on it");
     }
     Ok(code)
 }
 
-fn exit_code(checked: &[KeptView]) -> u8 {
+fn unsure(view: &KeptView) -> bool {
+    matches!(view.holding, Holding::Changed | Holding::Unproven)
+}
+
+fn exit_code(checked: &[KeptView], strict: bool) -> u8 {
     let unread = |view: &KeptView| view.holding == Holding::Unproven && view.unread.is_some();
     if checked.iter().any(|view| view.holding == Holding::Broken) {
         3
     } else {
-        u8::from(checked.iter().any(unread))
+        let unsure = strict && (checked.is_empty() || checked.iter().any(unsure));
+        u8::from(unsure || checked.iter().any(unread))
     }
 }
 
@@ -292,8 +305,10 @@ mod tests {
         let closed = view(Holding::Unproven, Some("/notes"));
         let offline = view(Holding::Holds, Some("https://example.org"));
         let changed = view(Holding::Changed, None);
-        assert_eq!(exit_code(&[offline, changed]), 0);
-        assert_eq!(exit_code(std::slice::from_ref(&closed)), 1);
-        assert_eq!(exit_code(&[closed, view(Holding::Broken, None)]), 3);
+        assert_eq!(exit_code(&[offline, changed.clone()], false), 0);
+        assert_eq!(exit_code(&[changed], true), 1);
+        assert_eq!(exit_code(&[], true), 1);
+        assert_eq!(exit_code(std::slice::from_ref(&closed), false), 1);
+        assert_eq!(exit_code(&[closed, view(Holding::Broken, None)], true), 3);
     }
 }

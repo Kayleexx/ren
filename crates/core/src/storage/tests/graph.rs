@@ -103,7 +103,7 @@ fn a_cyclic_neighborhood_stops_at_two_hops_and_ignores_another_project() -> Outc
     );
     let path = temp.path().join("project-b");
     std::fs::create_dir(&path)?;
-    let other = db.resolve(&path, true)?.id;
+    let other = db.resolve(&path)?.id;
     db.remember(
         other,
         &draft("graph: gateway | depends_on | another-project"),

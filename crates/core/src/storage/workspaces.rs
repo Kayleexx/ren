@@ -48,13 +48,30 @@ impl Database {
         self.workspace(id)
     }
 
-    /// The nearest registered ancestor of `directory`; otherwise the default unless `explicit`.
-    pub fn resolve(&self, directory: &Path, explicit: bool) -> Result<WorkspaceView, StorageError> {
-        match chosen(&self.connection, directory, explicit)? {
+    pub fn resolve(&self, directory: &Path) -> Result<WorkspaceView, StorageError> {
+        match chosen(&self.connection, directory)? {
             Some(id) => self.workspace(parse_id(id)?),
             None => Err(StorageError::rejected(
                 ErrorKind::NotSetUp,
-                format!("no workspace is set up for {}", directory.display()),
+                format!("{} is not set up in Ren yet", directory.display()),
+            )),
+        }
+    }
+
+    pub fn default_workspace(&self) -> Result<WorkspaceView, StorageError> {
+        let id: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT id FROM workspaces WHERE is_default = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match id {
+            Some(id) => self.workspace(parse_id(id)?),
+            None => Err(StorageError::rejected(
+                ErrorKind::NotSetUp,
+                "no project is set up yet",
             )),
         }
     }
@@ -190,37 +207,50 @@ fn set_default(tx: &Tx<'_>, id: WorkspaceId, requested: bool) -> Result<bool, St
     Ok(true)
 }
 
-fn chosen(
-    connection: &Connection,
-    directory: &Path,
-    explicit: bool,
-) -> Result<Option<String>, StorageError> {
-    let mut statement = connection.prepare("SELECT id, root, is_default FROM workspaces")?;
+fn chosen(connection: &Connection, directory: &Path) -> Result<Option<String>, StorageError> {
+    let mut statement = connection.prepare("SELECT id, root FROM workspaces")?;
     let all = statement
         .query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 PathBuf::from(row.get::<_, String>(1)?),
-                row.get::<_, bool>(2)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
     let nearest = all
-        .iter()
-        .filter(|(_, root, _)| directory.starts_with(root))
-        .max_by_key(|(_, root, _)| root.components().count());
-    let found = nearest.or_else(|| {
-        all.iter()
-            .find(|(_, _, is_default)| *is_default && !explicit)
-    });
-    Ok(found.map(|(id, _, _)| id.clone()))
+        .into_iter()
+        .filter(|(_, root)| directory.starts_with(root))
+        .max_by_key(|(_, root)| root.components().count());
+    Ok(nearest
+        .filter(|(_, root)| !separate_copy(root, directory))
+        .map(|(id, _)| id))
+}
+
+fn separate_copy(root: &Path, directory: &Path) -> bool {
+    root.join(".git").exists()
+        && directory
+            .ancestors()
+            .take_while(|folder| *folder != root)
+            .any(|folder| {
+                let git = folder.join(".git");
+                git.exists() && !submodule(&git)
+            })
+}
+
+fn submodule(git: &Path) -> bool {
+    git.is_file()
+        && std::fs::read_to_string(git).is_ok_and(|text| {
+            text.trim()
+                .strip_prefix("gitdir:")
+                .is_some_and(|target| target.contains("/modules/"))
+        })
 }
 
 impl Database {
     pub fn model_in(path: &Path, directory: &Path) -> Result<Option<ModelSettings>, StorageError> {
         let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         connection.busy_timeout(super::BUSY_TIMEOUT)?;
-        let Some(id) = chosen(&connection, directory, false)? else {
+        let Some(id) = chosen(&connection, directory)? else {
             return Ok(None);
         };
         let model: String = connection.query_row(

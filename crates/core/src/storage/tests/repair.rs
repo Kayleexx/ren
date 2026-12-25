@@ -639,10 +639,10 @@ fn a_note_written_by_a_discarded_step_is_no_longer_current() -> Outcome {
     let (run, execution) = super::context::start(
         &mut db,
         ws,
-        "the task is about limits. requests stop at 10",
+        "the task is about quotas. requests stop at 10",
         1,
     )?;
-    noted(&mut db, &execution, "before", "the task is about limits")?;
+    noted(&mut db, &execution, "before", "the task is about quotas")?;
     let (searching, _) = call_model(&mut db, &execution)?;
     let search = call("recall_memory", serde_json::json!({}));
     db.record_tool_turn(&execution, searching, &answer("", vec![search.clone()]))?;
@@ -661,7 +661,7 @@ fn a_note_written_by_a_discarded_step_is_no_longer_current() -> Outcome {
             ),
         )
     };
-    assert_eq!(status("the task is about limits")?, 1);
+    assert_eq!(status("the task is about quotas")?, 1);
     assert_eq!(status("requests stop at 10")?, 0);
     assert_eq!(
         count(

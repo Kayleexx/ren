@@ -4,7 +4,7 @@
 use super::{
     Database, StorageError, Tx, freshness,
     learned_relations::{self, SOURCE_ELIGIBLE, Source, Suggestion, Usage},
-    memory::{Note, checked, duplicate, evidence, load, normal, save},
+    memory::{Note, checked, corrected, duplicate, evidence, load, normal, save},
     parse_id,
     policy::permission_of,
     recall::{LEXICAL_SCORE, terms},
@@ -920,6 +920,24 @@ fn publish(tx: &Tx<'_>, job: &LearnJob, candidate: &Candidate) -> Result<bool, S
         Some(known) => load(tx, &known.id)?.map(|found| (known.id.clone(), found)),
         None => None,
     };
+    let mut note = Note {
+        workspace: job.workspace.clone(),
+        owner: Some(job.agent.clone()),
+        kind: candidate.kind,
+        urgency: Urgency::Knowledge,
+        status: MemoryStatus::Proposed,
+        content,
+        topics,
+        author: Author::Learned,
+        replaces: None,
+    };
+    let target = match target {
+        Some(target) => Some(target),
+        None => corrected(tx, &note, "")?
+            .into_iter()
+            .find(|(_, old, _)| old.status == MemoryStatus::Current)
+            .map(|(id, old, revision)| (id, (old, revision))),
+    };
     let model = job.model.identity();
     // A quoted change to the agent's own ordinary note is applied; anything else only proposes.
     if let Some((id, (before, revision))) = &target
@@ -930,7 +948,7 @@ fn publish(tx: &Tx<'_>, job: &LearnJob, candidate: &Candidate) -> Result<bool, S
         && before.urgency == Urgency::Knowledge
     {
         let mut after = before.clone();
-        after.content = content;
+        after.content = note.content;
         after.author = Author::Learned;
         let (next, _) = save(
             tx,
@@ -944,21 +962,10 @@ fn publish(tx: &Tx<'_>, job: &LearnJob, candidate: &Candidate) -> Result<bool, S
         return Ok(true);
     }
     let id = MemoryId::new(tx.new_id()).to_string();
-    let note = Note {
-        workspace: job.workspace.clone(),
-        owner: Some(job.agent.clone()),
-        kind: candidate.kind,
-        urgency: Urgency::Knowledge,
-        status: if quoted && heard && target.is_none() {
-            MemoryStatus::Current
-        } else {
-            MemoryStatus::Proposed
-        },
-        content,
-        topics,
-        author: Author::Learned,
-        replaces: target.map(|(id, _)| id),
-    };
+    if quoted && heard && target.is_none() {
+        note.status = MemoryStatus::Current;
+    }
+    note.replaces = target.map(|(id, _)| id);
     save(tx, &id, None, &note, Some(&model), None)?;
     let origin = if dreamed {
         "suggested while dreaming"

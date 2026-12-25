@@ -4,7 +4,7 @@ mod calc;
 pub(crate) mod evidence;
 mod files;
 
-pub(crate) use files::{MISSING, folder_of, full, outside};
+pub(crate) use files::{Allowed, MAX_REFERENCES, MISSING, Place, full, outside, place_of};
 pub use files::{Reference, Sandbox, references};
 
 use crate::model::{ToolCall, ToolSpec};
@@ -330,7 +330,7 @@ pub fn execute(sandbox: &Sandbox, call: &ToolCall, limit: usize) -> Result<Strin
     };
     if matches!(tool, Tool::ListFiles | Tool::ReadFile | Tool::SearchFiles)
         && let Some(path) = call.arguments.get("path").and_then(|p| p.as_str())
-        && let Some((folder, rest, inner)) = sandbox.mounted(path)
+        && let Some((folder, rest, inner)) = sandbox.mounted(tool.name(), path)
     {
         let mut moved = call.clone();
         moved.arguments["path"] = rest.into();

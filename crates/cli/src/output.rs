@@ -4,8 +4,10 @@ use crate::client::ClientError;
 use protocol::{
     BlockState, ContextView, ErrorKind, Holding, KeptView, RepairView, RunView, StepAction,
 };
+use regex::Regex;
 use serde::Serialize;
 use std::io::{ErrorKind as Io, Write};
+use std::sync::LazyLock;
 
 const JSON_VERSION: u32 = 2;
 
@@ -110,8 +112,7 @@ pub(crate) fn context_summary(view: &ContextView) -> String {
 pub(crate) fn holding_word(holding: Holding) -> &'static str {
     match holding {
         Holding::Holds => "still true",
-        Holding::Unproven => "not tested",
-        Holding::Changed => "may be out of date",
+        Holding::Unproven | Holding::Changed => "can't verify",
         Holding::Broken => "no longer true",
     }
 }
@@ -134,10 +135,13 @@ pub(crate) fn kept_lines(view: &KeptView) -> Vec<String> {
     for item in &view.items {
         let places = item.changed.join(", ");
         let why = match item.holding {
+            Holding::Unproven if view.unread.is_none() => {
+                "  (nothing it says could be matched to a file Ren read for it)".to_owned()
+            }
             _ if item.changed.is_empty() => String::new(),
             Holding::Holds => format!("  ({places} changed, but not the quoted line)"),
             Holding::Changed if item.quote.is_some() => {
-                format!("  (the quoted words are still there, but {places} changed around them)")
+                format!("  (the quoted words are still in it, but {places} changed around them)")
             }
             Holding::Changed => {
                 format!("  ({places} changed, and no exact line was quoted to look for)")
@@ -318,6 +322,27 @@ pub(crate) fn objective_lines(view: &protocol::ObjectiveView, completed: bool) -
     lines
 }
 
+pub(crate) const NOTHING_RAN: &str =
+    "Ren can't run commands or change files: nothing was run or changed for this answer.";
+
+pub(crate) fn claims_an_action(answer: &str) -> bool {
+    static CLAIM: LazyLock<Option<Regex>> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?i-u)\b(?:i|i've|i have) (?:just |also |now |then |successfully )*",
+            r"(?:ran|re-?ran|executed|compiled|edited|modified|applied|committed|created)\b",
+            r"|\b(?:i've|i have) (?:just |also |now |successfully )*(?:re-?)?run\b",
+            r"|\band (?:then )?(?:re-?)?ran (?:the|all|your|it)\b",
+            r"|\btests? (?:has |have |all |now |suite )*(?:passed|succeeded)\b",
+            r"|\ball (?:\d+ |the |of the )*tests? (?:now )?pass\b",
+            r"|\b\d+ passed\b|\btest result: ok\b"
+        ))
+        .ok()
+    });
+    CLAIM
+        .as_ref()
+        .is_some_and(|claim| claim.is_match(&answer.replace('\u{2019}', "'")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -357,5 +382,31 @@ mod tests {
         assert!(kept(Holding::Holds, quote).contains("but not the quoted line"));
         assert!(kept(Holding::Changed, quote).contains("app.conf changed around them"));
         assert!(kept(Holding::Changed, None).contains("no exact line was quoted"));
+    }
+
+    #[test]
+    fn an_answer_that_says_something_ran_is_told_apart() {
+        for claim in [
+            "I ran the tests and they are fine.",
+            "I've edited `src/app.py` for you.",
+            "All tests passed.",
+            "I've run the suite.",
+            "I fixed it and ran the tests.",
+            "All 12 tests now pass.",
+            "```\ntest result: ok. 3 passed\n```",
+            "I\u{2019}ve just created the file.",
+        ] {
+            assert!(claims_an_action(claim), "{claim}");
+        }
+        for plain in [
+            "Run the tests to be sure they pass.",
+            "I can't run commands here.",
+            "The tests should pass after this change.",
+            "I read limits.toml; the limit is 250.",
+            "If I run this in my head, it fails.",
+            "`created` is set when the row is saved.",
+        ] {
+            assert!(!claims_an_action(plain), "{plain}");
+        }
     }
 }

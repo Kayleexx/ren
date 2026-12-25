@@ -136,7 +136,11 @@ pub(super) fn entries(app: &App) -> Vec<Entry> {
         let (mark, what, link) = match run.status {
             RunState::Completed => (
                 Mark::Done,
-                format!("finished {task}{parent}"),
+                if run.unmet {
+                    format!("ended with parts not done, {task}{parent}")
+                } else {
+                    format!("finished {task}{parent}")
+                },
                 "read the report",
             ),
             RunState::Failed => (

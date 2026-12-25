@@ -5,7 +5,7 @@ use crate::settings::kind_of;
 use crossterm::event::KeyCode;
 use protocol::{
     Discovery, Download, Endpoint, EnvVarName, Fit, HostedProvider, ModelList, ModelName,
-    ModelReport, ModelSettings, Price, PullProgress, RemoteModel, ServerKind,
+    ModelReport, ModelSettings, Price, PullProgress, RemoteModel, ServerKind, WorkspaceView,
 };
 use std::fmt;
 
@@ -252,6 +252,10 @@ pub(super) fn server_name(server: ServerKind) -> &'static str {
 
 #[derive(Clone, Debug)]
 pub(super) enum Step {
+    Folder {
+        index: usize,
+        known: Box<WorkspaceView>,
+    },
     Place {
         index: usize,
     },
@@ -524,6 +528,17 @@ impl Setup {
 
     pub(super) fn key(&mut self, code: KeyCode) -> Vec<Effect> {
         match &mut self.step {
+            Step::Folder { index, known } => {
+                if move_in(index, code, 2) || code != KeyCode::Enter {
+                    return vec![];
+                }
+                if *index == 0 {
+                    let settings = known.model.clone();
+                    self.forward(Step::Saving);
+                    return vec![Effect::Setup(settings)];
+                }
+                self.forward(Step::Place { index: 0 });
+            }
             Step::Place { index } => {
                 if move_in(index, code, PLACES.len()) || code != KeyCode::Enter {
                     return vec![];
@@ -696,6 +711,14 @@ impl Setup {
                 KeyCode::Up | KeyCode::BackTab => *field = field.saturating_sub(1),
                 KeyCode::Down | KeyCode::Tab => *field = (*field + 1).min(2),
                 KeyCode::Enter if *field < 2 => *field += 1,
+                KeyCode::Enter if !names_a_variable(values[2].trim()) => {
+                    values[2].clear();
+                    self.error = Some(
+                        "That field takes the name of an environment variable, such as \
+                         MODEL_KEY, not the key itself. It was cleared."
+                            .to_owned(),
+                    );
+                }
                 KeyCode::Enter => {
                     *field = if Endpoint::try_from(address(&values[0])).is_err() {
                         0
@@ -785,6 +808,12 @@ fn plan_step(provider: usize) -> Step {
         waiting: false,
         address: None,
     }
+}
+
+pub(super) fn names_a_variable(text: &str) -> bool {
+    text.chars()
+        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        && (text.contains('_') || text.len() < 16)
 }
 
 fn custom_form() -> Step {

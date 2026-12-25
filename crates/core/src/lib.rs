@@ -1,6 +1,7 @@
 //! Ren's runtime kernel. Clients never write its storage directly.
 
 pub mod agent;
+mod align;
 mod chatgpt;
 pub mod clock;
 pub mod config;

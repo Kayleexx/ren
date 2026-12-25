@@ -128,3 +128,16 @@ pub(crate) fn again(places: &mut Places, raw: &str, skip: usize, quotes: &[&str]
         add(places, raw, fresh.map(|at| ((*quote).to_owned(), at)));
     }
 }
+
+pub(crate) fn restyled(raw: &str, quote: &str) -> bool {
+    let plain = |text: &str| -> String {
+        text.lines()
+            .map(|line| line.trim_start().trim_start_matches(['-', '*', '+', '>']))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .replace(['*', '`'], "")
+    };
+    let (raw, quote) = (plain(raw), needle(&plain(quote)));
+    let found = Flat::new(&raw).find(&quote).any(|at| whole(&raw, &at));
+    !quote.is_empty() && found
+}

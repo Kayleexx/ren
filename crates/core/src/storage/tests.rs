@@ -363,14 +363,28 @@ fn resolution_prefers_the_nearest_registered_ancestor() -> TestResult {
         script: "/s".into(),
     };
     let inner = database.setup(&nested, &model, false)?.id;
-    assert_eq!(database.resolve(&nested.join("deep"), false)?.id, inner);
-    assert_eq!(
-        database.resolve(&temp.path().join("other"), false)?.id,
-        outer
-    );
-    let elsewhere = Path::new("/nowhere");
-    assert_eq!(database.resolve(elsewhere, false)?.id, outer);
-    assert!(database.resolve(elsewhere, true).is_err());
+    assert_eq!(database.resolve(&nested.join("deep"))?.id, inner);
+    assert_eq!(database.resolve(&temp.path().join("other"))?.id, outer);
+    Ok(())
+}
+
+#[test]
+fn a_folder_that_was_never_set_up_does_not_use_another_project() -> TestResult {
+    let (temp, _lock, database, outer) = configured()?;
+    let refused = database.resolve(Path::new("/nowhere"));
+    assert!(refused.is_err_and(|error| error.to_string().contains("/nowhere")));
+
+    let (clone, inside) = (temp.path().join("clone"), temp.path().join("clone/src"));
+    std::fs::create_dir_all(&inside)?;
+    std::fs::write(clone.join(".git"), "gitdir: /x/.git/worktrees/clone")?;
+    assert_eq!(database.resolve(&inside)?.id, outer);
+    std::fs::create_dir(temp.path().join(".git"))?;
+    for folder in [&clone, &inside] {
+        assert!(database.resolve(folder).is_err(), "{folder:?}");
+    }
+    std::fs::write(clone.join(".git"), "gitdir: ../.git/modules/clone")?;
+    assert_eq!(database.resolve(&inside)?.id, outer);
+    assert_eq!(database.default_workspace()?.id, outer);
     Ok(())
 }
 

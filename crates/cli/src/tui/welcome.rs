@@ -2,7 +2,7 @@ use super::{
     app::App,
     attention, kit,
     layout::centered,
-    tasks::label,
+    tasks::state,
     theme::{Figure, Theme, ends, fit},
     view::companion,
 };
@@ -87,7 +87,7 @@ fn recent(app: &App, theme: &Theme, width: u16, limit: usize) -> Vec<Line<'stati
             RunState::Failed | RunState::Cancelled => ("!", theme.attention),
             RunState::Queued | RunState::Running | RunState::Waiting => (g.online, theme.accent),
         };
-        let who = format!("@{} {} {}", run.agent, g.sep, label(run.status));
+        let who = format!("@{} {} {}", run.agent, g.sep, state(run));
         let space = room.saturating_sub(who.chars().count() + 4);
         ends(
             vec![

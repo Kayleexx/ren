@@ -11,7 +11,7 @@ use super::{
     permissions::{Ask, Permissions},
     pet::{Act, Facts, Pet},
     prefs::Prefs,
-    setup::{Hidden, Setup},
+    setup::{Hidden, Setup, Step},
     tasks::{self, TaskPage},
     welcome,
 };
@@ -280,6 +280,15 @@ impl App {
         self.overlay = Some(Overlay::Setup(Box::new(Setup::new())));
     }
 
+    pub(super) fn new_folder(&mut self, known: WorkspaceView) {
+        let mut setup = Setup::new();
+        setup.step = Step::Folder {
+            index: 0,
+            known: Box::new(known),
+        };
+        self.overlay = Some(Overlay::Setup(Box::new(setup)));
+    }
+
     /// Something needs a model that is not set up yet.
     fn need_model(&mut self, why: &'static str) -> Vec<Effect> {
         let mut setup = Setup::new();
@@ -326,7 +335,7 @@ impl App {
             .iter()
             .rev()
             .filter(|run| run.agent == *agent && unfinished(run.status))
-            .min_by_key(|run| self.held(run.id))
+            .min_by_key(|run| (self.held(run.id), run.status != RunState::Running))
     }
 
     fn latest(&self) -> Option<(RunId, RunState)> {

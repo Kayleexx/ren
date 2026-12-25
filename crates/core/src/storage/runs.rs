@@ -24,7 +24,9 @@ pub(super) const SELECT_RUN: &str =
         r.outdated OR coalesce((SELECT json_extract(k.verdict_json, '$.holding')
             IN ('changed', 'broken') FROM kept k WHERE k.run_id = r.id), 0),
         (SELECT coalesce(json_extract(k.verdict_json, '$.holding'), 'unproven')
-            FROM kept k WHERE k.run_id = r.id)
+            FROM kept k WHERE k.run_id = r.id),
+        r.status = 'completed'
+            AND coalesce((SELECT unmet FROM objectives WHERE run_id = r.id), 0)
     FROM runs r CROSS JOIN sessions s ON s.id = r.session_id
     CROSS JOIN agents a ON a.id = s.agent_id";
 
@@ -403,6 +405,7 @@ struct RawRun {
     repaired: bool,
     outdated: bool,
     kept: Option<String>,
+    unmet: bool,
 }
 
 fn raw_run(row: &Row<'_>) -> rusqlite::Result<RawRun> {
@@ -419,6 +422,7 @@ fn raw_run(row: &Row<'_>) -> rusqlite::Result<RawRun> {
         repaired: row.get(9)?,
         outdated: row.get(10)?,
         kept: row.get(11)?,
+        unmet: row.get(12)?,
     })
 }
 
@@ -427,6 +431,7 @@ impl RawRun {
         Ok(RunView {
             repaired: self.repaired,
             outdated: self.outdated,
+            unmet: self.unmet,
             kept: self
                 .kept
                 .and_then(|word| serde_json::from_value(serde_json::Value::String(word)).ok()),

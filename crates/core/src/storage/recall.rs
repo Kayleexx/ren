@@ -10,7 +10,10 @@ use super::{
     finish::answer_call,
     freshness::{Reads, log_position},
     history,
-    memory::{Note, checked, duplicate, evidence, load, private_scope, save, shared_scope},
+    memory::{
+        Note, checked, corrected, duplicate, evidence, load, private_scope, retire, save,
+        shared_scope,
+    },
     notice, parse_id,
     policy::{grant_key, permission_of},
     sources, trust,
@@ -518,26 +521,33 @@ impl Database {
                                 );
                             }
                             let id = MemoryId::new(tx.new_id()).to_string();
-                            let review = super::graph::used(tx, execution.run)?
-                                || !trust::supported(&content, &said);
-                            let note = Note {
+                            let mut note = Note {
                                 workspace: reader.workspace.clone(),
                                 owner: Some(reader.agent.clone()),
                                 kind,
                                 urgency: Urgency::Knowledge,
-                                status: if review {
-                                    MemoryStatus::Proposed
-                                } else {
-                                    MemoryStatus::Current
-                                },
+                                status: MemoryStatus::Current,
                                 content,
                                 topics,
                                 author: Author::Agent,
                                 replaces: None,
                             };
+                            let old = corrected(tx, &note, &id)?;
+                            let live = |n: &Note| n.status == MemoryStatus::Current;
+                            let review = super::graph::used(tx, execution.run)?
+                                || !trust::supported(&note.content, &said)
+                                || old.iter().any(|(_, n, _)| n.author == Author::User);
+                            if review {
+                                note.status = MemoryStatus::Proposed;
+                                note.replaces =
+                                    old.into_iter().find(|(_, n, _)| live(n)).map(|o| o.0);
+                            }
                             let model = execution.config.model.identity();
                             save(tx, &id, None, &note, Some(&model), None)?;
                             evidence(tx, &id, 1, Some(&run), "", None)?;
+                            if !review {
+                                retire(tx, &id, &note)?;
+                            }
                             if review {
                                 sources::link(tx, &id, &[&run], &note.content)?;
                             }

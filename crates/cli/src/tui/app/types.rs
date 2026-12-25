@@ -1,5 +1,5 @@
 use super::*;
-use protocol::{Avatar, EntitiesView, KeptView, WorkspaceId};
+use protocol::{Avatar, EntitiesView, KeptView, WorkspaceId, WorkspaceView};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::tui) enum View {
@@ -231,6 +231,7 @@ impl Reading {
 
 #[derive(Debug)]
 pub(in crate::tui) struct Snapshot {
+    pub workspace: Option<WorkspaceView>,
     pub agent: AgentName,
     pub agents: Vec<AgentView>,
     pub runs: Vec<RunView>,

@@ -28,6 +28,14 @@ pub(super) fn finish(
     let outcome = run_status(tx, run)?.transition(outcome)?;
     if outcome == RunState::Completed && super::objective::coordinator(tx, run)? {
         super::kept::keep(tx, run)?;
+        let unmet = super::objective::requirements(tx, run)?.iter().any(|r| {
+            use protocol::RequirementState::{Blocked, Pending};
+            !r.removed && matches!(r.state, Blocked | Pending)
+        });
+        tx.execute(
+            "UPDATE objectives SET unmet = ?2 WHERE run_id = ?1",
+            params![run.to_string(), unmet],
+        )?;
     }
     let (task, agent): (String, String) = tx.query_row(
         "SELECT t.id, s.agent_id FROM runs r JOIN sessions s ON s.id = r.session_id

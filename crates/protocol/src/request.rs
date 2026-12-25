@@ -44,11 +44,10 @@ pub enum Request {
         model: ModelSettings,
         make_default: bool,
     },
-    /// The workspace for `directory`: the nearest registered ancestor, else the default.
     Resolve {
         directory: PathBuf,
-        explicit: bool,
     },
+    DefaultWorkspace,
     CreateAgent {
         workspace: WorkspaceId,
         name: AgentName,

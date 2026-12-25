@@ -75,7 +75,6 @@ fn performance_budgets() -> TestResult {
     };
     let (_, found) = ask(protocol::Request::Resolve {
         directory: ren.temp.path().to_path_buf(),
-        explicit: false,
     })?;
     let workspace: protocol::WorkspaceId =
         serde_json::from_value(found["outcome"]["ok"]["value"]["id"].clone())

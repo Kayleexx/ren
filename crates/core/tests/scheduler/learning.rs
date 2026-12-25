@@ -253,3 +253,55 @@ async fn a_note_you_corrected_is_not_learned_again_when_an_older_request_finishe
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_note_learned_from_a_file_is_marked_as_soon_as_the_file_changes() -> TestResult {
+    let script = json!([
+        { "seen": "proposed for review", "reply": reply("noted") },
+        { "seen": "Induction hob: 749", "reply": calls("remember",
+            json!({ "kind": "fact", "content": "Induction hob price: 749 euro", "topics": [] })) },
+        { "reply": calls("read_file", json!({ "path": "prices.md" })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let prices = fixture.temp.path().join("work/prices.md");
+    std::fs::write(&prices, "Prices\nInduction hob: 749 euro\n")?;
+    let client = fixture.start().await?;
+    let run = client.submit("main", "note the hob price").await?;
+    client.finished(run).await?;
+    let workspace = client.workspace;
+    let list = || Request::Memories {
+        workspace,
+        query: Some("hob".to_owned()),
+        history: false,
+        limit: 10,
+    };
+    let fact = async || -> TestResult<protocol::MemoryView> {
+        match client.call(list()).await? {
+            Response::Memories(found) => Ok(found
+                .into_iter()
+                .find(|m| m.kind == protocol::MemoryKind::Fact)
+                .ok_or("no note")?),
+            other => Err(format!("{other:?}").into()),
+        }
+    };
+    let memory = fact().await?.id;
+    client
+        .call(Request::Review {
+            workspace,
+            memory,
+            accept: true,
+        })
+        .await?;
+    assert!(!fact().await?.stale);
+    std::fs::write(&prices, "Prices\nInduction hob: 799 euro\n")?;
+    assert!(fact().await?.stale, "the file says 799 now");
+    std::fs::write(&prices, "Prices\nSink: 90 euro\nInduction hob: 749 euro\n")?;
+    assert!(!fact().await?.stale, "the file says it again");
+    std::fs::write(&prices, "Prices\nInduction hob: 799 euro\n")?;
+    match client.call(Request::Memory { workspace, memory }).await? {
+        Response::MemoryDetail(detail) => assert!(detail.memory.stale, "opened on its own"),
+        other => return Err(format!("{other:?}").into()),
+    }
+    client.runtime.shutdown().await;
+    Ok(())
+}

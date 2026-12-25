@@ -5,7 +5,7 @@ use super::{
     freshness, notice, parse_id,
     policy::{grant_key, permission_of},
 };
-use crate::tool::{Reference, Tool, references};
+use crate::tool::{MAX_REFERENCES, Reference, Tool, references};
 use protocol::{Permission, RunId};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -90,6 +90,7 @@ impl Database {
                 return Ok(Unread::default());
             }
             let mut found = references(&input);
+            found.truncate(MAX_REFERENCES);
             if !found.is_empty() && !may_read(tx, execution)? {
                 found.clear();
             }

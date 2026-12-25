@@ -20,6 +20,14 @@ use ratatui::{
     widgets::Paragraph,
 };
 
+pub(super) fn state(run: &RunView) -> &'static str {
+    if run.unmet {
+        "ended, not all done"
+    } else {
+        label(run.status)
+    }
+}
+
 pub(super) fn label(status: RunState) -> &'static str {
     match status {
         RunState::Queued => "queued",
@@ -42,8 +50,7 @@ pub(super) fn matching<'a>(runs: &'a [RunView], query: &str) -> Vec<&'a RunView>
             } else {
                 ""
             };
-            let text =
-                format!("@{} {} {open} {}", run.agent, label(run.status), run.input).to_lowercase();
+            let text = format!("@{} {} {open} {}", run.agent, state(run), run.input).to_lowercase();
             query.split_whitespace().all(|word| text.contains(word))
         })
         .collect();
@@ -273,10 +280,7 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
     };
     let mut lines = plain(&run.input, theme.strong);
     let (symbol, tone) = state_mark(app, theme, run);
-    let mut head = vec![Span::styled(
-        format!("{symbol} {}", label(run.status)),
-        tone,
-    )];
+    let mut head = vec![Span::styled(format!("{symbol} {}", state(run)), tone)];
     head.push(Span::styled(format!(" {} ", g.sep), theme.muted));
     if let Some(face) = app.face(theme, &run.agent) {
         head.extend([face, Span::raw(" ")]);

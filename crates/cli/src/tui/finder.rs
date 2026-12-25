@@ -1,6 +1,6 @@
 use super::{
     app::{App, shortcut},
-    tasks::label,
+    tasks::state,
     theme::{Theme, fit, window},
 };
 use protocol::{AgentName, FileHit, MemoryView, RunView, SearchView, SessionView};
@@ -177,7 +177,7 @@ impl Finder {
                 ),
                 Item::Task(r) => (
                     r.input.clone(),
-                    format!("task @{} {}", r.agent, label(r.status)),
+                    format!("task @{} {}", r.agent, state(r)),
                     false,
                 ),
                 Item::Memory(m) => (m.content.clone(), "memory".to_owned(), false),

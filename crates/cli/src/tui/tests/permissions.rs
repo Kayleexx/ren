@@ -37,6 +37,7 @@ fn questions_news_and_delegated_work_come_from_records_and_need_a_deliberate_ans
             parent: parent.map(|p| RunId::new(Uuid::from_u128(p))),
             waiting: (status == RunState::Waiting).then(|| "waiting on other agents".to_owned()),
             repaired: false,
+            unmet: false,
             outdated: false,
             kept: None,
         })
@@ -45,6 +46,7 @@ fn questions_news_and_delegated_work_come_from_records_and_need_a_deliberate_ans
     let operation = protocol::OperationId::new(Uuid::from_u128(9));
     app.notice = Some("reconnected".into());
     app.update(Msg::Snapshot(Ok(Box::new(Snapshot {
+        workspace: None,
         agent: AgentName::main(),
         agents: app.agents.clone(),
         runs: vec![parent.clone(), run(2, "sora", Some(1), RunState::Running)?],
@@ -65,6 +67,7 @@ fn questions_news_and_delegated_work_come_from_records_and_need_a_deliberate_ans
             cursor: protocol::EventCursor(5),
             approvals: vec![protocol::ApprovalView {
                 folder: None,
+                target: None,
                 operation,
                 run: parent.id,
                 agent: AgentName::main(),
@@ -217,6 +220,7 @@ fn enter_alone_never_answers_a_permission_question() -> TestResult {
         items: Vec::new(),
         approvals: vec![protocol::ApprovalView {
             folder: None,
+            target: None,
             operation: protocol::OperationId::new(Uuid::from_u128(2)),
             run,
             agent: AgentName::main(),
@@ -287,6 +291,7 @@ fn an_answer_only_ever_applies_to_the_request_on_screen() -> TestResult {
         cursor: protocol::EventCursor(6),
         approvals: vec![protocol::ApprovalView {
             folder: None,
+            target: None,
             operation: protocol::OperationId::new(Uuid::from_u128(10)),
             run: RunId::new(Uuid::from_u128(2)),
             agent: AgentName::main(),
@@ -297,6 +302,7 @@ fn an_answer_only_ever_applies_to_the_request_on_screen() -> TestResult {
         items: vec![],
     };
     app.update(Msg::Snapshot(Ok(Box::new(Snapshot {
+        workspace: None,
         agent: AgentName::main(),
         agents: app.agents.clone(),
         runs: vec![],
@@ -332,6 +338,7 @@ fn quiet_hides_finished_work_but_never_what_needs_the_user() -> TestResult {
             parent: None,
             waiting: None,
             repaired: false,
+            unmet: false,
             outdated: false,
             kept: None,
         },
@@ -384,6 +391,7 @@ fn something_put_off_stays_listed_survives_a_restart_and_is_never_answered() -> 
     let workspace = protocol::WorkspaceId::new(Uuid::from_u128(9));
     let question = protocol::ApprovalView {
         folder: None,
+        target: None,
         operation: protocol::OperationId::new(Uuid::from_u128(3)),
         run: RunId::new(Uuid::from_u128(1)),
         agent: AgentName::main(),
@@ -404,6 +412,7 @@ fn something_put_off_stays_listed_survives_a_restart_and_is_never_answered() -> 
             parent: None,
             waiting: None,
             repaired: false,
+            unmet: false,
             outdated: false,
             kept: None,
         },
@@ -470,6 +479,7 @@ fn a_goal_stopped_for_you_is_not_cancelled_by_clearing_a_draft_or_shown_as_worki
         parent: None,
         waiting: None,
         repaired: false,
+        unmet: false,
         outdated: false,
         kept: None,
     }];
@@ -507,6 +517,16 @@ fn a_goal_stopped_for_you_is_not_cancelled_by_clearing_a_draft_or_shown_as_worki
     (running.id, running.status) = (older, RunState::Running);
     app.runs.push(running);
     assert!(cancels(&control(&mut app, 'c'), older));
+
+    let quick = RunId::new(Uuid::from_u128(6));
+    let mut now = app.runs[1].clone();
+    (now.id, now.status) = (quick, RunState::Running);
+    app.runs[1].status = RunState::Queued;
+    app.runs.insert(0, now);
+    assert!(
+        cancels(&control(&mut app, 'c'), quick),
+        "the paused task stays"
+    );
     Ok(())
 }
 

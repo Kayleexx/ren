@@ -3,7 +3,7 @@ use super::{
     attention, avatar, kit,
     memory::ago,
     permissions,
-    tasks::{self, label},
+    tasks::{self, state},
     theme::{Background, Theme, ends, fit, window, wrap},
     view::{model_name, status},
 };
@@ -393,12 +393,7 @@ fn work(app: &App, theme: &Theme, agent: &AgentView, width: usize) -> Vec<Line<'
         .take(5)
         .map(|run| {
             let (symbol, tone) = tasks::state_mark(app, theme, run);
-            let when = format!(
-                "{} {} {}",
-                label(run.status),
-                g.sep,
-                ago(elapsed(run.created_at))
-            );
+            let when = format!("{} {} {}", state(run), g.sep, ago(elapsed(run.created_at)));
             let room = width.saturating_sub(when.chars().count() + 4);
             ends(
                 vec![
