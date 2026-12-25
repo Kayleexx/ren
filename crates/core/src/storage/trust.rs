@@ -158,12 +158,21 @@ fn sentence_supports(wanted: &[&str], sentence: &str) -> bool {
 }
 
 fn supports(content: &str, text: &str) -> bool {
-    let all = words(content);
-    let wanted = telling(&all);
-    wanted.len() >= 2
-        && sentences(&typed(text))
-            .iter()
-            .any(|sentence| sentence_supports(&wanted, sentence))
+    let typed = typed(text);
+    let said = sentences(&typed);
+    let held = |note: &str| {
+        let all = words(note);
+        let wanted = telling(&all);
+        wanted.len() >= 2
+            && said
+                .iter()
+                .any(|sentence| sentence_supports(&wanted, sentence))
+    };
+    let mut parts = sentences(content)
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .peekable();
+    held(content) || parts.peek().is_some() && parts.all(held)
 }
 
 pub(super) fn supported(content: &str, said: &[Said]) -> bool {
@@ -308,6 +317,28 @@ mod tests {
             ("The host is marlin", "- the **host** is **marlin**"),
         ] {
             assert!(supports(note, said), "{note} <- {said}");
+        }
+    }
+
+    #[test]
+    fn a_note_of_several_facts_needs_the_users_words_for_every_one() {
+        let said = "Remember these facts: we deploy on Tuesdays; the billing service depends on \
+                    PostgreSQL; never push to main on fridays.";
+        assert!(supports(
+            "We deploy on Tuesdays; the billing service depends on PostgreSQL.",
+            said
+        ));
+        assert!(supports(
+            "We deploy on Tuesdays. Never push to main on fridays.",
+            said
+        ));
+        for note in [
+            "We deploy on Tuesdays; push to main on fridays",
+            "We deploy on Tuesdays; the search service depends on auth",
+            "We deploy on Tuesdays; yes",
+            "",
+        ] {
+            assert!(!supports(note, said), "{note}");
         }
     }
 
