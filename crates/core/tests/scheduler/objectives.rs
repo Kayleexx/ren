@@ -1534,10 +1534,14 @@ async fn a_folder_outside_the_project_is_asked_about_read_watched_and_closed() -
         .await?;
     std::fs::write(&file, "nothing\n")?;
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-    assert!(
-        checked(&client, run).await.is_err(),
+    let view = checked(&client, run).await?;
+    assert_eq!(
+        view.holding,
+        Holding::Unproven,
         "a closed folder is not read"
     );
+    assert_eq!(view.unread.as_deref(), notes.to_str());
+    assert!(!format!("{view:?}").contains("9443"), "{view:?}");
     broken(&client, 0).await?;
     client
         .call(Request::SetPermission {

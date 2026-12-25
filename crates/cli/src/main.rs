@@ -117,7 +117,7 @@ pub(crate) enum Command {
     /// List recent tasks
     Work,
     #[command(
-        about = "Compare kept results with the files now, without a model; exit 3 if one broke"
+        about = "Compare kept results with the files now, without a model; exit 3 if one broke, 1 if one could not be read"
     )]
     Check {
         #[arg(help = "One kept task; without it, all of them")]

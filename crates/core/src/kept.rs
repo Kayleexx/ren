@@ -53,10 +53,32 @@ pub(crate) fn reachable(sandbox: &Sandbox, arguments: &str) -> bool {
         .is_none_or(|path| sandbox.reaches(path))
 }
 
-pub(crate) fn readable(sandbox: &Sandbox, kept: &Kept) -> bool {
+pub(crate) fn closed(sandbox: &Sandbox, kept: &Kept) -> Option<String> {
     kept.reads
         .iter()
-        .all(|read| reachable(sandbox, &read.arguments))
+        .find(|read| !reachable(sandbox, &read.arguments))
+        .map(source)
+}
+
+pub(crate) fn unread(kept: Kept, place: String, at: Timestamp) -> KeptView {
+    KeptView {
+        run: kept.run,
+        agent: kept.agent,
+        holding: Holding::Unproven,
+        items: vec![KeptItem {
+            id: "answer".to_owned(),
+            text: kept.input.clone(),
+            holding: Holding::Unproven,
+            changed: Vec::new(),
+            quote: None,
+        }],
+        input: kept.input,
+        checked_at: at,
+        unwatched: true,
+        auto: false,
+        blocked: None,
+        unread: Some(place),
+    }
 }
 
 pub(crate) fn pages(kept: &Kept) -> impl Iterator<Item = &Read> {
@@ -278,6 +300,7 @@ pub(crate) fn check(sandbox: &Sandbox, kept: Kept, seen: &mut Seen, at: Timestam
         unwatched: false,
         auto: false,
         blocked: None,
+        unread: None,
         checked_at: at,
     }
 }

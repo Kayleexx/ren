@@ -106,7 +106,7 @@ On a broken result's task page:
 
 ### Check before you push, or in CI
 
-`ren check` compares kept answers with the files and exits 3 if one is **no longer true**. It exits 0 for one that only **may be out of date**, such as an answer that quoted no line, and 0 when nothing is kept. No model is called.
+`ren check` compares kept answers with the files and exits 3 if one is **no longer true**. It exits 0 for one that only **may be out of date**, such as an answer that quoted no line, and 0 when nothing is kept. It exits 1 if a kept answer read a folder that can no longer be read, because nothing could be compared. No model is called.
 
 To stop a push that breaks a kept answer, save this as `.git/hooks/pre-push` and run `chmod +x` on it. `git push --no-verify` skips it.
 
@@ -199,7 +199,7 @@ ren inspect <id>                              # what a task did
 ren continue <id>                             # watch a task, or carry on a failed one
 ren goal <id> show                            # a goal's parts and budget
 ren check --keep <id>                         # keep a finished result checked (--off to stop)
-ren check                                     # exits 3 if a kept result broke
+ren check                                     # exits 3 if a kept result broke, 1 if it cannot be read
 ren memory dream                              # suggest what to remember (--deep, --stop)
 ren doctor                                    # check the installation; says which server gets your key
 ren shutdown                                  # stop the background program

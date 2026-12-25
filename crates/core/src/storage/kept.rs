@@ -40,16 +40,30 @@ pub struct Kept {
 }
 
 pub(super) fn keep(tx: &Tx<'_>, run: RunId) -> Result<bool, StorageError> {
-    let count: u32 = tx.query_row("SELECT count(*) FROM kept", [], |row| row.get(0))?;
-    if count >= MAX_KEPT {
-        return Ok(false);
-    }
-    tx.execute(
+    let added = tx.execute(
         "INSERT OR IGNORE INTO kept (run_id, kept_at) VALUES (?1, ?2)",
         params![run.to_string(), tx.now().0],
     )?;
     replace_redone(tx, run)?;
+    if added > 0 && count(tx)? > MAX_KEPT {
+        tx.execute("DELETE FROM kept WHERE run_id = ?1", [run.to_string()])?;
+        return Ok(false);
+    }
     Ok(true)
+}
+
+fn count(tx: &Tx<'_>) -> Result<u32, StorageError> {
+    Ok(tx.query_row("SELECT count(*) FROM kept", [], |row| row.get(0))?)
+}
+
+pub(super) fn left_out(tx: &Tx<'_>, run: RunId) -> Result<bool, StorageError> {
+    let unkept = tx.query_row(
+        "SELECT status = 'completed' AND NOT EXISTS (SELECT 1 FROM kept WHERE run_id = ?1)
+         FROM runs WHERE id = ?1",
+        [run.to_string()],
+        |row| row.get::<_, bool>(0),
+    )?;
+    Ok(unkept && count(tx)? >= MAX_KEPT)
 }
 
 fn replace_redone(tx: &Tx<'_>, run: RunId) -> Result<(), StorageError> {

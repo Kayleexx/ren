@@ -308,6 +308,7 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
         run.status == RunState::Completed
             && objective.shortfall().is_none()
             && objective.stop.is_none()
+            && objective.stop_detail.is_none()
     });
     if let Some(objective) = &report.objective
         && !settled
@@ -693,6 +694,9 @@ fn kept_section(theme: &Theme, kept: &KeptView, width: usize) -> Vec<Line<'stati
             _ => "",
         };
         title.push_str(&format!(" {} {} changed{how}", g.sep, changed.join(", ")));
+    }
+    if let Some(place) = &kept.unread {
+        title.push_str(&format!(" {} could not read {place}", g.sep));
     }
     if kept.unwatched {
         title.push_str(&format!(" {} not watched, press k to check", g.sep));

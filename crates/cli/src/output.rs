@@ -124,6 +124,13 @@ pub(crate) fn kept_lines(view: &KeptView) -> Vec<String> {
         view.agent,
         line(&view.input, 60)
     )];
+    if let Some(place) = &view.unread {
+        let rest = match view.holding {
+            Holding::Unproven => "so nothing was compared",
+            _ => "this is what the last check found",
+        };
+        lines.push(format!("  could not read {}; {rest}", line(place, 200)));
+    }
     for item in &view.items {
         let places = item.changed.join(", ");
         let why = match item.holding {
@@ -219,7 +226,8 @@ pub(crate) fn objective_lines(view: &protocol::ObjectiveView, completed: bool) -
         lines.push(format!("  {shortfall}"));
     }
     if let Some(detail) = &view.stop_detail {
-        lines.push(format!("  why: {}", line(detail, 200)));
+        let why = if completed { "" } else { "why: " };
+        lines.push(format!("  {why}{}", line(detail, 200)));
     }
     for r in &view.requirements {
         let support = r.support.map_or("", |s| s.label());
@@ -338,6 +346,7 @@ mod tests {
             unwatched: false,
             auto: false,
             blocked: None,
+            unread: None,
         })
         .join("\n")
     }

@@ -489,6 +489,7 @@ fn each_answer_offers_to_be_kept_and_one_key_redoes_a_changed_one() -> TestResul
             unwatched: false,
             auto: false,
             blocked: None,
+            unread: None,
         }]),
     ));
     let Some(Overlay::Goal { goal, .. }) = &app.overlay else {
@@ -519,6 +520,7 @@ fn each_answer_offers_to_be_kept_and_one_key_redoes_a_changed_one() -> TestResul
             unwatched: false,
             auto: false,
             blocked: None,
+            unread: None,
         }]),
     ));
     let Some(Overlay::Goal { goal, .. }) = &app.overlay else {
