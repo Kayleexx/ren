@@ -300,7 +300,7 @@ fn list(theme: &Theme, page: &MemoryPage, frame: &mut Frame<'_>, area: Rect) {
         let cost = match (view.hosted, view.mode) {
             (_, protocol::LearningMode::Off) => None,
             (false, _) => None,
-            (true, protocol::LearningMode::Auto) => Some("  hosted: costs nothing".to_owned()),
+            (true, protocol::LearningMode::Auto) => Some("  auto skips hosted models".to_owned()),
             (true, _) => Some(format!(
                 "  tokens today {}/{}",
                 view.used_today, view.daily_limit

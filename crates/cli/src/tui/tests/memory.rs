@@ -20,6 +20,17 @@ fn memory_changes_name_the_revision_on_screen_and_forgetting_needs_enter() -> Te
         let drawn = screen(&app, width, 30)?;
         assert!(drawn.contains("waiting: @main @sora"), "{width}: {drawn}");
     }
+    if let Some(loaded) = &mut app.memory.loaded {
+        loaded.learning.hosted = true;
+        loaded.learning.mode = protocol::LearningMode::Auto;
+    }
+    for width in [80, 100, 160] {
+        let drawn = screen(&app, width, 30)?;
+        assert!(
+            drawn.contains("auto skips hosted models"),
+            "{width}: {drawn}"
+        );
+    }
 
     press(&mut app, KeyCode::Enter);
     assert!(screen(&app, 100, 30)?.contains("you wrote this"));
