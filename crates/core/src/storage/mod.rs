@@ -65,6 +65,7 @@ pub use runs::MAX_PENDING_RUNS;
 pub(crate) use runs::is_terminal;
 pub use snapshot::{Begin, Block, Earlier, Snapshot};
 pub use sources::NoteSource;
+pub(crate) use sources::moved;
 pub use store::Store;
 
 use crate::{

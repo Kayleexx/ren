@@ -104,7 +104,7 @@ fn replace_redone(tx: &Tx<'_>, run: RunId) -> Result<(), StorageError> {
     Ok(())
 }
 
-fn reads(tx: &Tx<'_>, run: RunId) -> Result<Vec<Read>, StorageError> {
+pub(super) fn reads(tx: &Tx<'_>, run: RunId) -> Result<Vec<Read>, StorageError> {
     let mut statement = tx.prepare_cached(
         "WITH RECURSIVE tree (id, under) AS (SELECT ?1, NULL
              UNION ALL SELECT r.id, coalesce(t.under, o.call_id) FROM runs r

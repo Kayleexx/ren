@@ -13,7 +13,7 @@ use crate::{
     scheduler::Registry,
     secret::Secret,
     storage::Kept,
-    storage::{Database, StorageError, Store},
+    storage::{Database, StorageError, Store, moved},
     tool::{MAX_REFERENCES, MISSING, Sandbox, references},
 };
 use protocol::{
@@ -109,6 +109,28 @@ impl Inner {
             .await
             .map_err(storage_error)?;
         Ok(sandbox.allowing(allowed))
+    }
+
+    async fn recheck_notes(&self, workspace: WorkspaceId) -> Result<(), ErrorBody> {
+        let sources = self
+            .store
+            .call(move |db| db.workspace_sources(workspace))
+            .await
+            .map_err(storage_error)?;
+        let sandbox = self.sandbox(workspace).await?;
+        if sources.is_empty() || !sandbox.is_present() {
+            return Ok(());
+        }
+        let changed = tokio::task::spawn_blocking(move || moved(&sandbox, &sources))
+            .await
+            .map_err(|e| refuse(ErrorKind::Storage, e.to_string()))?;
+        if changed.is_empty() {
+            return Ok(());
+        }
+        self.store
+            .call(move |db| db.set_stale(&changed))
+            .await
+            .map_err(storage_error)
     }
 
     pub(crate) async fn check(
@@ -712,18 +734,24 @@ impl Runtime {
                 query,
                 history,
                 limit,
-            } => Response::Memories(
-                store
-                    .call(move |db| db.memories(workspace, query.as_deref(), history, limit))
-                    .await
-                    .map_err(storage_error)?,
-            ),
-            Request::Memory { workspace, memory } => Response::MemoryDetail(Box::new(
-                store
-                    .call(move |db| db.memory(workspace, memory))
-                    .await
-                    .map_err(storage_error)?,
-            )),
+            } => {
+                self.inner.recheck_notes(workspace).await?;
+                Response::Memories(
+                    store
+                        .call(move |db| db.memories(workspace, query.as_deref(), history, limit))
+                        .await
+                        .map_err(storage_error)?,
+                )
+            }
+            Request::Memory { workspace, memory } => {
+                self.inner.recheck_notes(workspace).await?;
+                Response::MemoryDetail(Box::new(
+                    store
+                        .call(move |db| db.memory(workspace, memory))
+                        .await
+                        .map_err(storage_error)?,
+                ))
+            }
             Request::Connections {
                 workspace,
                 agent,

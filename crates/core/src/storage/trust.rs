@@ -12,6 +12,8 @@ const ARTICLES: &str = "a i";
 const BOUNDARIES: &str = "and or but";
 const CHANGES_MEANING: &str = "not never no dont doesnt didnt without nothing none neither nor \
     except unless if when only isnt arent wasnt wont cant cannot stop avoid shouldnt mustnt";
+const LINKS: &str = "is are was were = costs cost";
+const MAX_LINE: usize = 400;
 const GAP: usize = 4;
 const RECENT: i64 = 32;
 const REVIEW: &str = "review-untrusted";
@@ -120,6 +122,46 @@ fn telling(words: &[Word]) -> Vec<&str> {
         })
         .map(|(_, word)| word.text.as_str())
         .collect()
+}
+
+fn has_figure(word: &str) -> bool {
+    word.contains(|c: char| c.is_ascii_digit())
+}
+
+pub(super) fn corrects(new: &str, old: &str) -> bool {
+    let (new, old) = (words(new), words(old));
+    let (after, before) = (telling(&new), telling(&old));
+    let mut differing = after.iter().zip(&before).filter(|(a, b)| !same(a, b));
+    let (Some((value, was)), None) = (differing.next(), differing.next()) else {
+        return false;
+    };
+    let given = new.iter().position(|word| word.text == **value);
+    let names_it = given.is_some_and(|at| {
+        new[at].after_break || new[..at].iter().any(|word| listed(LINKS, &word.text))
+    });
+    after.len() == before.len() && has_figure(value) && has_figure(was) && names_it
+}
+
+pub(super) fn backing<'a>(text: &'a str, note: &str) -> Option<&'a str> {
+    let all = words(note);
+    let wanted = telling(&all);
+    let figures = wanted.iter().filter(|word| has_figure(word)).count();
+    let shared = |line: &&str| {
+        let shown = words(line);
+        let held: Vec<_> = wanted
+            .iter()
+            .filter(|word| shown.iter().any(|shown| same(word, &shown.text)))
+            .collect();
+        let exact = held.iter().filter(|word| has_figure(word)).count() == figures;
+        let enough = held.len() >= 2 && (figures > 0 || held.len() * 2 >= wanted.len());
+        (exact && enough).then_some(held.len())
+    };
+    text.lines()
+        .map(str::trim)
+        .filter(|line| line.len() <= MAX_LINE)
+        .filter_map(|line| shared(&line).map(|held| (held, line)))
+        .max_by_key(|(held, _)| *held)
+        .map(|(_, line)| line)
 }
 
 fn reaches(said: &[Word], from: usize, to: usize) -> bool {

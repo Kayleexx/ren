@@ -166,6 +166,7 @@ Open **Memory** with `tab`.
 - Suggestions wait for you: `y` accepts, `n` rejects. A rejected or forgotten note is not saved again unless you say it again.
 - A note saves itself only when it uses your own words. Anything taken from a file or thought up by the model is a suggestion.
 - If a note came from a file and the file no longer says it, it shows **source changed** and is not used until the file says it again.
+- A new note that only changes a number ("the garage is 520 cm" after "the garage is 500 cm") takes the place of the old one. If you word it differently, both stay; forget the old one yourself.
 
 #### Learning and dreaming
 

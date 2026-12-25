@@ -1133,3 +1133,118 @@ pub(super) fn listed_notes(
 ) -> Outcome<Vec<MemoryView>> {
     listed(database, workspace)
 }
+
+#[test]
+fn a_note_is_found_whatever_form_its_words_take() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    let leak = "Radiator in the study leaks at the valve";
+    let private = MemoryDraft {
+        owner: Some(name("main")?),
+        ..draft(leak)
+    };
+    db.remember(workspace, &private, request(1))?;
+    db.remember(workspace, &draft("The cellar floods in spring"), request(2))?;
+    let asked = "which radiators are leaking";
+    let run = started(&mut db, workspace, "main", asked, 3)?;
+    let given = recalled(&mut db, &run)?;
+    assert!(given.contains(leak), "{given}");
+    for (query, wanted) in [
+        ("leaking", "leaks"),
+        ("radiators", "leaks"),
+        ("flooding", "cellar"),
+    ] {
+        let found = db.memories(workspace, Some(query), false, 10)?;
+        assert!(found.iter().any(|m| m.content.contains(wanted)), "{query}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_corrected_value_takes_the_place_of_the_old_note() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    let texts = [
+        "Garage length is 500 cm.",
+        "Room 1 is 20 m wide",
+        "Room 2 is 20 m wide",
+        "Receipt 17: bought 51 screws",
+        "Receipt 18: bought 54 screws",
+        "The garage length is 520 cm",
+    ];
+    for (index, text) in texts.iter().enumerate() {
+        db.remember(workspace, &draft(text), request(index as u128 + 1))?;
+    }
+    let mut current: Vec<String> = listed(&db, workspace)?
+        .into_iter()
+        .filter(|m| m.status == MemoryStatus::Current)
+        .map(|m| m.content)
+        .collect();
+    let mut wanted: Vec<String> = texts[1..].iter().map(ToString::to_string).collect();
+    current.sort();
+    wanted.sort();
+    assert_eq!(current, wanted);
+    Ok(())
+}
+
+fn proposed_from_file(
+    db: &mut Database,
+    workspace: WorkspaceId,
+    (request, file, note): (u128, &str, &str),
+) -> Outcome<MemoryId> {
+    let asked = "read prices.md and note the price of the hob";
+    let run = started(db, workspace, "main", asked, request)?;
+    for (tool, arguments, output) in [
+        (
+            "read_file",
+            serde_json::json!({ "path": "prices.md" }),
+            Some(file),
+        ),
+        ("remember", serde_json::json!({}), None),
+    ] {
+        let call = call(tool, arguments);
+        let invocation = begin(db, &run)?.ok_or("revoked")?;
+        db.record_tool_turn(&run, invocation, &answer("", vec![call.clone()]))?;
+        let effect = if output.is_some() {
+            Effect::ReadOnly
+        } else {
+            Effect::Internal
+        };
+        let operation = db.begin_tool(&run, invocation, &call, effect)?.id;
+        match output {
+            Some(output) => db.finish_tool(&run, operation, &call.id, true, output)?,
+            None => {
+                db.remember_tool(&run, operation, &call.id, MemoryKind::Fact, note, &[])?;
+            }
+        }
+    }
+    answered(db, &run, "noted")?;
+    let found = listed(db, workspace)?
+        .into_iter()
+        .find(|m| m.status == MemoryStatus::Proposed && m.content == note);
+    Ok(found.ok_or("no proposal")?.id)
+}
+
+#[test]
+fn a_reworded_note_still_follows_the_file_line_it_came_from() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    let file = "Prices\nOak worktop: 890 euro\nInduction hob: 749 euro\n";
+    let note = "Induction hob price: 749 euro";
+    let first = proposed_from_file(&mut db, workspace, (1, file, note))?;
+    db.review(workspace, first, true)?;
+    db.new_session(workspace, &name("main")?)?;
+    let file = file.replace("749", "799");
+    let note = "Induction hob price: 799 euro";
+    let second = proposed_from_file(&mut db, workspace, (2, &file, note))?;
+    db.review(workspace, second, true)?;
+    let current: Vec<String> = listed(&db, workspace)?
+        .into_iter()
+        .filter(|m| m.status == MemoryStatus::Current && m.kind == MemoryKind::Fact)
+        .map(|m| m.content)
+        .collect();
+    assert_eq!(current, [note]);
+    db.new_session(workspace, &name("main")?)?;
+    let later = started(&mut db, workspace, "main", "what is the hob price", 3)?;
+    let sources = db.note_sources(later.run)?;
+    let quotes: Vec<&str> = sources.iter().map(|s| s.quote.as_str()).collect();
+    assert_eq!(quotes, ["Induction hob: 799 euro"]);
+    Ok(())
+}
