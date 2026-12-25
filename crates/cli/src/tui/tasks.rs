@@ -3,7 +3,7 @@
 use super::{
     app::elapsed,
     app::{App, unfinished},
-    execution, inspector, kit, markdown,
+    changes, execution, inspector, kit, markdown,
     memory::ago,
     theme::{Theme, fit, wrap},
 };
@@ -89,6 +89,7 @@ pub(super) enum Act {
     Keep(RunId),
     Redo(String),
     Auto(RunId, bool),
+    Undo(RunId),
 }
 
 impl TaskPage {
@@ -162,6 +163,7 @@ impl TaskPage {
                 return Act::Auto(run.id, !kept.auto);
             }
             KeyCode::Char('s') if unfinished(run.status) => self.confirming = true,
+            KeyCode::Char('z') if undoable(&self.report) => return Act::Undo(run.id),
             KeyCode::Char('u') if resumable(run) => return Act::Continue(run.id),
             KeyCode::Char('k' | 'K') if keepable(run) => return Act::Keep(run.id),
             KeyCode::Char('r') if keepable(run) && !broke(self.kept.as_deref()).is_empty() => {
@@ -213,6 +215,12 @@ fn resumable(run: &RunView) -> bool {
     run.parent.is_none() && matches!(run.status, RunState::Failed | RunState::Cancelled)
 }
 
+fn undoable(report: &RunReport) -> bool {
+    report.run.parent.is_none()
+        && !unfinished(report.run.status)
+        && report.edits.iter().any(|edit| !edit.undone)
+}
+
 fn keepable(run: &RunView) -> bool {
     run.parent.is_none() && run.status == RunState::Completed
 }
@@ -228,6 +236,8 @@ pub(super) fn described(label: &str) -> String {
     };
     match tool {
         "read_file" => format!("read {}", of("path")),
+        "edit_file" => format!("edited {}", of("path")),
+        "create_file" => format!("created {}", of("path")),
         "list_files" if of("path") == "." => "listed the workspace".to_owned(),
         "list_files" => format!("listed {}", of("path")),
         "search_files" => format!("searched files for \"{}\"", of("query")),
@@ -352,6 +362,7 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
                 }
                 (None, None, None) => lines.extend(plain("No answer was recorded.", theme.muted)),
             }
+            lines.extend(changes::made(theme, &report.edits, width));
             for step in tools.iter().filter(|s| s.status == "needs_resolution") {
                 let text = format!("May already have happened: {}", described(&step.label));
                 lines.extend(plain(&text, theme.attention));
@@ -619,6 +630,9 @@ fn keys(page: &TaskPage, sep: &str) -> String {
             }
         }
     }
+    if undoable(&page.report) {
+        keys.push("z undo its changes".to_owned());
+    }
     if resumable(run) {
         keys.push("u continue".to_owned());
     }
@@ -687,13 +701,27 @@ fn kept_section(theme: &Theme, kept: &KeptView, width: usize) -> Vec<Line<'stati
         .collect();
     changed.sort_unstable();
     changed.dedup();
+    let named: Vec<String> = kept
+        .items
+        .iter()
+        .filter(|item| !item.changed.is_empty())
+        .map(output::by)
+        .collect();
     let mut title = output::holding_word(kept.holding).to_owned();
     if !changed.is_empty() {
         let how = match kept.holding {
             Holding::Holds => ", but not the quoted lines",
             _ => "",
         };
-        title.push_str(&format!(" {} {} changed{how}", g.sep, changed.join(", ")));
+        let by = match named.as_slice() {
+            [first, rest @ ..] if rest.iter().all(|by| by == first) => first.as_str(),
+            _ => "",
+        };
+        title.push_str(&format!(
+            " {} {} changed{by}{how}",
+            g.sep,
+            changed.join(", ")
+        ));
     }
     if let Some(place) = &kept.unread {
         title.push_str(&format!(" {} could not read {place}", g.sep));
@@ -719,7 +747,11 @@ fn kept_section(theme: &Theme, kept: &KeptView, width: usize) -> Vec<Line<'stati
                 Holding::Broken => g.failed,
                 Holding::Unproven | Holding::Changed => g.option,
             };
-            let row = format!("  {mark} {}", item.text);
+            let by = match output::by(item) {
+                by if by.is_empty() => by,
+                by => format!(" {} changed{by}", g.sep),
+            };
+            let row = format!("  {mark} {}{by}", item.text);
             rows.push((row, tone(item.holding)));
             if let Some(quote) = &item.quote {
                 let was = if item.holding == Holding::Broken {

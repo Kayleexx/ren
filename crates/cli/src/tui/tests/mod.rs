@@ -19,6 +19,7 @@ use protocol::{
 use ratatui::{Terminal, backend::TestBackend};
 use uuid::Uuid;
 
+mod changes;
 mod composer;
 mod creatures;
 mod layout;
@@ -34,6 +35,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 fn agent(name: &str) -> Result<AgentView, &'static str> {
     Ok(AgentView {
+        edits: protocol::Permission::Ask,
         model: None,
         id: AgentId::new(Uuid::nil()),
         name: AgentName::try_from(name.to_owned())?,
@@ -152,6 +154,7 @@ fn task(n: u128, agent: &str, status: RunState) -> Result<protocol::RunView, &'s
         created_at: protocol::Timestamp(0),
         parent: None,
         waiting: None,
+        changed: 0,
         repaired: false,
         outdated: false,
         kept: None,

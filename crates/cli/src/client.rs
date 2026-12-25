@@ -1,9 +1,9 @@
 //! The typed daemon client shared by commands and the terminal UI.
 
 use protocol::{
-    DaemonStatus, ErrorBody, ErrorCategory, MAX_FRAME_BYTES, Outcome, PROTOCOL_VERSION,
+    AgentName, DaemonStatus, ErrorBody, ErrorCategory, MAX_FRAME_BYTES, Outcome, PROTOCOL_VERSION,
     ProtocolError, PullProgress, Request, RequestEnvelope, RequestId, Response, RunId, Update,
-    decode_response, encode, revision_time,
+    WorkspaceId, decode_response, encode, revision_time,
 };
 use runtime::{
     id::{IdSource, SystemIds},
@@ -277,6 +277,21 @@ impl Client {
     /// A download in progress; dropping the connection cancels it.
     pub(crate) async fn pull(&self, model: String) -> Result<Connection, ClientError> {
         self.open(new_request_id(), Request::Pull { model }).await
+    }
+
+    pub(crate) async fn bypass(
+        &self,
+        workspace: WorkspaceId,
+        agent: AgentName,
+    ) -> Result<(), ClientError> {
+        let request = Request::Bypass { workspace, agent };
+        let mut held = self.open(new_request_id(), request).await?;
+        held.receive().await?;
+        match held.receive().await {
+            Err(ClientError::Io(_)) => Ok(()),
+            Err(error) => Err(error),
+            Ok(_) => Err(ClientError::Unexpected),
+        }
     }
 
     pub(crate) async fn follow(&self, run: RunId) -> Result<Connection, ClientError> {

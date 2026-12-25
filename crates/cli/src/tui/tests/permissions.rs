@@ -36,6 +36,7 @@ fn questions_news_and_delegated_work_come_from_records_and_need_a_deliberate_ans
             created_at: protocol::Timestamp(0),
             parent: parent.map(|p| RunId::new(Uuid::from_u128(p))),
             waiting: (status == RunState::Waiting).then(|| "waiting on other agents".to_owned()),
+            changed: 0,
             repaired: false,
             outdated: false,
             kept: None,
@@ -105,7 +106,7 @@ fn questions_news_and_delegated_work_come_from_records_and_need_a_deliberate_ans
             "ctrl+{shortcut} answered"
         );
     }
-    assert!(matches!(app.overlay, Some(Overlay::Question(_))));
+    assert!(matches!(app.overlay, Some(Overlay::Question(..))));
     // And ctrl+d detaches without answering, as the footer says.
     assert!(control(&mut app, 'd').is_empty() && app.quit);
     app.quit = false;
@@ -157,7 +158,7 @@ fn permissions_change_only_by_a_deliberate_arrow_and_show_what_the_daemon_says()
         "{shown}"
     );
     assert!(
-        shown.contains("cannot write files or run commands"),
+        shown.contains("cannot delete files or run commands"),
         "{shown}"
     );
     assert!(!shown.contains("use the web"), "{shown}");
@@ -334,6 +335,7 @@ fn quiet_hides_finished_work_but_never_what_needs_the_user() -> TestResult {
             created_at: protocol::Timestamp(0),
             parent: None,
             waiting: None,
+            changed: 0,
             repaired: false,
             outdated: false,
             kept: None,
@@ -407,6 +409,7 @@ fn something_put_off_stays_listed_survives_a_restart_and_is_never_answered() -> 
             created_at: protocol::Timestamp(0),
             parent: None,
             waiting: None,
+            changed: 0,
             repaired: false,
             outdated: false,
             kept: None,
@@ -473,6 +476,7 @@ fn a_goal_stopped_for_you_is_not_cancelled_by_clearing_a_draft_or_shown_as_worki
         created_at: protocol::Timestamp(0),
         parent: None,
         waiting: None,
+        changed: 0,
         repaired: false,
         outdated: false,
         kept: None,

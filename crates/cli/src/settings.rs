@@ -123,7 +123,7 @@ pub(crate) async fn run(context: &Context, args: Args) -> Result<(), ClientError
             } else {
                 println!("workspace  {}", workspace.root.display());
                 println!("model      {}", workspace.model.describe());
-                println!("access     read-only, inside the workspace");
+                println!("access     inside this folder only");
             }
             return Ok(());
         }
@@ -156,7 +156,7 @@ pub(crate) async fn run(context: &Context, args: Args) -> Result<(), ClientError
         output::json("workspace", &workspace);
     } else {
         println!(
-            "{} uses {} (read-only)",
+            "{} uses {}",
             workspace.root.display(),
             workspace.model.describe()
         );

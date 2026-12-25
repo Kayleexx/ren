@@ -30,6 +30,7 @@ pub(super) enum Ask {
     Nothing,
     Show(AgentName),
     Change(String, Permission),
+    Bypass,
 }
 
 impl Permissions {
@@ -42,7 +43,7 @@ impl Permissions {
     }
 
     /// Up and down choose a row, left and right change it. Enter and typing grant nothing.
-    pub(super) fn key(&mut self, code: KeyCode, agents: &[AgentView]) -> Ask {
+    pub(super) fn key(&mut self, code: KeyCode, agents: &[AgentView], bypass: Option<bool>) -> Ask {
         let count = self.rules.as_ref().map_or(0, Vec::len);
         let step: isize = match code {
             KeyCode::Up => {
@@ -59,6 +60,20 @@ impl Permissions {
                 return match rule.filter(|r| r.tool.starts_with("folder:")) {
                     Some(rule) => Ask::Change(rule.tool.clone(), Permission::Ask),
                     None => Ask::Nothing,
+                };
+            }
+            KeyCode::Char('b') => {
+                let rule = self.index.checked_sub(1);
+                let rule = rule.and_then(|at| self.rules.as_ref()?.get(at));
+                return match rule {
+                    Some(rule)
+                        if rule.tool == EDITS
+                            && bypass.is_some()
+                            && (bypass == Some(true) || rule.permission != Permission::Deny) =>
+                    {
+                        Ask::Bypass
+                    }
+                    _ => Ask::Nothing,
                 };
             }
             KeyCode::Left => -1,
@@ -89,6 +104,32 @@ impl Permissions {
     }
 }
 
+const EDITS: &str = "edit_files";
+
+fn word(tool: &str, choice: Permission) -> &'static str {
+    match choice {
+        Permission::Allow if tool == EDITS => "auto",
+        Permission::Deny if tool == EDITS => "off",
+        choice => choice.as_str(),
+    }
+}
+
+fn editing(permission: Permission, bypass: Option<bool>, chosen: bool) -> &'static str {
+    match (permission, bypass, chosen) {
+        (_, Some(true), true) => "BYPASS ON: nothing is asked. Press b to turn it off.",
+        (_, Some(true), false) => "BYPASS ON: nothing is asked.",
+        (Permission::Ask, Some(_), true) => {
+            "Shows you each change and asks first. b: bypass, never ask"
+        }
+        (Permission::Ask, ..) => "Shows you each change and asks first.",
+        (Permission::Allow, Some(_), true) => {
+            "Edits without asking; stops at risky ones. b: bypass, never ask"
+        }
+        (Permission::Allow, ..) => "Edits without asking; stops at risky ones.",
+        (Permission::Deny, ..) => "Never changes files.",
+    }
+}
+
 /// A tool's name and what allowing it means.
 pub(super) fn explained(tool: &str) -> (&str, &'static str) {
     if let Some(folder) = tool.strip_prefix("folder:") {
@@ -101,6 +142,7 @@ pub(super) fn explained(tool: &str) -> (&str, &'static str) {
             "Text files inside this project; never hidden or credential files.",
         ),
         "search_files" => ("Search files", "Find text inside this project's files."),
+        EDITS | "edit_file" | "create_file" => ("Edit files", "Create and change project files."),
         "calculate" => ("Calculate", "Arithmetic only; touches no files."),
         "sha256" => ("Hash text", "Fingerprint a text; touches no files."),
         "delegate" => (
@@ -133,6 +175,7 @@ pub(super) fn lines(
     theme: &Theme,
     width: u16,
     room: usize,
+    bypass: Option<bool>,
 ) -> Vec<Line<'static>> {
     let g = theme.glyphs;
     let mark = |row: usize| if row == page.index { g.pointer } else { " " };
@@ -167,9 +210,9 @@ pub(super) fn lines(
             .iter()
             .map(|choice| {
                 if *choice == rule.permission {
-                    Span::styled(format!("[{}]", choice.as_str()), theme.accent)
+                    Span::styled(format!("[{}]", word(&rule.tool, *choice)), theme.accent)
                 } else {
-                    Span::styled(format!(" {} ", choice.as_str()), theme.muted)
+                    Span::styled(format!(" {} ", word(&rule.tool, *choice)), theme.muted)
                 }
             })
             .collect();
@@ -184,12 +227,21 @@ pub(super) fn lines(
             width,
         ));
         if roomy || row == page.index {
+            let about = match rule.tool == EDITS {
+                true => editing(rule.permission, bypass, row == page.index),
+                false => about,
+            };
             let about = match rule.tool.starts_with("folder:") && row == page.index {
                 true => "A folder outside this project. Press a to be asked again.",
                 false => about,
             };
             let about = fit(about, usize::from(width).saturating_sub(2), g.ellipsis);
-            lines.push(Line::styled(format!("  {about}"), theme.muted));
+            let style = if rule.tool == EDITS && bypass == Some(true) {
+                theme.error
+            } else {
+                theme.muted
+            };
+            lines.push(Line::styled(format!("  {about}"), style));
         }
     }
     if roomy {
@@ -199,7 +251,7 @@ pub(super) fn lines(
     let notes = if roomy {
         format!(
             "For @{} in this workspace, running tasks included. Deny ends a running task that \
-             already used the tool. Ren cannot write files or run commands.\n\
+             already used the tool. Agents cannot delete files or run commands.\n\
              {} choose {} left/right change",
             page.agent, g.arrows, g.sep
         )

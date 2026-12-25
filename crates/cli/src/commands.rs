@@ -289,7 +289,7 @@ async fn create(context: &Context, name: String, purpose: String) -> Result<(), 
         output::json("agent", &agent);
     } else {
         println!(
-            "created @{} (workspace model · read-only access)",
+            "created @{} (workspace model · asks before it changes files)",
             agent.name
         );
     }

@@ -1,5 +1,5 @@
 use super::*;
-use protocol::{Avatar, EntitiesView, KeptView, WorkspaceId};
+use protocol::{Avatar, DiffView, EntitiesView, KeptView, UndoView, WorkspaceId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::tui) enum View {
@@ -26,7 +26,7 @@ pub(in crate::tui) enum Click {
     Answer(OperationId),
     Decide(OperationId, usize),
     Follow(RunId, usize),
-    Keep(RunId),
+    Keep(RunId, usize),
 }
 
 #[derive(Debug)]
@@ -41,7 +41,9 @@ pub(in crate::tui) enum Overlay {
     },
     ConfirmShutdown,
     /// The oldest open question.
-    Question(OperationId),
+    Question(OperationId, usize),
+    Bypass(Option<bool>),
+    Undone(Box<UndoView>),
     /// Latest tasks of every agent, narrowed by what is typed.
     History {
         query: String,
@@ -273,6 +275,9 @@ pub(in crate::tui) enum Msg {
     Memory(Result<Box<memory::Loaded>, ClientError>),
     Names(String, Result<EntitiesView, ClientError>),
     Permissions(AgentName, Result<Vec<PermissionView>, ClientError>),
+    Diff(OperationId, Result<Box<DiffView>, ClientError>),
+    Undone(Result<UndoView, ClientError>),
+    BypassEnded(RequestId, Result<(), ClientError>),
     Stopped(Result<(), ClientError>),
 }
 
@@ -333,6 +338,10 @@ pub(in crate::tui) enum Effect {
         agent: AgentName,
         change: Option<(String, Permission)>,
     },
+    Diff(OperationId),
+    Undo(RunId),
+    Bypass(RequestId, AgentName),
+    EndBypass,
     Shutdown,
     Suspend,
 }

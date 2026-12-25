@@ -1,0 +1,281 @@
+use super::{
+    app::{App, Effect, unfinished},
+    overlay::Rows,
+    theme::{Theme, wrap},
+};
+use crate::{client::new_request_id, output};
+use protocol::{ApprovalView, DiffView, EditView, OperationId, Permission, RunId, UndoView};
+use ratatui::{
+    crossterm::event::KeyCode,
+    style::{Modifier, Style},
+    text::{Line, Span},
+};
+
+pub(super) const UNDO: &str = "Undo its changes";
+pub(super) const ANSWERS: [&str; 3] = ["Allow once", "Allow for this task", "Deny"];
+const TALL: u32 = 12;
+
+impl App {
+    pub(super) fn diff_of(&self, operation: OperationId) -> Option<&DiffView> {
+        self.diffs.get(&operation)?.as_deref()
+    }
+
+    pub(super) fn answerable(&self, approval: &ApprovalView) -> bool {
+        approval.edit.is_none() || self.diff_of(approval.operation).is_some()
+    }
+
+    pub(super) fn diff_effects(&mut self) -> Vec<Effect> {
+        let open = match &self.overlay {
+            Some(super::app::Overlay::Question(operation, _)) => {
+                self.attention.approval(*operation)
+            }
+            _ => None,
+        };
+        let wanted: Vec<OperationId> = [self.pending_here(), open]
+            .into_iter()
+            .flatten()
+            .filter(|approval| approval.edit.is_some())
+            .map(|approval| approval.operation)
+            .collect();
+        let mut effects = Vec::new();
+        for operation in wanted {
+            self.diffs.entry(operation).or_insert_with(|| {
+                effects.push(Effect::Diff(operation));
+                None
+            });
+        }
+        effects
+    }
+
+    pub(super) fn undoable(&self, run: RunId) -> bool {
+        self.runs
+            .iter()
+            .any(|r| r.id == run && r.parent.is_none() && r.changed > 0 && !unfinished(r.status))
+    }
+
+    pub(super) fn bypassing(&self) -> bool {
+        self.bypass.is_some()
+    }
+
+    pub(super) fn end_bypass(&mut self) -> Option<Effect> {
+        self.bypass.take().map(|_| Effect::EndBypass)
+    }
+
+    pub(super) fn start_bypass(&mut self) -> Vec<Effect> {
+        let mut effects: Vec<Effect> = self.end_bypass().into_iter().collect();
+        let id = new_request_id();
+        self.bypass = Some((id, self.selected.clone()));
+        effects.push(Effect::Bypass(id, self.selected.clone()));
+        effects
+    }
+
+    pub(super) fn edit_mode(&self) -> &'static str {
+        if self.bypassing() {
+            return "edits: bypass";
+        }
+        let agent = self.agents.iter().find(|a| a.name == self.selected);
+        match agent.map_or(Permission::Ask, |agent| agent.edits) {
+            Permission::Allow => "edits: auto",
+            Permission::Ask => "edits: ask",
+            Permission::Deny => "edits: off",
+        }
+    }
+}
+
+pub(super) fn counts(theme: &Theme, edit: &EditView) -> String {
+    let minus = if theme.unicode { "−" } else { "-" };
+    format!("+{} {minus}{}", edit.added, edit.removed)
+}
+
+pub(super) fn asked(
+    app: &App,
+    theme: &Theme,
+    approval: &ApprovalView,
+    edit: &EditView,
+    width: usize,
+) -> Vec<Line<'static>> {
+    let does = if edit.creates { "create" } else { "edit" };
+    let path = output::visible(&edit.path);
+    let title = format!(
+        "@{} wants to {does} {path}   {}",
+        approval.agent,
+        counts(theme, edit)
+    );
+    let mut lines = styled(&title, width, theme.attention);
+    if let Some(risk) = &edit.risk {
+        let auto = app
+            .agents
+            .iter()
+            .any(|a| a.name == approval.agent && a.edits == Permission::Allow);
+        let lead = if auto {
+            "Auto stopped to ask"
+        } else {
+            "Look closely"
+        };
+        lines.extend(styled(&format!("{lead}: {risk}"), width, theme.error));
+    }
+    lines
+}
+
+pub(super) fn styled(text: &str, width: usize, style: Style) -> Vec<Line<'static>> {
+    wrap(text, width)
+        .into_iter()
+        .map(|line| Line::styled(line, style))
+        .collect()
+}
+
+pub(super) fn diff(theme: &Theme, view: &DiffView, width: usize) -> Vec<Line<'static>> {
+    let rows = output::diff_rows(view);
+    let widest = rows.iter().filter_map(|(at, ..)| *at).max().unwrap_or(0);
+    let digits = widest.to_string().len().max(4);
+    let room = width.saturating_sub(digits + 3);
+    let mut lines = Vec::new();
+    for (at, mark, text) in rows {
+        let (mark, style) = match mark {
+            '+' => ("+", theme.accent),
+            '-' if theme.unicode => ("−", theme.error),
+            '-' => ("-", theme.error),
+            _ => (" ", Style::new()),
+        };
+        let number = at.map_or_else(String::new, |at| at.to_string());
+        for (part, text) in wrap(&text, room).into_iter().enumerate() {
+            let lead = if part == 0 { number.as_str() } else { "" };
+            lines.push(Line::from(vec![
+                Span::styled(format!("{lead:>digits$} "), theme.muted),
+                Span::styled(format!("{mark} {text}"), style),
+            ]));
+        }
+    }
+    lines
+}
+
+pub(super) fn about(chosen: Option<usize>, approval: &ApprovalView, edit: &EditView) -> String {
+    let agent = &approval.agent;
+    match chosen {
+        Some(0) => "Allow once: only this change.".to_owned(),
+        Some(1) => format!(
+            "Allow for this task: @{agent} may change more project files until this task ends. \
+             Risky changes still ask."
+        ),
+        Some(_) => "Deny: the file stays as it is and the agent is told no.".to_owned(),
+        None if edit.added + edit.removed > TALL => {
+            "left/right choose, then enter. scroll up to read the whole change.".to_owned()
+        }
+        None => "left/right choose, then enter. Nothing changes until you choose.".to_owned(),
+    }
+}
+
+pub(super) fn warning(rows: &Rows<'_>, app: &App, chosen: Option<bool>) -> Vec<Line<'static>> {
+    let theme = rows.theme;
+    let agent = &app.selected;
+    let mut lines = rows.prose(&format!("Turn on BYPASS for @{agent}?"), theme.error);
+    lines.push(Line::default());
+    let text = format!(
+        "@{agent} will create and change files in this project without asking you, risky ones \
+         included: build files, settings and scripts.\n\n\
+         A web page or a file could trick the agent into a bad change, and nothing would stop it.\n\n\
+         Still blocked: files with passwords or keys, .git, and everything outside this project. \
+         You can undo the changes when the task ends.\n\n\
+         It ends when you close this window, switch agent or start a new conversation. Ren never \
+         turns it on by itself."
+    );
+    lines.extend(rows.prose(&text, Style::new()));
+    lines.push(Line::default());
+    let button = |name: &str, on: bool, style: Style| {
+        if on {
+            let mark = theme.glyphs.pointer;
+            let style = style.add_modifier(Modifier::REVERSED | Modifier::BOLD);
+            Span::styled(format!("{mark} {name} "), style)
+        } else {
+            Span::styled(format!("  {name} "), theme.surface)
+        }
+    };
+    lines.push(Line::from(vec![
+        button("Keep asking me", chosen == Some(false), theme.accent),
+        Span::raw("  "),
+        button("Turn on BYPASS", chosen == Some(true), theme.error),
+    ]));
+    lines.push(rows.muted("left/right choose, then enter    esc back"));
+    lines
+}
+
+pub(super) fn choose(code: KeyCode, chosen: Option<bool>) -> Option<bool> {
+    match code {
+        KeyCode::Left => Some(false),
+        KeyCode::Right => Some(chosen.is_some()),
+        _ => chosen,
+    }
+}
+
+pub(super) fn undone(rows: &Rows<'_>, view: &UndoView) -> Vec<Line<'static>> {
+    let theme = rows.theme;
+    let mut lines = Vec::new();
+    if !view.undone.is_empty() {
+        lines.push(Line::styled("BACK AS IT WAS", theme.muted));
+        for path in &view.undone {
+            let text = format!("{} {}", theme.glyphs.done, output::visible(path));
+            lines.extend(rows.prose(&text, theme.accent));
+        }
+        lines.push(Line::default());
+    }
+    if !view.left.is_empty() {
+        lines.push(Line::styled("LEFT ALONE", theme.muted));
+        for left in &view.left {
+            let text = format!(
+                "{} {}: {}",
+                theme.glyphs.alert,
+                output::visible(&left.path),
+                left.why
+            );
+            lines.extend(rows.prose(&text, theme.attention));
+        }
+        lines.push(Line::default());
+    }
+    lines.push(rows.muted("esc back"));
+    lines
+}
+
+pub(super) fn made(theme: &Theme, edits: &[EditView], width: usize) -> Vec<Line<'static>> {
+    if edits.is_empty() {
+        return Vec::new();
+    }
+    let sep = theme.glyphs.sep;
+    let mut lines = vec![
+        Line::default(),
+        Line::styled("FILES IT CHANGED", theme.muted),
+    ];
+    for edit in edits {
+        let new = if edit.creates { " new" } else { "" };
+        let undone = if edit.undone {
+            format!(" {sep} undone")
+        } else {
+            String::new()
+        };
+        let text = format!(
+            "{}{new}   {}{undone}",
+            output::visible(&edit.path),
+            counts(theme, edit)
+        );
+        let style = if edit.undone {
+            theme.muted
+        } else {
+            Style::new()
+        };
+        lines.extend(styled(&text, width, style));
+    }
+    lines
+}
+
+pub(super) fn label(theme: &Theme, room: usize) -> Option<Span<'static>> {
+    let style = theme
+        .error
+        .add_modifier(Modifier::REVERSED | Modifier::BOLD);
+    let sep = theme.glyphs.sep;
+    [
+        format!(" BYPASS ON {sep} edits are not asked "),
+        " BYPASS ON ".to_owned(),
+    ]
+    .into_iter()
+    .map(|text| Span::styled(text, style))
+    .find(|span| span.width() < room)
+}
