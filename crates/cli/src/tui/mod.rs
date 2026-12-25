@@ -233,6 +233,11 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
                     }
                 }
                 Effect::Later => {}
+                Effect::Memory(ask) if app.quit => {
+                    if let Some(change) = ask.change {
+                        context.client.call(*change).await?;
+                    }
+                }
                 Effect::Copy(text) => {
                     app.notice = Some(clipboard::copy(&text, &mut io::stdout()).await);
                 }

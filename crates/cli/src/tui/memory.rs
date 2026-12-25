@@ -69,6 +69,7 @@ pub(super) struct MemoryPage {
     seeking: bool,
     /// Asked to forget; only Enter goes through with it.
     pub confirming: bool,
+    pub held: Option<(WorkspaceId, MemoryId, bool)>,
     pub open: Option<MemoryId>,
     pub loaded: Option<Box<Loaded>>,
     /// Something may have changed since it was loaded.
@@ -295,7 +296,19 @@ impl MemoryPage {
         self.sharing = false;
     }
 
+    pub(super) fn save_held(&mut self) -> Option<Box<Ask>> {
+        let (workspace, memory, accept) = self.held.take()?;
+        Some(self.ask(Some(Request::Review {
+            workspace,
+            memory,
+            accept,
+        })))
+    }
+
     pub(super) fn key(&mut self, code: KeyCode, workspace: WorkspaceId, agent: &AgentName) -> Key {
+        if code == KeyCode::Char('u') && self.held.take().is_some() {
+            return Key::Done;
+        }
         if self.confirming {
             self.confirming = false;
             let (KeyCode::Enter, Some(note)) = (code, self.note()) else {
@@ -635,11 +648,11 @@ impl MemoryPage {
         };
         let request = match code {
             KeyCode::Char('y' | 'n') if note.status == MemoryStatus::Proposed => {
-                Some(Request::Review {
-                    workspace,
-                    memory: note.id,
-                    accept: code == KeyCode::Char('y'),
-                })
+                let (memory, accept) = (note.id, code == KeyCode::Char('y'));
+                let other = self.held.is_some_and(|(_, held, _)| held != memory);
+                let earlier = other.then(|| self.save_held()).flatten();
+                self.held = Some((workspace, memory, accept));
+                return earlier.map_or(Key::Done, Key::Ask);
             }
             KeyCode::Char('e') => {
                 self.typing = Some((Purpose::Correct, note.content.replace('\n', " ")));

@@ -76,13 +76,18 @@ fn memory_search_and_review_stay_in_the_view() -> TestResult {
     remembered(&mut app, MemoryStatus::Proposed)?;
     press(&mut app, KeyCode::Enter);
     assert!(screen(&app, 80, 30)?.contains("y accept"));
-    let rejected = press(&mut app, KeyCode::Char('n'));
+    assert!(change(&press(&mut app, KeyCode::Char('y'))).is_none());
+    assert!(screen(&app, 80, 30)?.contains("u undo"));
+    assert!(change(&press(&mut app, KeyCode::Char('u'))).is_none());
+    assert!(screen(&app, 80, 30)?.contains("y accept"), "undone");
+    assert!(change(&press(&mut app, KeyCode::Char('n'))).is_none());
+    assert!(screen(&app, 80, 30)?.contains("rejected"));
+    // Escape steps back out: the note, then the search, then the view.
+    let rejected = press(&mut app, KeyCode::Esc);
     assert!(matches!(
         change(&rejected),
         Some(Request::Review { accept: false, .. })
     ));
-    // Escape steps back out: the note, then the search, then the view.
-    press(&mut app, KeyCode::Esc);
     press(&mut app, KeyCode::Esc);
     assert_eq!((app.view, app.memory.query.as_str()), (View::Memory, ""));
     press(&mut app, KeyCode::Esc);

@@ -444,7 +444,9 @@ impl App {
         if let Msg::Found(_, SearchScope::Everything, _) = &message {
             self.search_running = false;
         }
-        let mut effects = self.handle(message);
+        let saved = self.save_held_review(&message);
+        let mut effects: Vec<Effect> = saved.into_iter().collect();
+        effects.extend(self.handle(message));
         // A creature says hello when you turn to it.
         if self.selected != talking {
             self.greeted = self.pet.clock();
@@ -454,6 +456,19 @@ impl App {
         effects.extend(self.peek_effect());
         effects.extend(self.lookups());
         effects
+    }
+
+    fn save_held_review(&mut self, message: &Msg) -> Option<Effect> {
+        let moved_on = match message {
+            Msg::Key(key) => {
+                let answering = matches!(key.code, KeyCode::Char('y' | 'n' | 'u'));
+                !(answering && self.view == View::Memory && self.overlay.is_none())
+            }
+            Msg::Paste(_) | Msg::Click(_) => true,
+            _ => false,
+        };
+        let ask = moved_on.then(|| self.memory.save_held()).flatten()?;
+        Some(Effect::Memory(ask))
     }
 
     fn follow(&mut self, run: RunId) -> Vec<Effect> {

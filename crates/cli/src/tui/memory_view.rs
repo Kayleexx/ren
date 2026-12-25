@@ -905,7 +905,12 @@ fn note(
         };
         sheet.gap();
         sheet.say(what, theme.attention);
-        sheet.say("y accept    n reject", theme.attention);
+        let keys = match page.held.filter(|(_, held, _)| *held == note.id) {
+            Some((_, _, true)) => "accepted    u undo    any other key saves it",
+            Some((_, _, false)) => "rejected    u undo    any other key saves it",
+            None => "y accept    n reject",
+        };
+        sheet.say(keys, theme.attention);
     }
     if page.sharing {
         sheet.gap();
