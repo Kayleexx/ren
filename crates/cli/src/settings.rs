@@ -9,7 +9,6 @@ use protocol::{
     AgentName, Endpoint, EnvVarName, ErrorBody, ErrorKind, LocalServer, ModelName, ModelSettings,
     OwnModel, Request, ServerKind,
 };
-use runtime::config::Config;
 use std::path::PathBuf;
 
 #[derive(Debug, clap::Args)]
@@ -20,8 +19,11 @@ pub(crate) struct Args {
         value_name = "SERVICE"
     )]
     search: Option<String>,
-    /// List running local model servers and their models
-    #[arg(long)]
+    #[arg(
+        long,
+        hide = true,
+        help = "List running local model servers and their models"
+    )]
     discover: bool,
     /// Model name, as the server lists it
     #[arg(long)]
@@ -32,23 +34,32 @@ pub(crate) struct Args {
     /// Environment variable holding the API key (remote servers)
     #[arg(long, requires = "model")]
     api_key_env: Option<String>,
-    /// Scripted mock model for offline demos
-    #[arg(long, conflicts_with = "model")]
+    #[arg(
+        long,
+        hide = true,
+        conflicts_with = "model",
+        help = "Scripted mock model for offline demos"
+    )]
     script: Option<PathBuf>,
-    /// Use the [model] section of config.toml
-    #[arg(long, conflicts_with_all = ["model", "script"])]
-    from_config: bool,
-    #[arg(long, requires = "model")]
+    #[arg(long, hide = true, requires = "model")]
     context_tokens: Option<u32>,
-    #[arg(long, requires = "model")]
+    #[arg(long, hide = true, requires = "model")]
     max_output_tokens: Option<u32>,
-    /// Seconds a local server should keep the model loaded
-    #[arg(long, requires = "model")]
+    #[arg(
+        long,
+        hide = true,
+        requires = "model",
+        help = "Seconds a local server should keep the model loaded"
+    )]
     keep_alive: Option<u32>,
-    /// The server cannot use tools
-    #[arg(long, requires = "model")]
+    #[arg(
+        long,
+        hide = true,
+        requires = "model",
+        help = "The server cannot use tools"
+    )]
     no_tools: bool,
-    #[arg(long, requires = "model")]
+    #[arg(long, hide = true, requires = "model")]
     no_stream: bool,
     #[arg(
         long,
@@ -59,12 +70,13 @@ pub(crate) struct Args {
     #[arg(
         long,
         requires = "agent",
-        conflicts_with_all = ["model", "script", "from_config"],
+        conflicts_with_all = ["model", "script"],
         help = "Make the agent use the workspace model again"
     )]
     inherit: bool,
     #[arg(
         long,
+        hide = true,
         requires = "agent",
         help = "Let tasks and reports pass between this agent's model server and others"
     )]
@@ -217,15 +229,6 @@ async fn requested(context: &Context, args: &Args) -> Result<Option<ModelSetting
         return Ok(Some(ModelSettings::Mock {
             script: std::fs::canonicalize(script)?,
         }));
-    }
-    if args.from_config {
-        let location =
-            runtime::paths::config_path(context.cli.config.clone(), |name| std::env::var_os(name))?;
-        let config = Config::load(&location).map_err(invalid)?;
-        return config
-            .and_then(|config| config.model)
-            .map(Some)
-            .ok_or_else(|| invalid("config.toml has no [model] section"));
     }
     let Some(model) = &args.model else {
         return Ok(None);

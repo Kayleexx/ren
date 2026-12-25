@@ -50,6 +50,8 @@ use std::{path::PathBuf, process::ExitCode};
     Exit codes: 0 done, 1 failed, 2 usage, 3 needs an answer, 4 no daemon, 130 interrupted."
 )]
 pub(crate) struct Cli {
+    #[arg(skip)]
+    pub open_on: Option<String>,
     /// Data directory [env: REN_DATA_DIR]
     #[arg(long, global = true)]
     pub data_dir: Option<PathBuf>,
@@ -91,14 +93,14 @@ pub(crate) enum Command {
         #[command(flatten)]
         goal: objective::GoalArgs,
     },
-    #[command(about = "Pause, resume, raise the budget of, revise or confirm an objective")]
-    Objective {
+    #[command(about = "Pause, resume, raise the budget of, revise or confirm a goal")]
+    Goal {
         #[arg(help = "Task id from `ren work`")]
         run: String,
         #[command(subcommand)]
-        action: objective::ObjectiveCommand,
+        action: objective::GoalCommand,
     },
-    #[command(about = "Continue a failed or stopped task, keeping what it already did")]
+    #[command(about = "Carry on: watch an unfinished task, or continue a failed or stopped one")]
     Continue {
         #[arg(help = "Task id from `ren work`; without one, the latest unfinished task")]
         run: Option<String>,
@@ -111,25 +113,24 @@ pub(crate) enum Command {
         purpose: Vec<String>,
     },
     /// Show the agents in this workspace
-    Team {
-        #[command(subcommand)]
-        command: Option<TeamCommand>,
-    },
+    Team,
     /// List recent tasks
     Work,
-    #[command(about = "Keep a finished result checked against what it read")]
-    Keep {
-        #[arg(help = "Task id from `ren work`")]
-        run: String,
-        #[arg(long, help = "Stop checking it")]
-        off: bool,
-    },
     #[command(
         about = "Compare kept results with the files now, without a model; exit 3 if one broke"
     )]
     Check {
         #[arg(help = "One kept task; without it, all of them")]
         run: Option<String>,
+        #[arg(
+            long,
+            requires = "run",
+            conflicts_with = "off",
+            help = "Keep this finished result checked from now on"
+        )]
+        keep: bool,
+        #[arg(long, requires = "run", help = "Stop checking this result")]
+        off: bool,
     },
     #[command(about = "Hand a task to another agent; its report returns to your conversation")]
     Ask {
@@ -146,8 +147,6 @@ pub(crate) enum Command {
         #[arg(help = "Return the task id once it is saved, without waiting", long)]
         detach: bool,
     },
-    /// Open the workspace on one agent
-    Open { agent: String },
     /// Choose the model and workspace
     Settings(settings::Args),
     /// Check the installation without changing anything
@@ -156,11 +155,6 @@ pub(crate) enum Command {
     Memory {
         #[command(subcommand)]
         command: Option<memory::MemoryCommand>,
-    },
-    /// Attach to an unfinished task
-    Resume {
-        #[arg(help = "Task id from `ren work`")]
-        run: Option<String>,
     },
     /// Cancel a task and anything it delegated
     Stop {
@@ -189,7 +183,10 @@ pub(crate) enum Command {
     },
     /// Refuse an action an agent asked for
     Deny { question: String },
-    /// Say what became of an action whose outcome is unknown
+    #[command(
+        hide = true,
+        about = "Say what became of an action whose outcome is unknown"
+    )]
     Resolve { question: String, outcome: Outcome },
     /// Show or change what an agent may do
     Permissions {
@@ -199,14 +196,10 @@ pub(crate) enum Command {
         /// allow, ask or deny
         permission: Option<String>,
     },
-    #[command(hide = true)]
-    Serve { rest: Vec<String> },
     /// Stop the background daemon; unfinished tasks resume next time
     Shutdown,
     #[command(about = "Print a shell completion script")]
     Completions { shell: clap_complete::Shell },
-    #[command(hide = true)]
-    Pet { rest: Vec<String> },
 }
 
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
@@ -215,20 +208,16 @@ pub(crate) enum Outcome {
     DidNotHappen,
 }
 
-#[derive(Debug, Subcommand)]
-pub(crate) enum TeamCommand {
-    List,
-}
-
 fn main() -> ExitCode {
-    let arguments = match grammar::rewrite(std::env::args_os().collect()) {
-        Ok(arguments) => arguments,
+    let (arguments, open_on) = match grammar::rewrite(std::env::args_os().collect()) {
+        Ok(rewritten) => rewritten,
         Err(message) => {
             eprintln!("error: {message}\n\nRun `ren --help` for usage.");
             return ExitCode::from(2);
         }
     };
-    let cli = Cli::parse_from(arguments);
+    let mut cli = Cli::parse_from(arguments);
+    cli.open_on = open_on;
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

@@ -55,10 +55,10 @@ impl Preset {
 impl Budget {
     pub fn validate(&self) -> Result<(), &'static str> {
         if self.tokens == 0 || self.active_secs == 0 || self.helpers == 0 {
-            return Err("an objective needs some tokens, time and at least one helper");
+            return Err("a goal needs some tokens, time and at least one helper");
         }
         if self.calls == Some(0) {
-            return Err("an objective needs at least one model call");
+            return Err("a goal needs at least one model call");
         }
         Ok(())
     }

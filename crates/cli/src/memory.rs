@@ -41,7 +41,10 @@ pub(crate) enum MemoryCommand {
         #[arg(long, help = "Include claims from every period, not only now")]
         all_periods: bool,
     },
-    #[command(about = "Rebuild the local connection index in the background")]
+    #[command(
+        hide = true,
+        about = "Rebuild the local connection index in the background"
+    )]
     RebuildConnections,
     /// Write something down for an agent or the project
     Add(AddArgs),

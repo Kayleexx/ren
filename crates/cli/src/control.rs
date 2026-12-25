@@ -1,8 +1,8 @@
-//! Following up on work: attach, stop, inspect, answer questions and change permissions.
+//! Following up on work: stop, inspect, answer questions and change permissions.
 
 use crate::{
     client::{ClientError, expect_reply},
-    commands::{Context, follow, usage},
+    commands::{Context, usage},
     output,
 };
 use protocol::{
@@ -20,30 +20,24 @@ async fn report(context: &Context, run: RunId) -> Result<RunReport, ClientError>
     Ok(*expect_reply!(report, Report)?)
 }
 
-/// Attaches to existing work. Nothing is submitted or repeated.
-pub(crate) async fn resume(context: &Context, run: Option<String>) -> Result<u8, ClientError> {
-    let run = match run {
-        Some(text) => run_id(&text)?,
-        None => {
-            let workspace = context.workspace().await?;
-            let request = Request::ListRuns {
-                workspace: workspace.id,
-                limit: 100,
-            };
-            let runs = expect_reply!(context.client.call(request).await, Runs)?;
-            runs.into_iter()
-                .find(|run| {
-                    run.parent.is_none()
-                        && matches!(
-                            run.status,
-                            RunState::Queued | RunState::Running | RunState::Waiting
-                        )
-                })
-                .map(|run| run.id)
-                .ok_or_else(|| usage("nothing is unfinished; see `ren work`"))?
-        }
+pub(crate) fn unfinished(state: RunState) -> bool {
+    matches!(
+        state,
+        RunState::Queued | RunState::Running | RunState::Waiting
+    )
+}
+
+pub(crate) async fn latest_unfinished(context: &Context) -> Result<Option<RunId>, ClientError> {
+    let workspace = context.workspace().await?;
+    let request = Request::ListRuns {
+        workspace: workspace.id,
+        limit: 100,
     };
-    follow(context, run).await
+    let runs = expect_reply!(context.client.call(request).await, Runs)?;
+    Ok(runs
+        .into_iter()
+        .find(|run| run.parent.is_none() && unfinished(run.status))
+        .map(|run| run.id))
 }
 
 pub(crate) async fn stop(context: &Context, run: String) -> Result<(), ClientError> {
@@ -195,7 +189,7 @@ pub(crate) async fn decide(
     if context.cli.json {
         output::json("run", &run);
     } else {
-        println!("answered; follow with `ren resume {run}`");
+        println!("answered; follow with `ren continue {run}`");
     }
     Ok(())
 }
@@ -250,7 +244,7 @@ pub(crate) async fn check(context: &Context, run: Option<String>) -> Result<u8, 
     if context.cli.json {
         output::json("kept", &checked);
     } else if checked.is_empty() {
-        println!("nothing is kept; `ren keep <task>` keeps a finished result");
+        println!("nothing is kept; `ren check --keep <task>` keeps a finished result");
     } else {
         for line in checked.iter().flat_map(output::kept_lines) {
             println!("{line}");

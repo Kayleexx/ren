@@ -71,7 +71,7 @@ fn detached_work_is_blocked_answered_resumed_and_stopped_from_the_command_line()
     assert!(ren.ok(&["inspect", run])?.contains("ren approve"));
     ren.ok(&["approve", question])?;
     assert_eq!(ren.code(&["deny", question])?, Some(2), "answered twice");
-    assert!(ren.ok(&["resume", run])?.contains("total is 42"));
+    assert!(ren.ok(&["continue", run])?.contains("total is 42"));
     assert!(ren.ok(&["inspect", run])?.contains("delegated"));
 
     // Killed right after completion: the result stays, once, and nothing runs again.
@@ -139,7 +139,7 @@ fn a_local_model_gets_one_request_at_a_time_however_many_agents_ask() -> TestRes
         runs.push(ren.ok(&["run", name, "--detach", "go"])?);
     }
     for run in runs {
-        assert!(ren.ok(&["resume", run.trim()])?.contains("ok"));
+        assert!(ren.ok(&["continue", run.trim()])?.contains("ok"));
     }
     assert_eq!(most.load(SeqCst), 1);
     Ok(())
@@ -191,11 +191,11 @@ fn an_objective_is_started_inspected_and_a_failed_task_continued_from_the_comman
     );
     let work = ren.json(&["work", "--json"])?;
     let id = work["runs"][0]["id"].as_str().ok_or("no id")?.to_owned();
-    let shown = ren.json(&["objective", &id, "show", "--json"])?;
+    let shown = ren.json(&["goal", &id, "show", "--json"])?;
     let requirement = &shown["objective"]["requirements"][0];
     assert_eq!(requirement["state"], "done", "{shown}");
     assert_eq!(requirement["support"], "checked", "{shown}");
-    assert_eq!(ren.code(&["objective", &id, "pause"])?, Some(2));
+    assert_eq!(ren.code(&["goal", &id, "pause"])?, Some(2));
 
     assert_ne!(ren.code(&["run", "main", "--", "broken one"])?, Some(0));
     assert_ne!(ren.code(&["run", "main", "--", "broken two"])?, Some(0));
@@ -209,6 +209,7 @@ fn an_objective_is_started_inspected_and_a_failed_task_continued_from_the_comman
     let failed = failed["id"].as_str().ok_or("no id")?.to_owned();
     let again = ren.ok(&["continue", &failed])?;
     assert!(again.contains("picked up the first"), "{again}");
-    assert_eq!(ren.code(&["continue", &id])?, Some(2));
+    let shown = ren.ok(&["continue", &id])?;
+    assert!(shown.contains("SQLite, read from storage.toml"), "{shown}");
     Ok(())
 }

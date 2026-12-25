@@ -74,7 +74,7 @@ fn agents_routing_and_reserved_words() -> TestResult {
     assert_eq!(ren.code(&["new", "mori"])?, Some(2));
     // A typo never creates an agent.
     assert_eq!(ren.code(&["@sroa", "hi"])?, Some(2));
-    let team = ren.json(&["team", "list", "--json"])?;
+    let team = ren.json(&["team", "--json"])?;
     assert_eq!(team["agents"].as_array().map(Vec::len), Some(2));
 
     ren.ok(&["@sora", "hello"])?;
@@ -103,10 +103,7 @@ fn agents_routing_and_reserved_words() -> TestResult {
     // From an unregistered directory the default workspace applies.
     let elsewhere = ren.temp.path().join("elsewhere");
     fs::create_dir(&elsewhere)?;
-    let output = ren
-        .command(&["team", "list"])
-        .current_dir(elsewhere)
-        .output()?;
+    let output = ren.command(&["team"]).current_dir(elsewhere).output()?;
     assert!(String::from_utf8(output.stdout)?.contains("@sora"));
     Ok(())
 }

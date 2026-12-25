@@ -296,9 +296,9 @@ fn a_killed_daemon_resumes_an_objective_and_its_helper_without_repeating_finishe
     }
     thread::sleep(Duration::from_millis(400));
     ren.kill_daemon()?;
-    let answer = ren.ok(&["resume", &id])?;
+    let answer = ren.ok(&["continue", &id])?;
     assert!(answer.contains("SQLite, says sora"), "{answer}");
-    let shown = ren.json(&["objective", &id, "show", "--json"])?;
+    let shown = ren.json(&["goal", &id, "show", "--json"])?;
     assert_eq!(
         shown["objective"]["helpers"].as_array().map(Vec::len),
         Some(1),

@@ -9,7 +9,7 @@ use protocol::{Budget, ObjectiveAction, Preset, Request};
 pub(crate) struct GoalArgs {
     #[arg(
         long,
-        help = "Work on it as an objective: keep going until done, within a budget"
+        help = "Work on it as a goal: keep going until done, within a budget"
     )]
     goal: bool,
     #[arg(
@@ -20,34 +20,44 @@ pub(crate) struct GoalArgs {
         help = "Budget preset"
     )]
     budget: PresetArg,
-    #[arg(long, requires = "goal", help = "Most tokens, instead of the preset's")]
+    #[arg(
+        long,
+        hide = true,
+        requires = "goal",
+        help = "Most tokens, instead of the preset's"
+    )]
     tokens: Option<u64>,
     #[arg(
         long,
+        hide = true,
         requires = "goal",
         help = "Most model calls, instead of the preset's"
     )]
     calls: Option<u64>,
     #[arg(
         long,
+        hide = true,
         requires = "goal",
         help = "Most minutes of working time, instead of the preset's"
     )]
     minutes: Option<u64>,
     #[arg(
         long,
+        hide = true,
         requires = "goal",
         help = "Helpers working at once, instead of the preset's"
     )]
     helpers: Option<u32>,
     #[arg(
         long,
+        hide = true,
         requires = "goal",
         help = "Stop after this many minutes, waiting included"
     )]
     deadline: Option<u64>,
     #[arg(
         long,
+        hide = true,
         requires = "goal",
         help = "Have another agent check the result before it finishes (uses the same budget)"
     )]
@@ -90,7 +100,7 @@ impl GoalArgs {
 }
 
 #[derive(Debug, clap::Subcommand)]
-pub(crate) enum ObjectiveCommand {
+pub(crate) enum GoalCommand {
     #[command(about = "Show its goal, requirements, helpers and budget")]
     Show,
     #[command(about = "Stop at the next step; nothing is lost")]
@@ -129,32 +139,32 @@ pub(crate) enum ObjectiveCommand {
 pub(crate) async fn run(
     context: &Context,
     run: &str,
-    command: ObjectiveCommand,
+    command: GoalCommand,
 ) -> Result<u8, ClientError> {
     let run = crate::control::run_id(run)?;
     let report = expect_reply!(context.client.call(Request::Inspect { run }).await, Report)?;
     let completed = report.run.status == protocol::state::RunState::Completed;
     let current = report
         .objective
-        .ok_or_else(|| usage("that task is not an objective"))?;
+        .ok_or_else(|| usage("that task is not a goal"))?;
     let action = match command {
-        ObjectiveCommand::Show => None,
-        ObjectiveCommand::Pause => Some(ObjectiveAction::Pause),
-        ObjectiveCommand::Resume => Some(ObjectiveAction::Resume),
-        ObjectiveCommand::Add { text } => Some(ObjectiveAction::Add {
+        GoalCommand::Show => None,
+        GoalCommand::Pause => Some(ObjectiveAction::Pause),
+        GoalCommand::Resume => Some(ObjectiveAction::Resume),
+        GoalCommand::Add { text } => Some(ObjectiveAction::Add {
             text: text.join(" "),
         }),
-        ObjectiveCommand::Change { id, text } => Some(ObjectiveAction::Reword {
+        GoalCommand::Change { id, text } => Some(ObjectiveAction::Reword {
             id,
             text: text.join(" "),
         }),
-        ObjectiveCommand::Remove { id } => Some(ObjectiveAction::Remove { id }),
-        ObjectiveCommand::Confirm => Some(ObjectiveAction::Confirm),
-        ObjectiveCommand::Revise { goal, keep } => Some(ObjectiveAction::Revise {
+        GoalCommand::Remove { id } => Some(ObjectiveAction::Remove { id }),
+        GoalCommand::Confirm => Some(ObjectiveAction::Confirm),
+        GoalCommand::Revise { goal, keep } => Some(ObjectiveAction::Revise {
             goal: goal.join(" "),
             keep,
         }),
-        ObjectiveCommand::Raise {
+        GoalCommand::Raise {
             tokens,
             calls,
             minutes,

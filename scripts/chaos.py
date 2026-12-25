@@ -191,7 +191,7 @@ def trial(bindir, owned, base, kill_at=None, late=False, seed=0, kills=1, faults
                 recovery = round(time.monotonic() - began, 3)
         world.kill_at = None
         report = lab.wait(run, 60)
-        lab.ren("objective", run, "show")
+        lab.ren("goal", run, "show")
         return judge(lab, world, report, kill_at, late, recovery)
     finally:
         owned.stop(lab.daemon.pid)

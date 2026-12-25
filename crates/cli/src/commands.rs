@@ -1,7 +1,7 @@
 //! Noninteractive behaviour of each command.
 
 use crate::{
-    Cli, Command, Outcome, TeamCommand,
+    Cli, Command, Outcome,
     client::{Client, ClientError, expect_reply, new_request_id},
     control, doctor, memory, output, settings, tui,
 };
@@ -83,9 +83,6 @@ pub(crate) async fn dispatch(cli: Cli) -> u8 {
 }
 
 async fn run(cli: Cli) -> Result<u8, ClientError> {
-    if let Some(Command::Serve { .. } | Command::Pet { .. }) = cli.command {
-        return Err(usage("this command is not available yet"));
-    }
     if let Some(Command::Completions { shell }) = cli.command {
         let mut script = Vec::new();
         clap_complete::generate(shell, &mut Cli::command(), "ren", &mut script);
@@ -120,7 +117,7 @@ async fn run(cli: Cli) -> Result<u8, ClientError> {
 
     // Commands that only make sense with a person fail before starting anything.
     let needs_terminal = match &command {
-        None | Some(Command::Open { .. }) => true,
+        None => true,
         Some(Command::New { name, .. }) => name.is_none(),
         _ => false,
     };
@@ -133,10 +130,9 @@ async fn run(cli: Cli) -> Result<u8, ClientError> {
     context.client.ensure_daemon().await?;
 
     match command {
-        None => tui::run(&context, tui::Start::Work(None)).await?,
-        Some(Command::Open { agent }) => {
-            let agent = named(&agent)?;
-            tui::run(&context, tui::Start::Work(Some(agent))).await?;
+        None => {
+            let agent = context.cli.open_on.as_deref().map(named).transpose()?;
+            tui::run(&context, tui::Start::Work(agent)).await?;
         }
         Some(Command::Memory { command: None }) if context.interactive() => {
             tui::run(&context, tui::Start::Memory).await?;
@@ -149,15 +145,17 @@ async fn run(cli: Cli) -> Result<u8, ClientError> {
             name: Some(name),
             purpose,
         }) => create(&context, name, purpose.join(" ")).await?,
-        Some(Command::Team { command: None }) if context.interactive() => {
+        Some(Command::Team) if context.interactive() => {
             tui::run(&context, tui::Start::Team).await?;
         }
-        Some(Command::Team {
-            command: None | Some(TeamCommand::List),
-        }) => team(&context).await?,
+        Some(Command::Team) => team(&context).await?,
         Some(Command::Work) => work(&context).await?,
-        Some(Command::Keep { run, off }) => crate::control::keep(&context, &run, !off).await?,
-        Some(Command::Check { run }) => return crate::control::check(&context, run).await,
+        Some(Command::Check {
+            run: Some(run),
+            keep,
+            off,
+        }) if keep || off => control::keep(&context, &run, keep).await?,
+        Some(Command::Check { run, .. }) => return control::check(&context, run).await,
         Some(Command::Settings(arguments)) => settings::run(&context, arguments).await?,
         Some(Command::Run {
             agent,
@@ -169,34 +167,10 @@ async fn run(cli: Cli) -> Result<u8, ClientError> {
             let budget = goal.budget(&context).await?;
             return submit(&context, &agent, None, task.join(" "), detach, budget, now).await;
         }
-        Some(Command::Objective { run, action }) => {
+        Some(Command::Goal { run, action }) => {
             return crate::objective::run(&context, &run, action).await;
         }
-        Some(Command::Continue { run: None, detach }) => {
-            return submit(
-                &context,
-                "main",
-                None,
-                "continue".to_owned(),
-                detach,
-                None,
-                false,
-            )
-            .await;
-        }
-        Some(Command::Continue {
-            run: Some(run),
-            detach,
-        }) => {
-            let run = crate::control::run_id(&run)?;
-            let reply = context.client.call(Request::Continue { run }).await;
-            let run = expect_reply!(reply, Accepted)?;
-            if detach {
-                println!("{run}");
-                return Ok(0);
-            }
-            return follow(&context, run).await;
-        }
+        Some(Command::Continue { run, detach }) => return carry_on(&context, run, detach).await,
         Some(Command::Ask {
             helper,
             task,
@@ -214,7 +188,6 @@ async fn run(cli: Cli) -> Result<u8, ClientError> {
             )
             .await;
         }
-        Some(Command::Resume { run }) => return control::resume(&context, run).await,
         Some(Command::Stop { run }) => control::stop(&context, run).await?,
         Some(Command::Inspect {
             run,
@@ -251,17 +224,39 @@ async fn run(cli: Cli) -> Result<u8, ClientError> {
             permission,
         }) => control::permissions(&context, agent, tool.zip(permission)).await?,
         // Handled above.
-        Some(
-            Command::Doctor
-            | Command::Serve { .. }
-            | Command::Shutdown
-            | Command::Completions { .. }
-            | Command::Pet { .. },
-        ) => {
+        Some(Command::Doctor | Command::Shutdown | Command::Completions { .. }) => {
             return Err(usage("this command is not available yet"));
         }
     }
     Ok(0)
+}
+
+async fn carry_on(context: &Context, run: Option<String>, detach: bool) -> Result<u8, ClientError> {
+    let run = match run {
+        Some(text) => {
+            let run = control::run_id(&text)?;
+            let report =
+                expect_reply!(context.client.call(Request::Inspect { run }).await, Report)?;
+            if matches!(report.run.status, RunState::Failed | RunState::Cancelled) {
+                let reply = context.client.call(Request::Continue { run }).await;
+                expect_reply!(reply, Accepted)?
+            } else {
+                run
+            }
+        }
+        None => match control::latest_unfinished(context).await? {
+            Some(run) => run,
+            None => {
+                let task = "continue".to_owned();
+                return submit(context, "main", None, task, detach, None, false).await;
+            }
+        },
+    };
+    if detach {
+        println!("{run}");
+        return Ok(0);
+    }
+    follow(context, run).await
 }
 
 async fn create(context: &Context, name: String, purpose: String) -> Result<(), ClientError> {

@@ -201,7 +201,7 @@ pub(crate) fn block_state(state: BlockState) -> &'static str {
 
 pub(crate) fn objective_lines(view: &protocol::ObjectiveView, completed: bool) -> Vec<String> {
     let mut lines = vec![format!(
-        "objective (revision {}): {}",
+        "goal (revision {}): {}",
         view.revision,
         line(&view.goal, 200)
     )];

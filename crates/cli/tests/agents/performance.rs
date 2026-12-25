@@ -28,9 +28,9 @@ fn performance_budgets() -> TestResult {
 
     let mut cold = Vec::new();
     for _ in 0..10 {
-        cold.push(timed(&["team", "list"]).or_else(|_| {
+        cold.push(timed(&["team"]).or_else(|_| {
             use_mock(&ren)?;
-            timed(&["team", "list"])
+            timed(&["team"])
         })?);
         ren.kill_daemon()?;
     }

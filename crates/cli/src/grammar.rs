@@ -4,31 +4,32 @@ use protocol::RunId;
 use std::ffi::OsString;
 
 /// First words that are always commands, never tasks.
-const RESERVED: [&str; 24] = [
+const RESERVED: [&str; 19] = [
     "run",
-    "objective",
+    "goal",
     "continue",
     "ask",
     "new",
     "team",
     "work",
-    "keep",
     "check",
-    "open",
     "settings",
     "doctor",
     "memory",
-    "resume",
     "stop",
     "inspect",
-    "serve",
     "shutdown",
-    "pet",
     "approve",
     "deny",
     "resolve",
     "permissions",
     "completions",
+];
+const RENAMED: [(&str, &str); 4] = [
+    ("objective", "ren goal <task>"),
+    ("resume", "ren continue"),
+    ("keep", "ren check --keep <task>"),
+    ("open", "ren @name"),
 ];
 const VALUE_OPTIONS: [&str; 3] = ["--data-dir", "--config", "--workspace"];
 const FLAGS: [&str; 7] = [
@@ -66,7 +67,6 @@ const NOT_COMMANDS: &[&str] = &[
     "delete",
     "exit",
     "forget",
-    "goal",
     "health",
     "history",
     "info",
@@ -80,11 +80,13 @@ const NOT_COMMANDS: &[&str] = &[
     "model",
     "models",
     "pause",
+    "pet",
     "ping",
     "ps",
     "quit",
     "remove",
     "restart",
+    "serve",
     "sessions",
     "setup",
     "show",
@@ -98,19 +100,24 @@ const NOT_COMMANDS: &[&str] = &[
     "whoami",
 ];
 
-pub(crate) fn rewrite(arguments: Vec<OsString>) -> Result<Vec<OsString>, String> {
+pub(crate) type Rewritten = (Vec<OsString>, Option<String>);
+
+pub(crate) fn rewrite(arguments: Vec<OsString>) -> Result<Rewritten, String> {
     let mut first = 1;
     while let Some(width) = global(&arguments, first) {
         first += width;
     }
     let Some(word) = arguments.get(first) else {
-        return Ok(arguments);
+        return Ok((arguments, None));
     };
     let literal = word == "--";
     let text = word.to_str().ok_or("arguments must be UTF-8")?;
     // Unknown flags and commands are left for the parser to report.
     if !literal && (RESERVED.contains(&text) || text == "help" || text.starts_with('-')) {
-        return Ok(arguments);
+        return Ok((arguments, None));
+    }
+    if let Some((old, new)) = RENAMED.iter().find(|(old, _)| *old == text) {
+        return Err(format!("`ren {old}` is now `{new}`"));
     }
 
     let mut options = arguments[..first].to_vec();
@@ -152,8 +159,7 @@ pub(crate) fn rewrite(arguments: Vec<OsString>) -> Result<Vec<OsString>, String>
     }
     if words.is_empty() {
         if named {
-            options.extend(["open".into(), agent.into()]);
-            return Ok(options);
+            return Ok((options, Some(agent)));
         }
         return Err("missing task".to_owned());
     }
@@ -170,7 +176,7 @@ pub(crate) fn rewrite(arguments: Vec<OsString>) -> Result<Vec<OsString>, String>
     }
     options.extend(["run".into(), agent.into(), "--".into()]);
     options.extend(words);
-    Ok(options)
+    Ok((options, None))
 }
 
 #[cfg(test)]
@@ -179,9 +185,10 @@ mod tests {
 
     fn run(line: &[&str]) -> Result<Vec<String>, String> {
         let arguments = std::iter::once("ren").chain(line.iter().copied());
-        let rewritten = rewrite(arguments.map(OsString::from).collect())?;
+        let (rewritten, open_on) = rewrite(arguments.map(OsString::from).collect())?;
         Ok(rewritten
             .into_iter()
+            .chain(open_on.map(|agent| format!("open:{agent}").into()))
             .skip(1)
             .map(|a| a.to_string_lossy().into_owned())
             .collect())
@@ -197,7 +204,7 @@ mod tests {
             run(&["@sora", "比較する"])?,
             ["run", "sora", "--", "比較する"]
         );
-        assert_eq!(run(&["@sora"])?, ["open", "sora"]);
+        assert_eq!(run(&["@sora"])?, ["open:sora"]);
         assert_eq!(run(&["@sora fix it"])?, ["run", "sora", "--", "fix it"]);
         assert_eq!(
             run(&["@Cargo.toml", "explain"])?,
@@ -235,6 +242,14 @@ mod tests {
             assert!(run(line).is_err(), "{line:?}");
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_renamed_command_says_its_new_name() {
+        for (old, new) in RENAMED {
+            assert!(run(&[old, "x"]).is_err_and(|error| error.contains(new)));
+            assert!(run(&["--", old]).is_ok());
+        }
     }
 
     #[test]

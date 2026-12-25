@@ -535,7 +535,7 @@ pub(crate) fn build(
         prefix.push(paused);
     }
     if let Some(status) = &status {
-        let why = "the approved objective and its progress";
+        let why = "the approved goal and its progress";
         blocks.push(block("objective", "", 0, estimate(status), why));
         if !shape.appends {
             prefix.push(status.clone());

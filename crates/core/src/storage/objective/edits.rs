@@ -111,7 +111,7 @@ pub(super) fn edit(tx: &Tx<'_>, root: RunId, action: &ObjectiveAction) -> Result
     let change = match action {
         ObjectiveAction::Add { text } => {
             if current.len() >= requirements::MAX_REQUIREMENTS {
-                return Err(refuse("this objective has too many requirements"));
+                return Err(refuse("this goal has too many requirements"));
             }
             let id = (1..)
                 .map(|n| format!("u{n}"))

@@ -280,7 +280,7 @@ impl Inner {
         for (view, blocked) in changed {
             if let Some(stopped) = blocked {
                 let reason = match stopped {
-                    Some(stop) => format!("objective {}", stop.explain()),
+                    Some(stop) => format!("goal {}", stop.explain()),
                     None => "waiting for your answer".to_owned(),
                 };
                 self.hub.publish(view.id, Update::Blocked { reason });

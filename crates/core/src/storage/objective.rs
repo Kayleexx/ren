@@ -624,7 +624,7 @@ impl Database {
         self.write(|tx| {
             let root = budget::root_of(tx, run)?;
             if !coordinator(tx, root)? {
-                return Err(StorageError::rejected(ErrorKind::NotFound, "this task is not an objective"));
+                return Err(StorageError::rejected(ErrorKind::NotFound, "this task is not a goal"));
             }
             let finished = super::is_terminal(run_status(tx, root)?);
             let refuse = |reason: &str| StorageError::rejected(ErrorKind::InvalidInput, reason.to_owned());
@@ -633,8 +633,8 @@ impl Database {
                 ObjectiveAction::Confirm if finished => {
                     tx.execute("UPDATE objectives SET confirmed = 1 WHERE run_id = ?1", [&id])?;
                 }
-                ObjectiveAction::Confirm => return Err(refuse("an objective can be confirmed once it is finished")),
-                _ if finished => return Err(refuse("this objective has already finished")),
+                ObjectiveAction::Confirm => return Err(refuse("a goal can be confirmed once it is finished")),
+                _ if finished => return Err(refuse("this goal has already finished")),
                 ObjectiveAction::Pause => {
                     tx.execute("UPDATE objectives SET stop = 'paused' WHERE run_id = ?1", [&id])?;
                 }
