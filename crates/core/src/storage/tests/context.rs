@@ -101,7 +101,12 @@ pub(super) fn finish_with(
     Ok(db.complete(execution, invocation, &answer("done", Vec::new()))?)
 }
 
-fn step(db: &mut Db, execution: &Execution, invocation: InvocationId, id: &str) -> Outcome {
+pub(super) fn step(
+    db: &mut Db,
+    execution: &Execution,
+    invocation: InvocationId,
+    id: &str,
+) -> Outcome {
     let call = ToolCall {
         id: id.to_owned(),
         ..call("calculate", serde_json::json!({ "n": id }))

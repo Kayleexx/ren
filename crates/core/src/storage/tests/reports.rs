@@ -1,4 +1,4 @@
-use super::context::{call_model, correct, draft, finish_with, outdated, roles, start};
+use super::context::{call_model, correct, draft, finish_with, outdated, roles, start, step};
 use super::*;
 use protocol::{Permission, Urgency};
 
@@ -293,5 +293,44 @@ fn a_goal_finished_when_a_thousand_are_kept_says_it_is_not_checked() -> Outcome 
     assert_eq!(said(goals[0])?, None);
     assert!(said(goals[1])?.is_some_and(|said| said.contains("not checked")));
     db.set_kept(goals[0], true)?;
+    Ok(())
+}
+
+#[test]
+fn an_automatic_redo_gets_twice_what_the_goal_used_and_is_marked_at_once() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    let budget = protocol::Budget {
+        tokens: 100_000,
+        calls: None,
+        active_secs: 600,
+        deadline: None,
+        helpers: 1,
+        review: false,
+        grows: false,
+    };
+    let main = AgentName::main();
+    let goal = task("find the port")?;
+    let (run, _) = db.submit_with(workspace, &main, &goal, request(1), Some(&budget), None)?;
+    let execution = db.claim(run)?.ok_or("not claimed")?;
+    for n in 0..6 {
+        let (invocation, _) = call_model(&mut db, &execution)?;
+        step(&mut db, &execution, invocation, &format!("s{n}"))?;
+    }
+    let (invocation, _) = call_model(&mut db, &execution)?;
+    finish_with(&mut db, &execution, invocation)?;
+    let spent = db.objective(run)?.ok_or("no goal")?.spent;
+    assert_eq!(spent.calls, 7);
+    let verdict = serde_json::json!({ "run": run, "agent": "main", "input": "find the port",
+        "holding": "broken", "items": [], "checked_at": 1 });
+    db.connection.execute(
+        "UPDATE kept SET auto = 1, verdict_json = ?1",
+        [verdict.to_string()],
+    )?;
+    assert!(matches!(db.redo(run, request(2))?, Redo::Started(_)));
+    let next: String = db
+        .connection
+        .query_row("SELECT run_id FROM auto_redos", [], |row| row.get(0))?;
+    let redo = db.objective(next.parse()?)?.ok_or("no redo")?;
+    assert_eq!(redo.budget.calls, Some(14));
     Ok(())
 }

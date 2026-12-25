@@ -1,4 +1,4 @@
-use super::{Database, StorageError, parse_id};
+use super::{Database, StorageError, parse_id, runs::submit_in};
 use crate::clock::{Clock, SystemClock};
 use protocol::{
     AgentId, Budget, ErrorKind, EventKind, ModelSettings, Preset, RequestId, RunId, TaskText,
@@ -141,7 +141,10 @@ impl Database {
             self.blocked(run, "redone often today; it tries again tomorrow")?;
             return Ok(Redo::Waiting(Timestamp(at + DAY_MS)));
         }
-        let used = self.inspect_run(run)?.objective.map(|o| o.spent);
+        let used = self
+            .objective(run)?
+            .filter(|goal| goal.run == run)
+            .map(|goal| goal.spent);
         let most = Preset::Standard.budget(&model).tokens;
         let budget = Budget {
             tokens: used
@@ -166,9 +169,9 @@ impl Database {
             .collect();
         let text = TaskText::try_from(format!("{question}{ASKED} {}", broken.join("; ")))
             .map_err(|_| StorageError::Value("redo text".to_owned()))?;
-        let (next, agent) =
-            self.submit_with(workspace, &view.agent, &text, request, Some(&budget), None)?;
-        self.write(|tx| {
+        let owner = self.agent(workspace, &view.agent)?;
+        let agent = self.write(|tx| {
+            let (next, agent) = submit_in(tx, &owner, &text, request, Some(&budget), None)?;
             tx.execute(
                 "INSERT OR IGNORE INTO auto_redos VALUES (?1, ?2)",
                 params![next.to_string(), tx.now().0],
@@ -178,7 +181,7 @@ impl Database {
                 [run.to_string()],
             )?;
             tx.event(EventKind::KeptChanged { run })?;
-            Ok(())
+            Ok(agent)
         })?;
         Ok(Redo::Started(agent))
     }
