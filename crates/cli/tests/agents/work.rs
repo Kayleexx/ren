@@ -213,3 +213,25 @@ fn an_objective_is_started_inspected_and_a_failed_task_continued_from_the_comman
     assert!(shown.contains("SQLite, read from storage.toml"), "{shown}");
     Ok(())
 }
+
+#[test]
+fn a_failure_is_not_printed_twice() -> TestResult {
+    let ren = Ren::new()?;
+    let script = ren.work().join("broken.json");
+    fs::write(
+        &script,
+        r#"[{"reply":{"interrupted":"the reply broke off"}}]"#,
+    )?;
+    ren.ok(&[
+        "settings",
+        "--script",
+        &script.to_string_lossy(),
+        "--no-verify",
+    ])?;
+    let output = ren.run(&["hello"])?;
+    let said = String::from_utf8(output.stderr)?;
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert_eq!(said.matches("(discarded:").count(), 3, "{said}");
+    assert_eq!(said.matches("failed:").count(), 1, "{said}");
+    Ok(())
+}

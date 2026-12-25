@@ -50,10 +50,7 @@ pub(super) async fn exchange(
         }
     }
     if !status.is_success() {
-        let body: String = String::from_utf8_lossy(&whole)
-            .chars()
-            .take(ERROR_CHARS)
-            .collect();
+        let body = String::from_utf8_lossy(&whole);
         let body = redact(&body, key.map(Secret::expose));
         return Err(classify(status, &body, retry_after));
     }
@@ -134,7 +131,8 @@ pub(super) fn classify(
 ) -> ModelError {
     let lower = body.to_lowercase();
     let says = |needles: &[&str]| needles.iter().any(|needle| lower.contains(needle));
-    let terminal = |hint: &str| ModelError::Terminal(format!("{hint} (HTTP {status}: {body})"));
+    let shown: String = said(body).chars().take(ERROR_CHARS).collect();
+    let terminal = |hint: &str| ModelError::Terminal(format!("{hint} (HTTP {status}: {shown})"));
 
     if says(&[
         "out of memory",
@@ -153,7 +151,7 @@ pub(super) fn classify(
             "prompt is too long",
         ])
     {
-        return ModelError::ContextOverflow(body.to_owned());
+        return ModelError::ContextOverflow(shown);
     }
     if says(&[
         "does not support tools",
@@ -192,10 +190,28 @@ pub(super) fn classify(
             retry_after,
         },
         status if status.is_server_error() => ModelError::Transient {
-            message: format!("model server error (HTTP {status}: {body})"),
+            message: format!("model server error (HTTP {status}: {shown})"),
             retry_after,
         },
         _ => terminal("the server rejected the request"),
+    }
+}
+
+fn said(body: &str) -> String {
+    let parsed: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    let parsed = parsed.get(0).unwrap_or(&parsed);
+    let message = [
+        &parsed["error"]["message"],
+        &parsed["message"],
+        &parsed["error"],
+        &parsed["detail"],
+    ]
+    .into_iter()
+    .find_map(serde_json::Value::as_str);
+    match message {
+        Some(message) => message.to_owned(),
+        None if body.trim_start().starts_with('<') => "it sent a web page".to_owned(),
+        None => body.to_owned(),
     }
 }
 
@@ -242,6 +258,27 @@ mod tests {
             assert_eq!(asked(wrong), None, "{wrong}");
         }
         assert!(wait_asked("Sun, 06 Nov 1994 08:49:37 GMT", None).is_some());
+    }
+
+    #[test]
+    fn a_refusal_is_shown_as_its_message_not_as_raw_json() {
+        for body in [
+            r#"{"error":{"message":"the key is wrong","type":"x"}}"#,
+            r#"[{"error":{"message":"the key is wrong"}}]"#,
+            r#"{"error":"the key is wrong"}"#,
+            r#"{"detail":"the key is wrong"}"#,
+        ] {
+            let shown = classify(StatusCode::UNAUTHORIZED, body, None).to_string();
+            assert!(
+                shown.ends_with("(HTTP 401 Unauthorized: the key is wrong)"),
+                "{shown}"
+            );
+        }
+        let page = classify(StatusCode::BAD_GATEWAY, "<html>502</html>", None).to_string();
+        assert!(page.ends_with("it sent a web page)"), "{page}");
+        let long = "x".repeat(2 * ERROR_CHARS);
+        let kept = classify(StatusCode::BAD_REQUEST, &long, None).to_string();
+        assert!(kept.len() < ERROR_CHARS + 100, "{}", kept.len());
     }
 
     #[test]

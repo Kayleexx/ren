@@ -429,6 +429,7 @@ pub(crate) async fn follow(context: &Context, run: RunId) -> Result<u8, ClientEr
     let live = !context.cli.json && !context.cli.plain && io::stdout().is_terminal();
     let mut connection = context.client.follow(run).await?;
     let mut streamed = String::new();
+    let mut discarded: Option<String> = None;
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
     loop {
         let update = tokio::select! {
@@ -439,6 +440,14 @@ pub(crate) async fn follow(context: &Context, run: RunId) -> Result<u8, ClientEr
                 return Ok(130);
             }
         };
+        let why_again = match &update {
+            Update::Waiting { .. } => None,
+            Update::Finished { run } if run.status == RunState::Failed => None,
+            _ => discarded.take(),
+        };
+        if let Some(reason) = why_again {
+            eprintln!("\n(discarded: {})", output::line(&reason, 200));
+        }
         match update {
             Update::Draft { text } if live => {
                 if streamed.is_empty() {
@@ -457,9 +466,7 @@ pub(crate) async fn follow(context: &Context, run: RunId) -> Result<u8, ClientEr
                 }
             }
             Update::DraftDiscarded { reason } => {
-                if !context.cli.json {
-                    eprintln!("\n(discarded: {})", output::line(&reason, 200));
-                }
+                discarded = (!context.cli.json).then_some(reason);
                 streamed.clear();
             }
             Update::Tool { call, status } => {
