@@ -76,6 +76,14 @@ impl App {
     ) -> Vec<Effect> {
         let now = std::mem::take(&mut self.hurried);
         if self.exploring {
+            if self.conversation.is_empty() {
+                self.conversation = example::conversation();
+                self.view = View::Work;
+                self.reading.follow();
+                self.notice =
+                    Some("example, not live. enter picks a model; your text is kept".to_owned());
+                return vec![];
+            }
             return self.need_model("Choose a model to send this. Your draft is kept.");
         }
         let Some(workspace) = self.workspace.as_ref().map(|w| w.id) else {

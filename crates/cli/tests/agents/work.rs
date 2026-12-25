@@ -235,3 +235,18 @@ fn a_failure_is_not_printed_twice() -> TestResult {
     assert_eq!(said.matches("failed:").count(), 1, "{said}");
     Ok(())
 }
+
+#[test]
+fn the_first_command_says_a_background_program_was_started() -> TestResult {
+    let ren = Ren::new()?;
+    let said = |arguments: &[&str]| -> TestResult<String> {
+        Ok(String::from_utf8(ren.run(arguments)?.stderr)?)
+    };
+    let first = said(&["work"])?;
+    assert!(first.contains("rend"), "{first}");
+    assert!(first.contains("`ren shutdown` stops it"), "{first}");
+    ren.ok(&["shutdown"])?;
+    let again = said(&["work"])?;
+    assert!(!again.contains("rend"), "{again}");
+    Ok(())
+}

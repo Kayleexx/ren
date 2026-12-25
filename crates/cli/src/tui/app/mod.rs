@@ -18,6 +18,7 @@ use super::{
 use super::{
     chats::{self, Chats},
     composer::{Composer, Move},
+    example,
     finder::{Finder, Item},
     inline::{Asked, BUSY},
     inspector::Inspected,
@@ -329,7 +330,8 @@ impl App {
     }
 
     fn latest(&self) -> Option<(RunId, RunState)> {
-        self.conversation.last().map(|m| (m.run, m.run_status))
+        let last = self.conversation.last().filter(|_| !self.exploring);
+        last.map(|m| (m.run, m.run_status))
     }
 
     pub(super) fn restore(&mut self, mut place: Place) {

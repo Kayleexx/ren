@@ -95,9 +95,10 @@ fn a_deep_dream_goes_through_older_work_in_batches_and_can_be_stopped() -> Outco
             n,
         )?;
     }
-    let newest = db.next_dream_job()?.ok_or("nothing")?;
-    assert!(newest.transcript.contains("number 24") && !newest.transcript.contains("number 00"));
-    db.publish_learned(&newest, &[])?;
+    for _ in 0..3 {
+        let waiting = db.next_dream_job()?.ok_or("nothing")?;
+        db.publish_learned(&waiting, &[])?;
+    }
     assert!(db.next_dream_job()?.is_none());
 
     db.dream(workspace, true, false)?;
@@ -194,5 +195,88 @@ fn a_full_review_pile_says_why_nothing_is_dreamed() -> Outcome {
         db.publish_learned(&job, &found)?;
     }
     assert!(db.learning(workspace)?.review_first);
+    Ok(())
+}
+
+#[test]
+fn learning_reads_every_word_in_parts_before_moving_on() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    set_mode(&mut db, workspace, LearningMode::Manual)?;
+    let long = |from: usize, words: usize| {
+        (from..from + words)
+            .map(|n| format!("word{n:05}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    for (id, text) in [
+        long(0, 500),
+        long(500, 900),
+        long(1400, 3000),
+        long(4400, 5),
+    ]
+    .iter()
+    .enumerate()
+    {
+        another_task(&mut db, workspace, "main", text, id as u128)?;
+    }
+    db.dream(workspace, false, false)?;
+    let (mut shown, mut jobs) = (String::new(), 0);
+    while let Some(job) = db.next_learn_job()? {
+        jobs += 1;
+        assert!(jobs < 10, "it never finished");
+        assert!(job.transcript.len() < 13_000, "{}", job.transcript.len());
+        if jobs == 2 {
+            db.learn_failed(&job, "busy")?;
+            let again = db.next_learn_job()?.ok_or("given up at once")?;
+            assert_eq!(again.transcript, job.transcript);
+        }
+        shown.push_str(&job.transcript);
+        db.publish_learned(&job, &[])?;
+        if jobs < 3 {
+            assert_eq!(
+                db.publish_learned(&job, &[])?,
+                crate::storage::Published::Stale
+            );
+        }
+    }
+    let missing: Vec<usize> = (0..4405)
+        .filter(|n| !shown.contains(&format!("word{n:05}")))
+        .collect();
+    assert!(missing.is_empty(), "never shown: {}", missing.len());
+    Ok(())
+}
+
+#[test]
+fn every_waiting_record_is_dreamed_about_oldest_first() -> Outcome {
+    for mode in [LearningMode::On, LearningMode::Manual] {
+        let (_temp, _lock, mut db, workspace) = configured()?;
+        set_mode(&mut db, workspace, mode)?;
+        for n in 0..23 {
+            let text = format!("record number {n:02} of the build");
+            another_task(&mut db, workspace, "main", &text, n)?;
+        }
+        if mode == LearningMode::Manual {
+            db.dream(workspace, false, false)?;
+        } else {
+            for n in 23..25 {
+                let text = format!("record number {n:02} of the build");
+                another_task(&mut db, workspace, "main", &text, n)?;
+            }
+        }
+        let mut batches = Vec::new();
+        while let Some(job) = db.next_dream_job()? {
+            assert!(batches.len() < 10, "it never finished");
+            db.publish_learned(&job, &[])?;
+            batches.push(job.transcript);
+        }
+        let last = if mode == LearningMode::On { 25 } else { 23 };
+        for n in 0..last {
+            let wanted = format!("number {n:02}");
+            let seen = batches.iter().filter(|b| b.contains(&wanted)).count();
+            assert_eq!(seen, 1, "{mode:?} {wanted}");
+        }
+        assert_eq!(batches.len(), 3);
+        assert!(batches[0].contains("number 00"));
+    }
     Ok(())
 }

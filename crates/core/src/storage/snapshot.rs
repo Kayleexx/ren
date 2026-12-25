@@ -229,7 +229,7 @@ fn gather(
     if continuing {
         match freshness::assess(tx, run)? {
             Verdict::Fresh => {}
-            Verdict::Added(decisions) => added = decisions,
+            Verdict::Noted(notes) | Verdict::Added(notes) => added = notes,
             Verdict::Redo(redo) => {
                 if !freshness::rewind(tx, run, &redo, None)? {
                     return Ok(None);

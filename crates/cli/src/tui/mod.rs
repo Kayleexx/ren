@@ -7,6 +7,7 @@ mod chats;
 mod clipboard;
 mod composer;
 mod creatures;
+mod example;
 mod execution;
 mod finder;
 mod highlight;

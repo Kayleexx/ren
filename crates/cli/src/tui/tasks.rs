@@ -308,6 +308,7 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
         run.status == RunState::Completed
             && objective.shortfall().is_none()
             && objective.stop.is_none()
+            && objective.stop_detail.is_none()
     });
     if let Some(objective) = &report.objective
         && !settled
@@ -687,8 +688,15 @@ fn kept_section(theme: &Theme, kept: &KeptView, width: usize) -> Vec<Line<'stati
     changed.sort_unstable();
     changed.dedup();
     let mut title = output::holding_word(kept.holding).to_owned();
-    if kept.holding != Holding::Holds && !changed.is_empty() {
-        title.push_str(&format!(" {} {} changed", g.sep, changed.join(", ")));
+    if !changed.is_empty() {
+        let how = match kept.holding {
+            Holding::Holds => ", but not the quoted lines",
+            _ => "",
+        };
+        title.push_str(&format!(" {} {} changed{how}", g.sep, changed.join(", ")));
+    }
+    if let Some(place) = &kept.unread {
+        title.push_str(&format!(" {} could not read {place}", g.sep));
     }
     if kept.unwatched {
         title.push_str(&format!(" {} not watched, press k to check", g.sep));

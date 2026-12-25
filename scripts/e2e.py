@@ -899,6 +899,8 @@ def onboarding():
         wait(lambda s: composer(s)[0], "the workspace again")
         assert "where should your agents think?" not in screen(), "onboarding repeated"
         send("hello before any model")
+        wait(lambda t: "This is a prepared example" in t and "example, not live" in t, "the labelled example")
+        enter()
         wait(lambda t: "Use a local model" in t, "setup asking for a model")
         refused = subprocess.run([ren_bin, "work", "--json"], cwd=work, env=env, capture_output=True, text=True, timeout=30)
         assert refused.returncode == 2, "sending without a model must not create a workspace or a task"

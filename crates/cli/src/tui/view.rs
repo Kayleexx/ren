@@ -186,6 +186,9 @@ fn draw_header(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect, show
     }
     let (dot, label, style) = match &app.workspace {
         _ if app.offline => (g.offline, "offline", theme.error),
+        None if app.exploring && !app.conversation.is_empty() => {
+            (g.offline, "example, not live", theme.attention)
+        }
         None if app.exploring => (g.offline, "no model yet", theme.attention),
         None => (g.offline, "connecting", theme.muted),
         Some(w) => match app.model().unwrap_or(&w.model) {
@@ -336,6 +339,9 @@ fn footer_line(app: &App, theme: &Theme, width: u16) -> (Line<'static>, u16, Str
                 String::new()
             };
             format!("{count} agent{plural}{busy} {sep} {}", provider(&w.model))
+        }
+        None if app.exploring && !app.conversation.is_empty() => {
+            format!("example, not live {sep} /model sets one up")
         }
         None if app.exploring => format!("no model {sep} /model sets one up"),
         _ => String::new(),

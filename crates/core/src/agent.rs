@@ -138,7 +138,7 @@ impl Inner {
         }
         let mut boxes = Vec::with_capacity(kept.len());
         for one in &kept {
-            boxes.push(if crate::kept::readable(&sandbox, one) {
+            boxes.push(if crate::kept::closed(&sandbox, one).is_none() {
                 sandbox.clone()
             } else {
                 self.sandbox_for(&sandbox, one.run).await?
@@ -152,8 +152,10 @@ impl Inner {
             let mut seen = seen;
             kept.into_iter()
                 .zip(boxes)
-                .filter(|(kept, sandbox)| crate::kept::readable(sandbox, kept))
                 .map(|(kept, sandbox)| {
+                    if let Some(place) = crate::kept::closed(&sandbox, &kept) {
+                        return crate::kept::unread(kept, place, at);
+                    }
                     let mut view = crate::kept::check(&sandbox, kept, &mut seen, at);
                     view.unwatched = unwatched.contains(&view.run);
                     view
@@ -189,7 +191,7 @@ impl Inner {
         let mut seen = crate::kept::Seen::new();
         let (mut open, mut beside, mut unread) = (Vec::new(), Vec::new(), Vec::new());
         for (one, sandbox) in kept.into_iter().zip(boxes) {
-            let mut known = true;
+            let mut missing = None;
             if crate::kept::pages(&one).next().is_some() {
                 let agent = one.agent.clone();
                 let rules = store
@@ -202,13 +204,16 @@ impl Inner {
                 });
                 for read in crate::kept::pages(&one) {
                     let key = (one.limit, read.tool.clone(), read.arguments.clone());
-                    if closed || seen.contains_key(&key) {
-                        known &= !closed;
+                    if !closed && seen.contains_key(&key) {
                         continue;
                     }
                     let arguments: serde_json::Value =
                         serde_json::from_str(&read.arguments).unwrap_or_default();
                     let url = arguments["url"].as_str().unwrap_or_default();
+                    if closed {
+                        missing = Some(url.to_owned());
+                        continue;
+                    }
                     let from = arguments["from"].as_u64().unwrap_or_default();
                     let from = usize::try_from(from).unwrap_or_default();
                     let now = self.web.again(url, search.as_ref(), from, max_age).await;
@@ -217,24 +222,28 @@ impl Inner {
                             let limit = one.limit.min(crate::web::PAGE_SHOWN);
                             seen.insert(key, crate::web::clip(now, limit));
                         }
-                        None => known = false,
+                        None => missing = Some(url.to_owned()),
                     }
                 }
             }
-            if known {
+            let Some(missing) = missing else {
                 open.push(one);
                 beside.push(sandbox);
                 continue;
-            }
+            };
             let run = one.run;
             let stored = store
                 .call(move |db| db.verdict(run))
                 .await
                 .map_err(storage_error)?;
-            unread.extend(stored.map(|view| KeptView {
-                unwatched: true,
-                ..view
-            }));
+            unread.push(match stored {
+                Some(view) => KeptView {
+                    unwatched: true,
+                    unread: Some(missing),
+                    ..view
+                },
+                None => crate::kept::unread(one, missing, SystemClock.now()),
+            });
         }
         Ok((open, beside, seen, unread))
     }

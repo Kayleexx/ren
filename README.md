@@ -46,7 +46,9 @@ The first screen asks where your agents should think: a local model, a hosted pr
 
 With a hosted model, your messages, the conversation and any file an agent reads are sent to that provider.
 
-No model yet? Pick "explore first" to look around.
+No model yet? Pick "explore first" to look around. Sending a message then shows an example prepared in advance, clearly marked as not live, and keeps your text until you choose a model.
+
+The first start also starts `rend`, the background program, and says so. `ren shutdown` stops it.
 
 ## Using Ren
 
@@ -95,7 +97,7 @@ It stops and asks you when it is finished, out of budget or time, waiting for pe
 
 Finished goals are kept for you. Under any other finished answer, choose **Keep this checked**: press `→` then `enter` on the newest one, or click it. A task's page in **Activity** does the same with `k`.
 
-Ren watches what the answer read: files right away, web pages about once an hour. For each part it says whether it **holds**, is **broken** (the line it relied on is gone) or has only **changed** (the source differs and there is no quoted line to look for). No model is called, so noticing costs nothing. It can tell that a source changed, not whether the answer was right in the first place.
+Ren watches what the answer read: files right away, web pages about once an hour. For each part it says whether it **holds**, is **broken** (the line it relied on is gone) or has only **changed** (the source differs, and either the line around the quoted words is different or nothing exact was quoted). An ordinary answer is compared by the lines it quotes in `code` or "quotes"; if it quotes none, it can never be **broken**. No model is called, so noticing costs nothing. It can tell that a source changed, not whether the answer was right in the first place.
 
 When a kept answer changes, **Check again** appears under it. With an empty message box, `enter` starts it for the newest one; you confirm the budget before anything runs.
 
@@ -106,7 +108,7 @@ On a broken result's task page:
 
 ### Check before you push, or in CI
 
-`ren check` compares kept answers with the files and exits 3 if one is **no longer true**. It exits 0 for one that only **may be out of date**, and 0 when nothing is kept. No model is called.
+`ren check` compares kept answers with the files and exits 3 if one is **no longer true**. It exits 0 for one that only **may be out of date**, such as an answer that quoted no line, and 0 when nothing is kept. It exits 1 if a kept answer read a folder that can no longer be read, because nothing could be compared. No model is called.
 
 To stop a push that breaks a kept answer, save this as `.git/hooks/pre-push` and run `chmod +x` on it. `git push --no-verify` skips it.
 
@@ -200,7 +202,7 @@ ren inspect <id>                              # what a task did
 ren continue <id>                             # watch a task, or carry on a failed one
 ren goal <id> show                            # a goal's parts and budget
 ren check --keep <id>                         # keep a finished result checked (--off to stop)
-ren check                                     # exits 3 if a kept result broke
+ren check                                     # exits 3 if a kept result broke, 1 if it cannot be read
 ren memory dream                              # suggest what to remember (--deep, --stop)
 ren doctor                                    # check the installation; says which server gets your key
 ren shutdown                                  # stop the background program

@@ -6,9 +6,10 @@ use crate::{
     output,
 };
 use protocol::{
-    AgentName, ApprovalKind, ApprovalView, Decision, Holding, OperationId, Permission, Request,
-    RunId, RunReport, state::RunState,
+    AgentName, ApprovalKind, ApprovalView, Decision, Holding, KeptView, OperationId, Permission,
+    Request, RunId, RunReport, state::RunState,
 };
+use runtime::storage::MAX_KEPT;
 
 pub(crate) fn run_id(text: &str) -> Result<RunId, ClientError> {
     text.parse()
@@ -250,6 +251,49 @@ pub(crate) async fn check(context: &Context, run: Option<String>) -> Result<u8, 
             println!("{line}");
         }
     }
-    let broke = checked.iter().any(|view| view.holding == Holding::Broken);
-    Ok(if broke { 3 } else { 0 })
+    if !context.cli.json && checked.len() >= MAX_KEPT as usize {
+        println!("{MAX_KEPT} results are kept, the most Ren checks; stop keeping one to add more");
+    }
+    let code = exit_code(&checked);
+    let unsure = checked.iter().any(|view| view.holding == Holding::Changed);
+    if !context.cli.json && code == 0 && unsure {
+        println!("only a result that is no longer true makes this command fail");
+    }
+    Ok(code)
+}
+
+fn exit_code(checked: &[KeptView]) -> u8 {
+    let unread = |view: &KeptView| view.holding == Holding::Unproven && view.unread.is_some();
+    if checked.iter().any(|view| view.holding == Holding::Broken) {
+        3
+    } else {
+        u8::from(checked.iter().any(unread))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_result_that_could_not_be_read_does_not_pass() {
+        let view = |holding, unread: Option<&str>| KeptView {
+            run: RunId::new(uuid::Uuid::from_u128(1)),
+            agent: AgentName::main(),
+            input: String::new(),
+            holding,
+            items: Vec::new(),
+            checked_at: protocol::Timestamp(0),
+            unwatched: false,
+            auto: false,
+            blocked: None,
+            unread: unread.map(str::to_owned),
+        };
+        let closed = view(Holding::Unproven, Some("/notes"));
+        let offline = view(Holding::Holds, Some("https://example.org"));
+        let changed = view(Holding::Changed, None);
+        assert_eq!(exit_code(&[offline, changed]), 0);
+        assert_eq!(exit_code(std::slice::from_ref(&closed)), 1);
+        assert_eq!(exit_code(&[closed, view(Holding::Broken, None)]), 3);
+    }
 }

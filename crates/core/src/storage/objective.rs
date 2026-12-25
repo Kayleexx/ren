@@ -365,6 +365,9 @@ pub(super) fn status(
     Ok((Some(text), cited))
 }
 
+const FULL: &str = "this result is not checked for changes: 1,000 results are already kept, the \
+    most Ren checks; stop keeping one, then keep this one";
+
 fn view(tx: &Tx<'_>, root: RunId, detailed: bool) -> Result<Option<ObjectiveView>, StorageError> {
     let row: Option<Row> = tx
         .query_row(
@@ -454,6 +457,11 @@ fn view(tx: &Tx<'_>, root: RunId, detailed: bool) -> Result<Option<ObjectiveView
         review::apply(tx, root, &mut requirements)?;
     }
     let history = edits::edits(tx, root)?;
+    let detail = match stop {
+        Some(_) => detail,
+        None if detailed && super::kept::left_out(tx, root)? => Some(FULL.to_owned()),
+        None => None,
+    };
     let secs = |ms: i64| ms.max(0).unsigned_abs() / 1000;
     Ok(Some(ObjectiveView {
         run: root,
@@ -485,7 +493,7 @@ fn view(tx: &Tx<'_>, root: RunId, detailed: bool) -> Result<Option<ObjectiveView
             wall_secs: secs(spent.wall_ms),
         },
         stop: stop.as_deref().and_then(ObjectiveStop::parse),
-        stop_detail: detail.filter(|_| stop.is_some()),
+        stop_detail: detail,
         requirements,
         helpers: helpers_view,
         confirmed,

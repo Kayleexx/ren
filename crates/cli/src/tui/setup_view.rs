@@ -18,6 +18,9 @@ use ratatui::{
     widgets::Paragraph,
 };
 
+const BACKGROUND: &str = "A small background program, rend, is now running. It keeps working when you \
+     close this window. `ren shutdown` stops it.";
+
 pub(super) fn draw(app: &App, setup: &Setup, theme: &Theme, frame: &mut Frame<'_>) {
     let inner = inset(frame.area());
     let width = inner.width;
@@ -303,7 +306,8 @@ fn step_lines(
         Step::Place { index } => {
             heading(&mut lines, "where should your agents think?");
             let described = room >= 12;
-            let spaced = room >= 18;
+            let found = detected(setup, theme, width);
+            let spaced = room >= PLACES.len() * 3 + 5 + found.len();
             let quick = setup.quickest().map(|choice| {
                 format!("{} is installed. Enter checks it and starts.", choice.model)
             });
@@ -318,9 +322,16 @@ fn step_lines(
                 }
                 lines.extend(theme.choice(i == *index, title, description, width));
             }
+            if app.workspace.is_none() && !app.exploring {
+                let running = text(BACKGROUND, theme.muted, width);
+                if room > lines.len() + running.len() {
+                    lines.push(Line::default());
+                }
+                lines.extend(running);
+            }
             if room >= lines.len() + 3 {
                 lines.push(Line::default());
-                lines.extend(detected(setup, theme, width));
+                lines.extend(found);
             }
         }
         Step::Models { index } => {

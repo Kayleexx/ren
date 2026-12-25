@@ -36,7 +36,7 @@ pub(super) fn link(
             .collect::<Result<Vec<_>, _>>()?;
         for (arguments, outcome) in reads {
             let outcome: String = serde_json::from_str(&outcome)?;
-            if needle(&outcome).contains(&wanted) {
+            if let Some(quote) = crate::quote::widened(&outcome, &wanted) {
                 tx.execute(
                     "INSERT OR IGNORE INTO note_sources (memory_id, arguments, quote)
                      VALUES (?1, ?2, ?3)",

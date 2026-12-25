@@ -29,15 +29,9 @@ struct Waiting {
     requested: bool,
 }
 
-fn episodes(
-    tx: &Tx<'_>,
-    agent: &str,
-    after: i64,
-    newest: bool,
-) -> Result<Vec<Episode>, StorageError> {
-    let order = if newest { "DESC" } else { "ASC" };
-    let mut found = tx
-        .prepare_cached(&format!(
+fn episodes(tx: &Tx<'_>, agent: &str, after: i64) -> Result<Vec<Episode>, StorageError> {
+    let found = tx
+        .prepare_cached(
             "SELECT v.seq, e.run_id, v.content,
                  EXISTS (SELECT 1 FROM objectives o WHERE o.run_id = e.run_id)
              FROM memories m JOIN memory_revisions v ON v.memory_id = m.id AND v.revision = 1
@@ -45,9 +39,9 @@ fn episodes(
              JOIN runs r ON r.id = e.run_id AND r.withheld = 0
              WHERE m.agent_id = ?1 AND m.kind = 'experience' AND m.status = 'current'
                  AND v.seq > ?2
-             ORDER BY v.seq {order} LIMIT ?3"
-        ))?
-        .query_map(params![agent, after, BATCH as i64], |row| {
+             ORDER BY v.seq LIMIT ?3",
+        )?
+        .query_map(params![agent, after, BATCH as i64 + 1], |row| {
             Ok(Episode {
                 seq: row.get(0)?,
                 run: row.get(1)?,
@@ -56,9 +50,6 @@ fn episodes(
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    if newest {
-        found.reverse();
-    }
     Ok(found)
 }
 
@@ -112,10 +103,9 @@ fn job(tx: &Tx<'_>, waiting: Waiting, day: i64) -> Result<Option<LearnJob>, Stor
         }
         return Ok(None);
     }
-    let found = match deep {
-        Some(after) => episodes(tx, &agent, after, false)?,
-        None => episodes(tx, &agent, done, true)?,
-    };
+    let mut found = episodes(tx, &agent, deep.unwrap_or(done))?;
+    let more = found.len() > BATCH;
+    found.truncate(BATCH);
     let Some(upto) = found.last().map(|episode| episode.seq) else {
         if deep.is_some() || requested {
             answered(tx, &agent)?;
@@ -146,6 +136,7 @@ fn job(tx: &Tx<'_>, waiting: Waiting, day: i64) -> Result<Option<LearnJob>, Stor
     let dream = Dream {
         upto,
         deep: deep.is_some(),
+        more,
     };
     let mut job = learn::dream_job(tx, workspace, agent, model, transcript, runs, dream)?;
     if !learn::reserve(tx, &mut job, day)? {

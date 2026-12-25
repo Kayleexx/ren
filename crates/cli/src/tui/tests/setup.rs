@@ -192,6 +192,7 @@ fn setting_up_later_opens_the_workspace_and_asks_for_a_model_when_needed() -> Te
     app.show(View::Work);
     type_text(&mut app, "hello");
     press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Enter);
     assert!(screen(&app, 80, 24)?.contains("Your draft is kept"));
     press(&mut app, KeyCode::Esc);
     assert_eq!(app.composer, "hello");
@@ -518,5 +519,61 @@ fn a_chatgpt_plan_is_joined_by_signing_in_and_named_on_every_screen() -> TestRes
     }
     app.overlay = None;
     assert!(screen(&app, 120, 36)?.contains("ChatGPT plan"));
+    Ok(())
+}
+
+fn looking_around() -> App {
+    let mut app = App::new(Start::Work(None), "/work".into());
+    app.exploring = true;
+    app.home = true;
+    app
+}
+
+#[test]
+fn a_message_without_a_model_shows_a_labelled_example_and_is_kept() -> TestResult {
+    let mut app = looking_around();
+    type_text(&mut app, "how does this work");
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
+    assert!(app.overlay.is_none(), "it went back to choosing a model");
+    assert!(app.runs.is_empty() && app.workspace.is_none());
+    for (width, height) in [(130, 44), (90, 60)] {
+        let shown = screen(&app, width, height)?;
+        for expected in [
+            "example, not live",
+            "This is a prepared example",
+            "No model ran",
+            "for \"timeout\"",
+            "how does this work",
+            "/model",
+        ] {
+            assert!(shown.contains(expected), "{expected}\n{shown}");
+        }
+    }
+    let small = screen(&app, 60, 16)?;
+    assert!(small.contains("example, not live"), "{small}");
+
+    let effects = press(&mut app, KeyCode::Enter);
+    assert!(matches!(effects.as_slice(), [Effect::Discover { .. }]));
+    assert!(screen(&app, 90, 30)?.contains("Use a local model"));
+    assert_eq!(app.composer.to_string(), "how does this work");
+
+    let opened = self::app()?.workspace.ok_or("no workspace")?;
+    app.update(Msg::Resolved(Ok(opened)));
+    assert!(app.conversation.is_empty(), "the example stayed");
+    Ok(())
+}
+
+#[test]
+fn the_first_screen_says_what_runs_in_the_background_and_how_to_stop_it() -> TestResult {
+    let mut app = App::new(Start::Work(None), "/work".into());
+    app.onboard();
+    for (width, height) in [(130, 40), (90, 30), (80, 24)] {
+        let shown = screen(&app, width, height)?;
+        assert!(shown.contains("rend"), "{shown}");
+        assert!(shown.contains("ren shutdown"), "{shown}");
+    }
+    let mut later = self::app()?;
+    later.onboard();
+    assert!(!screen(&later, 90, 30)?.contains("ren shutdown"));
     Ok(())
 }

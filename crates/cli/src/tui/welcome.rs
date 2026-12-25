@@ -26,7 +26,7 @@ fn greeting(app: &App, theme: &Theme) -> (String, String) {
     let (title, subtitle) = if app.exploring {
         (
             "welcome to ren. meet main.",
-            "Main is here. It needs a model: /model.".to_owned(),
+            "Send anything to see an example.".to_owned(),
         )
     } else if app.runs.is_empty() {
         let ready = if app.agents.len() > 1 {

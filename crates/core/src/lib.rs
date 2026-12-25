@@ -14,6 +14,7 @@ mod learn;
 mod live;
 pub mod model;
 pub mod paths;
+mod quote;
 pub mod resource;
 mod scheduler;
 pub mod secret;

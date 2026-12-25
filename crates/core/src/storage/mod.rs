@@ -144,6 +144,7 @@ pub struct Database {
     changes: watch::Sender<EventCursor>,
     repair: Repair,
     graph_steps: Arc<AtomicI32>,
+    learning: std::collections::HashMap<protocol::SessionId, learn::Part>,
 }
 
 /// One `BEGIN IMMEDIATE` transaction with the identifier and time sources.
@@ -227,6 +228,7 @@ impl Database {
             changes: watch::Sender::new(EventCursor::START),
             repair: Repair::default(),
             graph_steps,
+            learning: std::collections::HashMap::new(),
         };
         database.review_untrusted()?;
         database.erase_forgotten_from_copies()?;

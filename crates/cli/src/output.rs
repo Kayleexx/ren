@@ -124,11 +124,25 @@ pub(crate) fn kept_lines(view: &KeptView) -> Vec<String> {
         view.agent,
         line(&view.input, 60)
     )];
+    if let Some(place) = &view.unread {
+        let rest = match view.holding {
+            Holding::Unproven => "so nothing was compared",
+            _ => "this is what the last check found",
+        };
+        lines.push(format!("  could not read {}; {rest}", line(place, 200)));
+    }
     for item in &view.items {
+        let places = item.changed.join(", ");
         let why = match item.holding {
             _ if item.changed.is_empty() => String::new(),
-            Holding::Holds => format!("  ({} changed, quote still there)", item.changed.join(", ")),
-            _ => format!("  ({} changed)", item.changed.join(", ")),
+            Holding::Holds => format!("  ({places} changed, but not the quoted line)"),
+            Holding::Changed if item.quote.is_some() => {
+                format!("  (the quoted words are still there, but {places} changed around them)")
+            }
+            Holding::Changed => {
+                format!("  ({places} changed, and no exact line was quoted to look for)")
+            }
+            _ => format!("  ({places} changed)"),
         };
         lines.push(format!(
             "  {:<18} {}{why}",
@@ -212,7 +226,8 @@ pub(crate) fn objective_lines(view: &protocol::ObjectiveView, completed: bool) -
         lines.push(format!("  {shortfall}"));
     }
     if let Some(detail) = &view.stop_detail {
-        lines.push(format!("  why: {}", line(detail, 200)));
+        let why = if completed { "" } else { "why: " };
+        lines.push(format!("  {why}{}", line(detail, 200)));
     }
     for r in &view.requirements {
         let support = r.support.map_or("", |s| s.label());
@@ -306,10 +321,41 @@ pub(crate) fn objective_lines(view: &protocol::ObjectiveView, completed: bool) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use protocol::{AgentName, KeptItem, RunId, Timestamp};
 
     #[test]
     fn escape_sequences_are_neutralized() {
         assert_eq!(clean("a\u{1b}]0;x\u{7}b\r\n\u{202e}c"), "a]0;xb\nc");
         assert_eq!(line("one\ntwo", 5), "one t…");
+    }
+
+    fn kept(holding: Holding, quote: Option<&str>) -> String {
+        kept_lines(&KeptView {
+            run: RunId::new(uuid::Uuid::from_u128(1)),
+            agent: AgentName::main(),
+            input: "what is the timeout".to_owned(),
+            holding,
+            items: vec![KeptItem {
+                id: "r1".to_owned(),
+                text: "the timeout".to_owned(),
+                holding,
+                changed: vec!["app.conf".to_owned()],
+                quote: quote.map(str::to_owned),
+            }],
+            checked_at: Timestamp(0),
+            unwatched: false,
+            auto: false,
+            blocked: None,
+            unread: None,
+        })
+        .join("\n")
+    }
+
+    #[test]
+    fn a_kept_answer_says_what_changed_around_its_quote() {
+        let quote = Some("timeout = 30");
+        assert!(kept(Holding::Holds, quote).contains("but not the quoted line"));
+        assert!(kept(Holding::Changed, quote).contains("app.conf changed around them"));
+        assert!(kept(Holding::Changed, None).contains("no exact line was quoted"));
     }
 }

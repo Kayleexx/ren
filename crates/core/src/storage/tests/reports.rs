@@ -251,3 +251,47 @@ fn a_report_survives_a_restart_and_lands_in_the_conversation_that_asked() -> Out
     assert!(said.iter().any(|m| m.report.is_some()));
     Ok(())
 }
+
+#[test]
+fn a_goal_finished_when_a_thousand_are_kept_says_it_is_not_checked() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    let budget = protocol::Budget {
+        tokens: 100_000,
+        calls: None,
+        active_secs: 600,
+        deadline: None,
+        helpers: 1,
+        review: false,
+        grows: false,
+    };
+    let mut goals = Vec::new();
+    for id in [900_001, 900_002] {
+        if id == 900_002 {
+            for n in 0..u128::from(MAX_KEPT) - 1 {
+                let (run, _) =
+                    db.submit(workspace, &AgentName::main(), &task("old")?, request(n + 1))?;
+                db.cancel(run)?;
+                db.connection.execute(
+                    "INSERT INTO kept (run_id, kept_at) VALUES (?1, 0)",
+                    [run.to_string()],
+                )?;
+            }
+        }
+        let main = AgentName::main();
+        let goal = task("find the port")?;
+        let (run, _) = db.submit_with(workspace, &main, &goal, request(id), Some(&budget), None)?;
+        let execution = db.claim(run)?.ok_or("not claimed")?;
+        let (invocation, _) = call_model(&mut db, &execution)?;
+        finish_with(&mut db, &execution, invocation)?;
+        assert_eq!(db.run(run)?.status, RunState::Completed);
+        goals.push(run);
+    }
+    let mut said = |run| -> Outcome<Option<String>> {
+        let goal = db.objective(run)?.ok_or("no goal")?;
+        Ok(goal.stop_detail)
+    };
+    assert_eq!(said(goals[0])?, None);
+    assert!(said(goals[1])?.is_some_and(|said| said.contains("not checked")));
+    db.set_kept(goals[0], true)?;
+    Ok(())
+}

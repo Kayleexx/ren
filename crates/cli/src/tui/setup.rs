@@ -23,7 +23,10 @@ pub(super) const PLACES: [(&str, &str); 4] = [
         "Sign in with ChatGPT",
         "Use your ChatGPT plan. No API key needed.",
     ),
-    ("Explore first", "Look around. No model or key needed."),
+    (
+        "Explore first",
+        "Look around and see an example. No model or key needed.",
+    ),
 ];
 
 pub(super) struct Preset {
