@@ -2,12 +2,13 @@ use super::{
     app::{App, Click, Effect},
     attention::{readable, under},
     permissions::explained,
-    runs,
+    runs, tasks,
     theme::{Theme, wrap},
 };
+use crate::output::holding_word;
 use protocol::{
-    ApprovalKind, ApprovalView, Decision, OperationId, ReportView, Request, Role, RunId,
-    state::RunState,
+    ApprovalKind, ApprovalView, Decision, Holding, KeptView, OperationId, ReportView, Request,
+    Role, RunId, state::RunState,
 };
 use ratatui::{
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
@@ -22,6 +23,7 @@ pub(super) enum Asked {
     Approval(OperationId),
     Report(RunId),
     Busy(RunId),
+    Keep(RunId),
 }
 
 pub(super) const BUSY: &str = "busy or rate limited";
@@ -59,7 +61,11 @@ impl App {
             let names = names.iter().map(|n| (*n).to_owned()).collect();
             return Some((Asked::Busy(run), names));
         }
-        let (run, report) = self.latest_report()?;
+        let Some((run, report)) = self.latest_report() else {
+            let run = self.conversation.last()?.run;
+            let (_, button) = self.kept_offer(run)?;
+            return Some((Asked::Keep(run), vec![button?.to_owned()]));
+        };
         let owner = &self.selected;
         Some((
             Asked::Report(run),
@@ -71,6 +77,53 @@ impl App {
                 "Follow in activity".to_owned(),
             ],
         ))
+    }
+
+    fn kept_offer(&self, run: RunId) -> Option<(Option<Holding>, Option<&'static str>)> {
+        let run = self.runs.iter().find(|r| r.id == run)?;
+        if run.parent.is_some() || run.status != RunState::Completed {
+            return None;
+        }
+        let button = match run.kept {
+            None => Some("Keep this checked"),
+            Some(Holding::Changed | Holding::Broken) => Some("Check again"),
+            Some(Holding::Holds | Holding::Unproven) => None,
+        };
+        Some((run.kept, button))
+    }
+
+    pub(super) fn keep_or_redo(&mut self, run: RunId) -> Vec<Effect> {
+        let Some(workspace) = self.workspace.as_ref().map(|w| w.id) else {
+            return Vec::new();
+        };
+        match self.kept_offer(run) {
+            Some((None, _)) => vec![Effect::Keep(workspace, run)],
+            Some((Some(_), Some(_))) => vec![Effect::Again(workspace, run)],
+            _ => Vec::new(),
+        }
+    }
+
+    pub(super) fn check_again(&mut self, run: RunId, views: Vec<KeptView>) -> Vec<Effect> {
+        let Some(view) = views.into_iter().find(|v| v.run == run) else {
+            return Vec::new();
+        };
+        if !matches!(view.holding, Holding::Changed | Holding::Broken) {
+            self.notice = Some("still true; nothing to redo".to_owned());
+            return Vec::new();
+        }
+        let mut stale = tasks::broke(Some(&view));
+        if stale.is_empty() {
+            let changed = view.items.iter().filter(|i| i.holding == Holding::Changed);
+            stale = changed.map(|i| i.text.as_str()).collect();
+        }
+        let asked = self
+            .conversation
+            .iter()
+            .find(|m| m.run == run && m.role == Role::User)
+            .map_or(view.input.as_str(), |m| m.content.as_str());
+        let base = tasks::redone(asked);
+        let goal = format!("{base}{} {}", tasks::REDO, stale.join("; "));
+        self.redo(view.agent.clone(), goal)
     }
 
     fn busy_here(&self) -> Option<(RunId, bool)> {
@@ -134,9 +187,17 @@ impl App {
     }
 
     pub(super) fn focused(&self, asked: Asked) -> Option<usize> {
+        if !self.composer.is_empty() {
+            return None;
+        }
+        let waiting = match asked {
+            Asked::Keep(run) => matches!(self.kept_offer(run), Some((Some(_), Some(_)))),
+            _ => false,
+        };
         self.focus
-            .filter(|(held, _)| *held == asked && self.composer.is_empty())
+            .filter(|(held, _)| *held == asked)
             .map(|(_, at)| at)
+            .or(waiting.then_some(0))
     }
 
     pub(super) fn inline_key(&mut self, key: KeyEvent) -> Option<Vec<Effect>> {
@@ -158,7 +219,7 @@ impl App {
             KeyCode::Left => {
                 self.focus = Some((asked, held.map_or(0, |at| at.saturating_sub(1))));
             }
-            KeyCode::Esc if held.is_some() => self.focus = None,
+            KeyCode::Esc if self.focus.is_some() => self.focus = None,
             KeyCode::Enter => {
                 let at = held?;
                 self.focus = None;
@@ -166,6 +227,7 @@ impl App {
                     Asked::Approval(operation) => self.decide(operation, at),
                     Asked::Report(_) => self.follow_report(at),
                     Asked::Busy(run) => self.after_busy(run, at),
+                    Asked::Keep(run) => self.keep_or_redo(run),
                 });
             }
             _ => return None,
@@ -184,6 +246,7 @@ impl App {
                     Asked::Approval(operation) => self.decide(operation, at),
                     Asked::Report(_) => self.follow_report(at),
                     Asked::Busy(run) => self.after_busy(run, at),
+                    Asked::Keep(run) => self.keep_or_redo(run),
                 }
             }
             _ => Vec::new(),
@@ -441,6 +504,51 @@ pub(super) fn busy_actions(
             .map(|line| Line::styled(line, theme.muted)),
     );
     (barred(theme, theme.attention, lines), hits)
+}
+
+pub(super) fn kept_rows(
+    app: &App,
+    theme: &Theme,
+    run: RunId,
+    width: usize,
+) -> (Vec<Line<'static>>, Vec<Hit>) {
+    let Some((kept, button)) = app.kept_offer(run) else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut lines = Vec::new();
+    if let Some(holding) = kept {
+        let said = format!(
+            "  kept checked {} {}",
+            theme.glyphs.sep,
+            holding_word(holding)
+        );
+        let style = match button {
+            Some(_) => theme.attention,
+            None => theme.muted,
+        };
+        lines.push(Line::styled(said, style));
+    }
+    let Some(button) = button else {
+        return (lines, Vec::new());
+    };
+    let asked = Asked::Keep(run);
+    let chosen = match app.offer() {
+        Some((current, _)) if current == asked => app.focused(asked),
+        _ => None,
+    };
+    let names = [button.to_owned()];
+    let inner = width.saturating_sub(2).max(1);
+    let (mut rows, hits) = buttons(theme, &names, chosen, inner, |_| Click::Keep(run));
+    for row in &mut rows {
+        row.spans.insert(0, Span::raw("  "));
+    }
+    let first = lines.len();
+    lines.extend(rows);
+    let hits = hits
+        .into_iter()
+        .map(|(line, x, width, click)| (first + line, x + 2, width, click))
+        .collect();
+    (lines, hits)
 }
 
 pub(super) fn report_header(app: &App, theme: &Theme, report: &ReportView) -> Vec<Line<'static>> {

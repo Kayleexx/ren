@@ -23,6 +23,7 @@ fn renders_draft_memory_offline_and_sanitizes_output() -> TestResult {
             waiting: None,
             repaired: false,
             outdated: false,
+            kept: None,
         }],
         conversation: Some(vec![MessageView {
             run,

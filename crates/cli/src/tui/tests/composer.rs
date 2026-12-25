@@ -432,6 +432,7 @@ fn slash_now_alone_moves_the_waiting_message_ahead() -> TestResult {
         waiting: None,
         repaired: false,
         outdated: false,
+        kept: None,
     }];
     press(&mut app, KeyCode::Char('/'));
     type_text(&mut app, "now");

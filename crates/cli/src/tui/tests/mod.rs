@@ -153,6 +153,7 @@ fn task(n: u128, agent: &str, status: RunState) -> Result<protocol::RunView, &'s
         waiting: None,
         repaired: false,
         outdated: false,
+        kept: None,
     })
 }
 

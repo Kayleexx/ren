@@ -26,6 +26,7 @@ pub(in crate::tui) enum Click {
     Answer(OperationId),
     Decide(OperationId, usize),
     Follow(RunId, usize),
+    Keep(RunId),
 }
 
 #[derive(Debug)]
@@ -268,6 +269,7 @@ pub(in crate::tui) enum Msg {
     Opened(Result<Box<RunReport>, ClientError>),
     Context(Result<Box<ContextView>, ClientError>),
     Kept(Result<Vec<KeptView>, ClientError>),
+    Again(RunId, Result<Vec<KeptView>, ClientError>),
     Memory(Result<Box<memory::Loaded>, ClientError>),
     Names(String, Result<EntitiesView, ClientError>),
     Permissions(AgentName, Result<Vec<PermissionView>, ClientError>),
@@ -324,6 +326,7 @@ pub(in crate::tui) enum Effect {
     Open(RunId),
     Context(RunId, Option<u32>),
     Keep(WorkspaceId, RunId),
+    Again(WorkspaceId, RunId),
     Memory(Box<memory::Ask>),
     Names(AgentName, String),
     Permissions {

@@ -15,6 +15,7 @@ fn history_opens_a_finished_task_and_status_is_a_screen() -> TestResult {
         waiting: None,
         repaired: false,
         outdated: false,
+        kept: None,
     };
     app.runs = vec![finished.clone()];
     press(&mut app, KeyCode::Char('/'));
@@ -382,6 +383,7 @@ fn the_task_list_says_which_work_was_redone_or_has_gone_stale() -> TestResult {
         waiting: None,
         repaired,
         outdated,
+        kept: None,
     };
     app.runs = vec![
         run(1, true, false),
@@ -410,6 +412,7 @@ fn a_task_page_passes_the_everyday_keys_through() -> TestResult {
         waiting: None,
         repaired: false,
         outdated: false,
+        kept: None,
     };
     app.update(Msg::Opened(Ok(report(run.clone()))));
     app.overlay = Some(Overlay::Task(crate::tui::tasks::TaskPage::new(report(run))));
@@ -432,5 +435,68 @@ fn a_task_page_passes_the_everyday_keys_through() -> TestResult {
     let before = app.view;
     press(&mut app, KeyCode::Tab);
     assert!(app.overlay.is_none() && app.view != before);
+    Ok(())
+}
+
+#[test]
+fn each_answer_offers_to_be_kept_and_one_key_redoes_a_changed_one() -> TestResult {
+    let mut app = app()?;
+    answered(&mut app, &["first answer", "second answer"]);
+    app.runs = vec![
+        task(0, "main", RunState::Completed)?,
+        task(1, "main", RunState::Completed)?,
+    ];
+    let shown = screen(&app, 80, 24)?;
+    assert_eq!(shown.matches("Keep this checked").count(), 2, "{shown}");
+    let last = RunId::new(Uuid::from_u128(1));
+    assert!(
+        press(&mut app, KeyCode::Enter).is_empty(),
+        "nothing by chance"
+    );
+    press(&mut app, KeyCode::Right);
+    let kept = press(&mut app, KeyCode::Enter);
+    assert!(matches!(kept.as_slice(), [Effect::Keep(_, run)] if *run == last));
+
+    app.runs[1].kept = Some(protocol::Holding::Holds);
+    let shown = screen(&app, 80, 24)?;
+    assert!(shown.contains("kept checked") && shown.contains("still true"));
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
+
+    app.runs[1].kept = Some(protocol::Holding::Broken);
+    let shown = screen(&app, 80, 24)?;
+    assert!(
+        shown.contains("no longer true") && shown.contains("Check again"),
+        "{shown}"
+    );
+    let again = press(&mut app, KeyCode::Enter);
+    assert!(matches!(again.as_slice(), [Effect::Again(_, run)] if *run == last));
+
+    app.update(Msg::Again(
+        last,
+        Ok(vec![protocol::KeptView {
+            run: last,
+            agent: AgentName::main(),
+            input: "job 1".to_owned(),
+            holding: protocol::Holding::Broken,
+            items: vec![protocol::KeptItem {
+                id: "1".to_owned(),
+                text: "the port is 80".to_owned(),
+                holding: protocol::Holding::Broken,
+                changed: Vec::new(),
+                quote: None,
+            }],
+            checked_at: Timestamp(0),
+            unwatched: false,
+            auto: false,
+            blocked: None,
+        }]),
+    ));
+    let Some(Overlay::Goal { goal, .. }) = &app.overlay else {
+        return Err("no redo".into());
+    };
+    assert!(
+        goal.starts_with("job 1") && goal.ends_with("the port is 80"),
+        "{goal}"
+    );
     Ok(())
 }

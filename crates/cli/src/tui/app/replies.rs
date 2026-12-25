@@ -327,7 +327,8 @@ impl App {
                 }
                 vec![]
             }
-            Msg::Kept(Err(error)) => {
+            Msg::Again(run, Ok(views)) => self.check_again(run, views),
+            Msg::Again(_, Err(error)) | Msg::Kept(Err(error)) => {
                 self.failed(&error);
                 vec![]
             }

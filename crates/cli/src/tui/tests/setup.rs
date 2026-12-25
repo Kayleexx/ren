@@ -328,6 +328,7 @@ fn a_local_model_that_cannot_keep_up_is_pointed_out_but_never_replaced() -> Test
         waiting: None,
         repaired: false,
         outdated: false,
+        kept: None,
     }];
     let shown = screen(&app, 100, 30)?;
     assert!(

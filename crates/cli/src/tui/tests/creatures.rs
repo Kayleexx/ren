@@ -50,6 +50,7 @@ fn avatars_follow_records_hide_with_the_mascot_and_stop_for_reduced_motion() -> 
         waiting: None,
         repaired: false,
         outdated: false,
+        kept: None,
     }];
     theme.next_frame();
     terminal.draw(|frame| draw(&app, &theme, frame))?;

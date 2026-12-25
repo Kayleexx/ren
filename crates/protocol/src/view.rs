@@ -112,6 +112,8 @@ pub struct RunView {
     pub repaired: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub outdated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<crate::Holding>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -361,6 +361,7 @@ fn only_agents_that_are_really_busy_are_counted_as_working() -> TestResult {
         waiting: None,
         repaired: false,
         outdated: false,
+        kept: None,
     };
     app.runs = vec![run(1, RunState::Waiting)];
     assert_eq!(app.busy(), 0);

@@ -246,8 +246,11 @@ async fn a_hosted_agent_is_never_left_to_redo_by_itself() -> TestResult {
     client.agent("sora").await?;
     let run = client.start("sora", "say done", None).await?;
     client.finished(run).await?;
+    assert_eq!(client.inspect(run).await?.run.kept, None);
     let keep = Request::Keep { run, on: true };
     client.call(keep).await?;
+    let kept = client.inspect(run).await?.run.kept;
+    assert!(kept.is_some(), "the screen is told it is kept");
     let hosted = OwnModel {
         settings: serde_json::from_value(json!({
             "provider": "openai-compatible",

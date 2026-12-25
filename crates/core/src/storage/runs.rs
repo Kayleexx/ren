@@ -22,7 +22,9 @@ pub(super) const SELECT_RUN: &str =
     "SELECT r.id, a.name, r.input, r.status, r.result, r.error, r.created_at, r.parent_run,
         (SELECT wait_reason FROM tasks WHERE run_id = r.id), r.generation > 0,
         r.outdated OR coalesce((SELECT json_extract(k.verdict_json, '$.holding')
-            IN ('changed', 'broken') FROM kept k WHERE k.run_id = r.id), 0)
+            IN ('changed', 'broken') FROM kept k WHERE k.run_id = r.id), 0),
+        (SELECT coalesce(json_extract(k.verdict_json, '$.holding'), 'unproven')
+            FROM kept k WHERE k.run_id = r.id)
     FROM runs r CROSS JOIN sessions s ON s.id = r.session_id
     CROSS JOIN agents a ON a.id = s.agent_id";
 
@@ -400,6 +402,7 @@ struct RawRun {
     wait: Option<String>,
     repaired: bool,
     outdated: bool,
+    kept: Option<String>,
 }
 
 fn raw_run(row: &Row<'_>) -> rusqlite::Result<RawRun> {
@@ -415,6 +418,7 @@ fn raw_run(row: &Row<'_>) -> rusqlite::Result<RawRun> {
         wait: row.get(8)?,
         repaired: row.get(9)?,
         outdated: row.get(10)?,
+        kept: row.get(11)?,
     })
 }
 
@@ -423,6 +427,9 @@ impl RawRun {
         Ok(RunView {
             repaired: self.repaired,
             outdated: self.outdated,
+            kept: self
+                .kept
+                .and_then(|word| serde_json::from_value(serde_json::Value::String(word)).ok()),
             id: parse_id(self.id)?,
             agent: AgentName::try_from(self.agent.clone())
                 .map_err(|_| StorageError::Value(self.agent))?,

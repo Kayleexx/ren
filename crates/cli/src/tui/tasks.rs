@@ -193,7 +193,7 @@ pub(super) fn redone(input: &str) -> &str {
     input.split(REDO).next().unwrap_or(input)
 }
 
-fn broke(kept: Option<&KeptView>) -> Vec<&str> {
+pub(super) fn broke(kept: Option<&KeptView>) -> Vec<&str> {
     let items = kept.iter().flat_map(|kept| &kept.items);
     items
         .filter(|item| item.holding == Holding::Broken)

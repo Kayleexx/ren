@@ -214,6 +214,9 @@ pub(super) fn conversation(
             transcript.mark(lines.len(), hits);
             lines.extend(rows);
         }
+        let (rows, hits) = inline::kept_rows(app, theme, message.run, width);
+        transcript.mark(lines.len(), hits);
+        lines.extend(rows);
         if next.is_none() {
             let (rows, hits) = inline::busy_actions(app, theme, width);
             transcript.mark(lines.len(), hits);

@@ -478,6 +478,7 @@ fn perform(
             }
             Effect::Inspect(run) => Msg::Inspected(inspect(&client, run).await),
             Effect::Keep(workspace, run) => Msg::Kept(keep(&client, workspace, run).await),
+            Effect::Again(workspace, run) => Msg::Again(run, check(&client, workspace, run).await),
             Effect::Context(run, call) => Msg::Context(expect_reply!(
                 client.call(Request::Context { run, call }).await,
                 Context
@@ -570,6 +571,14 @@ async fn keep(
     run: RunId,
 ) -> Result<Vec<KeptView>, ClientError> {
     expect_reply!(client.call(Request::Keep { run, on: true }).await, Run)?;
+    check(client, workspace, run).await
+}
+
+async fn check(
+    client: &Client,
+    workspace: WorkspaceId,
+    run: RunId,
+) -> Result<Vec<KeptView>, ClientError> {
     let request = Request::Check {
         workspace,
         run: Some(run),

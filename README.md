@@ -93,9 +93,11 @@ It stops and asks you when it is finished, out of budget or time, waiting for pe
 
 ### Check that an answer still holds
 
-Finished goals are kept for you. For any other finished task, open it in **Activity** and press `k`.
+Finished goals are kept for you. Under any other finished answer, choose **Keep this checked**: press `→` then `enter` on the newest one, or click it. A task's page in **Activity** does the same with `k`.
 
 Ren watches what the answer read: files right away, web pages about once an hour. For each part it says whether it **holds**, is **broken** (the line it relied on is gone) or has only **changed** (the source differs and there is no quoted line to look for). No model is called, so noticing costs nothing. It can tell that a source changed, not whether the answer was right in the first place.
+
+When a kept answer changes, **Check again** appears under it. With an empty message box, `enter` starts it for the newest one; you confirm the budget before anything runs.
 
 On a broken result's task page:
 
