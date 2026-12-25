@@ -480,3 +480,60 @@ async fn bypass_lasts_only_while_it_is_held_and_never_opens_what_is_closed() -> 
     assert!(refused.await.is_err());
     Ok(())
 }
+
+#[tokio::test]
+async fn a_goal_that_changes_what_it_read_finishes_and_its_result_holds() -> TestResult {
+    let done = json!({ "updates": [{ "id": "r1", "text": "the colour is indigo", "state": "done",
+        "evidence": ["changed note.txt"],
+        "check": { "path": "note.txt", "contains": "indigo" } }] });
+    let steps = [
+        step("a", "list_files", json!({})),
+        step("b", "search_files", json!({ "query": "heliotrope" })),
+        read("note.txt"),
+        change("note.txt", "heliotrope", "indigo"),
+        create("new.txt", "more\n"),
+        step("p", "progress", done),
+        reply("it is indigo now"),
+    ];
+    let script: Vec<_> = steps
+        .iter()
+        .map(|reply| json!({ "times": 1, "reply": reply }))
+        .collect();
+    let work = Work::new(json!(script)).await?;
+    work.auto().await?;
+    let budget = Budget {
+        tokens: 100_000,
+        calls: Some(20),
+        active_secs: 600,
+        deadline: None,
+        helpers: 1,
+        review: false,
+        grows: false,
+    };
+    let run = work
+        .client
+        .start("main", "make it indigo", Some(budget))
+        .await?;
+    let report = work.client.finished(run).await?;
+    assert_eq!(report.run.status, RunState::Completed, "{report:?}");
+    assert_eq!((report.redone, report.edits.len()), (0, 2));
+    let check = || Request::Check {
+        workspace: work.client.workspace,
+        run: Some(run),
+    };
+    let Response::Kept(views) = work.client.call(check()).await? else {
+        return Err("no answer".into());
+    };
+    assert_eq!(views[0].holding, Holding::Holds, "{views:?}");
+    let auto = work.client.call(Request::Auto { run, on: true }).await;
+    let auto = auto
+        .err()
+        .ok_or("a result that changed files redoes alone")?;
+    assert!(auto.to_string().contains("changed files"), "{auto}");
+    work.undo(run).await?;
+    let Response::Kept(views) = work.client.call(check()).await? else {
+        return Err("no answer".into());
+    };
+    assert_ne!(views[0].holding, Holding::Holds, "{views:?}");
+    Ok(())
+}

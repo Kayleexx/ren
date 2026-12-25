@@ -1,5 +1,6 @@
 mod context;
 mod dream;
+mod edits;
 mod faults;
 mod graph;
 mod graph_bench;
