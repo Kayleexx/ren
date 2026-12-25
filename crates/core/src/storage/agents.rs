@@ -1,4 +1,5 @@
-use super::{Database, StorageError, parse_id, workspaces::insert_agent};
+use super::{Database, StorageError, parse_id, policy::permission_of, workspaces::insert_agent};
+use crate::tool::Tool;
 use protocol::{
     AgentName, AgentView, Avatar, ErrorKind, EventKind, OwnModel, Purpose, RequestId, WorkspaceId,
     state::AgentState,
@@ -231,8 +232,11 @@ impl Database {
             } else {
                 Avatar::from_bits(row.get(4)?)
             };
+            let id: String = row.get(0)?;
             agents.push(AgentView {
-                id: parse_id(row.get(0)?)?,
+                edits: permission_of(&self.connection, &id, Tool::EditFiles.name())?,
+                bypassed: false,
+                id: parse_id(id)?,
                 name,
                 purpose: row.get(2)?,
                 status: AgentState::parse(&status).ok_or(StorageError::Value(status))?,

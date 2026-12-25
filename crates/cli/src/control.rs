@@ -6,8 +6,8 @@ use crate::{
     output,
 };
 use protocol::{
-    AgentName, ApprovalKind, ApprovalView, Decision, Holding, KeptView, OperationId, Permission,
-    Request, RunId, RunReport, state::RunState,
+    AgentName, ApprovalKind, ApprovalView, Decision, DiffView, Holding, KeptView, OperationId,
+    Permission, Request, RunId, RunReport, state::RunState,
 };
 use runtime::storage::MAX_KEPT;
 
@@ -103,7 +103,7 @@ pub(crate) async fn inspect(context: &Context, run: String) -> Result<(), Client
         println!("failed: {}", output::line(error, 300));
     }
     for approval in &report.approvals {
-        println!("{}", question(approval));
+        println!("{}", question(context, approval).await?);
     }
     if let Some(objective) = &report.objective {
         for line in output::objective_lines(objective, report.run.status == RunState::Completed) {
@@ -140,15 +140,23 @@ pub(crate) async fn lens(
 }
 
 /// Exactly what is being asked, and how to answer it.
-pub(crate) fn question(approval: &ApprovalView) -> String {
+pub(crate) async fn question(
+    context: &Context,
+    approval: &ApprovalView,
+) -> Result<String, ClientError> {
     let id = approval.operation;
+    if approval.edit.is_some() && approval.kind == ApprovalKind::Permission {
+        let request = Request::Diff { operation: id };
+        let view = expect_reply!(context.client.call(request).await, Diff)?;
+        return Ok(edit_question(approval, &view));
+    }
     let what = format!(
         "@{} {} {}",
         approval.agent,
         output::line(&approval.tool, 40),
         output::line(&approval.arguments, 400)
     );
-    match approval.kind {
+    Ok(match approval.kind {
         ApprovalKind::Permission => format!(
             "asks permission: {what}\n  ren approve {id}   (add --always to stop asking)\n  \
              ren deny {id}"
@@ -156,7 +164,28 @@ pub(crate) fn question(approval: &ApprovalView) -> String {
         ApprovalKind::Outcome => format!(
             "may already have happened: {what}\n  ren resolve {id} happened | did-not-happen"
         ),
+    })
+}
+
+fn edit_question(approval: &ApprovalView, view: &DiffView) -> String {
+    let edit = &view.edit;
+    let mut text = format!(
+        "@{} wants to {} {}   +{} -{}\n",
+        approval.agent,
+        if edit.creates { "create" } else { "edit" },
+        output::visible(&edit.path),
+        edit.added,
+        edit.removed
+    );
+    if let Some(risk) = &edit.risk {
+        text.push_str(&format!("look closely: {risk}\n"));
     }
+    for (at, mark, line) in output::diff_rows(view) {
+        let at = at.map_or_else(String::new, |at| at.to_string());
+        text.push_str(&format!("{at:>6} {mark} {line}\n"));
+    }
+    let id = approval.operation;
+    text + &format!("  ren approve {id}   (only this change)\n  ren deny {id}")
 }
 
 /// The open questions of a run and of everything it delegated.

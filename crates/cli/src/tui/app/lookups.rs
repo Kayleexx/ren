@@ -60,6 +60,7 @@ impl App {
         if self.workspace.is_none() {
             return effects;
         }
+        effects.extend(self.diff_effects());
         let query = match &self.overlay {
             Some(Overlay::Palette(finder)) => Some(finder.query(self)),
             _ => None,

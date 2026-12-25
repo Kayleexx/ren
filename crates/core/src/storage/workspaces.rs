@@ -226,7 +226,7 @@ fn chosen(connection: &Connection, directory: &Path) -> Result<Option<String>, S
         .map(|(id, _)| id))
 }
 
-fn separate_copy(root: &Path, directory: &Path) -> bool {
+pub(crate) fn separate_copy(root: &Path, directory: &Path) -> bool {
     root.join(".git").exists()
         && directory
             .ancestors()

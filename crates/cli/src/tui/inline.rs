@@ -1,6 +1,7 @@
 use super::{
     app::{App, Click, Effect},
     attention::{readable, under},
+    changes::{self, ANSWERS, UNDO},
     permissions::explained,
     runs, tasks,
     theme::{Theme, wrap},
@@ -45,7 +46,11 @@ impl App {
 
     fn offer(&self) -> Option<(Asked, Vec<String>)> {
         if let Some(approval) = self.pending_here() {
+            if !self.answerable(approval) {
+                return None;
+            }
             let names: &[&str] = match approval.kind {
+                ApprovalKind::Permission if approval.edit.is_some() => &ANSWERS,
                 ApprovalKind::Permission => &["Allow once", "Always allow", "Deny"],
                 ApprovalKind::Outcome => &["It happened", "It did not"],
             };
@@ -63,8 +68,8 @@ impl App {
         }
         let Some((run, report)) = self.latest_report() else {
             let run = self.conversation.last()?.run;
-            let (_, button) = self.kept_offer(run)?;
-            return Some((Asked::Keep(run), vec![button?.to_owned()]));
+            let names = self.after_names(run);
+            return (!names.is_empty()).then_some((Asked::Keep(run), names));
         };
         let owner = &self.selected;
         Some((
@@ -92,7 +97,21 @@ impl App {
         Some((run.kept, button))
     }
 
-    pub(super) fn keep_or_redo(&mut self, run: RunId) -> Vec<Effect> {
+    fn after_names(&self, run: RunId) -> Vec<String> {
+        let kept = self.kept_offer(run).and_then(|(_, button)| button);
+        let undo = self.undoable(run).then_some(UNDO);
+        kept.into_iter().chain(undo).map(str::to_owned).collect()
+    }
+
+    pub(super) fn after_task(&mut self, run: RunId, at: usize) -> Vec<Effect> {
+        match self.after_names(run).get(at) {
+            Some(name) if name == UNDO => vec![Effect::Undo(run)],
+            Some(_) => self.keep_or_redo(run),
+            None => Vec::new(),
+        }
+    }
+
+    fn keep_or_redo(&mut self, run: RunId) -> Vec<Effect> {
         let Some(workspace) = self.workspace.as_ref().map(|w| w.id) else {
             return Vec::new();
         };
@@ -229,7 +248,7 @@ impl App {
                     Asked::Approval(operation) => self.decide(operation, at),
                     Asked::Report(_) => self.follow_report(at),
                     Asked::Busy(run) => self.after_busy(run, at),
-                    Asked::Keep(run) => self.keep_or_redo(run),
+                    Asked::Keep(run) => self.after_task(run, at),
                 });
             }
             _ => return None,
@@ -248,7 +267,7 @@ impl App {
                     Asked::Approval(operation) => self.decide(operation, at),
                     Asked::Report(_) => self.follow_report(at),
                     Asked::Busy(run) => self.after_busy(run, at),
-                    Asked::Keep(run) => self.keep_or_redo(run),
+                    Asked::Keep(run) => self.after_task(run, at),
                 }
             }
             _ => Vec::new(),
@@ -256,16 +275,16 @@ impl App {
     }
 
     fn decide(&mut self, operation: OperationId, at: usize) -> Vec<Effect> {
-        let Some(approval) = self
-            .attention
-            .approvals()
-            .iter()
+        let approvals = self.attention.approvals().iter();
+        let Some(approval) = approvals
+            .filter(|a| self.answerable(a))
             .find(|a| a.operation == operation)
         else {
             return Vec::new();
         };
         let decision = match (approval.kind, at) {
             (ApprovalKind::Permission, 0) => Decision::AllowOnce,
+            (ApprovalKind::Permission, 1) if approval.edit.is_some() => Decision::AllowTask,
             (ApprovalKind::Permission, 1) => Decision::AllowAlways,
             (ApprovalKind::Permission, _) => Decision::Deny,
             (ApprovalKind::Outcome, 0) => Decision::Happened,
@@ -395,21 +414,45 @@ pub(super) fn permission(
             theme.glyphs.alert, approval.tool
         ),
     };
-    let mut lines = wrapped(&title, theme.attention);
-    for argument in readable(&approval.arguments) {
-        lines.extend(wrapped(&argument, Style::new()));
+    let edit = approval
+        .edit
+        .as_ref()
+        .filter(|_| approval.kind == ApprovalKind::Permission);
+    let mut lines = match edit {
+        Some(edit) => changes::asked(app, theme, approval, edit, inner),
+        None => wrapped(&title, theme.attention),
+    };
+    if edit.is_none() {
+        for argument in readable(&approval.arguments) {
+            lines.extend(wrapped(&argument, Style::new()));
+        }
     }
     if !here {
         let keys = match approval.kind {
+            _ if edit.is_some() => {
+                let keys = "ctrl+a to see the change and answer";
+                lines.extend(wrapped(keys, theme.accent));
+                return (barred(theme, theme.attention, lines), Vec::new());
+            }
             ApprovalKind::Permission => "o allow once, a always, d deny",
             ApprovalKind::Outcome => "y it happened, n it did not",
         };
         lines.extend(wrapped(&format!("ctrl+a to answer: {keys}"), theme.accent));
         return (barred(theme, theme.attention, lines), Vec::new());
     }
+    if edit.is_some() {
+        match app.diff_of(approval.operation) {
+            Some(view) => lines.extend(changes::diff(theme, view, inner)),
+            None => {
+                lines.extend(wrapped("getting the change to show you", theme.muted));
+                return (barred(theme, theme.attention, lines), Vec::new());
+            }
+        }
+    }
     let asked = Asked::Approval(approval.operation);
     let chosen = app.focused(asked);
     let names: &[&str] = match approval.kind {
+        ApprovalKind::Permission if edit.is_some() => &ANSWERS,
         ApprovalKind::Permission => &["Allow once", "Always allow", "Deny"],
         ApprovalKind::Outcome => &["It happened", "It did not"],
     };
@@ -433,6 +476,9 @@ pub(super) fn permission(
         )
     };
     let about = match (approval.kind, chosen) {
+        (_, chosen) if let Some(edit) = edit.filter(|_| app.composer.is_empty()) => {
+            changes::about(chosen, approval, edit)
+        }
         (ApprovalKind::Permission, Some(0)) if approval.target.is_some() => {
             match approval.tool.as_str() {
                 "read_file" => "Allow once: this file only, for this task.",
@@ -526,10 +572,19 @@ pub(super) fn kept_rows(
     run: RunId,
     width: usize,
 ) -> (Vec<Line<'static>>, Vec<Hit>) {
-    let Some((kept, button)) = app.kept_offer(run) else {
-        return (Vec::new(), Vec::new());
-    };
+    let (kept, button) = app.kept_offer(run).unwrap_or_default();
     let mut lines = Vec::new();
+    if let Some(files) = app
+        .runs
+        .iter()
+        .find(|r| r.id == run && r.parent.is_none())
+        .map(|r| r.changed)
+        .filter(|files| *files > 0)
+    {
+        let plural = if files == 1 { "" } else { "s" };
+        let said = format!("  changed {files} file{plural}");
+        lines.push(Line::styled(said, theme.muted));
+    }
     if let Some(holding) = kept {
         let said = format!(
             "  kept checked {} {}",
@@ -542,17 +597,17 @@ pub(super) fn kept_rows(
         };
         lines.push(Line::styled(said, style));
     }
-    let Some(button) = button else {
+    let names = app.after_names(run);
+    if names.is_empty() {
         return (lines, Vec::new());
-    };
+    }
     let asked = Asked::Keep(run);
     let chosen = match app.offer() {
         Some((current, _)) if current == asked => app.focused(asked),
         _ => None,
     };
-    let names = [button.to_owned()];
     let inner = width.saturating_sub(2).max(1);
-    let (mut rows, hits) = buttons(theme, &names, chosen, inner, |_| Click::Keep(run));
+    let (mut rows, hits) = buttons(theme, &names, chosen, inner, |n| Click::Keep(run, n));
     for row in &mut rows {
         row.spans.insert(0, Span::raw("  "));
     }

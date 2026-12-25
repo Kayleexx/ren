@@ -338,9 +338,9 @@ impl App {
             Click::Decide(operation, at) => self.inline_click(Asked::Approval(operation), at),
             Click::Follow(run, at) => self.inline_click(Asked::Report(run), at),
             Click::Busy(run, at) => self.inline_click(Asked::Busy(run), at),
-            Click::Keep(run) => self.keep_or_redo(run),
+            Click::Keep(run, at) => self.after_task(run, at),
             Click::Answer(operation) => {
-                self.overlay = Some(Overlay::Question(operation));
+                self.overlay = Some(Overlay::Question(operation, 0));
                 Vec::new()
             }
         }

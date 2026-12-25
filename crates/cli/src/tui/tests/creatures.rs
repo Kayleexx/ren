@@ -48,6 +48,7 @@ fn avatars_follow_records_hide_with_the_mascot_and_stop_for_reduced_motion() -> 
         created_at: protocol::Timestamp(0),
         parent: None,
         waiting: None,
+        changed: 0,
         repaired: false,
         unmet: false,
         outdated: false,

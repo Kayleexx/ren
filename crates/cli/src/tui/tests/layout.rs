@@ -22,6 +22,7 @@ fn renders_draft_memory_offline_and_sanitizes_output() -> TestResult {
             created_at: protocol::Timestamp(0),
             parent: None,
             waiting: None,
+            changed: 0,
             repaired: false,
             unmet: false,
             outdated: false,
@@ -295,7 +296,7 @@ fn every_screen_fits_every_size_with_awkward_text() -> TestResult {
     check(&app)?;
     for overlay in [
         Overlay::Help(0),
-        Overlay::Question(protocol::OperationId::new(Uuid::nil())),
+        Overlay::Question(protocol::OperationId::new(Uuid::nil()), 0),
         Overlay::Settings { index: 0 },
         Overlay::History {
             query: String::new(),

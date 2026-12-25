@@ -310,3 +310,62 @@ fn a_killed_daemon_resumes_an_objective_and_its_helper_without_repeating_finishe
     );
     Ok(())
 }
+
+#[test]
+fn a_file_change_cut_off_by_a_crash_is_finished_or_never_half_done() -> TestResult {
+    let step = |id: &str, name: &str, arguments: Value| {
+        json!({ "response": { "finish_reason": "tool_calls",
+            "tool_calls": [{ "id": id, "name": name, "arguments": arguments }] } })
+    };
+    for moment in ["filled", "swapped", "cleared"] {
+        let ren = Ren::new()?;
+        let script = ren.temp.path().join("script.json");
+        let edit = json!({ "path": "note.txt", "old": "one", "new": "two" });
+        fs::write(
+            &script,
+            json!([
+                { "role": "tool", "contains": "changed note.txt", "reply":
+                    { "response": { "content": "done", "finish_reason": "stop" } } },
+                { "role": "tool", "contains": "one", "reply": step("e1", "edit_file", edit) },
+                { "role": "user", "reply": step("r1", "read_file", json!({ "path": "note.txt" })) }
+            ])
+            .to_string(),
+        )?;
+        fs::write(ren.work().join("note.txt"), "one\nstays\n")?;
+        let script = script.to_str().ok_or("path")?.to_owned();
+        ren.ok(&["settings", "--script", &script, "--no-verify"])?;
+        ren.ok(&["permissions", "main", "edit_files", "allow"])?;
+        ren.ok(&["shutdown"])?;
+        let crashing = ren
+            .command(&["run", "main", "--detach", "change it"])
+            .env("REN_CRASH_EDIT", moment)
+            .output()?;
+        let run = String::from_utf8(crashing.stdout)?.trim().to_owned();
+        let deadline = Instant::now() + DEADLINE;
+        while ren.pid()?.is_some() {
+            assert!(Instant::now() < deadline, "{moment}: it never crashed");
+            thread::sleep(Duration::from_millis(20));
+        }
+        let now = fs::read_to_string(ren.work().join("note.txt"))?;
+        let whole = if moment == "filled" { "one" } else { "two" };
+        assert_eq!(now, format!("{whole}\nstays\n"), "{moment}");
+
+        let report = loop {
+            let report = ren.json(&["--json", "inspect", &run])?["report"].clone();
+            if report["run"]["status"] != "running" {
+                break report;
+            }
+            assert!(Instant::now() < deadline, "{moment}: {report}");
+            thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(report["run"]["status"], "completed", "{moment}: {report}");
+        assert_eq!(report["edits"].as_array().map(Vec::len), Some(1));
+        let now = fs::read_to_string(ren.work().join("note.txt"))?;
+        assert_eq!(now, "two\nstays\n", "{moment}");
+        let spare = fs::read_dir(ren.work())?
+            .filter_map(Result::ok)
+            .any(|entry| entry.file_name().to_string_lossy().starts_with(".ren-"));
+        assert!(!spare, "{moment}: a spare file was left behind");
+    }
+    Ok(())
+}

@@ -254,6 +254,21 @@ async fn connection(
                 }
             }
         }
+        Request::Bypass { workspace, agent } => match runtime.bypass(workspace, agent).await {
+            Ok(bypassing) => {
+                reply(&mut write, id, Outcome::Ok(Response::Done)).await?;
+                let mut ignored = [0];
+                tokio::select! {
+                    () = bypassing.ended() => {}
+                    _ = reader.read(&mut ignored) => {}
+                }
+                if let Err(error) = bypassing.finish().await {
+                    tracing::warn!(error = %error.message, "the end of a bypass was not announced");
+                }
+                return Ok(());
+            }
+            Err(error) => Err(error),
+        },
         // These only read or wait, so they are abandoned when the client leaves.
         request @ (Request::Watch { .. } | Request::Probe { .. } | Request::Discover { .. }) => {
             let mut ignored = [0];

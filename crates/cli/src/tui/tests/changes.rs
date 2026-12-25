@@ -1,0 +1,263 @@
+use super::*;
+use protocol::{ApprovalKind, ApprovalView, Decision, DiffView, EditView, OperationId, Permission};
+
+fn edit(risk: Option<&str>) -> EditView {
+    EditView {
+        path: "src/config.rs".into(),
+        added: 1,
+        removed: 1,
+        creates: false,
+        risk: risk.map(str::to_owned),
+        undone: false,
+    }
+}
+
+fn diff(lines: usize) -> Box<DiffView> {
+    let more: String = (0..lines).map(|n| format!("+line {n}\n")).collect();
+    Box::new(DiffView {
+        edit: edit(None),
+        first: 11,
+        diff: format!(" fn timeout() -> u64 {{\n-    30\n+    60\n{more} }}\n"),
+    })
+}
+
+fn operation() -> OperationId {
+    OperationId::new(Uuid::from_u128(9))
+}
+
+fn asked(app: &mut App, risk: Option<&str>) -> Result<Vec<Effect>, Box<dyn std::error::Error>> {
+    let run = task(1, "main", RunState::Waiting)?;
+    let agents = app.agents.clone();
+    let conversation = vec![MessageView {
+        run: run.id,
+        run_status: RunState::Waiting,
+        role: Role::User,
+        content: "raise the timeout".into(),
+        report: None,
+        tools: Vec::new(),
+        failed: Vec::new(),
+        unfinished: Vec::new(),
+    }];
+    let approvals = vec![ApprovalView {
+        edit: Some(edit(risk)),
+        folder: None,
+        target: None,
+        operation: operation(),
+        run: run.id,
+        agent: AgentName::main(),
+        tool: "edit_file".into(),
+        arguments: "{}".into(),
+        kind: ApprovalKind::Permission,
+    }];
+    Ok(app.update(Msg::Snapshot(Ok(Box::new(Snapshot {
+        workspace: None,
+        agent: AgentName::main(),
+        agents,
+        runs: vec![run],
+        conversation: Some(conversation),
+        activity: Some(protocol::ActivityView {
+            broken: Vec::new(),
+            stopped: Vec::new(),
+            proposals: 0,
+            cursor: protocol::EventCursor(5),
+            approvals,
+            items: Vec::new(),
+        }),
+    })))))
+}
+
+fn decided(effects: &[Effect]) -> Option<Decision> {
+    effects.iter().find_map(|effect| match effect {
+        Effect::Send(Request::Decide { decision, .. }) => Some(*decision),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_change_can_be_allowed_only_once_it_is_on_screen() -> TestResult {
+    let mut app = app()?;
+    let effects = asked(&mut app, None)?;
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::Diff(id) if *id == operation()))
+    );
+    let shown = screen(&app, 100, 30)?;
+    assert!(shown.contains("@main wants to edit src/config.rs   +1"));
+    assert!(!shown.contains("Allow once"), "{shown}");
+    press(&mut app, KeyCode::Right);
+    assert_eq!(decided(&press(&mut app, KeyCode::Enter)), None);
+    control(&mut app, 'a');
+    for key in ['o', 'a'] {
+        assert_eq!(decided(&press(&mut app, KeyCode::Char(key))), None);
+    }
+    press(&mut app, KeyCode::Esc);
+
+    app.update(Msg::Diff(operation(), Ok(diff(0))));
+    let shown = screen(&app, 80, 24)?;
+    for text in ["11   fn timeout", "12 -     30", "12 +     60", "13   }"] {
+        assert!(shown.contains(text), "{text}: {shown}");
+    }
+    assert!(shown.contains("Allow once") && shown.contains("Allow for this task"));
+    assert_eq!(decided(&press(&mut app, KeyCode::Enter)), None);
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Right);
+    assert_eq!(
+        decided(&press(&mut app, KeyCode::Enter)),
+        Some(Decision::AllowTask)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_long_change_scrolls_above_its_buttons_and_auto_says_why_it_stopped() -> TestResult {
+    let mut app = app()?;
+    app.agents[0].edits = Permission::Allow;
+    asked(&mut app, Some("it is a build file"))?;
+    app.update(Msg::Diff(operation(), Ok(diff(60))));
+    control(&mut app, 'a');
+    let shown = screen(&app, 80, 24)?;
+    assert!(shown.contains("Auto stopped to ask: it is a build file"));
+    assert!(shown.contains("[ allow once ]") && shown.contains("more below"));
+    assert!(!shown.contains("line 59"));
+    for _ in 0..12 {
+        press(&mut app, KeyCode::PageDown);
+        screen(&app, 80, 24)?;
+    }
+    let shown = screen(&app, 80, 24)?;
+    assert!(shown.contains("line 59") && shown.contains("[ allow once ]"));
+    assert_eq!(
+        decided(&press(&mut app, KeyCode::Char('d'))),
+        Some(Decision::Deny)
+    );
+    Ok(())
+}
+
+fn at_edit_row(app: &mut App) {
+    press(app, KeyCode::Char('/'));
+    type_text(app, "permissions");
+    press(app, KeyCode::Enter);
+    let rules = vec![protocol::PermissionView {
+        tool: "edit_files".into(),
+        permission: Permission::Ask,
+    }];
+    app.update(Msg::Permissions(AgentName::main(), Ok(rules)));
+    press(app, KeyCode::Down);
+}
+
+#[test]
+fn bypass_takes_a_warning_and_a_choice_and_stays_labelled_until_it_ends() -> TestResult {
+    let mut app = app()?;
+    at_edit_row(&mut app);
+    let shown = screen(&app, 100, 30)?;
+    assert!(shown.contains(" auto [ask] off "), "{shown}");
+    assert!(press(&mut app, KeyCode::Char('b')).is_empty());
+    let shown = screen(&app, 80, 24)?;
+    assert!(shown.contains("Turn on BYPASS for @main?"), "{shown}");
+    assert!(shown.contains("left/right choose, then enter"), "{shown}");
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
+    app.update(Msg::Paste("\n".into()));
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Enter);
+    assert!(!app.bypassing(), "the first choice keeps asking");
+
+    at_edit_row(&mut app);
+    press(&mut app, KeyCode::Char('b'));
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Right);
+    let effects = press(&mut app, KeyCode::Enter);
+    let Some(Effect::Bypass(id, _)) = effects.iter().find(|e| matches!(e, Effect::Bypass(..)))
+    else {
+        return Err("no bypass was asked for".into());
+    };
+    for view in [View::Work, View::Memory, View::Runs, View::Team] {
+        app.view = view;
+        for (width, height) in [(110, 36), (80, 24), (50, 12), (30, 9)] {
+            let shown = screen(&app, width, height)?;
+            assert!(shown.contains("BYPASS ON"), "{view:?} {width}: {shown}");
+        }
+    }
+    let ended = Msg::BypassEnded(crate::client::new_request_id(), Ok(()));
+    app.update(ended);
+    assert!(app.bypassing(), "an older one ending changes nothing");
+    app.update(Msg::BypassEnded(*id, Ok(())));
+    assert!(!app.bypassing() && !screen(&app, 80, 24)?.contains("BYPASS ON"));
+
+    app.start_bypass();
+    let effects = app.update(Msg::Click(crate::tui::app::Click::Key(KeyCode::Null)));
+    assert!(app.bypassing() && effects.is_empty());
+    app.selected = AgentName::try_from("sora".to_owned())?;
+    let effects = app.update(Msg::Tick);
+    assert!(effects.iter().any(|e| matches!(e, Effect::EndBypass)));
+    assert!(!app.bypassing());
+    Ok(())
+}
+
+#[test]
+fn a_finished_task_offers_undo_and_says_what_was_left_alone() -> TestResult {
+    let mut app = app()?;
+    let mut run = task(0, "main", RunState::Completed)?;
+    run.changed = 2;
+    app.runs = vec![run.clone()];
+    answered(&mut app, &["raised it"]);
+    let shown = screen(&app, 100, 30)?;
+    assert!(shown.contains("changed 2 files") && shown.contains("Undo its changes"));
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Right);
+    let effects = press(&mut app, KeyCode::Enter);
+    assert!(matches!(effects.as_slice(), [Effect::Undo(id)] if *id == run.id));
+    app.update(Msg::Undone(Ok(protocol::UndoView {
+        undone: vec!["src/a.rs".into()],
+        left: vec![protocol::LeftView {
+            path: "src/b.rs".into(),
+            why: "it was changed since".into(),
+        }],
+    })));
+    let shown = screen(&app, 80, 24)?;
+    assert!(shown.contains("BACK AS IT WAS") && shown.contains("src/a.rs"));
+    assert!(shown.contains("src/b.rs: it was changed since"), "{shown}");
+    press(&mut app, KeyCode::Esc);
+    assert!(app.overlay.is_none());
+
+    let mut page = report(run.clone());
+    page.edits = vec![edit(None)];
+    app.open(run.id, false);
+    app.update(Msg::Opened(Ok(page)));
+    assert!(screen(&app, 80, 24)?.contains("FILES IT CHANGED"));
+    let effects = press(&mut app, KeyCode::Char('z'));
+    assert!(matches!(effects.as_slice(), [Effect::Undo(_)]));
+    Ok(())
+}
+
+#[test]
+fn bypass_set_in_another_window_is_labelled_here_too() -> TestResult {
+    let mut app = app()?;
+    assert!(!screen(&app, 80, 24)?.contains("BYPASS ON"));
+    app.agents[0].bypassed = true;
+    for view in [View::Work, View::Memory, View::Runs, View::Team] {
+        app.view = view;
+        for (width, height) in [(110, 36), (80, 24), (50, 12), (30, 9)] {
+            let shown = screen(&app, width, height)?;
+            assert!(shown.contains("BYPASS ON"), "{view:?} {width}: {shown}");
+        }
+    }
+    assert!(screen(&app, 80, 24)?.contains("another window"));
+    app.view = View::Work;
+    at_edit_row(&mut app);
+    let shown = screen(&app, 100, 30)?;
+    assert!(shown.contains("BYPASS ON in another window"), "{shown}");
+    press(&mut app, KeyCode::Char('b'));
+    assert!(!app.bypassing() && matches!(app.overlay, Some(Overlay::Permissions(_))));
+
+    app.overlay = None;
+    app.start_bypass();
+    assert!(!screen(&app, 80, 24)?.contains("another window"));
+    app.end_bypass();
+    assert!(!screen(&app, 80, 24)?.contains("BYPASS ON"));
+    app.agents[1].bypassed = true;
+    assert!(
+        !screen(&app, 80, 24)?.contains("BYPASS ON"),
+        "that is @sora"
+    );
+    Ok(())
+}

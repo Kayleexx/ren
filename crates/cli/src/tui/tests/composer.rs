@@ -431,6 +431,7 @@ fn slash_now_alone_moves_the_waiting_message_ahead() -> TestResult {
         created_at: protocol::Timestamp(0),
         parent: None,
         waiting: None,
+        changed: 0,
         repaired: false,
         unmet: false,
         outdated: false,

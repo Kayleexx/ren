@@ -1,7 +1,7 @@
 use super::{
     Execution, Observed, StorageError, Tx,
     attach::{Attached, Step, attached},
-    freshness, history, notice, parse_id,
+    edits, freshness, history, notice, parse_id,
     policy::{grant_key, permission_of},
 };
 use crate::tool::Tool;
@@ -9,6 +9,7 @@ use protocol::{Permission, RunId, state::RunState};
 use rusqlite::params;
 
 const MAX_CHAIN: usize = 8;
+const MAX_CHANGED: usize = 20;
 const STEP_TOKENS: usize = 400;
 const MAX_REQUEST_CHARS: usize = 4000;
 const COMMANDS: [&str; 6] = [
@@ -277,6 +278,24 @@ pub(super) fn unfinished(
          them. Do only what is still missing, then answer the original request. Nothing here \
          says which parts are done, so check the request against the results."
     );
+    let mut changed = Vec::new();
+    for stopped in chain.iter().rev() {
+        for edit in edits::own(tx, stopped.run)? {
+            if !changed.contains(&edit.path) {
+                changed.push(edit.path);
+            }
+        }
+    }
+    if !changed.is_empty() {
+        let more = changed.len().saturating_sub(MAX_CHANGED);
+        changed.truncate(MAX_CHANGED);
+        header.push_str("\nFiles you already changed for it: ");
+        header.push_str(&changed.join(", "));
+        if more > 0 {
+            header.push_str(&format!(" and {more} more"));
+        }
+        header.push('.');
+    }
     let mut steps: Vec<Step> = Vec::new();
     let mut reports = Vec::new();
     for stopped in chain.iter().rev() {

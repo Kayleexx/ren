@@ -304,9 +304,53 @@ impl App {
                     .into_iter()
                     .collect()
             }
+            Msg::Diff(operation, Ok(view)) => {
+                self.diffs.insert(operation, Some(view));
+                vec![]
+            }
+            Msg::Diff(_, Err(error)) => {
+                self.failed(&error);
+                vec![]
+            }
+            Msg::Undone(Ok(view)) => {
+                let page = match self.overlay.take() {
+                    Some(Overlay::Task(page)) => Some(Box::new(page)),
+                    None => None,
+                    other => {
+                        self.overlay = other;
+                        self.notice = Some(format!(
+                            "undo: {} back as before, {} left alone",
+                            view.undone.len(),
+                            view.left.len()
+                        ));
+                        return self.refresh().into_iter().collect();
+                    }
+                };
+                self.under = page;
+                self.overlay = Some(Overlay::Undone(Box::new(view)));
+                self.refresh().into_iter().collect()
+            }
+            Msg::Undone(Err(error)) => {
+                self.failed(&error);
+                self.refresh().into_iter().collect()
+            }
+            Msg::BypassEnded(id, result) => {
+                if self.bypass.take_if(|(held, _)| *held == id).is_some() {
+                    self.notice = Some(match result {
+                        Ok(()) => "Bypass has ended".to_owned(),
+                        Err(error) => format!("Bypass is off: {error}"),
+                    });
+                }
+                vec![]
+            }
             Msg::Permissions(agent, result) => {
                 match result {
                     Ok(rules) => {
+                        if let Some(rule) = rules.iter().find(|r| r.tool == "edit_files")
+                            && let Some(known) = self.agents.iter_mut().find(|a| a.name == agent)
+                        {
+                            known.edits = rule.permission;
+                        }
                         if let Some((shown, held)) = &mut self.profile
                             && *shown == agent
                         {
@@ -421,12 +465,15 @@ impl App {
         if self.attention.needs() > needed {
             self.notice = None;
         }
-        if let Some(Overlay::Question(operation)) = self.overlay
+        if let Some(Overlay::Question(operation, _)) = self.overlay
             && self.attention.approval(operation).is_none()
         {
             self.overlay = None;
             self.notice = Some("that question was already answered".to_owned());
         }
+        let attention = &self.attention;
+        self.diffs
+            .retain(|operation, seen| seen.is_some() && attention.approval(*operation).is_some());
         self.notice_moods();
         // Rules and notes may have changed elsewhere; what shows them asks again.
         self.profile = None;

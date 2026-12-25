@@ -359,6 +359,7 @@ fn only_agents_that_are_really_busy_are_counted_as_working() -> TestResult {
         created_at: protocol::Timestamp(0),
         parent: None,
         waiting: None,
+        changed: 0,
         repaired: false,
         unmet: false,
         outdated: false,

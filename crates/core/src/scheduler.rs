@@ -395,6 +395,7 @@ impl Inner {
             admission,
             woken,
             web: Arc::clone(&self.web),
+            bypass: Arc::clone(&self.bypass),
         };
         harness.drive(execution).await
     }

@@ -293,7 +293,7 @@ async fn create(context: &Context, name: String, purpose: String) -> Result<(), 
         output::json("agent", &agent);
     } else {
         println!(
-            "created @{} (workspace model · read-only access)",
+            "created @{} (workspace model · asks before it changes files)",
             agent.name
         );
     }
@@ -518,7 +518,7 @@ pub(crate) async fn follow(
                 } else {
                     eprintln!("\n{reason}; the task is saved");
                     for question in &questions {
-                        eprintln!("{}", control::question(question));
+                        eprintln!("{}", control::question(context, question).await?);
                     }
                 }
                 // Nothing is approved by itself; the run waits until someone answers.
@@ -540,8 +540,8 @@ pub(crate) async fn follow(
                             if live {
                                 eprintln!("— accepted —");
                             }
-                            if output::claims_an_action(&result) {
-                                eprintln!("{}", output::NOTHING_RAN);
+                            if let Some(told) = output::false_claim(&result, run.changed > 0) {
+                                eprintln!("{told}");
                             }
                             if run.unmet {
                                 eprintln!(

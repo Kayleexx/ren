@@ -1,5 +1,5 @@
 use super::{
-    Database, Execution, StorageError, Tx,
+    Database, Execution, OwnEdit, StorageError, Tx, edits,
     execution::{owned, record_response},
     finish::{finish, unfinished_children},
     memory::demote_discarded,
@@ -75,7 +75,9 @@ pub struct Observed {
     pub tool: String,
     pub arguments: String,
     pub before: String,
+    pub at: i64,
     pub owner: Owner,
+    pub edited: Vec<OwnEdit>,
 }
 
 pub(super) struct Change {
@@ -875,6 +877,7 @@ impl Database {
                     ..observed
                 }));
             }
+            edited_by(tx, &[run], &mut found)?;
             Ok(found)
         })
     }
@@ -883,7 +886,25 @@ impl Database {
 pub(super) fn observed(tx: &Tx<'_>, run: RunId) -> Result<Vec<Observed>, StorageError> {
     let mut found = Vec::new();
     collect(tx, run, None, &mut found)?;
+    edited_by(tx, &[run], &mut found)?;
     Ok(found)
+}
+
+pub(super) fn edited_by(
+    tx: &Tx<'_>,
+    runs: &[RunId],
+    found: &mut [Observed],
+) -> Result<(), StorageError> {
+    let mut own = Vec::new();
+    for run in runs {
+        own.extend(edits::own(tx, *run)?);
+    }
+    if !own.is_empty() {
+        for observed in found {
+            observed.edited = edits::later(&own, observed.at);
+        }
+    }
+    Ok(())
 }
 
 fn collect(
@@ -893,7 +914,7 @@ fn collect(
     found: &mut Vec<Observed>,
 ) -> Result<(), StorageError> {
     let mut statement = tx.prepare_cached(
-        "SELECT o.id, o.tool, o.arguments_json, o.outcome_json FROM tool_operations o
+        "SELECT o.id, o.tool, o.arguments_json, o.outcome_json, o.rowid FROM tool_operations o
          JOIN tasks t ON t.id = o.task_id
          JOIN session_messages m ON m.invocation_id = o.invocation_id AND m.superseded = 0
          WHERE t.run_id = ?1 AND o.superseded = 0 AND o.status = 'succeeded'
@@ -906,10 +927,11 @@ fn collect(
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    for (id, tool, arguments, outcome) in rows {
+    for (id, tool, arguments, outcome, at) in rows {
         let operation: OperationId = parse_id(id.clone())?;
         let owner = Owner::Operation(under.copied().unwrap_or(operation));
         if FILE_TOOLS.contains(&tool.as_str()) {
@@ -917,7 +939,9 @@ fn collect(
                 tool,
                 arguments,
                 before: serde_json::from_str(&outcome)?,
+                at,
                 owner,
+                edited: Vec::new(),
             });
         } else if tool == Tool::Delegate.name() {
             let child: Option<String> = tx
@@ -946,7 +970,9 @@ fn collect(
                 tool,
                 arguments,
                 before: file.content,
+                at: 0,
                 owner: under.copied().map_or(Owner::Request, Owner::Operation),
+                edited: Vec::new(),
             });
         }
     }

@@ -5,7 +5,7 @@
 //! made again before every model call, before every tool and at commit.
 
 use super::{
-    Database, Execution, StorageError, Tx,
+    Database, Execution, StorageError, Tx, edits,
     execution::{owned, run_status},
     finish::{answer_call, finish, unblock},
     freshness::{self, Boundary, Redo, Verdict},
@@ -104,8 +104,13 @@ pub(super) fn enforce_in(tx: &Tx<'_>, run: RunId) -> Result<bool, StorageError> 
             None => permission_of(tx, &agent, tool)?,
         };
         if now == Permission::Deny {
+            let used = if tool == Tool::EditFiles.name() {
+                "change files"
+            } else {
+                &format!("use {tool}")
+            };
             let reason = format!(
-                "permission to use {tool} was withdrawn while this task ran, \
+                "permission to {used} was withdrawn while this task ran, \
                  so its result was not accepted"
             );
             finish(tx, run, RunState::Failed, None, Some(&reason))?;
@@ -121,6 +126,7 @@ pub(super) fn authorize_in(
     execution: &Execution,
     operation: OperationId,
     tool: &str,
+    bypass: bool,
 ) -> Result<Authorization, StorageError> {
     // Before any tool: whatever the run relied on earlier must still hold.
     if enforce_in(tx, execution.run)? {
@@ -129,7 +135,8 @@ pub(super) fn authorize_in(
     let acts = Tool::named(tool)
         .is_some_and(|tool| matches!(tool.effect(), Effect::Internal | Effect::External));
     if acts {
-        let external = Tool::named(tool).is_some_and(|tool| tool.effect() == Effect::External);
+        let external = Tool::named(tool)
+            .is_some_and(|tool| tool.effect() == Effect::External && !tool.edits());
         let redo = match freshness::assess(tx, execution.run)? {
             Verdict::Fresh => None,
             Verdict::Noted(_) if !external => None,
@@ -146,6 +153,9 @@ pub(super) fn authorize_in(
         }
     }
     let agent = agent_of(tx, execution.run)?;
+    if Tool::named(tool).is_some_and(Tool::edits) {
+        return edits::authorize(tx, execution, operation, &agent, bypass);
+    }
     let permission = permission_of(tx, &agent, tool)?;
     if permission == Permission::Deny {
         return Ok(Authorization::Denied);
@@ -216,7 +226,7 @@ impl Database {
     ) -> Result<Authorization, StorageError> {
         self.write(|tx| {
             owned(tx, execution)?;
-            authorize_in(tx, execution, operation, tool)
+            authorize_in(tx, execution, operation, tool, false)
         })
     }
 
@@ -254,6 +264,11 @@ impl Database {
             if usable && permission_of(&self.connection, &agent, tool.name())? != Permission::Deny {
                 tools.push(tool);
             }
+        }
+        if permission_of(&self.connection, &agent, Tool::EditFiles.name())? != Permission::Deny
+            && edits::closed(&self.connection, execution.run)?.is_none()
+        {
+            tools.extend(Tool::EDIT);
         }
         if self.connection.query_row(
             "SELECT EXISTS (SELECT 1 FROM objectives WHERE run_id = ?1)",
@@ -301,6 +316,7 @@ impl Database {
         let mut views = Tool::ALL
             .into_iter()
             .chain(Tool::WEB)
+            .chain([Tool::EditFiles])
             .map(|tool| {
                 Ok(PermissionView {
                     tool: tool.name().to_owned(),
@@ -333,6 +349,12 @@ impl Database {
                 format!("no tool named `{tool}`"),
             ));
         };
+        if tool.edits() {
+            return Err(StorageError::rejected(
+                ErrorKind::InvalidInput,
+                "use `edit_files` to change what the agent may do with files",
+            ));
+        }
         if tool == Tool::SharedMemory && permission == Permission::Ask {
             return Err(StorageError::rejected(
                 ErrorKind::InvalidInput,
@@ -378,10 +400,18 @@ impl Database {
             };
             let run: RunId = parse_id(run)?;
             let kind = ApprovalKind::parse(&kind).ok_or(StorageError::Value(kind))?;
+            let edits = Tool::named(&tool).is_some_and(Tool::edits);
+            if edits && kind == ApprovalKind::Outcome {
+                edits::explained_by_user(tx, operation, decision == Decision::Happened)?;
+            }
             // The answer handed to the model, or none if the tool should now run.
             let (status, told) = match (kind, decision) {
                 (ApprovalKind::Permission, Decision::AllowOnce) => ("allowed", None),
-                (ApprovalKind::Permission, Decision::AllowAlways) => {
+                (ApprovalKind::Permission, Decision::AllowTask) if edits => {
+                    edits::allow_for_task(tx, operation)?;
+                    ("allowed", None)
+                }
+                (ApprovalKind::Permission, Decision::AllowAlways) if !edits => {
                     let place = super::folders::wanted(tx, &operation.to_string())?;
                     let target: Option<String> = tx.query_row(
                         "SELECT target FROM approvals WHERE operation_id = ?1",
