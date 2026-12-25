@@ -48,7 +48,9 @@ impl App {
                 self.act(name, line)
             }
             None => {
-                self.notice = Some(format!("there is no action called /{word}"));
+                self.notice = Some(format!(
+                    "there is no action called /{word}; type / to see them"
+                ));
                 if word == line {
                     self.composer.clear();
                     self.typed();

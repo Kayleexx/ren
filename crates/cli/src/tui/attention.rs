@@ -193,9 +193,7 @@ impl Attention {
             [(agent, Needed::Answer(_))] => {
                 Some(format!("@{agent} needs your answer {sep} ctrl+a"))
             }
-            [(agent, Needed::Decide(_))] => {
-                Some(format!("@{agent}'s objective stopped {sep} ctrl+a"))
-            }
+            [(agent, Needed::Decide(_))] => Some(format!("@{agent}'s goal stopped {sep} ctrl+a")),
             [(agent, Needed::Broke(_))] => Some(format!(
                 "@{agent}'s kept result is no longer true {sep} ctrl+a"
             )),

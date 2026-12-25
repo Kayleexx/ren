@@ -31,10 +31,6 @@ pub(in crate::tui) enum Click {
 #[derive(Debug)]
 pub(in crate::tui) enum Overlay {
     Plan(Box<Plan>),
-    AgentPicker {
-        filter: String,
-        index: usize,
-    },
     Palette(Box<Finder>),
     Chats(Chats),
     Help(usize),

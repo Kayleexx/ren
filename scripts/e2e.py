@@ -472,7 +472,7 @@ SPECIES = (
 
 
 def agent(name):
-    listed = json.loads(ren("team", "list", "--json"))["agents"]
+    listed = json.loads(ren("team", "--json"))["agents"]
     return next(found for found in listed if found["name"] == name)
 
 
@@ -492,7 +492,7 @@ def restart():
 def edit(name, typed, turns):
     send("/team")
     shows("YOUR TEAM")
-    names = [found["name"] for found in json.loads(ren("team", "list", "--json"))["agents"]]
+    names = [found["name"] for found in json.loads(ren("team", "--json"))["agents"]]
     for _ in names:
         keys("Up")
     for _ in range(names.index(name)):
@@ -673,7 +673,7 @@ def goal_change_and_needs_you():
     run = ren("run", "main", "ship-the-docs", "--goal", "--calls", "1", "--detach").split()[-1]
     start()
     switch("main")
-    shows("objective stopped")
+    shows("goal stopped")
     keys("C-a")
     shows("used its approved budget")
     shows("check the changelog")
@@ -692,23 +692,23 @@ def goal_change_and_needs_you():
     shows("> check the licence")
     enter()
     shows("u1 check the licence")
-    seen = ren("objective", run, "show")
+    seen = ren("goal", run, "show")
     assert "removed" in seen and "u1" in seen and "you removed r2" in seen, seen
     keys("Escape")
     send("while-blocked")
     shows("answered meanwhile")
-    assert "used its approved budget" in ren("objective", run, "show")
-    spent = lambda: (ren("objective", run, "show").split("model calls")[0].split()[-3:], len(runs()))
+    assert "used its approved budget" in ren("goal", run, "show")
+    spent = lambda: (ren("goal", run, "show").split("model calls")[0].split()[-3:], len(runs()))
     before = spent()
-    send("/inbox")
+    send("/activity")
     shows("NEEDS YOU")
     click_on("l later")
     shows("LATER")
-    wait(lambda s: "NEEDS YOU" not in s and "objective stopped" not in s, "it to be put off")
+    wait(lambda s: "NEEDS YOU" not in s and "goal stopped" not in s, "it to be put off")
     keys("Escape")
     detach()
     start()
-    send("/inbox")
+    send("/activity")
     shows("LATER")
     keys("l")
     shows("NEEDS YOU")
@@ -728,11 +728,11 @@ def goal_change_and_needs_you():
     keys("Down", "Down")
     keys("Enter")
     wait(lambda s: "Which parts" not in s, "the new goal to be saved")
-    seen = ren("objective", run, "show")
+    seen = ren("goal", run, "show")
     assert "you kept r1" in seen, seen
     keys("Escape")
     ren("stop", run)
-    wait(lambda s: "objective stopped" not in s, "a cancelled objective to stop needing you")
+    wait(lambda s: "goal stopped" not in s, "a cancelled objective to stop needing you")
 
 
 def mouse_navigation():
@@ -887,12 +887,12 @@ def onboarding():
         first = first_launch()
         for choice in ("Use a local model", "Connect a provider", "Explore first"):
             assert choice in first, first
-        assert "ren team list" not in first
+        assert "ren team" not in first
         keys("Down", "Down")
         enter()
         shows("no model yet")
         assert composer(screen())[0], "Main must be ready to talk without a model"
-        refused = subprocess.run([ren_bin, "team", "list", "--json"], cwd=work, env=env, capture_output=True, text=True, timeout=30)
+        refused = subprocess.run([ren_bin, "team", "--json"], cwd=work, env=env, capture_output=True, text=True, timeout=30)
         assert refused.returncode == 2 and "not_set_up" in refused.stdout, (refused.returncode, refused.stdout)
         detach()
         tmux("new-session", "-d", "-s", "e", "-x", "130", "-y", "40", "-c", str(work), str(ren_bin))

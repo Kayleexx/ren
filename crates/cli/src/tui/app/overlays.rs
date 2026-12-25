@@ -167,6 +167,12 @@ impl App {
             ref other if cancel && !matches!(other, Overlay::Chats(_) | Overlay::Goal { .. }) => {
                 vec![]
             }
+            Overlay::Status(lines, skip) if key.code == KeyCode::Char('u') => {
+                self.prefs.usage = !self.prefs.usage;
+                self.usage.forget();
+                self.overlay = Some(Overlay::Status(lines, skip));
+                vec![Effect::SavePrefs]
+            }
             Overlay::Status(lines, skip) => {
                 self.overlay = self
                     .scrolled(skip, key.code)
@@ -280,39 +286,6 @@ impl App {
                     }],
                 }
             }
-            Overlay::AgentPicker {
-                mut filter,
-                mut index,
-            } => {
-                let agents: Vec<AgentName> = self
-                    .picker_matches(&filter)
-                    .into_iter()
-                    .map(|a| a.name.clone())
-                    .collect();
-                match key.code {
-                    KeyCode::Enter | KeyCode::Tab => {
-                        return match agents.get(index) {
-                            Some(agent) => self.select(agent.clone()),
-                            None => vec![],
-                        };
-                    }
-                    KeyCode::Up => index = index.saturating_sub(1),
-                    KeyCode::Down => index = (index + 1).min(agents.len().saturating_sub(1)),
-                    KeyCode::Char(c) => {
-                        filter.push(c);
-                        index = 0;
-                    }
-                    KeyCode::Backspace => {
-                        if filter.pop().is_none() {
-                            return vec![];
-                        }
-                        index = 0;
-                    }
-                    _ => {}
-                }
-                self.overlay = Some(Overlay::AgentPicker { filter, index });
-                vec![]
-            }
             Overlay::Chats(mut chats) => {
                 let act = chats.key(key.code, key.modifiers);
                 let (query, archived) = (chats.query.clone(), chats.archived);
@@ -330,7 +303,7 @@ impl App {
                     }],
                     chats::Act::New => {
                         self.overlay = None;
-                        self.act("conversation", "")
+                        self.new_conversation()
                     }
                     chats::Act::Resume(session) => self.resume(&session),
                     chats::Act::Change(session, change) => vec![Effect::Chats {

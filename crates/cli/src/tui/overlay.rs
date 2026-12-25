@@ -26,7 +26,7 @@ const KEYS: [(&str, &str); 24] = [
     ("ctrl+w ctrl+u", "delete a word or to the line start"),
     ("ctrl+p ctrl+n", "earlier and later messages you sent"),
     ("ctrl+e", "write in $EDITOR"),
-    ("ctrl+t", "open or collapse the sidebar (also ctrl+b)"),
+    ("ctrl+t", "open or collapse the sidebar"),
     ("\\@  \\/", "send a literal @ or /"),
     ("tab", "next view"),
     ("pgup pgdn", "scroll"),
@@ -46,10 +46,7 @@ const KEYS: [(&str, &str); 24] = [
 
 /// Whether this is a short list that leaves the workspace visible behind it.
 pub(super) fn is_menu(open: &Overlay) -> bool {
-    matches!(
-        open,
-        Overlay::AgentPicker { .. } | Overlay::Palette(_) | Overlay::Copy { .. }
-    )
+    matches!(open, Overlay::Palette(_) | Overlay::Copy { .. })
 }
 
 pub(super) struct Rows<'a> {
@@ -114,21 +111,6 @@ pub(super) fn menu(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
         lines.push(theme.rule(area.width));
     }
     match open {
-        Overlay::AgentPicker { filter, index } => {
-            let agents = app.picker_matches(filter);
-            lines.push(Line::styled(
-                format!("switch agent  {filter}"),
-                theme.accent,
-            ));
-            if agents.is_empty() {
-                lines.push(rows.muted("nothing matches"));
-            }
-            lines.extend(window(*index, agents.len(), room).map(|i| {
-                let agent = agents[i];
-                let text = format!("{:<14}{}", agent.name, agent.purpose);
-                rows.pictured(i == *index, app.face(theme, &agent.name), &text)
-            }));
-        }
         Overlay::Palette(finder) => {
             lines.extend(finder.lines(app, theme, rows.width, room));
         }
@@ -197,7 +179,6 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
     let (title, lines): (&str, Vec<Line<'static>>) = match open {
         // Setup is its own screen and menus are drawn by `menu`.
         Overlay::Setup(_)
-        | Overlay::AgentPicker { .. }
         | Overlay::Palette(_)
         | Overlay::Copy { .. }
         | Overlay::History { .. }
@@ -366,13 +347,16 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
             lines.push(rows.muted("enter change    esc close"));
             ("settings", lines)
         }
-        Overlay::Status(status, _) => (
-            "status",
-            status
+        Overlay::Status(status, _) => {
+            let mut lines: Vec<Line<'static>> = status
                 .iter()
                 .flat_map(|l| rows.prose(l, Style::new()))
-                .collect(),
-        ),
+                .collect();
+            let turn = if app.prefs.usage { "hide" } else { "show" };
+            lines.push(Line::default());
+            lines.push(rows.muted(&format!("u {turn} the live usage gauge    esc close")));
+            ("status", lines)
+        }
         Overlay::YourName(name) => (
             "your name",
             vec![
@@ -387,7 +371,7 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
             preset,
             review,
         } => (
-            "objective",
+            "goal",
             super::objective::card(app, &rows, goal, *preset, *review, room),
         ),
         Overlay::ConfirmShutdown => {

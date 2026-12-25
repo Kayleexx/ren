@@ -300,7 +300,7 @@ pub(super) fn lines(
     } else {
         String::new()
     };
-    let head = format!("objective{revision} ");
+    let head = format!("goal{revision} ");
     let mut label = Span::styled(head.clone(), theme.strong);
     for line in wrap(&state.0, width.saturating_sub(head.len())) {
         lines.push(Line::from(vec![label, Span::styled(line, state.1)]));

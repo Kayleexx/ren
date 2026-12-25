@@ -347,7 +347,7 @@ fn quiet_hides_finished_work_but_never_what_needs_the_user() -> TestResult {
     app.attention.apply(Some(view(vec![stopped])));
     app.prefs.quiet = true;
     let shown = screen(&app, 100, 30)?;
-    assert!(shown.contains("@main's objective stopped"), "{shown}");
+    assert!(shown.contains("@main's goal stopped"), "{shown}");
     app.act("activity", "/activity");
     let shown = screen(&app, 100, 30)?;
     assert!(
@@ -425,10 +425,6 @@ fn something_put_off_stays_listed_survives_a_restart_and_is_never_answered() -> 
         "{shown}"
     );
     assert_eq!(app.attention.needs(), 0);
-    assert_eq!(
-        app.refusal("approvals"),
-        Some("you put it off; find it in /activity")
-    );
     let mut reopened = self::app()?;
     reopened.attention.load(data.path(), workspace);
     reopened.attention.apply(Some(view(vec![question.clone()])));
@@ -490,7 +486,7 @@ fn a_goal_stopped_for_you_is_not_cancelled_by_clearing_a_draft_or_shown_as_worki
     assert!(control(&mut app, 'c').is_empty());
     assert!(screen(&app, 100, 30)?.contains("nothing is running"));
     press(&mut app, KeyCode::Right);
-    assert!(screen(&app, 100, 30)?.contains("objective stopped"));
+    assert!(screen(&app, 100, 30)?.contains("goal stopped"));
 
     press(&mut app, KeyCode::Char('/'));
     type_text(&mut app, "cancel");

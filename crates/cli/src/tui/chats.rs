@@ -29,12 +29,18 @@ pub(super) enum Act {
 }
 
 impl Chats {
+    fn offers_new(&self) -> bool {
+        !self.archived && self.query.is_empty()
+    }
+
     fn chosen(&self) -> Option<&SessionView> {
-        self.list.as_ref()?.get(self.index)
+        let at = self.index.checked_sub(usize::from(self.offers_new()))?;
+        self.list.as_ref()?.get(at)
     }
 
     pub(super) fn receive(&mut self, list: Vec<SessionView>) {
-        self.index = self.index.min(list.len().saturating_sub(1));
+        let rows = list.len() + usize::from(self.offers_new());
+        self.index = self.index.min(rows.saturating_sub(1));
         self.list = Some(list);
     }
 
@@ -59,13 +65,16 @@ impl Chats {
             }
             return Act::Stay;
         }
-        let count = self.list.as_ref().map_or(0, Vec::len);
+        let count = self.list.as_ref().map_or(0, Vec::len) + usize::from(self.offers_new());
         let control = modifiers.contains(KeyModifiers::CONTROL);
         match code {
             _ if cancel => return Act::Close,
             KeyCode::Up => self.index = self.index.saturating_sub(1),
             KeyCode::Down => self.index = (self.index + 1).min(count.saturating_sub(1)),
             KeyCode::Enter => {
+                if self.offers_new() && self.index == 0 {
+                    return Act::New;
+                }
                 if let Some(chosen) = self.chosen() {
                     return Act::Resume(Box::new(chosen.clone()));
                 }
@@ -120,22 +129,33 @@ impl Chats {
             ]),
             Line::default(),
         ];
+        let first = usize::from(self.offers_new());
+        if self.offers_new() {
+            let chosen = self.index == 0;
+            let mark = if chosen { g.pointer } else { " " };
+            let style = if chosen {
+                theme.accent.patch(theme.selected)
+            } else {
+                Style::new()
+            };
+            lines.push(Line::styled(format!("{mark} + new conversation"), style));
+        }
         let list = self.list.as_deref().unwrap_or_default();
         if list.is_empty() {
             let none = match &self.list {
                 None => "loading",
                 Some(_) if !self.query.is_empty() => "no conversation matches",
                 Some(_) if self.archived => "nothing is archived",
-                Some(_) => "no conversations yet",
+                Some(_) => "no earlier conversations",
             };
             lines.push(Line::styled(none, theme.muted));
         }
         let tall = list.iter().any(|s| s.excerpt.is_some());
         let each = if tall { 2 } else { 1 };
         let rows = room.saturating_sub(5) / each;
-        for position in window(self.index, list.len(), rows.max(1)) {
+        for position in window(self.index.saturating_sub(first), list.len(), rows.max(1)) {
             let session = &list[position];
-            let chosen = position == self.index;
+            let chosen = position + first == self.index;
             let mark = if chosen { g.pointer } else { " " };
             let open = if session.current { g.online } else { " " };
             let tail = format!(
@@ -172,7 +192,7 @@ impl Chats {
             let archive = if self.archived { "restore" } else { "archive" };
             let sep = g.sep;
             format!(
-                "enter resume {sep} ctrl+n new {sep} ctrl+e rename {sep} ctrl+x {archive} {sep} \
+                "enter open {sep} ctrl+n new {sep} ctrl+e rename {sep} ctrl+x {archive} {sep} \
                  tab shelf"
             )
         };

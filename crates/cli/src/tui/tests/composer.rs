@@ -185,6 +185,7 @@ fn escape_keeps_typed_words_and_only_leaves_the_rename() -> TestResult {
             excerpt: None,
         }]),
     ));
+    press(&mut app, KeyCode::Down);
     control(&mut app, 'e');
     press(&mut app, KeyCode::Esc);
     assert!(screen(&app, 90, 30)?.contains("old title"));

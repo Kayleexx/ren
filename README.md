@@ -72,13 +72,13 @@ Press `?` any time to see the keys. Press `ctrl+k` to find anything: actions, ag
 
 If you send a message while a task is working, it waits its turn. To get an answer sooner, type `/now <message>`. The task pauses at its next step, answers you, then carries on. The quick answer is told what the paused task was doing, so you can ask how far it has got. If a message is already waiting, `/now` alone moves it up.
 
-`/conversation` starts a fresh chat. `/sessions` brings back old ones.
+`/sessions` starts a new conversation (first row) or brings back an old one.
 
 ### Make and manage agents
 
 - `/new sora Help me research storage` creates an agent.
 - Press `↑` on Home (or type `/team`) to see your team: what each one is doing, what it may use and what it remembers. There, `enter` talks, `t` shows tasks, `m` memory, `p` permissions, `e` edits, `+` adds one.
-- `ctrl+t` opens a side list of agents next to your chat.
+- `ctrl+t` (or `/sidebar`) opens a side list of agents next to your chat. `/switch` picks another one.
 - `/ask @sora read the config` gives part of your work to Sora. The report comes back to your chat.
 
 ### Give it a big job
@@ -154,7 +154,7 @@ You can use `uses`, `depends_on`, `verifies_with`, `part_of`, `replaces`, `conne
 - `/model` changes the model. A key you type is kept in your desktop keyring (needs `secret-tool`). Ren never writes a key to its own files.
 - `/settings` changes the look, the mascot, the keys and the mouse.
 - Web pages: paste a link and the agent can read it. To let it search too, run `ren settings --search <address of your SearXNG>`, or `--search tavily` with `TAVILY_API_KEY` set; `--search off` turns it off. Search words leave your computer. `/permissions` turns web access off per agent.
-- `/status` shows what is running. `/shutdown` stops the background program.
+- `/status` shows what is running and how much memory it uses; `u` there hides or shows the live gauge. `/shutdown` stops the background program.
 
 To select text with the mouse, hold `shift`, or press `f2` to turn mouse capture off. `ctrl+y` copies an answer or a code block.
 
@@ -168,10 +168,12 @@ ren @sora "compare the options in docs/"      # ask another agent
 ren run main "survey the docs" --detach       # start it and get your shell back
 ren work                                      # recent tasks
 ren inspect <id>                              # what a task did
-ren keep <id>                                 # keep a finished result checked (--off to stop)
+ren continue <id>                             # watch a task, or carry on a failed one
+ren goal <id> show                            # a goal's parts and budget
+ren check --keep <id>                         # keep a finished result checked (--off to stop)
 ren check                                     # exits 3 if a kept result broke
 ren memory dream                              # suggest what to remember (--deep, --stop)
-ren doctor                                    # check the installation
+ren doctor                                    # check the installation; says which server gets your key
 ren shutdown                                  # stop the background program
 ```
 

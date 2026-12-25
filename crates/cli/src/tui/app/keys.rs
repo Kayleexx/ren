@@ -219,9 +219,8 @@ impl App {
                     None => self.act("copy", ""),
                 };
             }
-            KeyCode::Char('b') if control => return self.act("agents", ""),
-            KeyCode::Char('t') if control => return self.act("agents", ""),
-            KeyCode::Char('l') if control => return self.act("runs", ""),
+            KeyCode::Char('t') if control => return self.act("sidebar", ""),
+            KeyCode::Char('l') if control => return self.latest_task(),
             KeyCode::Char('c') if control => return self.interrupt(),
             KeyCode::Char('d') if control && self.composer.is_empty() => self.quit = true,
             KeyCode::Char('k') if control => {
@@ -349,10 +348,11 @@ impl App {
     }
 
     pub(in crate::tui) fn picker(&mut self, filter: &str) {
-        self.overlay = Some(Overlay::AgentPicker {
-            filter: filter.to_owned(),
-            index: 0,
-        });
+        self.overlay = Some(Overlay::Palette(Box::new(Finder {
+            input: filter.to_owned(),
+            group: crate::tui::finder::AGENTS,
+            ..Finder::default()
+        })));
     }
 
     pub(super) fn compose(&mut self, code: KeyCode, modifiers: KeyModifiers) -> Vec<Effect> {

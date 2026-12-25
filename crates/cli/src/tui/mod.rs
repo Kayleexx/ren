@@ -150,7 +150,7 @@ pub(crate) async fn run(context: &Context, start: Start) -> Result<(), ClientErr
 async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
     if std::env::var("TERM").is_ok_and(|term| term == "dumb") {
         return Err(io::Error::other(
-            "this terminal cannot show the workspace; use `ren run`, `ren work` or `ren team list`",
+            "this terminal cannot show the workspace; use `ren run`, `ren work` or `ren team`",
         )
         .into());
     }
@@ -424,14 +424,25 @@ fn perform(
                 Msg::Resolved(expect_reply!(client.call(request).await, Workspace))
             }
             Effect::Status => {
-                let daemon = match expect_reply!(client.call(Request::Status).await, Status) {
-                    Ok(s) => format!(
-                        "daemon          running, pid {}, {} ({})",
-                        s.pid, s.daemon_version, s.revision
-                    ),
-                    Err(error) => format!("daemon          {error}"),
+                let size = |process| {
+                    usage::read(process).map_or_else(
+                        |_| "unknown".to_owned(),
+                        |reading| format!("{} MB", reading.rss_kb / 1024),
+                    )
                 };
-                Msg::Status([vec![daemon, model], doctor::system_lines()].concat())
+                let (daemon, served) =
+                    match expect_reply!(client.call(Request::Status).await, Status) {
+                        Ok(s) => (
+                            format!(
+                                "daemon          running, pid {}, {} ({})",
+                                s.pid, s.daemon_version, s.revision
+                            ),
+                            size(Some(s.pid)),
+                        ),
+                        Err(error) => (format!("daemon          {error}"), "unknown".to_owned()),
+                    };
+                let used = format!("memory use      screen {}, daemon {served}", size(None));
+                Msg::Status([vec![daemon, model, used], doctor::system_lines()].concat())
             }
             Effect::Search { query, scope } => {
                 let Some(workspace) = workspace else { return };

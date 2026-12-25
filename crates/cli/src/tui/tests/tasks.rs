@@ -18,7 +18,7 @@ fn history_opens_a_finished_task_and_status_is_a_screen() -> TestResult {
     };
     app.runs = vec![finished.clone()];
     press(&mut app, KeyCode::Char('/'));
-    type_text(&mut app, "history");
+    type_text(&mut app, "activity");
     press(&mut app, KeyCode::Enter);
     assert!(screen(&app, 80, 24)?.contains("old question"));
     let effects = press(&mut app, KeyCode::Enter);
@@ -29,13 +29,18 @@ fn history_opens_a_finished_task_and_status_is_a_screen() -> TestResult {
     }))));
     assert!(screen(&app, 80, 24)?.contains("old answer"));
     press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Esc);
 
     press(&mut app, KeyCode::Char('/'));
     type_text(&mut app, "status");
     let effects = press(&mut app, KeyCode::Enter);
     assert!(matches!(effects.as_slice(), [Effect::Status]));
     app.update(Msg::Status(vec!["cpus            4".into()]));
-    assert!(screen(&app, 80, 24)?.contains("cpus"));
+    let shown = screen(&app, 80, 24)?;
+    assert!(shown.contains("cpus") && shown.contains("u hide the live usage gauge"));
+    let effects = press(&mut app, KeyCode::Char('u'));
+    assert!(matches!(effects.as_slice(), [Effect::SavePrefs]) && !app.prefs.usage);
+    assert!(screen(&app, 80, 24)?.contains("u show the live usage gauge"));
     Ok(())
 }
 
@@ -47,8 +52,9 @@ fn any_task_is_found_read_and_stopped_without_typing_an_id() -> TestResult {
         task(1, "main", RunState::Completed)?,
     ];
     press(&mut app, KeyCode::Char('/'));
-    type_text(&mut app, "history");
+    type_text(&mut app, "activity");
     press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('/'));
     type_text(&mut app, "sora working");
     let shown = screen(&app, 80, 24)?;
     assert!(

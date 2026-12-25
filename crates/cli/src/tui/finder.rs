@@ -18,6 +18,7 @@ const GROUPS: [&str; 7] = [
     "memory",
     "files",
 ];
+pub(super) const AGENTS: usize = 2;
 const PER_GROUP: usize = 5;
 
 #[derive(Debug, Default)]
@@ -72,6 +73,13 @@ impl Finder {
     }
 
     pub(super) fn items(&self, app: &App) -> Vec<Item> {
+        if self.group == AGENTS {
+            return app
+                .picker_matches(self.input.trim())
+                .into_iter()
+                .map(|a| Item::Agent(a.name.clone(), a.purpose.to_string()))
+                .collect();
+        }
         let mut items: Vec<Item> = app
             .actions(&self.input)
             .into_iter()
@@ -184,8 +192,13 @@ impl Finder {
             };
             let chosen = position == self.index;
             let mark = if chosen { g.pointer } else { " " };
+            let face = match &items[position] {
+                Item::Agent(name, _) => app.face(theme, name),
+                _ => None,
+            };
+            let taken = face.as_ref().map_or(0, |face| face.width() + 1);
             let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-            let left = width.saturating_sub(Span::raw(tail.as_str()).width() + 3);
+            let left = width.saturating_sub(Span::raw(tail.as_str()).width() + 3 + taken);
             let text = fit(&text, left, g.ellipsis);
             let pad = " ".repeat(left.saturating_sub(Span::raw(text.as_str()).width()));
             let style = match (chosen, dim) {
@@ -193,8 +206,16 @@ impl Finder {
                 (false, true) => theme.muted,
                 (false, false) => Style::new(),
             };
-            let line = format!("{mark} {text}{pad} {tail}");
-            lines.push(Line::styled(fit(&line, width, g.ellipsis), style));
+            let mut spans = vec![Span::raw(format!("{mark} "))];
+            if let Some(face) = face {
+                spans.extend([face, Span::raw(" ")]);
+            }
+            spans.push(Span::raw(fit(
+                &format!("{text}{pad} {tail}"),
+                width,
+                g.ellipsis,
+            )));
+            lines.push(Line::from(spans).style(style));
         }
         lines
     }
