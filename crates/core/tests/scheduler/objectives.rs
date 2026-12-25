@@ -1362,6 +1362,35 @@ async fn json_answers_attached_files_and_follow_ups_are_compared_too() -> TestRe
 }
 
 #[tokio::test]
+async fn a_goal_that_did_nothing_is_not_called_finished_or_true() -> TestResult {
+    let script = json!([
+        { "seen": "recorded r1", "reply": reply("I could not do it") },
+        { "reply": call("p1", "progress", json!({ "updates": [
+            { "id": "r1", "text": "send the mail", "state": "blocked", "note": "no mail tool" } ] })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client
+        .start("main", "send the mail", Some(budget(8)))
+        .await?;
+    let report = client.finished(run).await?;
+    assert!(report.run.unmet, "{:?}", report.run);
+    client.call(Request::Keep { run, on: true }).await?;
+    assert_eq!(checked(&client, run).await?.holding, Holding::Unproven);
+
+    let more = "@a.md @b.md @c.md @d.md @e.md @f.md";
+    for name in ["a", "b", "c", "d", "e", "f"] {
+        let file = fixture.temp.path().join(format!("work/{name}.md"));
+        std::fs::write(file, "text\n")?;
+    }
+    let refused = client.submit("main", more).await;
+    let refused = refused.err().ok_or("the sixth file was dropped")?;
+    assert!(refused.to_string().contains("@f.md"), "{refused}");
+    client.runtime.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_sentence_quoted_in_the_note_is_what_gets_rechecked() -> TestResult {
     let script = json!([
         { "seen": "recorded r1", "reply": reply("the burst is 10") },

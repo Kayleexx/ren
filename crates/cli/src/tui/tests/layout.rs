@@ -22,6 +22,7 @@ fn renders_draft_memory_offline_and_sanitizes_output() -> TestResult {
             parent: None,
             waiting: None,
             repaired: false,
+            unmet: false,
             outdated: false,
             kept: None,
         }],

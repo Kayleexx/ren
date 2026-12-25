@@ -235,7 +235,7 @@ pub(super) fn tree(
     let g = theme.glyphs;
     let run = &report.run;
     let live = unfinished(run.status);
-    let state = run.waiting.as_deref().unwrap_or(label(run.status));
+    let state = run.waiting.as_deref().unwrap_or(super::tasks::state(run));
     let state_style = match run.status {
         RunState::Failed => theme.error,
         _ => theme.muted,

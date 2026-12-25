@@ -107,13 +107,15 @@ pub(crate) enum GoalCommand {
     Pause,
     #[command(about = "Carry on after a pause or a stall")]
     Resume,
-    #[command(about = "Give it more budget; only you can")]
+    #[command(
+        about = "Give it more budget: only the limits you name, or twice of each if you name none"
+    )]
     Raise {
-        #[arg(long)]
+        #[arg(long, help = "New total of tokens")]
         tokens: Option<u64>,
-        #[arg(long)]
+        #[arg(long, help = "New total of model calls")]
         calls: Option<u64>,
-        #[arg(long)]
+        #[arg(long, help = "New total of working minutes")]
         minutes: Option<u64>,
     },
     #[command(about = "Change what it works toward")]
@@ -169,10 +171,7 @@ pub(crate) async fn run(
             calls,
             minutes,
         } => {
-            let mut budget = current.budget;
-            budget.tokens = tokens.unwrap_or(budget.tokens.saturating_mul(2));
-            budget.calls = calls.or(budget.calls.map(|c| c.saturating_mul(2)));
-            budget.active_secs = minutes.map_or(budget.active_secs.saturating_mul(2), |m| m * 60);
+            let budget = raised(current.budget, tokens, calls, minutes).map_err(usage)?;
             Some(ObjectiveAction::Raise { budget })
         }
     };
@@ -194,4 +193,61 @@ pub(crate) async fn run(
         }
     }
     Ok(0)
+}
+
+fn raised(
+    mut budget: Budget,
+    tokens: Option<u64>,
+    calls: Option<u64>,
+    minutes: Option<u64>,
+) -> Result<Budget, String> {
+    if (tokens, calls, minutes) == (None, None, None) {
+        budget.tokens = budget.tokens.saturating_mul(2);
+        budget.calls = budget.calls.map(|calls| calls.saturating_mul(2));
+        budget.active_secs = budget.active_secs.saturating_mul(2);
+        return Ok(budget);
+    }
+    let higher = |name: &str, now: u64, wanted: Option<u64>| match wanted {
+        Some(wanted) if wanted <= now => Err(format!(
+            "it already has {now} {name}; give a higher total to raise it"
+        )),
+        wanted => Ok(wanted.unwrap_or(now)),
+    };
+    budget.tokens = higher("tokens", budget.tokens, tokens)?;
+    if let Some(now) = budget.calls {
+        budget.calls = Some(higher("calls", now, calls)?);
+    }
+    if minutes.is_some() {
+        let total = higher("minutes", budget.active_secs / 60, minutes)?;
+        budget.active_secs = total.saturating_mul(60);
+    }
+    Ok(budget)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn raising_one_limit_leaves_the_others_alone() -> Result<(), String> {
+        let now = Budget {
+            tokens: 1000,
+            calls: Some(10),
+            active_secs: 600,
+            deadline: None,
+            helpers: 2,
+            review: false,
+            grows: false,
+        };
+        let calls = Some(15);
+        assert_eq!(raised(now, None, calls, None)?, Budget { calls, ..now });
+        let active_secs = 2400;
+        assert_eq!(
+            raised(now, None, None, Some(40))?,
+            Budget { active_secs, ..now }
+        );
+        assert_eq!(raised(now, None, None, None)?.tokens, 2000);
+        assert!(raised(now, Some(500), None, None).is_err(), "not a raise");
+        Ok(())
+    }
 }

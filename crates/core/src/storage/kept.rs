@@ -382,6 +382,13 @@ impl Database {
                     let run: RunId = parse_id(id)?;
                     let mut reads = reads(tx, run)?;
                     let mut claims = claims(tx, run)?;
+                    let recorded = !objective::requirements(tx, run)?.is_empty();
+                    if claims.is_empty() && recorded {
+                        claims.push(Claim {
+                            cited: Vec::new(),
+                            ..whole_answer(&input, None, &[])
+                        });
+                    }
                     if claims.is_empty() {
                         let answer_text = answer.as_deref().unwrap_or_default();
                         let quotes = quoted(answer_text);

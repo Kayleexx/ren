@@ -4,7 +4,7 @@ mod calc;
 pub(crate) mod evidence;
 mod files;
 
-pub(crate) use files::{Allowed, MISSING, Place, full, outside, place_of};
+pub(crate) use files::{Allowed, MAX_REFERENCES, MISSING, Place, full, outside, place_of};
 pub use files::{Reference, Sandbox, references};
 
 use crate::model::{ToolCall, ToolSpec};

@@ -14,7 +14,7 @@ use crate::{
     secret::Secret,
     storage::Kept,
     storage::{Database, StorageError, Store},
-    tool::{MISSING, Sandbox, references},
+    tool::{MAX_REFERENCES, MISSING, Sandbox, references},
 };
 use protocol::{
     AgentName, AttachmentView, Endpoint, EnvVarName, ErrorBody, ErrorKind, KeptView, ModelSettings,
@@ -952,8 +952,13 @@ impl Runtime {
         tokio::task::spawn_blocking(move || {
             references
                 .into_iter()
-                .map(|reference| {
-                    let measured = if denied {
+                .enumerate()
+                .map(|(place, reference)| {
+                    let measured = if place >= MAX_REFERENCES {
+                        Err(format!(
+                            "one message can attach at most {MAX_REFERENCES} files"
+                        ))
+                    } else if denied {
                         Err(format!("@{agent} may not read files"))
                     } else {
                         sandbox.measure(&reference)

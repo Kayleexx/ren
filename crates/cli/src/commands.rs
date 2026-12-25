@@ -526,8 +526,14 @@ pub(crate) async fn follow(context: &Context, run: RunId) -> Result<u8, ClientEr
                             if live {
                                 eprintln!("— accepted —");
                             }
+                            if run.unmet {
+                                eprintln!(
+                                    "not all of the goal was done; `ren goal {} show` lists it",
+                                    run.id
+                                );
+                            }
                         }
-                        0
+                        u8::from(run.unmet)
                     }
                     RunState::Cancelled => {
                         eprintln!("\ntask cancelled");

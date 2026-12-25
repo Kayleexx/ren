@@ -431,6 +431,7 @@ fn slash_now_alone_moves_the_waiting_message_ahead() -> TestResult {
         parent: None,
         waiting: None,
         repaired: false,
+        unmet: false,
         outdated: false,
         kept: None,
     }];

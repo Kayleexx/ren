@@ -9,7 +9,7 @@ use super::{
     avatar::Mood,
     layout::inset,
     lounge, memory_view, overlay, runs, setup_view, sidebar, suggest,
-    tasks::label,
+    tasks::state,
     team,
     theme::{Figure, Theme, ends, fit},
     welcome,
@@ -599,7 +599,7 @@ pub(super) fn status(app: &App, theme: &Theme, agent: &AgentView) -> (&'static s
     }
     match (app.current_run(&agent.name), app.mood(agent)) {
         _ if agent.status == AgentState::Disabled => ("disabled", theme.muted),
-        (Some(run), _) => (label(run.status), theme.accent),
+        (Some(run), _) => (state(run), theme.accent),
         (None, Mood::Failed) => ("last task failed", theme.error),
         (None, Mood::Done) => ("just finished", theme.accent),
         (None, Mood::Sleeping) => ("resting", theme.muted),

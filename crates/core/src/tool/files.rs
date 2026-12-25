@@ -13,12 +13,13 @@ use regex::bytes::{Regex, RegexBuilder};
 use rustix::fs::{CWD, Dir, FileType, Mode, OFlags, ResolveFlags, openat2};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     fs::File,
     io::{Read, Seek},
     os::unix::fs::MetadataExt,
     path::{Component, Path, PathBuf},
     sync::{
-        Arc, OnceLock,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
@@ -36,7 +37,7 @@ const MAX_SCANNERS: usize = 8;
 const SKIMMED_WHOLE: u64 = 1024 * 1024;
 const MAX_DEPTH: usize = 12;
 const MAX_HITS: usize = 30;
-const MAX_REFERENCES: usize = 5;
+pub(crate) const MAX_REFERENCES: usize = 5;
 const GENERATED: [&str; 6] = [
     "target",
     "node_modules",
@@ -45,6 +46,7 @@ const GENERATED: [&str; 6] = [
     "__pycache__",
     "venv",
 ];
+const MOST_NAMED: usize = 5;
 const SWEPT: usize = 256 * 1024;
 const OVERLAP: usize = 16 * 1024;
 const SEARCH_TIME: Duration = Duration::from_secs(8);
@@ -152,6 +154,12 @@ fn noted(note: Option<String>, text: String) -> String {
         Some(note) => format!("{note}\n{text}"),
         None => text,
     }
+}
+
+#[derive(Default)]
+struct Skipped {
+    ignored: bool,
+    folders: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -498,7 +506,7 @@ impl Sandbox {
     fn walk(
         &self,
         start: PathBuf,
-        mut skipped: Option<&mut bool>,
+        mut skipped: Option<&mut Skipped>,
         mut visit: impl FnMut(&Path) -> bool,
     ) -> Result<bool, String> {
         let started = Instant::now();
@@ -521,12 +529,14 @@ impl Sandbox {
                 if let Some(skipped) = skipped.as_deref_mut()
                     && ignore::ignored(&chain, &child, is_directory)
                 {
-                    *skipped = true;
+                    skipped.ignored = true;
                     continue;
                 }
                 if is_directory {
                     if depth < MAX_DEPTH && !GENERATED.contains(&name.as_str()) {
                         pending.push((child, depth + 1, chain.clone()));
+                    } else if let Some(skipped) = skipped.as_deref_mut() {
+                        skipped.folders.push(format!("{}/", child.display()));
                     }
                 } else if !visit(&child) {
                     return Ok(false);
@@ -653,7 +663,7 @@ impl Sandbox {
     fn files(
         &self,
         start: PathBuf,
-        skipped: Option<&mut bool>,
+        skipped: Option<&mut Skipped>,
     ) -> Result<(Vec<PathBuf>, bool), String> {
         let mut files = Vec::new();
         let complete = self.walk(start, skipped, |child| {
@@ -784,7 +794,8 @@ impl Sandbox {
         let file = self.open(&found)?;
         let fold = !query.chars().any(char::is_uppercase);
         let skim = skim(query, fold);
-        let mut skipped = false;
+        let mut skipped = Skipped::default();
+        let failed = Mutex::new(BTreeMap::new());
         let (files, listed) = if file.metadata().is_ok_and(|m| m.is_file()) {
             (vec![found], true)
         } else {
@@ -792,7 +803,7 @@ impl Sandbox {
         };
         let (mut matches, scanned) = Self::scan(&files, MAX_MATCHES, deadline, |child| {
             let mut here = Vec::new();
-            let _ = self.matching(
+            let looked = self.matching(
                 child,
                 query,
                 fold,
@@ -808,11 +819,21 @@ impl Sandbox {
                     here.len() < MAX_MATCHES
                 },
             );
+            if let (Err(problem), Ok(mut failed)) = (looked, failed.lock()) {
+                failed.insert(child.display().to_string(), problem);
+            }
             here
         });
         let complete = listed && scanned;
+        let failed = failed.into_inner().unwrap_or_default();
+        let mut left: Vec<String> = failed
+            .into_iter()
+            .filter(|(_, problem)| matches.is_empty() || problem != "binary file")
+            .map(|(file, problem)| format!("{file} ({problem})"))
+            .collect();
         if matches.is_empty() {
-            matches.push(if skipped {
+            left.append(&mut skipped.folders);
+            matches.push(if skipped.ignored {
                 "no matches (files listed in .gitignore were not searched)".to_owned()
             } else {
                 "no matches".to_owned()
@@ -820,6 +841,14 @@ impl Sandbox {
         }
         if !complete {
             matches.push("[search stopped at its limit; narrow the path]".to_owned());
+        }
+        if !left.is_empty() {
+            let more = left.len().saturating_sub(MOST_NAMED);
+            left.truncate(MOST_NAMED);
+            if more > 0 {
+                left.push(format!("{more} more"));
+            }
+            matches.push(format!("[not searched: {}]", left.join(", ")));
         }
         Ok(matches.join("\n"))
     }
@@ -893,7 +922,7 @@ impl Sandbox {
         let skim = skim(&query, true);
         let inside = if contents && query.chars().count() >= 3 {
             let files = self
-                .files(PathBuf::from("."), Some(&mut false))
+                .files(PathBuf::from("."), Some(&mut Skipped::default()))
                 .map_or_else(|_| Vec::new(), |(files, _)| files);
             Self::scan(&files, MAX_HITS, deadline, |child| {
                 let mut hit = Vec::new();
@@ -1022,7 +1051,7 @@ pub fn references(text: &str) -> Vec<Reference> {
         if !found.contains(&reference) {
             found.push(reference);
         }
-        if found.len() == MAX_REFERENCES {
+        if found.len() > MAX_REFERENCES {
             break;
         }
     }
@@ -1373,6 +1402,32 @@ mod tests {
                 "{path}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_search_names_the_files_it_could_not_look_in() -> TestResult {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("work");
+        fs::create_dir(&root)?;
+        let sandbox = Sandbox::new(root, temp.path().join("data"));
+        fs::write(sandbox.root.join("data.bin"), b"\0\x01owner")?;
+        let closed = sandbox.root.join("closed.txt");
+        fs::write(&closed, "owner = ann\n")?;
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o000))?;
+        fs::create_dir(sandbox.root.join("dist"))?;
+        fs::write(sandbox.root.join("dist/app.js"), "owner\n")?;
+        let found = sandbox.search("owner", ".")?;
+        for name in ["no matches", "data.bin", "dist"] {
+            assert!(found.contains(name), "{found}");
+        }
+        if fs::read(&closed).is_err() {
+            assert!(found.contains("closed.txt"), "{found}");
+        }
+        fs::write(sandbox.root.join("open.txt"), "owner = bob\n")?;
+        let found = sandbox.search("owner", ".")?;
+        assert!(!found.contains("data.bin"), "{found}");
         Ok(())
     }
 
