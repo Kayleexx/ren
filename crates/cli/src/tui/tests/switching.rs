@@ -264,6 +264,23 @@ fn a_restart_restores_the_agent_its_drafts_and_a_pending_ask() -> TestResult {
 }
 
 #[test]
+fn an_unsent_draft_is_shown_on_reopening_and_typing_adds_to_it() -> TestResult {
+    let mut left = app()?;
+    type_text(&mut left, "after the kill");
+    let mut reopened = app()?;
+    reopened.restore(left.place());
+    reopened.home = true;
+    assert!(screen(&reopened, 100, 30)?.contains("after the kill"));
+    type_text(&mut reopened, " right 1");
+    let effects = press(&mut reopened, KeyCode::Enter);
+    assert_eq!(
+        sent(submitted(&effects)),
+        Some(("main", None, "after the kill right 1"))
+    );
+    Ok(())
+}
+
+#[test]
 fn a_snapshot_for_the_agent_left_behind_changes_nothing() -> TestResult {
     let mut app = app()?;
     app.update(Msg::Tick);
