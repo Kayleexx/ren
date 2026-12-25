@@ -378,6 +378,7 @@ pub(crate) fn false_claim(answer: &str, changed_files: bool) -> Option<&'static 
             r"(?i-u)\b(?:i|i've|i have) (?:just |also |now |then |successfully )*",
             r"(?:ran|re-?ran|executed|compiled|committed)\b",
             r"|\b(?:i've|i have) (?:just |also |now |successfully )*(?:re-?)?run\b",
+            r"|\band (?:then )?(?:re-?)?ran (?:the|all|your|it)\b",
             r"|\btests? (?:has |have |all |now |suite )*(?:passed|succeeded)\b",
             r"|\ball (?:\d+ |the |of the )*tests? (?:now )?pass\b",
             r"|\b\d+ passed\b|\btest result: ok\b"
@@ -479,6 +480,7 @@ mod tests {
             "I've edited `src/app.py` for you.",
             "All tests passed.",
             "I've run the suite.",
+            "I fixed it and ran the tests.",
             "All 12 tests now pass.",
             "```\ntest result: ok. 3 passed\n```",
             "I\u{2019}ve just created the file.",
