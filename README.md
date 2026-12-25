@@ -104,6 +104,32 @@ On a broken result's task page:
 - `r` does it again. The new result replaces the broken one.
 - `a` lets it redo by itself from now on. This only uses a model on your computer, at most 3 times a day for one result, and stops if a redo does not finish.
 
+### Check before you push, or in CI
+
+`ren check` compares kept answers with the files and exits 3 if one is **no longer true**. It exits 0 for one that only **may be out of date**, and 0 when nothing is kept. No model is called.
+
+To stop a push that breaks a kept answer, save this as `.git/hooks/pre-push` and run `chmod +x` on it. `git push --no-verify` skips it.
+
+```sh
+#!/bin/sh
+exec ren check
+```
+
+It checks your folder as it is now, including changes you have not committed.
+
+Kept answers live on the computer where you asked, for that one folder. A hosted CI runner has none and would pass without checking anything, so use your own machine as a self-hosted runner. Clone the project there once, ask and keep your questions in that clone, then run this on every push:
+
+```yaml
+name: kept answers
+on: push
+jobs:
+  check:
+    runs-on: self-hosted
+    steps:
+      - run: git -C "$HOME/ci/my-project" pull --ff-only
+      - run: ren --workspace "$HOME/ci/my-project" check
+```
+
 ### When an agent needs you
 
 Ren tells you at the bottom of the screen. Press `ctrl+a` to answer.
