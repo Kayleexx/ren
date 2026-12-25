@@ -498,5 +498,32 @@ fn each_answer_offers_to_be_kept_and_one_key_redoes_a_changed_one() -> TestResul
         goal.starts_with("job 1") && goal.ends_with("the port is 80"),
         "{goal}"
     );
+
+    press(&mut app, KeyCode::Esc);
+    app.runs[1].kept = Some(protocol::Holding::Changed);
+    app.update(Msg::Again(
+        last,
+        Ok(vec![protocol::KeptView {
+            run: last,
+            agent: AgentName::main(),
+            input: "job 1".to_owned(),
+            holding: protocol::Holding::Changed,
+            items: vec![protocol::KeptItem {
+                id: "answer".to_owned(),
+                text: "job 1".to_owned(),
+                holding: protocol::Holding::Changed,
+                changed: vec!["note.txt".to_owned()],
+                quote: None,
+            }],
+            checked_at: Timestamp(0),
+            unwatched: false,
+            auto: false,
+            blocked: None,
+        }]),
+    ));
+    let Some(Overlay::Goal { goal, .. }) = &app.overlay else {
+        return Err("no redo".into());
+    };
+    assert_eq!(goal, "job 1", "the question is asked once, with no claim");
     Ok(())
 }

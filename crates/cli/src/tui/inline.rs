@@ -121,8 +121,7 @@ impl App {
             .iter()
             .find(|m| m.run == run && m.role == Role::User)
             .map_or(view.input.as_str(), |m| m.content.as_str());
-        let base = tasks::redone(asked);
-        let goal = format!("{base}{} {}", tasks::REDO, stale.join("; "));
+        let goal = tasks::again(asked, stale);
         self.redo(view.agent.clone(), goal)
     }
 

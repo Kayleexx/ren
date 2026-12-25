@@ -165,8 +165,7 @@ impl TaskPage {
             KeyCode::Char('u') if resumable(run) => return Act::Continue(run.id),
             KeyCode::Char('k' | 'K') if keepable(run) => return Act::Keep(run.id),
             KeyCode::Char('r') if keepable(run) && !broke(self.kept.as_deref()).is_empty() => {
-                let broken = broke(self.kept.as_deref()).join("; ");
-                return Act::Redo(format!("{}{REDO} {broken}", redone(&run.input)));
+                return Act::Redo(again(&run.input, broke(self.kept.as_deref())));
             }
             KeyCode::Char('e') if unfinished(run.status) && self.report.objective.is_some() => {
                 return Act::Plan;
@@ -187,10 +186,19 @@ impl TaskPage {
     }
 }
 
-pub(super) const REDO: &str = "\n\nNo longer true, check again:";
+const REDO: &str = "\n\nNo longer true, check again:";
 
 pub(super) fn redone(input: &str) -> &str {
     input.split(REDO).next().unwrap_or(input)
+}
+
+pub(super) fn again(input: &str, mut claims: Vec<&str>) -> String {
+    let question = redone(input);
+    claims.retain(|claim| *claim != question);
+    if claims.is_empty() {
+        return question.to_owned();
+    }
+    format!("{question}{REDO} {}", claims.join("; "))
 }
 
 pub(super) fn broke(kept: Option<&KeptView>) -> Vec<&str> {
