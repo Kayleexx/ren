@@ -159,7 +159,7 @@ class Lab:
         deadline = time.monotonic() + seconds
         while True:
             report = self.report(run)
-            stopped = (report.get("objective") or {}).get("stop")
+            stopped = (report.get("goal") or {}).get("stop")
             if report["run"]["status"] in ("completed", "failed", "cancelled") or stopped:
                 return report
             if time.monotonic() > deadline:
@@ -172,7 +172,7 @@ class Lab:
 
     def new_session(self):
         workspace = self.rows("SELECT id FROM workspaces")[0][0]
-        envelope = {"version": 20, "request_id": str(uuid.uuid4()), "request": {"type": "new_session", "workspace": workspace, "agent": "main"}}
+        envelope = {"version": 21, "request_id": str(uuid.uuid4()), "request": {"type": "new_session", "workspace": workspace, "agent": "main"}}
         with socket.socket(socket.AF_UNIX) as client:
             client.connect(str(self.data / "rend.sock"))
             client.sendall((json.dumps(envelope) + "\n").encode())
@@ -342,7 +342,7 @@ def cached(lab, run):
 def answered(lab, run, expected):
     report = lab.wait(run, 1800)
     cache, reported, output, calls = cached(lab, run)
-    objective = report.get("objective") or {}
+    objective = report.get("goal") or {}
     extra = {"tree_calls": calls, "reported_input": reported, "cached_input": cache, "output": output}
     try:
         history, largest = lab.rows(f"""SELECT
@@ -450,7 +450,7 @@ def goal_killed(lab):
     deadline = time.monotonic() + 1800
     while len(lab.rows(finished)) < 6 and time.monotonic() < deadline:
         report = lab.report(run)
-        if report["run"]["status"] not in ("queued", "running") or report["objective"].get("stop"):
+        if report["run"]["status"] not in ("queued", "running") or report["goal"].get("stop"):
             return {**answered(lab, run, CODES[:24]), "reads_before_kill": None}
         time.sleep(0.2)
     before = [row[0] for row in lab.rows(finished)]

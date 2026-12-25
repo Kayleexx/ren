@@ -300,12 +300,12 @@ fn a_killed_daemon_resumes_an_objective_and_its_helper_without_repeating_finishe
     assert!(answer.contains("SQLite, says sora"), "{answer}");
     let shown = ren.json(&["goal", &id, "show", "--json"])?;
     assert_eq!(
-        shown["objective"]["helpers"].as_array().map(Vec::len),
+        shown["goal"]["helpers"].as_array().map(Vec::len),
         Some(1),
         "{shown}"
     );
     assert_eq!(
-        shown["objective"]["requirements"][0]["support"], "current",
+        shown["goal"]["requirements"][0]["support"], "current",
         "{shown}"
     );
     Ok(())

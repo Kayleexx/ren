@@ -192,7 +192,7 @@ fn an_objective_is_started_inspected_and_a_failed_task_continued_from_the_comman
     let work = ren.json(&["work", "--json"])?;
     let id = work["runs"][0]["id"].as_str().ok_or("no id")?.to_owned();
     let shown = ren.json(&["goal", &id, "show", "--json"])?;
-    let requirement = &shown["objective"]["requirements"][0];
+    let requirement = &shown["goal"]["requirements"][0];
     assert_eq!(requirement["state"], "done", "{shown}");
     assert_eq!(requirement["support"], "checked", "{shown}");
     assert_eq!(ren.code(&["goal", &id, "pause"])?, Some(2));

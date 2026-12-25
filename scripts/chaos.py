@@ -143,7 +143,7 @@ class World:
 
 
 def judge(lab, world, report, kill_at=None, late=False, recovery=None):
-    problems, objective = [], report["objective"]
+    problems, objective = [], report["goal"]
     check = lambda fine, what: fine or problems.append(what)
     check(report["run"]["status"] == "completed" and all(value(world, k) in (report["run"]["result"] or "") for k in range(TOTAL)), f"ended {report['run']['status']} {objective.get('stop')} {objective.get('stop_detail')} {report['run']['error']}")
     check(all(r["state"] == "done" and r["support"] in ("checked", "current") for r in objective["requirements"]) and len(objective["requirements"]) == TOTAL, f"requirements {[(r['id'], r['state'], r.get('support')) for r in objective['requirements']]}")

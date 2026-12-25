@@ -187,7 +187,7 @@ pub(crate) async fn run(
         )?,
     };
     if context.cli.json {
-        output::json("objective", &view);
+        output::json("goal", &view);
     } else {
         for line in output::objective_lines(&view, completed) {
             println!("{line}");

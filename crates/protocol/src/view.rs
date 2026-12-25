@@ -407,7 +407,7 @@ pub struct RunReport {
     pub spent: Spend,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failures: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, rename = "goal", skip_serializing_if = "Option::is_none")]
     pub objective: Option<crate::ObjectiveView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept: Option<crate::KeptView>,

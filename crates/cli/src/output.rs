@@ -7,7 +7,7 @@ use protocol::{
 use serde::Serialize;
 use std::io::{ErrorKind as Io, Write};
 
-const JSON_VERSION: u32 = 1;
+const JSON_VERSION: u32 = 2;
 
 pub(crate) fn emit(text: std::fmt::Arguments<'_>) {
     let mut out = std::io::stdout();
