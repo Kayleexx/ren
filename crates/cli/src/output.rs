@@ -329,7 +329,7 @@ pub(crate) fn claims_an_action(answer: &str) -> bool {
     static CLAIM: LazyLock<Option<Regex>> = LazyLock::new(|| {
         Regex::new(concat!(
             r"(?i-u)\b(?:i|i've|i have) (?:just |also |now |then |successfully )*",
-            r"(?:ran|re-?ran|executed|compiled|edited|modified|saved|applied|committed|created)\b",
+            r"(?:ran|re-?ran|executed|compiled|edited|modified|applied|committed|created)\b",
             r"|\b(?:i've|i have) (?:just |also |now |successfully )*(?:re-?)?run\b",
             r"|\btests? (?:has |have |all |now |suite )*(?:passed|succeeded)\b",
             r"|\ball (?:\d+ |the |of the )*tests? (?:now )?pass\b",
