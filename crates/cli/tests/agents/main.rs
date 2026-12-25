@@ -141,7 +141,7 @@ impl Ren {
     fn history_of(&self, agent: &str) -> TestResult<Vec<(Role, String, Vec<String>)>> {
         let lock = DataDir::resolve(Some(self.data()), |_| None)?.lock()?;
         let (mut database, _) = Database::open(&lock)?;
-        let workspace = database.resolve(&fs::canonicalize(self.work())?, true)?;
+        let workspace = database.resolve(&fs::canonicalize(self.work())?)?;
         Ok(database
             .conversation(workspace.id, &AgentName::try_from(agent.to_owned())?)?
             .into_iter()

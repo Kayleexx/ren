@@ -35,7 +35,9 @@ pub(super) fn draw(app: &App, setup: &Setup, theme: &Theme, frame: &mut Frame<'_
     ])
     .areas(inner);
 
-    let title = if app.workspace.is_none() {
+    let title = if matches!(setup.step, Step::Folder { .. }) {
+        "new folder"
+    } else if app.workspace.is_none() {
         "first launch"
     } else {
         "model setup"
@@ -104,6 +106,10 @@ fn footer(setup: &Setup, theme: &Theme, width: u16, first: bool) -> Line<'static
         Step::Confirm(_) => (
             format!("d details {sep} esc choose another model"),
             "enter start",
+        ),
+        Step::Folder { .. } => (
+            format!("{} select {sep} esc quit", g.arrows),
+            "enter continue",
         ),
         Step::Place { .. } if first => (
             format!("{} select {sep} esc quit", g.arrows),
@@ -292,6 +298,31 @@ fn step_lines(
         lines.push(Line::styled(question, theme.strong));
     };
     match &setup.step {
+        Step::Folder { index, known } => {
+            heading(&mut lines, "use ren in this folder?");
+            lines.extend(text(
+                &app.directory.display().to_string(),
+                theme.accent,
+                width,
+            ));
+            lines.push(Line::default());
+            let model = known.model.describe();
+            let reads = if known.model.is_local() {
+                "Agents can read the files in it. They stay on this machine.".to_owned()
+            } else {
+                "Agents can read the files in it. What they read is sent to that server.".to_owned()
+            };
+            let choices = [
+                (format!("Yes, with {model}"), reads),
+                (
+                    "Yes, with another model".to_owned(),
+                    "Pick a model just for this folder.".to_owned(),
+                ),
+            ];
+            for (i, (title, about)) in choices.iter().enumerate() {
+                lines.extend(theme.choice(i == *index, title, about, width));
+            }
+        }
         Step::Place { index } => {
             heading(&mut lines, "where should your agents think?");
             let described = room >= 12;

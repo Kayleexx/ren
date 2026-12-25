@@ -28,22 +28,19 @@ impl Context {
         !self.cli.json && io::stdin().is_terminal() && io::stdout().is_terminal()
     }
 
-    /// The directory used to pick a workspace, and whether the user named it.
-    pub(crate) fn directory(&self) -> Result<(std::path::PathBuf, bool), ClientError> {
-        let explicit = self.cli.workspace.is_some();
+    /// The directory used to pick a workspace.
+    pub(crate) fn directory(&self) -> Result<std::path::PathBuf, ClientError> {
         let directory = match &self.cli.workspace {
             Some(path) => path.clone(),
             None => std::env::current_dir()?,
         };
-        Ok((std::fs::canonicalize(directory)?, explicit))
+        std::fs::canonicalize(&directory)
+            .map_err(|error| usage(format!("cannot open {}: {error}", directory.display())))
     }
 
     pub(crate) async fn resolve(&self) -> Result<WorkspaceView, ClientError> {
-        let (directory, explicit) = self.directory()?;
-        let request = Request::Resolve {
-            directory,
-            explicit,
-        };
+        let directory = self.directory()?;
+        let request = Request::Resolve { directory };
         expect_reply!(self.client.call(request).await, Workspace)
     }
 
@@ -58,7 +55,7 @@ impl Context {
                 Err(ClientError::Refused(ErrorBody {
                     kind: body.kind,
                     message: format!(
-                        "{}. Run `ren` in a terminal, or `ren settings --model <name>`",
+                        "{}. Run `ren` there to use it, or `ren settings --model <name>`",
                         body.message
                     ),
                 }))

@@ -11,7 +11,7 @@ use super::{
     permissions::{Ask, Permissions},
     pet::{Act, Facts, Pet},
     prefs::Prefs,
-    setup::{Hidden, Setup},
+    setup::{Hidden, Setup, Step},
     tasks::{self, TaskPage},
     welcome,
 };
@@ -278,6 +278,15 @@ impl App {
 
     pub(super) fn onboard(&mut self) {
         self.overlay = Some(Overlay::Setup(Box::new(Setup::new())));
+    }
+
+    pub(super) fn new_folder(&mut self, known: WorkspaceView) {
+        let mut setup = Setup::new();
+        setup.step = Step::Folder {
+            index: 0,
+            known: Box::new(known),
+        };
+        self.overlay = Some(Overlay::Setup(Box::new(setup)));
     }
 
     /// Something needs a model that is not set up yet.

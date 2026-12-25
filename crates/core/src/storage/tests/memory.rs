@@ -93,7 +93,7 @@ fn lexical_order_is_independent_of_other_workspaces_and_private_notes() -> Outco
     another(&mut db, workspace, "sora", 90)?;
     let path = temp.path().join("project-b");
     std::fs::create_dir(&path)?;
-    let other = db.resolve(&path, true)?.id;
+    let other = db.resolve(&path)?.id;
     db.remember(workspace, &private("postgres", "main")?, request(1))?;
     db.remember(workspace, &private("sqlite", "main")?, request(2))?;
     let run = started(&mut db, workspace, "main", "postgres sqlite", 3)?;

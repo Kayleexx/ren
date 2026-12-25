@@ -250,3 +250,25 @@ fn the_first_command_says_a_background_program_was_started() -> TestResult {
     assert!(!again.contains("rend"), "{again}");
     Ok(())
 }
+
+#[test]
+fn a_copy_of_the_project_is_never_answered_from_the_original() -> TestResult {
+    let ren = Ren::new()?;
+    use_mock(&ren)?;
+    let copy = ren.temp.path().join("copy");
+    fs::create_dir(&copy)?;
+    fs::write(copy.join("storage.toml"), "database = \"Other\"\n")?;
+    let inside = ren.work().join("tree");
+    fs::create_dir(&inside)?;
+    fs::create_dir(ren.work().join(".git"))?;
+    fs::write(inside.join(".git"), "gitdir: /x/.git/worktrees/tree\n")?;
+    for folder in [&copy, &inside] {
+        for arguments in [&["team"][..], &["which database is used?"], &["settings"]] {
+            let output = ren.command(arguments).current_dir(folder).output()?;
+            let told = String::from_utf8(output.stderr)?;
+            assert_eq!(output.status.code(), Some(2), "{arguments:?} {told}");
+            assert!(told.contains(&*folder.to_string_lossy()), "{told}");
+        }
+    }
+    Ok(())
+}

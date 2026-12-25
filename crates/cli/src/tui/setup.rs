@@ -5,7 +5,7 @@ use crate::settings::kind_of;
 use crossterm::event::KeyCode;
 use protocol::{
     Discovery, Download, Endpoint, EnvVarName, Fit, HostedProvider, ModelList, ModelName,
-    ModelReport, ModelSettings, Price, PullProgress, RemoteModel, ServerKind,
+    ModelReport, ModelSettings, Price, PullProgress, RemoteModel, ServerKind, WorkspaceView,
 };
 use std::fmt;
 
@@ -236,6 +236,10 @@ pub(super) fn server_name(server: ServerKind) -> &'static str {
 
 #[derive(Clone, Debug)]
 pub(super) enum Step {
+    Folder {
+        index: usize,
+        known: Box<WorkspaceView>,
+    },
     Place {
         index: usize,
     },
@@ -467,6 +471,17 @@ impl Setup {
 
     pub(super) fn key(&mut self, code: KeyCode) -> Vec<Effect> {
         match &mut self.step {
+            Step::Folder { index, known } => {
+                if move_in(index, code, 2) || code != KeyCode::Enter {
+                    return vec![];
+                }
+                if *index == 0 {
+                    let settings = known.model.clone();
+                    self.forward(Step::Saving);
+                    return vec![Effect::Setup(settings)];
+                }
+                self.forward(Step::Place { index: 0 });
+            }
             Step::Place { index } => {
                 if move_in(index, code, PLACES.len()) || code != KeyCode::Enter {
                     return vec![];

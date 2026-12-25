@@ -492,3 +492,28 @@ fn the_first_screen_says_what_runs_in_the_background_and_how_to_stop_it() -> Tes
     assert!(!screen(&later, 90, 30)?.contains("ren shutdown"));
     Ok(())
 }
+
+#[test]
+fn a_new_folder_is_named_and_asked_about_before_ren_uses_it() -> TestResult {
+    let known = app()?.workspace.ok_or("no workspace")?;
+    let mut app = App::new(Start::Work(None), "/elsewhere/clone".into());
+    app.new_folder(known.clone());
+    let shown = screen(&app, 80, 24)?;
+    for expected in ["use ren in this folder?", "/elsewhere/clone", "Yes, with"] {
+        assert!(shown.contains(expected), "{expected}\n{shown}");
+    }
+    assert!(!shown.contains("/work"), "{shown}");
+    assert!(matches!(
+        press(&mut app, KeyCode::Enter).as_slice(),
+        [Effect::Setup(model)] if *model == known.model
+    ));
+
+    app.new_folder(known);
+    press(&mut app, KeyCode::Down);
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
+    assert!(screen(&app, 80, 24)?.contains("where should your agents think?"));
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Esc);
+    assert!(app.quit, "nothing is set up without a yes");
+    Ok(())
+}

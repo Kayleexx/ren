@@ -135,7 +135,7 @@ fn mouse(capture: bool) -> io::Result<()> {
 }
 
 pub(crate) async fn run(context: &Context, start: Start) -> Result<(), ClientError> {
-    let (directory, _) = context.directory()?;
+    let directory = context.directory()?;
     let home = !matches!(start, Start::Work(Some(_)));
     let mut app = App::new(start, directory);
     app.home = home;
@@ -156,7 +156,6 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
         )
         .into());
     }
-    let (_, explicit) = context.directory()?;
     let data = context.client.data_dir().to_path_buf();
     let theme_for = |prefs: &prefs::Prefs| {
         theme::Theme::detect(prefs.theme, context.cli.no_color, |name| {
@@ -178,7 +177,10 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
             app.opened(workspace);
         }
         Err(ClientError::Refused(body)) if body.kind == ErrorKind::NotSetUp => {
-            if app.prefs.explore {
+            let known = context.client.call(Request::DefaultWorkspace).await;
+            if let Ok(known) = expect_reply!(known, Workspace) {
+                app.new_folder(known);
+            } else if app.prefs.explore {
                 app.exploring = true;
             } else {
                 app.onboard();
@@ -245,7 +247,7 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
                 }
                 effect => {
                     let pulling = matches!(effect, Effect::Pull(_));
-                    let task = perform(effect, app, context, explicit, &messages);
+                    let task = perform(effect, app, context, &messages);
                     if pulling {
                         download = Some(task);
                     }
@@ -366,7 +368,6 @@ fn perform(
     effect: Effect,
     app: &App,
     context: &Context,
-    explicit: bool,
     messages: &mpsc::Sender<Msg>,
 ) -> AbortHandle {
     let client = context.client.clone();
@@ -394,10 +395,7 @@ fn perform(
             )),
             Effect::Reconnect => Msg::Reconnected(client.ensure_daemon().await),
             Effect::Resolve => {
-                let request = Request::Resolve {
-                    directory,
-                    explicit,
-                };
+                let request = Request::Resolve { directory };
                 Msg::Resolved(expect_reply!(client.call(request).await, Workspace))
             }
             Effect::Submit { id, request } => {

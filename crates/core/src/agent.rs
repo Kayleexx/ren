@@ -404,12 +404,15 @@ impl Runtime {
                     .map_err(storage_error)?;
                 Response::Workspace(view)
             }
-            Request::Resolve {
-                directory,
-                explicit,
-            } => Response::Workspace(
+            Request::Resolve { directory } => Response::Workspace(
                 store
-                    .call(move |db| db.resolve(&directory, explicit))
+                    .call(move |db| db.resolve(&directory))
+                    .await
+                    .map_err(storage_error)?,
+            ),
+            Request::DefaultWorkspace => Response::Workspace(
+                store
+                    .call(|db| db.default_workspace())
                     .await
                     .map_err(storage_error)?,
             ),

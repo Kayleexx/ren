@@ -81,7 +81,7 @@ pub(crate) struct Args {
         help = "Let tasks and reports pass between this agent's model server and others"
     )]
     takes_outside_work: bool,
-    /// Use this workspace when no other one matches
+    /// Offer this folder's model when you open Ren in a new folder
     #[arg(long)]
     default: bool,
     /// Save without contacting the model server
@@ -107,7 +107,7 @@ pub(crate) async fn run(context: &Context, args: Args) -> Result<(), ClientError
         println!("web search saved");
         return Ok(());
     }
-    let (directory, _) = context.directory()?;
+    let directory = context.directory()?;
     if args.inherit {
         return own_model(context, &args, None).await;
     }

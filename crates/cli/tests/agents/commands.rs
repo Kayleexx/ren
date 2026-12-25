@@ -99,12 +99,6 @@ fn agents_routing_and_reserved_words() -> TestResult {
         runs,
         [("main", "--help"), ("main", "memory"), ("sora", "hello")]
     );
-
-    // From an unregistered directory the default workspace applies.
-    let elsewhere = ren.temp.path().join("elsewhere");
-    fs::create_dir(&elsewhere)?;
-    let output = ren.command(&["team"]).current_dir(elsewhere).output()?;
-    assert!(String::from_utf8(output.stdout)?.contains("@sora"));
     Ok(())
 }
 
