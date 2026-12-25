@@ -73,7 +73,9 @@ fn doctor_reports_config_problems_without_printing_secrets() -> TestResult {
     )?;
     let unused = ren(home.path(), &["doctor"])?;
     assert!(unused.status.success(), "{}", text(&unused)?);
-    assert!(text(&unused)?.contains("[model] in config.toml is not used"));
+    assert!(text(&unused)?.contains("config.toml is ignored"));
+    let listed = ren(home.path(), &["work", "--help"])?;
+    assert!(!text(&listed)?.contains("is ignored"));
     Ok(())
 }
 

@@ -208,7 +208,7 @@ fn invalid_config_stops_startup_before_touching_data() -> TestResult {
     let temp = tempfile::tempdir()?;
     let config = temp.path().join(".config/ren/config.toml");
     fs::create_dir_all(config.parent().ok_or("no parent")?)?;
-    fs::write(&config, "[model]\nprovider = \"unknown\"\n")?;
+    fs::write(&config, "unknown = true\n")?;
     let data = temp.path().join("data");
 
     let mut command = rend(&data);

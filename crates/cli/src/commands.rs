@@ -10,12 +10,16 @@ use protocol::{
     AgentName, Budget, Decision, ErrorBody, ErrorKind, Purpose, Request, RunId, TaskText,
     ToolStatus, Update, WorkspaceView, state::RunState,
 };
-use runtime::paths::{self, DataDir};
+use runtime::{
+    config::Config,
+    paths::{self, DataDir},
+};
 use std::io::{self, BufRead, IsTerminal, Write};
 
 pub(crate) struct Context {
     pub client: Client,
     pub cli: Cli,
+    pub warning: Option<String>,
 }
 
 impl Context {
@@ -96,9 +100,20 @@ async fn run(cli: Cli) -> Result<u8, ClientError> {
     let env = |name: &str| std::env::var_os(name);
     let directory = DataDir::resolve(cli.data_dir.clone(), env)?;
     let location = paths::config_path(cli.config.clone(), env)?;
+    let config = Config::load(&location).ok().flatten();
+    let warning = config.and_then(|config| config.warning(&location));
     let client = Client::new(directory, location.explicit.then_some(location.path));
-    let mut context = Context { client, cli };
+    let mut context = Context {
+        client,
+        cli,
+        warning,
+    };
     let command = context.cli.command.take();
+    if command.is_some()
+        && let Some(warning) = &context.warning
+    {
+        eprintln!("{warning}");
+    }
 
     // Handled before anything would start a daemon.
     if matches!(command, Some(Command::Shutdown)) {

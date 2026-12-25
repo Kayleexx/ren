@@ -1,7 +1,7 @@
 //! The optional `config.toml`. Unknown settings are rejected rather than ignored.
 
 use crate::secret::{Secret, redact};
-use protocol::{EnvVarName, ModelSettings};
+use protocol::EnvVarName;
 use serde::Deserialize;
 use std::{ffi::OsString, fs, io, path::PathBuf};
 
@@ -10,7 +10,7 @@ const SECRET_KEYS: [&str; 5] = ["api_key", "apikey", "token", "secret", "passwor
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
-    pub model: Option<ModelSettings>,
+    model: Option<toml::Value>,
 }
 
 /// Reads the credential named by `variable` from `env`.
@@ -89,13 +89,17 @@ impl Config {
                 key,
             })?;
         }
-        let mut config: Self = toml::from_str(&text).map_err(|error| invalid(error, &values))?;
-        if let (Some(ModelSettings::Mock { script }), Some(directory)) =
-            (&mut config.model, path.parent())
-        {
-            *script = directory.join(&script);
-        }
+        let config = toml::from_str(&text).map_err(|error| invalid(error, &values))?;
         Ok(Some(config))
+    }
+
+    pub fn warning(&self, location: &ConfigPath) -> Option<String> {
+        self.model.as_ref().map(|_| {
+            format!(
+                "[model] in {} is ignored; delete it and choose a model with /model",
+                location.path.display()
+            )
+        })
     }
 }
 
@@ -161,35 +165,27 @@ mod tests {
     }
 
     #[test]
-    fn valid_endpoint_config_loads() -> TestResult {
-        let config = load(
-            "[model]\nprovider = \"openai-compatible\"\nname = \"local\"\n\
-             endpoint = \"http://localhost:1234/v1\"\n",
-        )??;
-        assert!(matches!(
-            config.and_then(|config| config.model),
-            Some(ModelSettings::OpenaiCompatible {
-                api_key_env: None,
-                ..
-            })
-        ));
+    fn a_leftover_model_section_is_ignored_and_reported() -> TestResult {
+        let location = ConfigPath {
+            path: "config.toml".into(),
+            explicit: false,
+        };
+        let old = "[model]\nprovider = \"openai-compatible\"\nname = \"local\"\n";
+        let config = load(old)??.ok_or("no config")?;
+        let warning = config.warning(&location).ok_or("silent")?;
+        assert!(warning.contains("is ignored"), "{warning}");
+        let empty = load("")??.ok_or("no config")?;
+        assert_eq!(empty.warning(&location), None);
         Ok(())
     }
 
     #[test]
     fn invalid_configs_are_rejected_without_leaking_secrets() -> TestResult {
-        let openai = "[model]\nprovider = \"openai-compatible\"\nname = \"m\"\n";
         let cases = [
             "[model]\napi_key = \"sk-leak\"\n".to_owned(),
-            "[model]\nprovider = \"sk-leak\"\n".to_owned(),
-            "[model]\nprovider = \"mock\"\nscript = \"a\"\nextra = \"sk-leak\"\n".to_owned(),
             "[memory]\nscope = \"sk-leak\"\n".to_owned(),
-            "model = \"sk-leak\"\n".to_owned(),
             "model = sk-leak\n".to_owned(),
             "[model\nname = \"sk-leak\"\n".to_owned(),
-            format!("{openai}endpoint = \"http://user:sk-leak@host/v1\"\n"),
-            format!("{openai}endpoint = \"ftp://sk-leak\"\n"),
-            format!("{openai}endpoint = \"http://h\"\napi_key_env = \"sk-leak\"\n"),
         ];
         for text in cases {
             let Err(error) = load(&text)? else {
@@ -203,7 +199,7 @@ mod tests {
 
     #[test]
     fn short_values_do_not_mangle_the_message() -> TestResult {
-        let Err(error) = load("[model]\nprovider = \"mock\"\nscript = \"a\"\nextra = 1\n")? else {
+        let Err(error) = load("extra = 1\n")? else {
             return Err("accepted an unknown field".into());
         };
         assert!(

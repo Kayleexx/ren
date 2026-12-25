@@ -75,8 +75,8 @@ fn check_config(report: &mut Report, location: &ConfigPath) {
         Ok(None) => return report.check("config", Ok(format!("none at {path} (optional)"))),
         Err(error) => return report.check("config", Err(invalid(&error))),
     };
-    if config.model.is_some() {
-        println!("      [model] in config.toml is not used; choose a model with /model");
+    if let Some(warning) = config.warning(location) {
+        println!("      {warning}");
     }
 }
 

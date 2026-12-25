@@ -138,6 +138,7 @@ pub(crate) async fn run(context: &Context, start: Start) -> Result<(), ClientErr
     let home = !matches!(start, Start::Work(Some(_)));
     let mut app = App::new(start, directory);
     app.home = home;
+    app.notice.clone_from(&context.warning);
     let ended = session(context, &mut app).await;
     if let Some(workspace) = &app.workspace {
         // Failing to save only repeats the news next time.
