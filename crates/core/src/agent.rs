@@ -7,6 +7,7 @@ use crate::{
     config::resolve_secret,
     credential,
     gate::ServerGates,
+    harness::{Bypass, Held},
     live::Hub,
     model::{MockModel, catalog, local, remote},
     resource::{self, Governor, Sample},
@@ -14,12 +15,12 @@ use crate::{
     secret::Secret,
     storage::Kept,
     storage::{Database, StorageError, Store},
-    tool::{MISSING, Sandbox, references},
+    tool::{MISSING, Sandbox, Tool, references, temporary},
 };
 use protocol::{
-    AgentName, AttachmentView, Endpoint, EnvVarName, ErrorBody, ErrorKind, KeptView, ModelSettings,
-    ModelSpend, OwnModel, Permission, Request, RequestId, Response, RunId, RunView, SearchScope,
-    SearchView, Update, WorkspaceId, state::RunState,
+    AgentName, AttachmentView, Endpoint, EnvVarName, ErrorBody, ErrorKind, KeptView, LeftView,
+    ModelSettings, ModelSpend, OwnModel, Permission, Request, RequestId, Response, RunId, RunView,
+    SearchScope, SearchView, SessionId, UndoView, Update, WorkspaceId, state::RunState,
 };
 use std::{
     collections::HashSet,
@@ -67,6 +68,8 @@ pub(crate) struct Inner {
     pub(crate) unwatched: Mutex<HashSet<RunId>>,
     pub(crate) web: Arc<crate::web::Web>,
     pub(crate) silence: AtomicU64,
+    pub(crate) bypass: Arc<Bypass>,
+    pub(crate) undoing: tokio::sync::Mutex<()>,
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -96,6 +99,29 @@ impl Inner {
             .map_err(storage_error)?
             .root;
         Ok(Sandbox::new(root, self.data_dir.clone()))
+    }
+
+    async fn reconcile_edits(&self) -> Result<(), StorageError> {
+        for open in self.store.call(|db| db.open_edits()).await? {
+            let data_dir = self.data_dir.clone();
+            let (open, standing) = tokio::task::spawn_blocking(move || {
+                let standing = open.standing(&data_dir);
+                (open, standing)
+            })
+            .await
+            .map_err(|_| StorageError::Closed)?;
+            match standing {
+                Ok(standing) => {
+                    self.store
+                        .call(move |db| db.reconcile_edit(&open, standing))
+                        .await?;
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "an interrupted file change could not be checked");
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(crate) async fn sandbox_for(
@@ -144,6 +170,11 @@ impl Inner {
             self.fetch_pages(workspace, kept, boxes, max_age).await?;
         let at = SystemClock.now();
         let unwatched = lock(&self.unwatched).clone();
+        let latest = self
+            .store
+            .call(move |db| db.latest_edits(workspace))
+            .await
+            .map_err(storage_error)?;
         let views = tokio::task::spawn_blocking(move || {
             let mut seen = seen;
             kept.into_iter()
@@ -152,7 +183,7 @@ impl Inner {
                     if let Some(place) = crate::kept::closed(&sandbox, &kept) {
                         return crate::kept::unread(kept, place, at);
                     }
-                    let mut view = crate::kept::check(&sandbox, kept, &mut seen, at);
+                    let mut view = crate::kept::check(&sandbox, kept, &mut seen, &latest, at);
                     view.unwatched = unwatched.contains(&view.run);
                     view
                 })
@@ -245,6 +276,36 @@ impl Inner {
     }
 }
 
+#[derive(Debug)]
+pub struct Bypassing {
+    _held: Held,
+    runtime: Runtime,
+    workspace: WorkspaceId,
+    agent: AgentName,
+    session: SessionId,
+}
+
+impl Bypassing {
+    pub async fn ended(&self) {
+        let inner = &self.runtime.inner;
+        let mut changes = inner.store.changes();
+        loop {
+            let (workspace, agent) = (self.workspace, self.agent.clone());
+            let now = inner
+                .store
+                .call(move |db| db.conversation_of(workspace, &agent))
+                .await;
+            if now.ok() != Some(self.session) {
+                return;
+            }
+            tokio::select! {
+                () = inner.shutdown.cancelled() => return,
+                changed = changes.changed() => if changed.is_err() { return },
+            }
+        }
+    }
+}
+
 impl Runtime {
     pub fn fail_silent_models_after(&self, silence: Duration) {
         let silence = silence.as_millis() as u64;
@@ -282,8 +343,11 @@ impl Runtime {
                 unwatched: Mutex::default(),
                 web: Arc::default(),
                 silence: AtomicU64::new(SILENCE.as_millis() as u64),
+                bypass: Arc::default(),
+                undoing: tokio::sync::Mutex::default(),
             }),
         };
+        runtime.inner.reconcile_edits().await?;
         for agent in runtime.inner.store.call(Database::recover).await? {
             runtime.inner.wake(agent);
         }
@@ -333,7 +397,10 @@ impl Runtime {
     ) -> Result<Response, ErrorBody> {
         let store = &self.inner.store;
         let response = match request {
-            Request::Status | Request::Follow { .. } | Request::Pull { .. } => {
+            Request::Status
+            | Request::Follow { .. }
+            | Request::Pull { .. }
+            | Request::Bypass { .. } => {
                 return Err(refuse(ErrorKind::Protocol, "not a service request"));
             }
             // The connection that asked stops the process once it has replied.
@@ -589,6 +656,13 @@ impl Runtime {
                     .map_err(storage_error)?;
                 Response::Run(view)
             }
+            Request::Diff { operation } => Response::Diff(Box::new(
+                store
+                    .call(move |db| db.diff(operation))
+                    .await
+                    .map_err(storage_error)?,
+            )),
+            Request::Undo { run } => Response::Undone(self.undo(run).await?),
             Request::Auto { run, on } => {
                 store
                     .call(move |db| db.set_auto(run, on))
@@ -851,6 +925,77 @@ impl Runtime {
             }
         };
         Ok(response)
+    }
+
+    pub async fn bypass(
+        &self,
+        workspace: WorkspaceId,
+        agent: AgentName,
+    ) -> Result<Bypassing, ErrorBody> {
+        let name = agent.clone();
+        let (session, denied) = self
+            .inner
+            .store
+            .call(move |db| {
+                let rules = db.permissions(workspace, &name)?;
+                let denied = rules.iter().any(|rule| {
+                    rule.tool == Tool::EditFiles.name() && rule.permission == Permission::Deny
+                });
+                Ok((db.conversation_of(workspace, &name)?, denied))
+            })
+            .await
+            .map_err(storage_error)?;
+        if denied {
+            let why = format!("@{agent} may not change files; allow that first");
+            return Err(refuse(ErrorKind::InvalidInput, why));
+        }
+        Ok(Bypassing {
+            _held: self.inner.bypass.hold(session),
+            runtime: self.clone(),
+            workspace,
+            agent,
+            session,
+        })
+    }
+
+    async fn undo(&self, run: RunId) -> Result<UndoView, ErrorBody> {
+        let inner = Arc::clone(&self.inner);
+        let undoing = tokio::spawn(async move {
+            let _one = inner.undoing.lock().await;
+            let mut view = UndoView::default();
+            for open in inner.store.call(move |db| db.undoable(run)).await? {
+                let operation = open.operation;
+                if !inner.store.call(move |db| db.start_undo(operation)).await? {
+                    continue;
+                }
+                let path = open.change.path.clone();
+                let sandbox = Sandbox::new(open.root, inner.data_dir.clone());
+                let spare = temporary(&operation.to_string());
+                let undone =
+                    tokio::task::spawn_blocking(move || sandbox.revert(&open.change, &spare))
+                        .await
+                        .map_err(|_| StorageError::Closed)?;
+                let done = undone.is_ok();
+                inner
+                    .store
+                    .call(move |db| db.settle_undo(operation, done))
+                    .await?;
+                let left = view.left.iter().any(|left| left.path == path);
+                match undone {
+                    Err(why) if !left => {
+                        view.undone.retain(|earlier| *earlier != path);
+                        view.left.push(LeftView { path, why });
+                    }
+                    Ok(()) if !left && !view.undone.contains(&path) => view.undone.push(path),
+                    _ => {}
+                }
+            }
+            Ok(view)
+        });
+        undoing
+            .await
+            .map_err(|error| refuse(ErrorKind::Storage, error))?
+            .map_err(storage_error)
     }
 
     async fn graph_evidence(

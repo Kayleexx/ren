@@ -232,6 +232,7 @@ words!(
     /// The user's answer. `Happened` and `DidNotHappen` answer an unknown outcome.
     Decision {
         AllowOnce => "allow_once",
+        AllowTask => "allow_task",
         AllowAlways => "allow_always",
         Deny => "deny",
         Happened => "happened",
@@ -263,6 +264,39 @@ pub struct ApprovalView {
     pub kind: ApprovalKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit: Option<EditView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditView {
+    pub path: String,
+    pub added: u32,
+    pub removed: u32,
+    pub creates: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk: Option<String>,
+    #[serde(default)]
+    pub undone: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiffView {
+    pub edit: EditView,
+    pub first: u32,
+    pub diff: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UndoView {
+    pub undone: Vec<String>,
+    pub left: Vec<LeftView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftView {
+    pub path: String,
+    pub why: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -411,4 +445,6 @@ pub struct RunReport {
     pub objective: Option<crate::ObjectiveView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept: Option<crate::KeptView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edits: Vec<EditView>,
 }

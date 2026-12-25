@@ -220,7 +220,7 @@ async fn next_time(at: Option<Instant>) {
     }
 }
 
-fn remote(path: &std::path::Path) -> bool {
+pub(crate) fn remote(path: &std::path::Path) -> bool {
     const SHARED: [u64; 7] = [
         0x6969,
         0x517B,

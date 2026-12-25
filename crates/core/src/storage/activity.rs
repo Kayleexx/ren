@@ -121,8 +121,10 @@ impl Database {
 
     fn approvals(&self, filter: &str, value: &str) -> Result<Vec<ApprovalView>, StorageError> {
         let mut statement = self.connection.prepare(&format!(
-            "SELECT p.operation_id, p.run_id, a.name, o.tool, o.arguments_json, p.kind, r.config_json
+            "SELECT p.operation_id, p.run_id, a.name, o.tool, o.arguments_json, p.kind, r.config_json,
+                    e.path, e.added, e.removed, e.before_hash IS NULL AS creates, e.risk, e.state
              FROM approvals p JOIN tool_operations o ON o.id = p.operation_id
+             LEFT JOIN edits e ON e.operation_id = o.id
              JOIN runs r ON r.id = p.run_id JOIN sessions s ON s.id = r.session_id
              JOIN agents a ON a.id = s.agent_id
              WHERE p.status = 'pending' AND {filter} ORDER BY p.rowid LIMIT 50"
@@ -142,6 +144,7 @@ impl Database {
                 .and_then(|root| crate::tool::outside(std::path::Path::new(root), &arguments));
             approvals.push(ApprovalView {
                 folder,
+                edit: super::edits::listed(row)?,
                 operation: parse_id(row.get(0)?)?,
                 run: parse_id(row.get(1)?)?,
                 agent: AgentName::try_from(name.clone()).map_err(|_| StorageError::Value(name))?,
@@ -208,6 +211,7 @@ impl Database {
         )?;
         Ok(RunReport {
             kept: self.verdict(run)?,
+            edits: self.edits_of(run)?,
             redone,
             reason,
             repairs: self.repairs(run)?,

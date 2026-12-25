@@ -40,6 +40,10 @@ impl Database {
         if on && self.run(run).is_ok() && self.local_model(run)?.is_none() {
             return Err(StorageError::rejected(ErrorKind::InvalidInput, HOSTED));
         }
+        if on && !self.edits_of(run)?.is_empty() {
+            let why = "it changed files, so it only runs again when you press r";
+            return Err(StorageError::rejected(ErrorKind::InvalidInput, why));
+        }
         self.write(|tx| {
             let changed = tx.execute(
                 "UPDATE kept SET auto = ?2, blocked = NULL WHERE run_id = ?1",

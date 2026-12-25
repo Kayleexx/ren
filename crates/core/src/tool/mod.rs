@@ -1,11 +1,12 @@
-//! Registered tools. None changes anything outside Ren; any other name is never executed.
+//! Registered tools. Only `edit_file` and `create_file` change anything outside Ren; any other
+//! name is never executed.
 
 mod calc;
 pub(crate) mod evidence;
 mod files;
 
-pub(crate) use files::{MISSING, folder_of, full, outside};
-pub use files::{Reference, Sandbox, references};
+pub(crate) use files::{CHANGED, MISSING, Standing, folder_of, full, outside, temporary};
+pub use files::{Change, Reference, Sandbox, Staged, references};
 
 use crate::model::{ToolCall, ToolSpec};
 use protocol::Permission;
@@ -22,7 +23,7 @@ pub enum Effect {
     ReadOnly,
     /// Changes only Ren's own database, in one transaction keyed by the operation.
     Internal,
-    /// Reaches outside Ren. Never replayed when its outcome is unknown. No shipped tool does.
+    /// Reaches outside Ren. Never replayed when its outcome is unknown.
     External,
 }
 
@@ -55,6 +56,9 @@ pub enum Tool {
     StopHelper,
     WebSearch,
     WebFetch,
+    EditFile,
+    CreateFile,
+    EditFiles,
 }
 
 impl Tool {
@@ -85,6 +89,9 @@ impl Tool {
             Self::StopHelper => "stop_helper",
             Self::WebSearch => "web_search",
             Self::WebFetch => "web_fetch",
+            Self::EditFile => "edit_file",
+            Self::CreateFile => "create_file",
+            Self::EditFiles => "edit_files",
         }
     }
 
@@ -99,6 +106,7 @@ impl Tool {
             | Self::WebFetch => Effect::ReadOnly,
             Self::Calculate | Self::Sha256 => Effect::Pure,
             Self::Delegate | Self::Remember | Self::Progress | Self::StopHelper => Effect::Internal,
+            Self::EditFile | Self::CreateFile | Self::EditFiles => Effect::External,
         }
     }
 
@@ -106,7 +114,7 @@ impl Tool {
     /// asked about first, and shared notes are closed until the user opens them.
     pub const fn default_permission(self) -> Permission {
         match self {
-            Self::Delegate => Permission::Ask,
+            Self::Delegate | Self::EditFile | Self::CreateFile | Self::EditFiles => Permission::Ask,
             Self::SharedMemory => Permission::Deny,
             _ => Permission::Allow,
         }
@@ -174,7 +182,20 @@ impl Tool {
                         "topics": { "type": "array", "items": { "type": "string" } } }),
                 json!(["content"]),
             ),
-            Self::SharedMemory => ("", json!({}), json!([])),
+            Self::SharedMemory | Self::EditFiles => ("", json!({}), json!([])),
+            Self::EditFile => (
+                "Replace text in a project file you have read. The user may be asked first.",
+                json!({ "path": path,
+                        "old": { "type": "string",
+                                 "description": "exact current text, found once, no line numbers" },
+                        "new": { "type": "string" } }),
+                json!(["path", "old", "new"]),
+            ),
+            Self::CreateFile => (
+                "Make a new project file. The user may be asked first.",
+                json!({ "path": path, "content": { "type": "string" } }),
+                json!(["path", "content"]),
+            ),
             Self::Progress => (
                 "Record requirements, several at once; mark each done with evidence, or blocked or \
                  dropped with why. Notes outlast old results.",
@@ -212,11 +233,19 @@ impl Tool {
 
     pub const WEB: [Self; 2] = [Self::WebSearch, Self::WebFetch];
 
+    pub const EDIT: [Self; 2] = [Self::EditFile, Self::CreateFile];
+
+    pub const fn edits(self) -> bool {
+        matches!(self, Self::EditFile | Self::CreateFile)
+    }
+
     pub fn named(name: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
             .chain(Self::OBJECTIVE)
             .chain(Self::WEB)
+            .chain(Self::EDIT)
+            .chain([Self::EditFiles])
             .find(|tool| tool.name() == name)
     }
 }
@@ -311,6 +340,41 @@ struct Hash {
     text: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Edit {
+    path: String,
+    old: String,
+    new: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Create {
+    path: String,
+    content: String,
+}
+
+pub(crate) fn stage(
+    sandbox: &Sandbox,
+    call: &ToolCall,
+    seen: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<Staged, String> {
+    if call.name == Tool::CreateFile.name() {
+        let args: Create = arguments(call)?;
+        return sandbox.stage_create(&args.path, &args.content);
+    }
+    let args: Edit = arguments(call)?;
+    let path = sandbox.editable(&args.path)?;
+    let staged = sandbox.stage_edit(&path, &args.old, &args.new);
+    seen(&path)?;
+    let staged = staged?;
+    match &staged.change.before {
+        Some(before) if !sandbox.holds(&path, before) => Err(CHANGED.to_owned()),
+        _ => Ok(staged),
+    }
+}
+
 fn arguments<T: DeserializeOwned>(call: &ToolCall) -> Result<T, String> {
     if !call.arguments.is_object() {
         return Err("arguments must be a JSON object".to_owned());
@@ -355,7 +419,10 @@ pub fn execute(sandbox: &Sandbox, call: &ToolCall, limit: usize) -> Result<Strin
         | Tool::Progress
         | Tool::StopHelper
         | Tool::WebSearch
-        | Tool::WebFetch => {
+        | Tool::WebFetch
+        | Tool::EditFile
+        | Tool::CreateFile
+        | Tool::EditFiles => {
             return Err(format!("`{}` is not run here", call.name));
         }
         Tool::ListFiles => {
@@ -451,6 +518,11 @@ mod size {
             web += serde_json::to_string(&tool.spec())?.len();
         }
         assert!(web < 500, "{web} characters");
+        let mut edit = 0;
+        for tool in Tool::EDIT {
+            edit += serde_json::to_string(&tool.spec())?.len();
+        }
+        assert!(edit < 700, "{edit} characters");
         Ok(())
     }
 }

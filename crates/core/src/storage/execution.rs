@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     model::{Message, ModelResponse, ToolCall},
-    tool::Effect,
+    tool::{Effect, Staged, Tool},
 };
 use protocol::{
     AgentName, AttemptId, EventKind, InvocationId, ModelSettings, OperationId, Role, RunId,
@@ -80,6 +80,8 @@ pub struct ToolRequest {
     pub tool: Option<&'static str>,
     pub effect: Effect,
     pub refusal: Option<String>,
+    pub edit: Option<Box<Staged>>,
+    pub bypass: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -329,6 +331,9 @@ impl Database {
                 if record.status != OperationState::Intent {
                     return Err(StorageError::Superseded);
                 }
+                if let Some(edit) = &request.edit {
+                    super::edits::propose(tx, execution.run, record.id, edit)?;
+                }
                 let gate = if let Some(refusal) = request.refusal {
                     refuse(tx, execution, record.id, &request.call.id, &refusal)?;
                     Gate::Refused
@@ -346,14 +351,18 @@ impl Database {
                     refuse(tx, execution, record.id, &request.call.id, &refusal)?;
                     Gate::Refused
                 } else if let Some(tool) = request.tool {
-                    match authorize_in(tx, execution, record.id, tool)? {
+                    match authorize_in(tx, execution, record.id, tool, request.bypass)? {
                         Authorization::Allowed => Gate::Run(record.id),
                         Authorization::Asked => Gate::Asked,
                         Authorization::Outdated(reason) => Gate::Outdated(reason),
                         Authorization::Revoked => Gate::Revoked,
                         Authorization::Denied => {
+                            let edits = Tool::named(tool).is_some_and(Tool::edits);
                             let refusal = match super::folders::wanted(tx, &record.id.to_string())?
                             {
+                                _ if edits => super::edits::closed(tx, execution.run)?
+                                    .unwrap_or("this agent is not allowed to change files")
+                                    .to_owned(),
                                 Some(folder) => {
                                     format!("this agent is not allowed to read {folder}")
                                 }
@@ -444,6 +453,7 @@ fn record_intent(
         "INSERT INTO approvals SELECT ?1, run_id, kind, status, created_at FROM approvals
          WHERE kind = 'permission' AND status = 'allowed' AND operation_id = (
              SELECT id FROM tool_operations WHERE invocation_id = ?2 AND call_id = ?3
+                 AND tool NOT IN ('edit_file', 'create_file')
                  AND superseded = 1 ORDER BY rowid DESC LIMIT 1)",
         params![id.to_string(), invocation.to_string(), call.id],
     )?;
@@ -460,6 +470,8 @@ fn repeats(tx: &Tx<'_>, execution: &Execution, call: &ToolCall) -> Result<u32, S
          WHERE o.task_id = ?1 AND o.tool = ?2 AND substr(o.arguments_json, 1, 160) = substr(?3, 1, 160)
          AND o.arguments_json = ?3 AND o.superseded = 0 AND o.folded = 0
          AND instr(coalesce(o.outcome_json, ''), ?5) != 2
+         AND (?6 OR o.rowid > coalesce((SELECT max(e.written) FROM edits e
+             WHERE e.run_id = ?4 AND e.state = 'written'), 0))
          AND NOT EXISTS (SELECT 1 FROM session_messages m
              WHERE m.invocation_id = o.invocation_id AND (m.superseded = 1
                  OR m.seq <= coalesce((SELECT resumed FROM objectives WHERE run_id = ?4), 0)))",
@@ -468,7 +480,8 @@ fn repeats(tx: &Tx<'_>, execution: &Execution, call: &ToolCall) -> Result<u32, S
             call.name,
             call.arguments.to_string(),
             execution.run.to_string(),
-            format!("error: {EXCESS_CALLS}")
+            format!("error: {EXCESS_CALLS}"),
+            Tool::named(&call.name).is_some_and(Tool::edits)
         ],
         |row| row.get(0),
     )?)

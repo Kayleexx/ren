@@ -124,6 +124,7 @@ fn download(name: &str, fit: Fit, recommended: bool) -> Download {
 
 fn report(run: protocol::RunView) -> Box<protocol::RunReport> {
     Box::new(protocol::RunReport {
+        edits: Vec::new(),
         kept: None,
         redone: 0,
         reason: None,
@@ -340,6 +341,7 @@ fn asked(app: &mut App) -> TestResult {
         proposals: 0,
         cursor: protocol::EventCursor(5),
         approvals: vec![protocol::ApprovalView {
+            edit: None,
             folder: None,
             operation: protocol::OperationId::new(Uuid::from_u128(9)),
             run: RunId::new(Uuid::from_u128(1)),

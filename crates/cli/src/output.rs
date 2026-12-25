@@ -341,6 +341,7 @@ mod tests {
                 holding,
                 changed: vec!["app.conf".to_owned()],
                 quote: quote.map(str::to_owned),
+                by: Vec::new(),
             }],
             checked_at: Timestamp(0),
             unwatched: false,

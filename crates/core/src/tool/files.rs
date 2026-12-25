@@ -1,13 +1,16 @@
-//! Read-only file access confined to the workspace root.
+//! File access confined to the workspace root.
 //!
 //! Paths are opened with `openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS)`, so the kernel itself
 //! refuses escapes without a check-then-open race. Hidden and credential-like names are refused.
 
+mod edit;
 mod ignore;
 mod known;
 mod mask;
 mod stream;
 
+pub(crate) use edit::{CHANGED, Standing, temporary};
+pub use edit::{Change, Staged};
 use protocol::FileHit;
 use regex::bytes::{Regex, RegexBuilder};
 use rustix::fs::{CWD, Dir, FileType, Mode, OFlags, ResolveFlags, openat, openat2};

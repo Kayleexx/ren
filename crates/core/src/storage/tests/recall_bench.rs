@@ -213,6 +213,8 @@ async fn batches(store: Store, run: Execution) -> Result<[Samples; 2], StorageEr
                         tool: Some("read_file"),
                         effect: Effect::ReadOnly,
                         refusal: None,
+                        edit: None,
+                        bypass: false,
                     })
                     .collect();
                 let calls = requests.iter().map(|r| r.call.clone()).collect();

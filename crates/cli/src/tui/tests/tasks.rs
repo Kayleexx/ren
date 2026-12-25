@@ -264,6 +264,7 @@ fn a_repair_is_shown_from_the_record_and_a_redone_helper_is_listed_once() -> Tes
         action,
     };
     let report = protocol::RunReport {
+        edits: Vec::new(),
         kept: None,
         run: parent,
         attempts: 1,
@@ -484,6 +485,7 @@ fn each_answer_offers_to_be_kept_and_one_key_redoes_a_changed_one() -> TestResul
                 holding: protocol::Holding::Broken,
                 changed: Vec::new(),
                 quote: None,
+                by: Vec::new(),
             }],
             checked_at: Timestamp(0),
             unwatched: false,
@@ -515,6 +517,7 @@ fn each_answer_offers_to_be_kept_and_one_key_redoes_a_changed_one() -> TestResul
                 holding: protocol::Holding::Changed,
                 changed: vec!["note.txt".to_owned()],
                 quote: None,
+                by: Vec::new(),
             }],
             checked_at: Timestamp(0),
             unwatched: false,

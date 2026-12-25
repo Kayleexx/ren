@@ -157,6 +157,16 @@ pub enum Request {
         operation: OperationId,
         decision: Decision,
     },
+    Diff {
+        operation: OperationId,
+    },
+    Undo {
+        run: RunId,
+    },
+    Bypass {
+        workspace: WorkspaceId,
+        agent: AgentName,
+    },
     Auto {
         run: RunId,
         on: bool,
@@ -279,5 +289,7 @@ pub enum Response {
     Attachments(Vec<AttachmentView>),
     /// A note was forgotten, along with this many experiences derived from it.
     Forgotten(u32),
+    Diff(Box<crate::DiffView>),
+    Undone(crate::UndoView),
     Done,
 }

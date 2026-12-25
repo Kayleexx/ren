@@ -1,4 +1,4 @@
-use super::{Database, RunConfig, StorageError, Tx, needle, objective, parse_id};
+use super::{Database, OwnEdit, RunConfig, StorageError, Tx, edits, needle, objective, parse_id};
 use protocol::{
     AgentName, BrokenView, ErrorKind, EventKind, Holding, KeptView, RunId, WorkspaceId,
     state::RunState,
@@ -17,6 +17,7 @@ pub struct Read {
     pub tool: String,
     pub arguments: String,
     pub before: String,
+    pub edited: Vec<OwnEdit>,
 }
 
 #[derive(Clone, Debug)]
@@ -109,7 +110,8 @@ fn reads(tx: &Tx<'_>, run: RunId) -> Result<Vec<Read>, StorageError> {
              UNION ALL SELECT r.id, coalesce(t.under, o.call_id) FROM runs r
              JOIN tree t ON r.parent_run = t.id
              JOIN tool_operations o ON o.id = r.parent_operation)
-         SELECT o.call_id, tree.under, o.tool, o.arguments_json, o.outcome_json FROM tree
+         SELECT o.call_id, tree.under, o.tool, o.arguments_json, o.outcome_json, o.rowid
+         FROM tree
          JOIN tasks k ON k.run_id = tree.id JOIN tool_operations o ON o.task_id = k.id
          WHERE o.status = 'succeeded' AND o.superseded = 0
            AND o.tool IN ('list_files', 'read_file', 'search_files', 'web_fetch')
@@ -123,17 +125,20 @@ fn reads(tx: &Tx<'_>, run: RunId) -> Result<Vec<Read>, StorageError> {
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
                 row.get::<_, String>(4)?,
+                row.get::<_, i64>(5)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
+    let own = edits::own(tx, run)?;
     rows.into_iter()
-        .map(|(call, under, tool, arguments, outcome)| {
+        .map(|(call, under, tool, arguments, outcome, at)| {
             Ok(Read {
                 call: call.unwrap_or_default(),
                 under,
                 tool,
                 arguments,
                 before: serde_json::from_str(&outcome)?,
+                edited: edits::later(&own, at),
             })
         })
         .collect()

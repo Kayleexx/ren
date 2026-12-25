@@ -13,6 +13,7 @@ mod copies;
 mod crash;
 mod delegate;
 mod dream;
+mod edits;
 mod events;
 mod execution;
 mod finish;
@@ -51,6 +52,7 @@ pub use attach::{Attached, Step, Unread};
 pub use budget::Limit;
 pub use claim::{LEASE, Next};
 pub use delegate::{MAX_CHILDREN, MAX_DEPTH};
+pub use edits::{Known as KnownFiles, Latest, Open, OwnEdit};
 pub use execution::{
     Committed, EXCESS_CALLS, Entry, Execution, Gate, RunConfig, ToolRecord, ToolRequest,
 };
