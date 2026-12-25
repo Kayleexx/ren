@@ -135,6 +135,7 @@ impl Client {
         }
         // Checked here so the reason reaches the user; the daemon could only log it.
         self.directory.ensure()?;
+        let first = !self.directory.database_path().exists();
         let mut command = Command::new(program);
         command
             .arg("--data-dir")
@@ -155,6 +156,11 @@ impl Client {
         let mut exited = None;
         while Instant::now() < deadline {
             if self.connect().await.is_ok() {
+                if first {
+                    eprintln!(
+                        "started rend, a small background program that does the work; `ren shutdown` stops it"
+                    );
+                }
                 return Ok(());
             }
             // An early exit may mean another client's daemon won; give it a moment to listen.

@@ -435,3 +435,18 @@ fn the_first_welcome_is_read_to_its_end() -> TestResult {
     assert!(shown.contains("/new adds another."), "{shown}");
     Ok(())
 }
+
+#[test]
+fn the_first_screen_says_what_runs_in_the_background_and_how_to_stop_it() -> TestResult {
+    let mut app = App::new(Start::Work(None), "/work".into());
+    app.onboard();
+    for (width, height) in [(130, 40), (90, 30), (80, 24)] {
+        let shown = screen(&app, width, height)?;
+        assert!(shown.contains("rend"), "{shown}");
+        assert!(shown.contains("ren shutdown"), "{shown}");
+    }
+    let mut later = self::app()?;
+    later.onboard();
+    assert!(!screen(&later, 90, 30)?.contains("ren shutdown"));
+    Ok(())
+}

@@ -48,6 +48,8 @@ With a hosted model, your messages, the conversation and any file an agent reads
 
 No model yet? Pick "explore first" to look around.
 
+The first start also starts `rend`, the background program, and says so. `ren shutdown` stops it.
+
 ## Using Ren
 
 Just run `ren` in your project folder. Everything below happens inside that screen.

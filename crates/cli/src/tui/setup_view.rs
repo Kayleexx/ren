@@ -18,6 +18,9 @@ use ratatui::{
     widgets::Paragraph,
 };
 
+const BACKGROUND: &str = "A small background program, rend, is now running. It keeps working when you \
+     close this window. `ren shutdown` stops it.";
+
 pub(super) fn draw(app: &App, setup: &Setup, theme: &Theme, frame: &mut Frame<'_>) {
     let inner = inset(frame.area());
     let width = inner.width;
@@ -306,6 +309,13 @@ fn step_lines(
                     lines.push(Line::default());
                 }
                 lines.extend(theme.choice(i == *index, title, description, width));
+            }
+            if app.workspace.is_none() && !app.exploring {
+                let running = text(BACKGROUND, theme.muted, width);
+                if room > lines.len() + running.len() {
+                    lines.push(Line::default());
+                }
+                lines.extend(running);
             }
             if room >= lines.len() + 3 {
                 lines.push(Line::default());
