@@ -888,7 +888,7 @@ def onboarding():
         for choice in ("Use a local model", "Connect a provider", "Sign in with ChatGPT", "Explore first"):
             assert choice in first, first
         assert "ren team" not in first
-        keys("Down", "Down")
+        keys("Down", "Down", "Down")
         enter()
         shows("no model yet")
         assert composer(screen())[0], "Main must be ready to talk without a model"
