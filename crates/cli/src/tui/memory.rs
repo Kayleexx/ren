@@ -202,12 +202,24 @@ impl MemoryPage {
         self.owner = owners.get(next).cloned();
     }
 
-    pub(super) fn receive(&mut self, loaded: Box<Loaded>) {
+    pub(super) fn receive(&mut self, mut loaded: Box<Loaded>) {
         // A reply to an earlier search is not what is being looked for.
         if loaded.query != self.query
             || loaded.graph.as_ref().map(|(sent, _)| sent) != self.graph_request().as_ref()
         {
             return;
+        }
+        let wanted = self.query.to_lowercase();
+        if let Some((_, graph)) = &mut loaded.graph {
+            graph.claims.retain(|claim| {
+                let said = format!(
+                    "{} {} {}",
+                    claim.subject_label,
+                    claim.predicate.replace('_', " "),
+                    claim.object_label
+                );
+                said.to_lowercase().contains(&wanted)
+            });
         }
         if loaded.detail.is_none() && self.open.is_some() {
             self.open = None;

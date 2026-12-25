@@ -300,3 +300,47 @@ fn the_connections_date_is_typed_as_a_date() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn a_search_also_narrows_the_connections_view() -> TestResult {
+    let mut app = app()?;
+    app.show(View::Memory);
+    remembered(&mut app, MemoryStatus::Current)?;
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Right);
+    app.memory.query = "identity".to_owned();
+    let claim = |object: &str| protocol::ConnectionClaim {
+        memory: MemoryId::new(Uuid::from_u128(7)),
+        subject: "gateway".to_owned(),
+        subject_label: "Gateway".to_owned(),
+        predicate: "depends_on".to_owned(),
+        object: object.to_lowercase(),
+        object_label: object.to_owned(),
+        private: false,
+        valid_from: None,
+        recorded_at: Timestamp(0),
+        revision: 1,
+        recorded_sequence: 1,
+        valid_until: None,
+        conflicting: false,
+        evidence: None,
+    };
+    let ask = app.memory.ask(None);
+    let graph = protocol::ConnectionsView {
+        claims: vec![claim("Identity"), claim("Billing")],
+        lagging: false,
+        limited: false,
+        next: None,
+    };
+    let mut loaded = app.memory.loaded.take().ok_or("nothing loaded")?;
+    loaded.query = "identity".to_owned();
+    loaded.graph = ask.graph.map(|sent| (sent, Box::new(graph)));
+    app.memory.receive(loaded);
+    let shown = screen(&app, 120, 40)?;
+    assert!(
+        shown.contains("Identity") && shown.contains("esc shows all"),
+        "{shown}"
+    );
+    assert!(!shown.contains("Billing"), "{shown}");
+    Ok(())
+}

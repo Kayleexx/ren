@@ -149,7 +149,7 @@ A note belongs to one agent unless you share it. Forgetting also removes it from
 graph: gateway=Gateway | depends_on | identity=Identity
 ```
 
-You can use `uses`, `depends_on`, `verifies_with`, `part_of`, `replaces`, `connects_to` and `primary_store`.
+You can use `uses`, `depends_on`, `verifies_with`, `part_of`, `replaces`, `connects_to` and `primary_store`. A search typed with `/` on the notes also narrows this view; `esc` shows everything again.
 
 ### Models and settings
 

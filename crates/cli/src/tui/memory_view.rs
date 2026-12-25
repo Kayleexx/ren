@@ -573,6 +573,10 @@ fn detail(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
             lines.push(Line::styled(error, theme.muted));
         }
         if let Some(graph) = page.connections() {
+            if !page.query.is_empty() {
+                let said = format!("only what mentions \"{}\" · esc shows all", page.query);
+                lines.push(Line::styled(said, theme.attention));
+            }
             let arrow = if theme.unicode { "→" } else { "->" };
             if area.width >= 64
                 && area.height >= 18
