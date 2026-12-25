@@ -3,8 +3,8 @@
 use crate::client::{Client, ClientError, expect_reply};
 use protocol::{ErrorCategory, ModelSettings, Request};
 use runtime::{
-    config::{Config, ConfigPath, resolve_secret},
-    model::{self, MockModel},
+    config::{Config, ConfigPath},
+    model,
     paths::{self, DataDir},
     resource,
     storage::{Database, Inspection, SCHEMA_VERSION},
@@ -75,26 +75,9 @@ fn check_config(report: &mut Report, location: &ConfigPath) {
         Ok(None) => return report.check("config", Ok(format!("none at {path} (optional)"))),
         Err(error) => return report.check("config", Err(invalid(&error))),
     };
-    let model = match config.model {
-        None => Ok("not configured".to_owned()),
-        Some(ModelSettings::Mock { script }) => fs::read_to_string(&script)
-            .map_err(|error| invalid(&format!("{}: {error}", script.display())))
-            .and_then(|text| MockModel::from_json(&text).map_err(|error| invalid(&error)))
-            .map(|_| "mock (scripted, not a live model)".to_owned()),
-        Some(model) => {
-            let summary = format!("{} (connectivity not tested)", model.describe());
-            match model {
-                ModelSettings::OpenaiCompatible {
-                    api_key_env: Some(variable),
-                    ..
-                } => resolve_secret(&variable, |name| env::var_os(name))
-                    .map(|_| format!("{summary}, key from ${}", variable.as_str()))
-                    .map_err(|error| invalid(&error)),
-                _ => Ok(summary),
-            }
-        }
-    };
-    report.check("model", model);
+    if config.model.is_some() {
+        println!("      [model] in config.toml is not used; choose a model with /model");
+    }
 }
 
 async fn check_data(report: &mut Report, directory: &DataDir) {
@@ -157,15 +140,36 @@ async fn check_workspace_model(report: &mut Report, directory: &DataDir) {
         .and_then(|here| Database::model_in(&path, &here).map_err(|error| error.to_string()));
     let checked = match found {
         Ok(None) => return,
-        Ok(Some(model)) => model::check(&model)
-            .await
-            .map(|()| model.describe().to_string()),
+        Ok(Some(model)) => {
+            if let Some(line) = contacting(&model) {
+                println!("      {line}");
+            }
+            model::check(&model).await.map(|()| model.describe())
+        }
         Err(error) => Err(error),
     };
     report.check(
         "workspace model",
         checked.map_err(|error| failure(ErrorCategory::Config)(&error)),
     );
+}
+
+fn contacting(model: &ModelSettings) -> Option<String> {
+    let ModelSettings::OpenaiCompatible {
+        endpoint,
+        api_key_env,
+        stored_key,
+        ..
+    } = model
+    else {
+        return None;
+    };
+    let key = match api_key_env {
+        _ if *stored_key => "your key from the desktop keyring".to_owned(),
+        Some(variable) => format!("your key from ${}", variable.as_str()),
+        None => "no key".to_owned(),
+    };
+    Some(format!("contacting {} with {key}", endpoint.url()))
 }
 
 /// Read-only facts about this machine; Ren adapts to them by itself.

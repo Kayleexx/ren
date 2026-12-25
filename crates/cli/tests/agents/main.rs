@@ -283,6 +283,30 @@ fn doctor_checks_the_model_this_folder_actually_uses() -> TestResult {
         "{report}"
     );
 
+    assert!(
+        report.contains(&format!("contacting {endpoint} with no key")),
+        "{report}"
+    );
+
+    ren.ok(&[
+        "settings",
+        "--model",
+        "m1",
+        "--endpoint",
+        &endpoint,
+        "--api-key-env",
+        "REN_TEST_KEY",
+        "--no-verify",
+    ])?;
+    let keyed = ren
+        .command(&["doctor"])
+        .env("REN_TEST_KEY", "sk-not-shown")
+        .output()?;
+    let report = String::from_utf8(keyed.stdout)?;
+    let said = format!("contacting {endpoint} with your key from $REN_TEST_KEY");
+    assert!(report.contains(&said), "{report}");
+    assert!(!report.contains("sk-not-shown"), "{report}");
+
     let (passed, report) = doctor("m2", &endpoint)?;
     assert!(!passed && report.contains("does not list m2"), "{report}");
     assert!(report.contains("/model"), "{report}");

@@ -69,20 +69,11 @@ fn doctor_reports_config_problems_without_printing_secrets() -> TestResult {
     write_config(
         home.path(),
         "[model]\nprovider = \"openai-compatible\"\nname = \"m\"\n\
-         endpoint = \"http://localhost:1/v1\"\napi_key_env = \"TEST_KEY\"\n",
+         endpoint = \"http://localhost:1/v1\"\n",
     )?;
-    let missing = ren(home.path(), &["doctor"])?;
-    assert_eq!(missing.status.code(), Some(2));
-    assert!(text(&missing)?.contains("TEST_KEY is not set"));
-
-    let present = Command::new(env!("CARGO_BIN_EXE_ren"))
-        .env_clear()
-        .env("HOME", home.path())
-        .env("TEST_KEY", "sk-leak")
-        .arg("doctor")
-        .output()?;
-    assert!(present.status.success(), "{}", text(&present)?);
-    assert!(!text(&present)?.contains("sk-leak"));
+    let unused = ren(home.path(), &["doctor"])?;
+    assert!(unused.status.success(), "{}", text(&unused)?);
+    assert!(text(&unused)?.contains("[model] in config.toml is not used"));
     Ok(())
 }
 
