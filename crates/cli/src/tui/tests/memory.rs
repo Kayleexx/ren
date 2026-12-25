@@ -401,3 +401,28 @@ fn a_long_connection_ends_in_an_ellipsis_and_the_chosen_one_is_whole() -> TestRe
     );
     Ok(())
 }
+
+#[test]
+fn an_open_note_shows_a_connection_in_words_without_its_identifiers() -> TestResult {
+    let mut app = app()?;
+    app.show(View::Memory);
+    remembered(&mut app, MemoryStatus::Current)?;
+    let content = "Billing uses PostgreSQL.\ngraph: 019-a=Billing | depends_on | 019-b=PostgreSQL";
+    if let Some(loaded) = &mut app.memory.loaded {
+        loaded.notes[0].content = content.to_owned();
+        if let Some(detail) = &mut loaded.detail {
+            detail.memory.content = content.to_owned();
+        }
+    }
+    press(&mut app, KeyCode::Enter);
+    let shown = screen(&app, 100, 40)?;
+    assert!(
+        shown.contains("connects Billing depends on PostgreSQL"),
+        "{shown}"
+    );
+    assert!(
+        !shown.contains("graph:") && !shown.contains("019-"),
+        "{shown}"
+    );
+    Ok(())
+}

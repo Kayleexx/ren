@@ -37,32 +37,32 @@ pub(super) fn title(content: &str) -> &str {
     first[..end].trim_end_matches(['.', ':', ';'])
 }
 
+fn connection(line: &str) -> Option<String> {
+    let mut parts = line.strip_prefix("graph: ")?.split('|').map(str::trim);
+    let (subject, predicate, object) = (parts.next()?, parts.next()?, parts.next()?);
+    let label = |name: &str| {
+        name.split_once('=')
+            .map_or(name, |(_, label)| label)
+            .to_owned()
+    };
+    Some(format!(
+        "{} {} {}",
+        label(subject),
+        predicate.replace('_', " "),
+        label(object)
+    ))
+}
+
+fn readable(content: &str) -> String {
+    let lines = content.lines().map(|line| {
+        connection(line).map_or_else(|| line.to_owned(), |said| format!("connects {said}"))
+    });
+    lines.collect::<Vec<_>>().join("\n")
+}
+
 fn headline(content: &str, width: usize, ellipsis: &str) -> String {
-    if let Some(graph) = content
-        .lines()
-        .next()
-        .and_then(|line| line.strip_prefix("graph: "))
-    {
-        let mut parts = graph.split('|').map(str::trim);
-        if let (Some(subject), Some(predicate), Some(object)) =
-            (parts.next(), parts.next(), parts.next())
-        {
-            let display = |name: &str| {
-                name.split_once('=')
-                    .map_or(name, |(_, label)| label)
-                    .to_owned()
-            };
-            return fit(
-                &format!(
-                    "{} {} {}",
-                    display(subject),
-                    predicate.replace('_', " "),
-                    display(object)
-                ),
-                width,
-                ellipsis,
-            );
-        }
+    if let Some(said) = content.lines().next().and_then(connection) {
+        return fit(&said, width, ellipsis);
     }
     let title = title(content);
     let cut = fit(title, width, ellipsis);
@@ -835,10 +835,15 @@ fn connections(
     sheet.led(
         &format!("{glyph} "),
         style,
-        title(&detail.memory.content),
+        title(&readable(&detail.memory.content)),
         theme.accent,
     );
-    sheet.led("  ", theme.muted, &detail.memory.content, theme.muted);
+    sheet.led(
+        "  ",
+        theme.muted,
+        &readable(&detail.memory.content),
+        theme.muted,
+    );
     sheet.say(stem, theme.border);
     sheet.lines.push(kit::section(theme, "GIVEN TO"));
     sheet.given_to(detail, Some(app));
@@ -883,13 +888,14 @@ fn note(
         theme.muted,
     );
     sheet.gap();
-    let heading = title(&note.content);
-    if heading.len() < note.content.trim().trim_end_matches('.').len() {
+    let content = readable(&note.content);
+    let heading = title(&content);
+    if heading.len() < content.trim().trim_end_matches('.').len() {
         sheet.say(heading, theme.strong);
         sheet.gap();
-        sheet.say(&note.content, Style::new());
+        sheet.say(&content, Style::new());
     } else {
-        sheet.say(&note.content, theme.strong);
+        sheet.say(&content, theme.strong);
     }
     if !note.topics.is_empty() {
         sheet.gap();
@@ -991,15 +997,21 @@ fn note(
             };
             match older {
                 Some(old) if old.content != revision.content => {
-                    sheet.led(&format!("{rail}- "), theme.error, &old.content, theme.error);
+                    let before = readable(&old.content);
+                    sheet.led(&format!("{rail}- "), theme.error, &before, theme.error);
                     sheet.led(
                         &format!("{rail}+ "),
                         theme.accent,
-                        &revision.content,
+                        &readable(&revision.content),
                         theme.accent,
                     );
                 }
-                _ => sheet.led(&rail, theme.border, &revision.content, Style::new()),
+                _ => sheet.led(
+                    &rail,
+                    theme.border,
+                    &readable(&revision.content),
+                    Style::new(),
+                ),
             }
         }
     }
