@@ -169,7 +169,6 @@ pub struct Sandbox {
     excluded: PathBuf,
     known: Arc<OnceLock<Option<Regex>>>,
     allowed: Arc<Allowed>,
-    linked: ResolveFlags,
 }
 
 impl Sandbox {
@@ -178,7 +177,6 @@ impl Sandbox {
             root,
             excluded,
             allowed: Arc::default(),
-            linked: ResolveFlags::empty(),
             known: Arc::default(),
         }
     }
@@ -312,9 +310,14 @@ impl Sandbox {
             &self.root,
             OFlags::DIRECTORY | OFlags::RDONLY | OFlags::CLOEXEC,
             Mode::empty(),
-            self.linked,
+            ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS,
         )
-        .map_err(|error| format!("cannot open the workspace: {error}"))?;
+        .map_err(|error| match error {
+            rustix::io::Errno::LOOP => {
+                "the project folder is now a link, which is not followed".to_owned()
+            }
+            other => format!("cannot open the workspace: {other}"),
+        })?;
         // NONBLOCK keeps a FIFO from hanging the open.
         openat2(
             &root,
@@ -584,10 +587,7 @@ impl Sandbox {
         };
         let rest = path.strip_prefix(&folder).ok()?.to_str()?;
         let rest = if rest.is_empty() { "." } else { rest };
-        let inner = Self {
-            linked: ResolveFlags::NO_SYMLINKS,
-            ..Self::new(folder.clone(), self.excluded.clone())
-        };
+        let inner = Self::new(folder.clone(), self.excluded.clone());
         Some((folder, rest.to_owned(), inner))
     }
 
@@ -1402,6 +1402,23 @@ mod tests {
                 "{path}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_project_folder_swapped_for_a_link_is_not_followed() -> TestResult {
+        let temp = tempfile::tempdir()?;
+        let (root, other) = (temp.path().join("work"), temp.path().join("other"));
+        for folder in [&root, &other] {
+            fs::create_dir(folder)?;
+            fs::write(folder.join("a.txt"), "plain\n")?;
+        }
+        let sandbox = Sandbox::new(root.clone(), temp.path().join("data"));
+        assert!(sandbox.read("a.txt", None, None, None, 4096).is_ok());
+        fs::remove_dir_all(&root)?;
+        std::os::unix::fs::symlink(&other, &root)?;
+        assert!(sandbox.read("a.txt", None, None, None, 4096).is_err());
+        assert!(sandbox.list(".").is_err());
         Ok(())
     }
 
