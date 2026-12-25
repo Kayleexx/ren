@@ -387,7 +387,7 @@ pub(crate) fn false_claim(answer: &str, changed_files: bool) -> Option<&'static 
     static CHANGED: LazyLock<Option<Regex>> = LazyLock::new(|| {
         Regex::new(concat!(
             r"(?i-u)\b(?:i|i've|i have) (?:just |also |now |then |successfully )*",
-            r"(?:edited|modified|saved|applied|created)\b"
+            r"(?:edited|modified|applied|created)\b"
         ))
         .ok()
     });
