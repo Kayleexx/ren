@@ -228,3 +228,36 @@ fn a_finished_task_offers_undo_and_says_what_was_left_alone() -> TestResult {
     assert!(matches!(effects.as_slice(), [Effect::Undo(_)]));
     Ok(())
 }
+
+#[test]
+fn bypass_set_in_another_window_is_labelled_here_too() -> TestResult {
+    let mut app = app()?;
+    assert!(!screen(&app, 80, 24)?.contains("BYPASS ON"));
+    app.agents[0].bypassed = true;
+    for view in [View::Work, View::Memory, View::Runs, View::Team] {
+        app.view = view;
+        for (width, height) in [(110, 36), (80, 24), (50, 12), (30, 9)] {
+            let shown = screen(&app, width, height)?;
+            assert!(shown.contains("BYPASS ON"), "{view:?} {width}: {shown}");
+        }
+    }
+    assert!(screen(&app, 80, 24)?.contains("another window"));
+    app.view = View::Work;
+    at_edit_row(&mut app);
+    let shown = screen(&app, 100, 30)?;
+    assert!(shown.contains("BYPASS ON in another window"), "{shown}");
+    press(&mut app, KeyCode::Char('b'));
+    assert!(!app.bypassing() && matches!(app.overlay, Some(Overlay::Permissions(_))));
+
+    app.overlay = None;
+    app.start_bypass();
+    assert!(!screen(&app, 80, 24)?.contains("another window"));
+    app.end_bypass();
+    assert!(!screen(&app, 80, 24)?.contains("BYPASS ON"));
+    app.agents[1].bypassed = true;
+    assert!(
+        !screen(&app, 80, 24)?.contains("BYPASS ON"),
+        "that is @sora"
+    );
+    Ok(())
+}

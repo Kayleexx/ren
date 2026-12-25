@@ -235,6 +235,7 @@ impl Database {
             let id: String = row.get(0)?;
             agents.push(AgentView {
                 edits: permission_of(&self.connection, &id, Tool::EditFiles.name())?,
+                bypassed: false,
                 id: parse_id(id)?,
                 name,
                 purpose: row.get(2)?,

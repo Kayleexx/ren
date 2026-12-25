@@ -176,6 +176,7 @@ pub(super) fn lines(
     width: u16,
     room: usize,
     bypass: Option<bool>,
+    bypassed: bool,
 ) -> Vec<Line<'static>> {
     let g = theme.glyphs;
     let mark = |row: usize| if row == page.index { g.pointer } else { " " };
@@ -228,6 +229,9 @@ pub(super) fn lines(
         ));
         if roomy || row == page.index {
             let about = match rule.tool == EDITS {
+                true if bypassed && bypass.is_none() => {
+                    "BYPASS ON in another window: nothing is asked. Turn it off there."
+                }
                 true => editing(rule.permission, bypass, row == page.index),
                 false => about,
             };
@@ -236,7 +240,7 @@ pub(super) fn lines(
                 false => about,
             };
             let about = fit(about, usize::from(width).saturating_sub(2), g.ellipsis);
-            let style = if rule.tool == EDITS && bypass == Some(true) {
+            let style = if rule.tool == EDITS && (bypassed || bypass == Some(true)) {
                 theme.error
             } else {
                 theme.muted

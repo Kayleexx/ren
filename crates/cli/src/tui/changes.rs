@@ -4,7 +4,10 @@ use super::{
     theme::{Theme, wrap},
 };
 use crate::{client::new_request_id, output};
-use protocol::{ApprovalView, DiffView, EditView, OperationId, Permission, RunId, UndoView};
+use protocol::{
+    AgentName, AgentView, ApprovalView, DiffView, EditView, OperationId, Permission, RunId,
+    UndoView,
+};
 use ratatui::{
     crossterm::event::KeyCode,
     style::{Modifier, Style},
@@ -57,7 +60,20 @@ impl App {
         self.bypass.is_some()
     }
 
+    pub(super) fn bypass_on(&self, agent: &AgentName) -> Option<bool> {
+        (*agent == self.selected && !self.bypassed_elsewhere()).then(|| self.bypassing())
+    }
+
+    pub(super) fn bypassed_elsewhere(&self) -> bool {
+        let here = |agent: &&AgentView| agent.name == self.selected;
+        !self.bypassing() && self.agents.iter().find(here).is_some_and(|a| a.bypassed)
+    }
+
     pub(super) fn end_bypass(&mut self) -> Option<Effect> {
+        if let Some((_, held)) = &self.bypass {
+            let held = self.agents.iter_mut().find(|agent| agent.name == *held);
+            held.into_iter().for_each(|agent| agent.bypassed = false);
+        }
         self.bypass.take().map(|_| Effect::EndBypass)
     }
 
@@ -70,7 +86,7 @@ impl App {
     }
 
     pub(super) fn edit_mode(&self) -> &'static str {
-        if self.bypassing() {
+        if self.bypassing() || self.bypassed_elsewhere() {
             return "edits: bypass";
         }
         let agent = self.agents.iter().find(|a| a.name == self.selected);
@@ -266,13 +282,17 @@ pub(super) fn made(theme: &Theme, edits: &[EditView], width: usize) -> Vec<Line<
     lines
 }
 
-pub(super) fn label(theme: &Theme, room: usize) -> Option<Span<'static>> {
+pub(super) fn label(theme: &Theme, room: usize, elsewhere: bool) -> Option<Span<'static>> {
     let style = theme
         .error
         .add_modifier(Modifier::REVERSED | Modifier::BOLD);
     let sep = theme.glyphs.sep;
+    let what = match elsewhere {
+        true => "set in another window",
+        false => "edits are not asked",
+    };
     [
-        format!(" BYPASS ON {sep} edits are not asked "),
+        format!(" BYPASS ON {sep} {what} "),
         " BYPASS ON ".to_owned(),
     ]
     .into_iter()

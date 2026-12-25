@@ -18,9 +18,10 @@ use crate::{
     tool::{MAX_REFERENCES, MISSING, Sandbox, Tool, references, temporary},
 };
 use protocol::{
-    AgentName, AttachmentView, Endpoint, EnvVarName, ErrorBody, ErrorKind, KeptView, LeftView,
-    ModelSettings, ModelSpend, OwnModel, Permission, Request, RequestId, Response, RunId, RunView,
-    SearchScope, SearchView, SessionId, UndoView, Update, WorkspaceId, state::RunState,
+    AgentId, AgentName, AttachmentView, Endpoint, EnvVarName, ErrorBody, ErrorKind, EventKind,
+    KeptView, LeftView, ModelSettings, ModelSpend, OwnModel, Permission, Request, RequestId,
+    Response, RunId, RunView, SearchScope, SearchView, SessionId, UndoView, Update, WorkspaceId,
+    state::RunState,
 };
 use std::{
     collections::HashSet,
@@ -304,10 +305,19 @@ pub struct Bypassing {
     runtime: Runtime,
     workspace: WorkspaceId,
     agent: AgentName,
+    id: AgentId,
     session: SessionId,
 }
 
 impl Bypassing {
+    pub async fn finish(self) -> Result<(), ErrorBody> {
+        let Self {
+            _held, runtime, id, ..
+        } = self;
+        drop(_held);
+        runtime.announce_bypass(id).await
+    }
+
     pub async fn ended(&self) {
         let inner = &self.runtime.inner;
         let mut changes = inner.store.changes();
@@ -551,12 +561,17 @@ impl Runtime {
                     .await
                     .map_err(storage_error)?,
             )),
-            Request::ListAgents { workspace } => Response::Agents(
-                store
+            Request::ListAgents { workspace } => {
+                let mut agents = store
                     .call(move |db| db.list_agents(workspace))
                     .await
-                    .map_err(storage_error)?,
-            ),
+                    .map_err(storage_error)?;
+                let bypassed = self.inner.bypass.agents();
+                for agent in &mut agents {
+                    agent.bypassed = bypassed.contains(&agent.id);
+                }
+                Response::Agents(agents)
+            }
             Request::Submit {
                 workspace,
                 agent,
@@ -964,7 +979,7 @@ impl Runtime {
         agent: AgentName,
     ) -> Result<Bypassing, ErrorBody> {
         let name = agent.clone();
-        let (session, denied) = self
+        let (id, session, denied) = self
             .inner
             .store
             .call(move |db| {
@@ -972,7 +987,8 @@ impl Runtime {
                 let denied = rules.iter().any(|rule| {
                     rule.tool == Tool::EditFiles.name() && rule.permission == Permission::Deny
                 });
-                Ok((db.conversation_of(workspace, &name)?, denied))
+                let id = db.agent(workspace, &name)?.id;
+                Ok((id, db.conversation_of(workspace, &name)?, denied))
             })
             .await
             .map_err(storage_error)?;
@@ -980,13 +996,25 @@ impl Runtime {
             let why = format!("@{agent} may not change files; allow that first");
             return Err(refuse(ErrorKind::InvalidInput, why));
         }
+        let held = self.inner.bypass.hold(session, id);
+        self.announce_bypass(id).await?;
         Ok(Bypassing {
-            _held: self.inner.bypass.hold(session),
+            _held: held,
             runtime: self.clone(),
             workspace,
             agent,
+            id,
             session,
         })
+    }
+
+    async fn announce_bypass(&self, agent: AgentId) -> Result<(), ErrorBody> {
+        self.inner
+            .store
+            .call(move |db| db.write(|tx| tx.event(EventKind::PermissionChanged { agent })))
+            .await
+            .map(drop)
+            .map_err(storage_error)
     }
 
     async fn undo(&self, run: RunId) -> Result<UndoView, ErrorBody> {

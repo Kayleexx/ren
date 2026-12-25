@@ -38,6 +38,8 @@ pub struct AgentView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<OwnModel>,
     pub edits: Permission,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bypassed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

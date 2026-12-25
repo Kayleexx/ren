@@ -668,3 +668,31 @@ async fn auto_never_reaches_into_another_project_inside_this_one() -> TestResult
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn every_window_is_told_when_bypass_starts_and_ends() -> TestResult {
+    let work = Work::new(json!([])).await?;
+    let (client, workspace) = (&work.client, work.client.workspace);
+    let bypassed = async || match client.call(Request::ListAgents { workspace }).await? {
+        Response::Agents(agents) => Ok::<_, Box<dyn Error>>(agents[0].bypassed),
+        other => Err(format!("{other:?}").into()),
+    };
+    let watch =
+        async |after| match timeout(DEADLINE, client.call(Request::Watch { after })).await?? {
+            Response::Changed(cursor) => Ok::<_, Box<dyn Error>>(cursor),
+            other => Err(format!("{other:?}").into()),
+        };
+    let seen = watch(protocol::EventCursor(0)).await?;
+    assert!(!bypassed().await?);
+    let held = client
+        .runtime
+        .bypass(workspace, AgentName::main())
+        .await
+        .map_err(|error| error.message)?;
+    let seen = watch(seen).await?;
+    assert!(bypassed().await?);
+    held.finish().await.map_err(|error| error.message)?;
+    watch(seen).await?;
+    assert!(!bypassed().await?);
+    Ok(())
+}

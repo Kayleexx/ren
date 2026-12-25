@@ -20,7 +20,8 @@ use crate::{
     web::{PAGE_SHOWN, Search, Web, clip},
 };
 use protocol::{
-    AgentName, InvocationId, MemoryKind, OperationId, Role, RunId, SessionId, ToolStatus, Update,
+    AgentId, AgentName, InvocationId, MemoryKind, OperationId, Role, RunId, SessionId, ToolStatus,
+    Update,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -49,15 +50,19 @@ pub(crate) enum RunError {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct Bypass(Mutex<HashMap<SessionId, usize>>);
+pub(crate) struct Bypass(Mutex<HashMap<SessionId, (AgentId, usize)>>);
 
 impl Bypass {
     pub(crate) fn is_on(&self, session: SessionId) -> bool {
         lock(&self.0).contains_key(&session)
     }
 
-    pub(crate) fn hold(self: &Arc<Self>, session: SessionId) -> Held {
-        *lock(&self.0).entry(session).or_default() += 1;
+    pub(crate) fn agents(&self) -> Vec<AgentId> {
+        lock(&self.0).values().map(|(agent, _)| *agent).collect()
+    }
+
+    pub(crate) fn hold(self: &Arc<Self>, session: SessionId, agent: AgentId) -> Held {
+        lock(&self.0).entry(session).or_insert((agent, 0)).1 += 1;
         Held {
             bypass: Arc::clone(self),
             session,
@@ -74,7 +79,7 @@ pub(crate) struct Held {
 impl Drop for Held {
     fn drop(&mut self) {
         let mut held = lock(&self.bypass.0);
-        if let Some(count) = held.get_mut(&self.session) {
+        if let Some((_, count)) = held.get_mut(&self.session) {
             *count -= 1;
             if *count == 0 {
                 held.remove(&self.session);

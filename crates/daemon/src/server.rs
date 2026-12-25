@@ -256,6 +256,9 @@ async fn connection(
                     () = bypassing.ended() => {}
                     _ = reader.read(&mut ignored) => {}
                 }
+                if let Err(error) = bypassing.finish().await {
+                    tracing::warn!(error = %error.message, "the end of a bypass was not announced");
+                }
                 return Ok(());
             }
             Err(error) => Err(error),

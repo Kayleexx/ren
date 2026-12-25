@@ -422,7 +422,10 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
                 theme,
                 readable(content).width,
                 room,
-                (page.agent == app.selected).then(|| app.bypassing()),
+                app.bypass_on(&page.agent),
+                app.agents
+                    .iter()
+                    .any(|a| a.name == page.agent && a.bypassed),
             ),
         ),
     };

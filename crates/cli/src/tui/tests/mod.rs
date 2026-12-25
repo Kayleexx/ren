@@ -36,6 +36,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 fn agent(name: &str) -> Result<AgentView, &'static str> {
     Ok(AgentView {
         edits: protocol::Permission::Ask,
+        bypassed: false,
         model: None,
         id: AgentId::new(Uuid::nil()),
         name: AgentName::try_from(name.to_owned())?,

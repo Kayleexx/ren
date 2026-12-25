@@ -278,7 +278,7 @@ impl App {
                 }
             }
             Overlay::Permissions(mut page) => {
-                let bypass = (page.agent == self.selected).then(|| self.bypassing());
+                let bypass = self.bypass_on(&page.agent);
                 let ask = page.key(key.code, &self.agents, bypass);
                 let agent = page.agent.clone();
                 self.overlay = Some(Overlay::Permissions(page));

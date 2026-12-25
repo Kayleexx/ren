@@ -224,12 +224,15 @@ fn draw_header(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect, show
     if used + right.iter().map(Span::width).sum::<usize>() >= usize::from(area.width) {
         right = vec![Span::styled(dot, style)];
     }
-    if app.bypassing() {
+    let elsewhere = app.bypassed_elsewhere();
+    if app.bypassing() || elsewhere {
         let room = usize::from(area.width);
-        match changes::label(theme, room - used.min(room)) {
+        match changes::label(theme, room - used.min(room), elsewhere) {
             Some(label) => right = vec![label],
             None => {
-                left = changes::label(theme, room + 1).into_iter().collect();
+                left = changes::label(theme, room + 1, elsewhere)
+                    .into_iter()
+                    .collect();
                 right.clear();
             }
         }
