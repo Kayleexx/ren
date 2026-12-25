@@ -272,3 +272,31 @@ fn a_copy_of_the_project_is_never_answered_from_the_original() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn a_strict_check_fails_when_ren_cannot_tell() -> TestResult {
+    let ren = Ren::new()?;
+    use_mock(&ren)?;
+    assert_eq!(ren.code(&["check"])?, Some(0));
+    assert_eq!(
+        ren.code(&["check", "--strict"])?,
+        Some(1),
+        "nothing is kept"
+    );
+    let task = ren.json(&["which database is used?", "--json"])?;
+    let run = task["report"]["run"]["id"]
+        .as_str()
+        .or(task["run"]["id"].as_str())
+        .ok_or_else(|| format!("no id in {task}"))?
+        .to_owned();
+    assert_eq!(ren.code(&["check", &run])?, Some(2), "it is not kept");
+    ren.ok(&["check", &run, "--keep"])?;
+    assert_eq!(ren.code(&["check", "--strict"])?, Some(0));
+    fs::write(ren.work().join("storage.toml"), "engine = \"other\"\n")?;
+    let checked = ren.run(&["check", &run])?;
+    let shown = String::from_utf8(checked.stdout)?;
+    assert!(shown.contains("can't verify"), "{shown}");
+    assert_eq!(checked.status.code(), Some(0));
+    assert_eq!(ren.code(&["check", "--strict"])?, Some(1));
+    Ok(())
+}

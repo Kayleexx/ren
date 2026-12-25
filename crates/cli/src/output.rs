@@ -110,8 +110,7 @@ pub(crate) fn context_summary(view: &ContextView) -> String {
 pub(crate) fn holding_word(holding: Holding) -> &'static str {
     match holding {
         Holding::Holds => "still true",
-        Holding::Unproven => "not tested",
-        Holding::Changed => "may be out of date",
+        Holding::Unproven | Holding::Changed => "can't verify",
         Holding::Broken => "no longer true",
     }
 }
@@ -134,10 +133,13 @@ pub(crate) fn kept_lines(view: &KeptView) -> Vec<String> {
     for item in &view.items {
         let places = item.changed.join(", ");
         let why = match item.holding {
+            Holding::Unproven if view.unread.is_none() => {
+                "  (nothing it says could be matched to a file Ren read for it)".to_owned()
+            }
             _ if item.changed.is_empty() => String::new(),
             Holding::Holds => format!("  ({places} changed, but not the quoted line)"),
             Holding::Changed if item.quote.is_some() => {
-                format!("  (the quoted words are still there, but {places} changed around them)")
+                format!("  (the quoted words are still in it, but {places} changed around them)")
             }
             Holding::Changed => {
                 format!("  ({places} changed, and no exact line was quoted to look for)")

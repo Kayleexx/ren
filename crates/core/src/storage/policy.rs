@@ -350,18 +350,9 @@ impl Database {
         decision: Decision,
     ) -> Result<RunId, StorageError> {
         self.write(|tx| {
-            let found: Option<(
-                String,
-                String,
-                String,
-                String,
-                String,
-                String,
-                Option<String>,
-            )> = tx
+            let found: Option<(String, String, String, String, String, String)> = tx
                 .query_row(
-                    "SELECT a.run_id, a.kind, r.session_id, o.call_id, o.tool, s.agent_id,
-                         a.target
+                    "SELECT a.run_id, a.kind, r.session_id, o.call_id, o.tool, s.agent_id
                      FROM approvals a JOIN runs r ON r.id = a.run_id
                      JOIN sessions s ON s.id = r.session_id
                      JOIN tool_operations o ON o.id = a.operation_id
@@ -375,12 +366,11 @@ impl Database {
                             row.get(3)?,
                             row.get(4)?,
                             row.get(5)?,
-                            row.get(6)?,
                         ))
                     },
                 )
                 .optional()?;
-            let Some((run, kind, session, call, tool, agent, target)) = found else {
+            let Some((run, kind, session, call, tool, agent)) = found else {
                 return Err(StorageError::rejected(
                     ErrorKind::NotFound,
                     "that question was already answered or no longer applies",
@@ -393,6 +383,11 @@ impl Database {
                 (ApprovalKind::Permission, Decision::AllowOnce) => ("allowed", None),
                 (ApprovalKind::Permission, Decision::AllowAlways) => {
                     let place = super::folders::wanted(tx, &operation.to_string())?;
+                    let target: Option<String> = tx.query_row(
+                        "SELECT target FROM approvals WHERE operation_id = ?1",
+                        [operation.to_string()],
+                        |row| row.get(0),
+                    )?;
                     let same = place.as_ref().map(|place| &place.target) == target.as_ref();
                     if same {
                         let granted =

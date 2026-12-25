@@ -1,4 +1,4 @@
-use super::{Database, RunConfig, StorageError, Tx, needle, objective, parse_id};
+use super::{Database, RunConfig, StorageError, Tx, attach::Attached, needle, objective, parse_id};
 use protocol::{
     AgentName, BrokenView, ErrorKind, EventKind, Holding, KeptView, RunId, WorkspaceId,
     state::RunState,
@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 pub const MAX_KEPT: u32 = 1000;
 const MIN_QUOTE: usize = 8;
 const MOST_QUOTES: usize = 20;
+const MOST_EARLIER: u32 = 20;
 
 #[derive(Clone, Debug)]
 pub struct Read {
@@ -126,7 +127,9 @@ fn reads(tx: &Tx<'_>, run: RunId) -> Result<Vec<Read>, StorageError> {
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    rows.into_iter()
+    let mut reads = attachments(tx, run)?;
+    let called = rows
+        .into_iter()
         .map(|(call, under, tool, arguments, outcome)| {
             Ok(Read {
                 call: call.unwrap_or_default(),
@@ -136,10 +139,110 @@ fn reads(tx: &Tx<'_>, run: RunId) -> Result<Vec<Read>, StorageError> {
                 before: serde_json::from_str(&outcome)?,
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>, StorageError>>()?;
+    reads.extend(called);
+    Ok(reads)
+}
+
+fn attachments(tx: &Tx<'_>, run: RunId) -> Result<Vec<Read>, StorageError> {
+    let mut statement = tx.prepare_cached(
+        "WITH RECURSIVE tree (id, under) AS (SELECT ?1, NULL
+             UNION ALL SELECT r.id, coalesce(t.under, o.call_id) FROM runs r
+             JOIN tree t ON r.parent_run = t.id
+             JOIN tool_operations o ON o.id = r.parent_operation)
+         SELECT tree.under, r.attached FROM tree JOIN runs r ON r.id = tree.id
+         WHERE r.attached IS NOT NULL ORDER BY r.rowid",
+    )?;
+    let rows = statement
+        .query_map([run.to_string()], |row| {
+            Ok((row.get::<_, Option<String>>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut found = Vec::new();
+    for (under, attached) in rows {
+        let attached: Vec<Attached> = serde_json::from_str(&attached)?;
+        for file in attached {
+            if let Some((tool, arguments)) = file.observed() {
+                found.push(Read {
+                    call: format!("@{}", file.label()),
+                    under: under.clone(),
+                    tool,
+                    arguments,
+                    before: file.content,
+                });
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn earlier_reads(tx: &Tx<'_>, run: RunId, answer: &str) -> Result<Vec<Read>, StorageError> {
+    let wanted = quoted(answer);
+    if wanted.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut statement = tx.prepare_cached(
+        "SELECT o.id FROM runs r JOIN runs o ON o.session_id = r.session_id
+         WHERE r.id = ?1 AND o.rowid < r.rowid AND o.parent_run IS NULL AND o.withheld = 0
+         ORDER BY o.rowid DESC LIMIT ?2",
+    )?;
+    let earlier = statement
+        .query_map(params![run.to_string(), MOST_EARLIER], |row| {
+            row.get::<_, String>(0)
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for id in earlier {
+        let mut found = reads(tx, parse_id(id)?)?;
+        found.retain(|read| shows(read, &wanted));
+        if !found.is_empty() {
+            return Ok(found);
+        }
+    }
+    Ok(Vec::new())
+}
+
+fn shows(read: &Read, quotes: &[String]) -> bool {
+    let shown = needle(&read.before);
+    quotes.iter().any(|quote| shown.contains(&needle(quote)))
+}
+
+fn pairs(value: &serde_json::Value, found: &mut Vec<String>) {
+    match value {
+        serde_json::Value::Object(fields) => {
+            for (name, value) in fields {
+                let plain = match value {
+                    serde_json::Value::Object(_) | serde_json::Value::Array(_) => {
+                        pairs(value, found);
+                        continue;
+                    }
+                    serde_json::Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                };
+                for name in [format!("\"{name}\""), name.clone()] {
+                    for sign in [':', '='] {
+                        for mark in ["", "\"", "'"] {
+                            found.push(format!("{name}{sign}{mark}{plain}{mark}"));
+                        }
+                    }
+                }
+            }
+        }
+        serde_json::Value::Array(items) => items.iter().for_each(|item| pairs(item, found)),
+        _ => {}
+    }
 }
 
 fn quoted(answer: &str) -> Vec<String> {
+    let body = answer.trim();
+    let body = body
+        .strip_prefix("```json")
+        .and_then(|rest| rest.strip_suffix("```"))
+        .unwrap_or(body);
+    if let Ok(value) = serde_json::from_str(body) {
+        let mut found = Vec::new();
+        pairs(&value, &mut found);
+        return found;
+    }
     let mut found: Vec<&str> = Vec::new();
     let mut fenced = false;
     for line in answer.lines() {
@@ -155,7 +258,9 @@ fn quoted(answer: &str) -> Vec<String> {
     }
     found
         .into_iter()
-        .filter(|part| part.contains(|c: char| c.is_whitespace() || c == '='))
+        .filter(|part| {
+            part.contains("\":") || part.contains(|c: char| c.is_whitespace() || c == '=')
+        })
         .filter(|part| needle(part).chars().count() >= MIN_QUOTE)
         .map(str::to_owned)
         .collect()
@@ -275,9 +380,14 @@ impl Database {
                 .into_iter()
                 .map(|(id, agent, input, config, answer)| {
                     let run: RunId = parse_id(id)?;
-                    let reads = reads(tx, run)?;
+                    let mut reads = reads(tx, run)?;
                     let mut claims = claims(tx, run)?;
                     if claims.is_empty() {
+                        let answer_text = answer.as_deref().unwrap_or_default();
+                        let quotes = quoted(answer_text);
+                        if !reads.iter().any(|read| shows(read, &quotes)) {
+                            reads.extend(earlier_reads(tx, run, answer_text)?);
+                        }
                         claims.push(whole_answer(&input, answer.as_deref(), &reads));
                     }
                     let config: RunConfig = serde_json::from_str(&config)?;

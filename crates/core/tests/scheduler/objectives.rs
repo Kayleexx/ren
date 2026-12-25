@@ -1320,6 +1320,48 @@ async fn a_plain_answer_breaks_when_a_line_it_quotes_is_gone() -> TestResult {
 }
 
 #[tokio::test]
+async fn json_answers_attached_files_and_follow_ups_are_compared_too() -> TestResult {
+    let script = json!([
+        { "role": "user", "contains": "hello", "reply": reply("hi, `max_users = 9`") },
+        { "role": "user", "contains": "as json",
+          "reply": reply(r#"{"max_users":250,"name":"acme"}"#) },
+        { "role": "user", "contains": "again", "reply": reply("As said, `max_users = 250`.") },
+        { "role": "user", "reply": reply("The limit is `max_users = 250`.") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let file = fixture.temp.path().join("work/limits.toml");
+    let was = "[plan]\nname = \"acme\"\nmax_users = 250\n";
+    std::fs::write(&file, was)?;
+    let client = fixture.start().await?;
+    let mut runs = Vec::new();
+    for asked in [
+        "what is the limit in @limits.toml",
+        "say it again",
+        "the limit in @limits.toml as json",
+        "hello",
+    ] {
+        let run = client.submit("main", asked).await?;
+        client.finished(run).await?;
+        client.call(Request::Keep { run, on: true }).await?;
+        runs.push((run, asked));
+    }
+    let (unread, _) = runs.pop().ok_or("no runs")?;
+    let view = checked(&client, unread).await?;
+    assert_eq!(view.holding, Holding::Unproven, "{view:?}");
+    for (run, asked) in &runs {
+        let view = checked(&client, *run).await?;
+        assert_eq!(view.holding, Holding::Holds, "{asked}: {view:?}");
+    }
+    std::fs::write(&file, was.replace("250", "500"))?;
+    for (run, asked) in &runs {
+        let view = checked(&client, *run).await?;
+        assert_eq!(view.holding, Holding::Broken, "{asked}: {view:?}");
+    }
+    client.runtime.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_sentence_quoted_in_the_note_is_what_gets_rechecked() -> TestResult {
     let script = json!([
         { "seen": "recorded r1", "reply": reply("the burst is 10") },

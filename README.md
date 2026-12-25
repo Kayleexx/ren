@@ -97,18 +97,24 @@ It stops and asks you when it is finished, out of budget or time, waiting for pe
 
 Finished goals are kept for you. Under any other finished answer, choose **Keep this checked**: press `→` then `enter` on the newest one, or click it. A task's page in **Activity** does the same with `k`.
 
-Ren watches what the answer read: files right away, web pages about once an hour. For each part it says whether it **holds**, is **broken** (the line it relied on is gone) or has only **changed** (the source differs, and either the line around the quoted words is different or nothing exact was quoted). An ordinary answer is compared by the lines it quotes in `code` or "quotes"; if it quotes none, it can never be **broken**. No model is called, so noticing costs nothing. It can tell that a source changed, not whether the answer was right in the first place.
+Ren watches what the answer read: files right away, web pages about once an hour. It says one of three things:
+
+- **still true**: everything the answer read is unchanged, or every line it quotes is still in the same place.
+- **no longer true**: a line it quotes is gone.
+- **can't verify**: Ren can't tell. The words are still in the file but somewhere else, the answer quotes nothing Ren can compare, or the file can't be read.
+
+An ordinary answer is compared by the lines it quotes in `code` or "quotes", or by the values in it if it is JSON. No model is called, so noticing costs nothing. **Still true** is about the quoted lines only: it does not mean the answer was right in the first place, or that a statement without a quote was checked.
 
 When a kept answer changes, **Check again** appears under it. With an empty message box, `enter` starts it for the newest one; you confirm the budget before anything runs.
 
-On a broken result's task page:
+On the task page of a result that is no longer true:
 
 - `r` does it again. The new result replaces the broken one.
 - `a` lets it redo by itself from now on. This only uses a model on your computer, at most 3 times a day for one result, and stops if a redo does not finish.
 
 ### Check before you push, or in CI
 
-`ren check` compares kept answers with the files and exits 3 if one is **no longer true**. It exits 0 for one that only **may be out of date**, such as an answer that quoted no line, and 0 when nothing is kept. It exits 1 if a kept answer read a folder that can no longer be read, because nothing could be compared. No model is called.
+`ren check` compares kept answers with the files and exits 3 if one is **no longer true**, or 1 if a file can no longer be read. Anything else Ren **can't verify** is listed but passes. Use `ren check --strict` to fail on that too, and when nothing is kept. No model is called.
 
 To stop a push that breaks a kept answer, save this as `.git/hooks/pre-push` and run `chmod +x` on it. `git push --no-verify` skips it.
 
@@ -117,9 +123,9 @@ To stop a push that breaks a kept answer, save this as `.git/hooks/pre-push` and
 exec ren check
 ```
 
-It checks your folder as it is now, including changes you have not committed.
+It checks your folder as it is now, including changes you have not committed. In a second clone or worktree that you have not set up, it stops the push and says so.
 
-Kept answers live on the computer where you asked, for that one folder. A hosted CI runner has none and would pass without checking anything, so use your own machine as a self-hosted runner. Clone the project there once, ask and keep your questions in that clone, then run this on every push:
+Kept answers live on the computer where you asked, for that one folder. A hosted CI runner has none, so use your own machine as a self-hosted runner. Clone the project there once, ask and keep your questions in that clone, then run this on every push:
 
 ```yaml
 name: kept answers
@@ -129,7 +135,7 @@ jobs:
     runs-on: self-hosted
     steps:
       - run: git -C "$HOME/ci/my-project" pull --ff-only
-      - run: ren --workspace "$HOME/ci/my-project" check
+      - run: ren --workspace "$HOME/ci/my-project" check --strict
 ```
 
 ### When an agent needs you

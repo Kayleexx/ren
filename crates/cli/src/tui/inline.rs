@@ -108,7 +108,10 @@ impl App {
             return Vec::new();
         };
         if !matches!(view.holding, Holding::Changed | Holding::Broken) {
-            self.notice = Some("still true; nothing to redo".to_owned());
+            self.notice = Some(match view.holding {
+                Holding::Holds => "still true; nothing to redo".to_owned(),
+                _ => "can't verify; this answer quotes nothing Ren can compare".to_owned(),
+            });
             return Vec::new();
         }
         let mut stale = tasks::broke(Some(&view));

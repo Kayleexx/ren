@@ -1,4 +1,5 @@
 use crate::{
+    align,
     model::ToolCall,
     quote::{self, Places},
     storage::{Claim, Kept, Read, needle, unlabelled},
@@ -13,6 +14,7 @@ use std::{
 };
 
 const LIMIT: usize = 32 * 1024;
+const MOST_COMPARED: usize = 16 * 1024 * 1024;
 const CUT: [&str; 3] = [
     "\n[truncated: ",
     "[search stopped at its limit",
@@ -130,47 +132,72 @@ fn partial(read: &Read, now: &str) -> bool {
     from || CUT.iter().any(|cut| now.contains(cut))
 }
 
+fn unreadable(read: &Read, now: &str) -> bool {
+    read.tool != "web_fetch" && now.starts_with("error: ") && !now.contains(tool::MISSING)
+}
+
+fn whole_file(sandbox: &Sandbox, read: &Read) -> (String, bool) {
+    let arguments: serde_json::Value = serde_json::from_str(&read.arguments).unwrap_or_default();
+    let path = arguments["path"].as_str().unwrap_or_default();
+    let mut whole = String::new();
+    let read = sandbox.sweep(path, |text, skip| {
+        whole.push_str(&text[skip..]);
+        whole.len() < MOST_COMPARED
+    });
+    (whole, read != Ok(false))
+}
+
 fn survives(sandbox: &Sandbox, read: &Read, now: &str, quote: &str) -> Option<Holding> {
     let quote = unnumbered(&read.tool, quote);
     let mut forms = [needle(&quote), needle(unlabelled(&quote).unwrap_or(&quote))];
     if read.tool == "search_files" {
         forms.reverse();
     }
-    let was = quote::first(&unnumbered(&read.tool, &read.before), &forms);
+    let before = unnumbered(&read.tool, &read.before);
+    let was = quote::first(&before, &forms);
     if was.is_empty() {
         return None;
     }
     if read.before == now {
         return Some(Holding::Holds);
     }
+    if unreadable(read, now) {
+        return Some(Holding::Unproven);
+    }
+    let file = read.tool == tool::Tool::ReadFile.name();
+    let (now, complete) = if file {
+        whole_file(sandbox, read)
+    } else {
+        (
+            unnumbered(&read.tool, now).into_owned(),
+            !partial(read, now),
+        )
+    };
     let quotes: BTreeSet<&str> = was.keys().map(|place| place.quote.as_str()).collect();
     let quotes: Vec<&str> = quotes.into_iter().collect();
     let mut found = Places::new();
-    quote::again(&mut found, &unnumbered(&read.tool, now), 0, &quotes);
-    let holding = compared(&was, &found);
-    if holding == Holding::Holds {
-        return Some(holding);
-    }
-    if read.tool != tool::Tool::ReadFile.name() {
-        return Some(if partial(read, now) {
-            Holding::Changed
+    quote::again(&mut found, &now, 0, &quotes);
+    let lines: Vec<&str> = was.keys().map(|place| place.lines.as_str()).collect();
+    let in_place = || {
+        if read.tool == "search_files" {
+            align::in_order(&before, &now, &lines)
         } else {
-            holding
-        });
-    }
-    let arguments: serde_json::Value = serde_json::from_str(&read.arguments).unwrap_or_default();
-    let mut found = Places::new();
-    let whole = sandbox.sweep(
-        arguments["path"].as_str().unwrap_or_default(),
-        |text, skip| {
-            quote::again(&mut found, text, skip, &quotes);
-            compared(&was, &found) != Holding::Holds
-        },
-    );
+            align::in_place(&before, &now, &lines, file && from_the_middle(read))
+        }
+    };
     Some(match compared(&was, &found) {
-        Holding::Broken if whole == Ok(false) => Holding::Changed,
-        holding => holding,
+        Holding::Holds if in_place() => Holding::Holds,
+        Holding::Broken if complete && !quotes.iter().all(|q| quote::restyled(&now, q)) => {
+            Holding::Broken
+        }
+        _ => Holding::Changed,
     })
+}
+
+fn from_the_middle(read: &Read) -> bool {
+    let arguments: serde_json::Value = serde_json::from_str(&read.arguments).unwrap_or_default();
+    arguments["offset"].as_u64().is_some_and(|line| line > 1)
+        || arguments["byte"].as_u64().is_some_and(|byte| byte > 0)
 }
 
 fn checked(sandbox: &Sandbox, reads: &[(&Read, String)], path: &str, text: &str) -> Holding {
@@ -208,7 +235,14 @@ fn checked(sandbox: &Sandbox, reads: &[(&Read, String)], path: &str, text: &str)
         .filter_map(|line| line.split_once(": "))
         .filter(|(_, line)| quote::contains_whole(line, text))
         .any(|(_, line)| was.iter().any(|before| before.contains(&needle(line))));
-    if was.is_empty() || same {
+    let moved = reads.iter().any(|(read, now)| {
+        let arguments: serde_json::Value =
+            serde_json::from_str(&read.arguments).unwrap_or_default();
+        read.tool == "read_file"
+            && arguments["path"] == path
+            && survives(sandbox, read, now, text) == Some(Holding::Changed)
+    });
+    if was.is_empty() || same && !moved {
         Holding::Holds
     } else {
         Holding::Changed
@@ -258,7 +292,18 @@ fn judge(sandbox: &Sandbox, claim: &Claim, reads: &[(&Read, String)]) -> KeptIte
         if worst.is_none() {
             shown = None;
         }
-        worst.unwrap_or(Holding::Changed)
+        let failed = || {
+            cited
+                .iter()
+                .all(|(r, now)| r.before == *now || unreadable(r, now))
+        };
+        worst.unwrap_or_else(|| {
+            if failed() {
+                Holding::Unproven
+            } else {
+                Holding::Changed
+            }
+        })
     };
     KeptItem {
         id: claim.id.clone(),
@@ -287,6 +332,11 @@ pub(crate) fn check(sandbox: &Sandbox, kept: Kept, seen: &mut Seen, at: Timestam
         .iter()
         .map(|claim| judge(sandbox, claim, &reads))
         .collect();
+    let unread = reads
+        .iter()
+        .find(|(read, now)| read.before != *now && unreadable(read, now))
+        .filter(|_| items.iter().any(|item| item.holding == Holding::Unproven))
+        .map(|(read, _)| source(read));
     KeptView {
         run: kept.run,
         agent: kept.agent,
@@ -300,7 +350,7 @@ pub(crate) fn check(sandbox: &Sandbox, kept: Kept, seen: &mut Seen, at: Timestam
         unwatched: false,
         auto: false,
         blocked: None,
-        unread: None,
+        unread,
         checked_at: at,
     }
 }
@@ -414,6 +464,76 @@ mod tests {
     }
 
     #[test]
+    fn the_quoted_words_somewhere_else_in_the_file_prove_nothing() -> TestResult {
+        let read = serde_json::json!({ "path": "app.conf" });
+        let part = serde_json::json!({ "path": "app.conf", "offset": 2, "limit": 2 });
+        let search = serde_json::json!({ "query": "timeout" });
+        for (was, now) in [
+            (
+                "[server]\ntimeout = 30\nretries = 2\n[client]\ntimeout = 10\nretries = 2\n",
+                "[server]\ntimeout = 60\nretries = 2\n[client]\ntimeout = 30\nretries = 2\n",
+            ),
+            (
+                "server:\n  timeout = 30\nclient:\n  timeout = 10\n",
+                "server:\n  timeout = 60\nclient:\n  timeout = 30\n",
+            ),
+        ] {
+            let place = place(was)?;
+            for (tool, arguments) in [
+                ("read_file", &read),
+                ("read_file", &part),
+                ("search_files", &search),
+            ] {
+                std::fs::write(&place.file, was)?;
+                let kept = answer(&place, tool, arguments.clone(), "timeout = 30");
+                let found = holding(&place, &kept, now)?;
+                assert_eq!(found, Holding::Changed, "{tool} {arguments} {now}");
+                let above = format!("# one\n# two\n{was}");
+                let found = holding(&place, &kept, &above)?;
+                let short = arguments == &part;
+                assert!(found == Holding::Holds || short, "{tool} {arguments}");
+                assert_ne!(found, Holding::Broken);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_change_of_layout_alone_is_not_called_untrue() -> TestResult {
+        let was = "# Limits\n\n- The limit is 250 users.\n";
+        let place = place(was)?;
+        let read = serde_json::json!({ "path": "app.conf" });
+        let kept = answer(&place, "read_file", read, "- The limit is 250 users.");
+        for (now, wanted) in [
+            ("* The limit is 250 users.", Holding::Changed),
+            ("- The limit is **250** users.", Holding::Changed),
+            ("- The limit is **500** users.", Holding::Broken),
+        ] {
+            assert_eq!(holding(&place, &kept, now)?, wanted, "{now}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_called_untrue() -> TestResult {
+        use std::os::unix::fs::PermissionsExt;
+        let place = place("timeout = 30\n")?;
+        let read = serde_json::json!({ "path": "app.conf" });
+        let kept = answer(&place, "read_file", read, "timeout = 30");
+        std::fs::set_permissions(&place.file, std::fs::Permissions::from_mode(0o000))?;
+        if std::fs::read(&place.file).is_ok() {
+            return Ok(());
+        }
+        let view = check(&place.sandbox, kept.clone(), &mut Seen::new(), Timestamp(0));
+        assert_eq!(view.holding, Holding::Unproven);
+        assert_eq!(view.unread.as_deref(), Some("app.conf"));
+        std::fs::remove_file(&place.file)?;
+        let view = check(&place.sandbox, kept, &mut Seen::new(), Timestamp(0));
+        assert_eq!(view.holding, Holding::Broken);
+        Ok(())
+    }
+
+    #[test]
     fn one_of_two_equal_lines_changing_is_not_passed_over() -> TestResult {
         let place = place("[a]\ntimeout = 30\n[b]\ntimeout = 30\n")?;
         let read = serde_json::json!({ "path": "app.conf" });
@@ -444,11 +564,19 @@ mod tests {
     fn a_quote_that_moved_out_of_the_part_first_read_is_found() -> TestResult {
         let was = "one\ntwo\ntimeout = 30\nfour\n";
         let place = place(was)?;
-        let part = serde_json::json!({ "path": "app.conf", "offset": 3, "limit": 1 });
+        let line = serde_json::json!({ "path": "app.conf", "offset": 3, "limit": 1 });
+        let line = answer(&place, "read_file", line, "timeout = 30");
+        let part = serde_json::json!({ "path": "app.conf", "offset": 2, "limit": 3 });
         let kept = answer(&place, "read_file", part, "timeout = 30");
         let above = "added\n".repeat(50);
         let moved = holding(&place, &kept, &format!("{above}{was}"))?;
         assert_eq!(moved, Holding::Holds);
+        let alone = holding(&place, &line, &format!("{above}{was}"))?;
+        assert_eq!(
+            alone,
+            Holding::Changed,
+            "one line does not say where it was"
+        );
         let changed = was.replace("30", "300");
         let changed = holding(&place, &kept, &format!("{above}{changed}"))?;
         assert_eq!(changed, Holding::Broken);
@@ -470,8 +598,8 @@ mod tests {
     fn a_moved_line_with_a_hidden_password_is_compared_as_it_was_shown() -> TestResult {
         let was = "password = \"hunter2-Zx81q\" timeout = 30\n";
         let place = place(was)?;
-        let part = serde_json::json!({ "path": "app.conf", "offset": 1, "limit": 1 });
-        let kept = answer(&place, "read_file", part, "timeout = 30");
+        let whole = serde_json::json!({ "path": "app.conf" });
+        let kept = answer(&place, "read_file", whole, "timeout = 30");
         assert!(!kept.reads[0].before.contains("hunter2"));
         let filler = "added\n".repeat(400_000);
         for above in ["added\n", filler.as_str()] {

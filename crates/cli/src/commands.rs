@@ -165,8 +165,11 @@ async fn run(cli: Cli) -> Result<u8, ClientError> {
             run: Some(run),
             keep,
             off,
+            ..
         }) if keep || off => control::keep(&context, &run, keep).await?,
-        Some(Command::Check { run, .. }) => return control::check(&context, run).await,
+        Some(Command::Check { run, strict, .. }) => {
+            return control::check(&context, run, strict).await;
+        }
         Some(Command::Settings(arguments)) => settings::run(&context, arguments).await?,
         Some(Command::Run {
             agent,
