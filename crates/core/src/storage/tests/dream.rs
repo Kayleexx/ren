@@ -95,9 +95,10 @@ fn a_deep_dream_goes_through_older_work_in_batches_and_can_be_stopped() -> Outco
             n,
         )?;
     }
-    let newest = db.next_dream_job()?.ok_or("nothing")?;
-    assert!(newest.transcript.contains("number 24") && !newest.transcript.contains("number 00"));
-    db.publish_learned(&newest, &[])?;
+    for _ in 0..3 {
+        let waiting = db.next_dream_job()?.ok_or("nothing")?;
+        db.publish_learned(&waiting, &[])?;
+    }
     assert!(db.next_dream_job()?.is_none());
 
     db.dream(workspace, true, false)?;
@@ -242,5 +243,40 @@ fn learning_reads_every_word_in_parts_before_moving_on() -> Outcome {
         .filter(|n| !shown.contains(&format!("word{n:05}")))
         .collect();
     assert!(missing.is_empty(), "never shown: {}", missing.len());
+    Ok(())
+}
+
+#[test]
+fn every_waiting_record_is_dreamed_about_oldest_first() -> Outcome {
+    for mode in [LearningMode::On, LearningMode::Manual] {
+        let (_temp, _lock, mut db, workspace) = configured()?;
+        set_mode(&mut db, workspace, mode)?;
+        for n in 0..23 {
+            let text = format!("record number {n:02} of the build");
+            another_task(&mut db, workspace, "main", &text, n)?;
+        }
+        if mode == LearningMode::Manual {
+            db.dream(workspace, false, false)?;
+        } else {
+            for n in 23..25 {
+                let text = format!("record number {n:02} of the build");
+                another_task(&mut db, workspace, "main", &text, n)?;
+            }
+        }
+        let mut batches = Vec::new();
+        while let Some(job) = db.next_dream_job()? {
+            assert!(batches.len() < 10, "it never finished");
+            db.publish_learned(&job, &[])?;
+            batches.push(job.transcript);
+        }
+        let last = if mode == LearningMode::On { 25 } else { 23 };
+        for n in 0..last {
+            let wanted = format!("number {n:02}");
+            let seen = batches.iter().filter(|b| b.contains(&wanted)).count();
+            assert_eq!(seen, 1, "{mode:?} {wanted}");
+        }
+        assert_eq!(batches.len(), 3);
+        assert!(batches[0].contains("number 00"));
+    }
     Ok(())
 }

@@ -65,6 +65,7 @@ pub(super) struct Part {
 pub struct Dream {
     pub(super) upto: i64,
     pub(super) deep: bool,
+    pub(super) more: bool,
 }
 
 pub(super) fn today(now: Timestamp) -> i64 {
@@ -822,7 +823,7 @@ impl Database {
                 tx.execute(
                     "UPDATE dreams SET done_seq = max(done_seq, ?2),
                          deep_seq = CASE WHEN ?3 THEN ?2 ELSE deep_seq END,
-                         requested = CASE WHEN ?3 THEN requested ELSE 0 END,
+                         requested = CASE WHEN ?3 OR ?8 THEN requested ELSE 0 END,
                          attempts = 0, error = ?4, at = ?5, suggested = ?6, tokens = ?7
                      WHERE agent_id = ?1",
                     params![
@@ -832,7 +833,8 @@ impl Database {
                         error,
                         tx.now().0,
                         signed(written as u64),
-                        signed(usage.map_or(0, Usage::reported))
+                        signed(usage.map_or(0, Usage::reported)),
+                        dream.more
                     ],
                 )?;
             } else {
