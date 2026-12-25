@@ -168,7 +168,20 @@ pub(super) fn conversation(
                     let said = format!("{} {earlier} earlier step(s)", g.ellipsis);
                     push(&mut lines, &said, "  ", theme.muted);
                 }
+                let mut stored: Vec<&str> = app
+                    .conversation
+                    .iter()
+                    .filter(|m| m.run == message.run)
+                    .flat_map(|m| m.tools.iter().map(String::as_str))
+                    .collect();
                 for activity in live.iter().flat_map(|l| l.activity.iter()) {
+                    let done = activity
+                        .strip_prefix("✓ ")
+                        .or_else(|| activity.strip_prefix("✗ "));
+                    if let Some(at) = stored.iter().position(|call| Some(*call) == done) {
+                        stored.swap_remove(at);
+                        continue;
+                    }
                     let activity = match activity.split_once(' ') {
                         Some((mark @ ("✓" | "✗"), call)) => {
                             format!("{mark} {}", described(call))

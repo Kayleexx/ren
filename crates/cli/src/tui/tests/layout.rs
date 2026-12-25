@@ -508,3 +508,28 @@ fn a_goal_card_that_does_not_fit_still_says_how_to_start() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn a_step_already_in_the_conversation_is_not_listed_a_second_time() -> TestResult {
+    let mut app = app()?;
+    let run = RunId::new(Uuid::from_u128(1));
+    let call = r#"read_file {"path":"note.txt"}"#;
+    answered(&mut app, &["", ""]);
+    app.conversation.truncate(2);
+    app.conversation.remove(0);
+    app.conversation[0].run_status = RunState::Running;
+    app.conversation[0].tools = vec![call.to_owned()];
+    app.runs = vec![task(1, "main", RunState::Running)?];
+    for _ in 0..2 {
+        app.update(Msg::Update(
+            run,
+            Update::Tool {
+                call: call.to_owned(),
+                status: protocol::ToolStatus::Succeeded,
+            },
+        ));
+    }
+    let shown = screen(&app, 80, 24)?;
+    assert_eq!(shown.matches("read note.txt").count(), 2, "{shown}");
+    Ok(())
+}
