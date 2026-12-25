@@ -199,7 +199,7 @@ pub(super) fn lines(
     let notes = if roomy {
         format!(
             "For @{} in this workspace, running tasks included. Deny ends a running task that \
-             already used the tool. Ren cannot write files, run commands or use the web.\n\
+             already used the tool. Ren cannot write files or run commands.\n\
              {} choose {} left/right change",
             page.agent, g.arrows, g.sep
         )

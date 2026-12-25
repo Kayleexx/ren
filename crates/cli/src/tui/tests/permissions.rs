@@ -155,6 +155,11 @@ fn permissions_change_only_by_a_deliberate_arrow_and_show_what_the_daemon_says()
         shown.contains("Ask other agents") && shown.contains("[ask]"),
         "{shown}"
     );
+    assert!(
+        shown.contains("cannot write files or run commands"),
+        "{shown}"
+    );
+    assert!(!shown.contains("use the web"), "{shown}");
 
     press(&mut app, KeyCode::Down);
     for code in [KeyCode::Enter, KeyCode::Char(' '), KeyCode::Char('a')] {
