@@ -1281,6 +1281,45 @@ async fn a_kept_goal_says_which_part_stopped_holding_without_asking_a_model() ->
 }
 
 #[tokio::test]
+async fn a_plain_answer_breaks_when_a_line_it_quotes_is_gone() -> TestResult {
+    let line = "pub const TIMEOUT: u32 = 30;";
+    for (answer, when_gone) in [
+        (
+            format!("It is 30 (`limits.rs` says `{line}`)."),
+            Holding::Broken,
+        ),
+        (
+            format!("In limits.rs:\n```rust\n{line}\n```"),
+            Holding::Broken,
+        ),
+        (
+            "`TIMEOUT` is 30, see `never = there`.".to_owned(),
+            Holding::Changed,
+        ),
+    ] {
+        let script = json!([
+            { "role": "tool", "reply": reply(&answer) },
+            { "role": "user", "reply": calls("read_file", json!({ "path": "limits.rs" })) }
+        ]);
+        let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+        let file = fixture.temp.path().join("work/limits.rs");
+        std::fs::write(&file, format!("{line}\n"))?;
+        let client = fixture.start().await?;
+        let run = client.submit("main", "what is the timeout").await?;
+        client.finished(run).await?;
+        client.call(Request::Keep { run, on: true }).await?;
+        assert_eq!(checked(&client, run).await?.holding, Holding::Holds);
+        std::fs::write(&file, "pub const TIMEOUT: u32 = 300;\n")?;
+        let view = checked(&client, run).await?;
+        assert_eq!(view.holding, when_gone, "{answer}");
+        let quote = view.items[0].quote.as_deref();
+        assert_eq!(quote, (when_gone == Holding::Broken).then_some(line));
+        client.runtime.shutdown().await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_sentence_quoted_in_the_note_is_what_gets_rechecked() -> TestResult {
     let script = json!([
         { "seen": "recorded r1", "reply": reply("the burst is 10") },

@@ -250,6 +250,10 @@ pub(crate) async fn check(context: &Context, run: Option<String>) -> Result<u8, 
             println!("{line}");
         }
     }
-    let broke = checked.iter().any(|view| view.holding == Holding::Broken);
+    let any = |holding| checked.iter().any(|view| view.holding == holding);
+    let broke = any(Holding::Broken);
+    if !context.cli.json && !broke && any(Holding::Changed) {
+        println!("only a result that is no longer true makes this command fail");
+    }
     Ok(if broke { 3 } else { 0 })
 }

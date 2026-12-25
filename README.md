@@ -95,7 +95,7 @@ It stops and asks you when it is finished, out of budget or time, waiting for pe
 
 Finished goals are kept for you. Under any other finished answer, choose **Keep this checked**: press `→` then `enter` on the newest one, or click it. A task's page in **Activity** does the same with `k`.
 
-Ren watches what the answer read: files right away, web pages about once an hour. For each part it says whether it **holds**, is **broken** (the line it relied on is gone) or has only **changed** (the source differs and there is no quoted line to look for). No model is called, so noticing costs nothing. It can tell that a source changed, not whether the answer was right in the first place.
+Ren watches what the answer read: files right away, web pages about once an hour. For each part it says whether it **holds**, is **broken** (the line it relied on is gone) or has only **changed** (the source differs, and either the line around the quoted words is different or nothing exact was quoted). An ordinary answer is compared by the lines it quotes in `code` or "quotes"; if it quotes none, it can never be **broken**. No model is called, so noticing costs nothing. It can tell that a source changed, not whether the answer was right in the first place.
 
 When a kept answer changes, **Check again** appears under it. With an empty message box, `enter` starts it for the newest one; you confirm the budget before anything runs.
 
@@ -106,7 +106,7 @@ On a broken result's task page:
 
 ### Check before you push, or in CI
 
-`ren check` compares kept answers with the files and exits 3 if one is **no longer true**. It exits 0 for one that only **may be out of date**, and 0 when nothing is kept. No model is called.
+`ren check` compares kept answers with the files and exits 3 if one is **no longer true**. It exits 0 for one that only **may be out of date**, such as an answer that quoted no line, and 0 when nothing is kept. No model is called.
 
 To stop a push that breaks a kept answer, save this as `.git/hooks/pre-push` and run `chmod +x` on it. `git push --no-verify` skips it.
 

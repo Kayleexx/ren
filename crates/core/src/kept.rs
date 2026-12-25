@@ -260,31 +260,11 @@ pub(crate) fn check(sandbox: &Sandbox, kept: Kept, seen: &mut Seen, at: Timestam
             (read, result.clone())
         })
         .collect();
-    let items: Vec<KeptItem> = if kept.claims.is_empty() {
-        let mut changed: Vec<String> = reads
-            .iter()
-            .filter(|(read, now)| read.before != *now)
-            .map(|(read, _)| source(read))
-            .collect();
-        changed.dedup();
-        let holding = match (reads.is_empty(), changed.is_empty()) {
-            (true, _) => Holding::Unproven,
-            (false, true) => Holding::Holds,
-            (false, false) => Holding::Changed,
-        };
-        vec![KeptItem {
-            id: "answer".to_owned(),
-            text: kept.input.clone(),
-            holding,
-            changed,
-            quote: None,
-        }]
-    } else {
-        kept.claims
-            .iter()
-            .map(|claim| judge(sandbox, claim, &reads))
-            .collect()
-    };
+    let items: Vec<KeptItem> = kept
+        .claims
+        .iter()
+        .map(|claim| judge(sandbox, claim, &reads))
+        .collect();
     KeptView {
         run: kept.run,
         agent: kept.agent,

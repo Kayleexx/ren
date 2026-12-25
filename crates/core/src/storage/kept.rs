@@ -1,4 +1,4 @@
-use super::{Database, RunConfig, StorageError, Tx, objective, parse_id};
+use super::{Database, RunConfig, StorageError, Tx, needle, objective, parse_id};
 use protocol::{
     AgentName, BrokenView, ErrorKind, EventKind, Holding, KeptView, RunId, WorkspaceId,
     state::RunState,
@@ -7,6 +7,8 @@ use rusqlite::{OptionalExtension, params};
 use std::collections::BTreeMap;
 
 pub const MAX_KEPT: u32 = 1000;
+const MIN_QUOTE: usize = 8;
+const MOST_QUOTES: usize = 20;
 
 #[derive(Clone, Debug)]
 pub struct Read {
@@ -123,6 +125,48 @@ fn reads(tx: &Tx<'_>, run: RunId) -> Result<Vec<Read>, StorageError> {
         .collect()
 }
 
+fn quoted(answer: &str) -> Vec<String> {
+    let mut found: Vec<&str> = Vec::new();
+    let mut fenced = false;
+    for line in answer.lines() {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+        } else if fenced {
+            found.push(line.trim());
+        } else {
+            for marks in [&['`'][..], &['"', '\u{201c}', '\u{201d}']] {
+                found.extend(line.split(marks).skip(1).step_by(2));
+            }
+        }
+    }
+    found
+        .into_iter()
+        .filter(|part| part.contains(|c: char| c.is_whitespace() || c == '='))
+        .filter(|part| needle(part).chars().count() >= MIN_QUOTE)
+        .map(str::to_owned)
+        .collect()
+}
+
+fn whole_answer(input: &str, answer: Option<&str>, reads: &[Read]) -> Claim {
+    let mut quotes = quoted(answer.unwrap_or_default());
+    if !quotes.is_empty() {
+        let shown: Vec<String> = reads.iter().map(|read| needle(&read.before)).collect();
+        quotes.retain(|quote| {
+            let quote = needle(quote);
+            shown.iter().any(|text| text.contains(&quote))
+        });
+        quotes.truncate(MOST_QUOTES);
+    }
+    Claim {
+        id: "answer".to_owned(),
+        text: input.to_owned(),
+        cited: reads.iter().map(|read| read.call.clone()).collect(),
+        quotes,
+        noted: Vec::new(),
+        check: None,
+    }
+}
+
 fn claims(tx: &Tx<'_>, run: RunId) -> Result<Vec<Claim>, StorageError> {
     if !objective::coordinator(tx, run)? {
         return Ok(Vec::new());
@@ -195,7 +239,8 @@ impl Database {
         let wanted = run.map(|run| run.to_string());
         self.write(|tx| {
             let mut statement = tx.prepare_cached(
-                "SELECT r.id, a.name, substr(r.input, 1, 200), r.config_json FROM kept k
+                "SELECT r.id, a.name, substr(r.input, 1, 200), r.config_json,
+                        r.result FROM kept k
                  JOIN runs r ON r.id = k.run_id JOIN sessions s ON s.id = r.session_id
                  JOIN agents a ON a.id = s.agent_id
                  WHERE a.workspace_id = ?1 AND (?2 IS NULL OR r.id = ?2) AND r.withheld = 0
@@ -208,13 +253,19 @@ impl Database {
                         row.get::<_, String>(1)?,
                         row.get::<_, String>(2)?,
                         row.get::<_, String>(3)?,
+                        row.get::<_, Option<String>>(4)?,
                     ))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
             found
                 .into_iter()
-                .map(|(id, agent, input, config)| {
+                .map(|(id, agent, input, config, answer)| {
                     let run: RunId = parse_id(id)?;
+                    let reads = reads(tx, run)?;
+                    let mut claims = claims(tx, run)?;
+                    if claims.is_empty() {
+                        claims.push(whole_answer(&input, answer.as_deref(), &reads));
+                    }
                     let config: RunConfig = serde_json::from_str(&config)?;
                     Ok(Kept {
                         limit: crate::harness::output_limit(&config),
@@ -222,8 +273,8 @@ impl Database {
                         agent: AgentName::try_from(agent.clone())
                             .map_err(|_| StorageError::Value(agent))?,
                         input,
-                        reads: reads(tx, run)?,
-                        claims: claims(tx, run)?,
+                        reads,
+                        claims,
                     })
                 })
                 .collect()

@@ -132,6 +132,9 @@ pub(crate) fn kept_lines(view: &KeptView) -> Vec<String> {
             Holding::Changed if item.quote.is_some() => {
                 format!("  (the quoted words are still there, but {places} changed around them)")
             }
+            Holding::Changed => {
+                format!("  ({places} changed, and no exact line was quoted to look for)")
+            }
             _ => format!("  ({places} changed)"),
         };
         lines.push(format!(
@@ -344,5 +347,6 @@ mod tests {
         let quote = Some("timeout = 30");
         assert!(kept(Holding::Holds, quote).contains("but not the quoted line"));
         assert!(kept(Holding::Changed, quote).contains("app.conf changed around them"));
+        assert!(kept(Holding::Changed, None).contains("no exact line was quoted"));
     }
 }
