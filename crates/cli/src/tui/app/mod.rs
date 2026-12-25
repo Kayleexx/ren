@@ -342,6 +342,11 @@ impl App {
             .into_iter()
             .map(|(agent, draft)| (agent, Composer::from(draft.as_str())))
             .collect();
+        for agent in std::mem::take(&mut place.commands) {
+            if let Some(draft) = self.drafts.get_mut(&agent) {
+                draft.command = true;
+            }
+        }
         for (agent, helper) in std::mem::take(&mut place.helpers) {
             self.drafts.entry(agent).or_default().helper = AgentName::try_from(helper).ok();
         }
@@ -365,6 +370,9 @@ impl App {
         for (agent, draft) in all {
             if !draft.is_empty() {
                 place.drafts.insert(agent.to_owned(), draft.to_string());
+                if draft.command {
+                    place.commands.insert(agent.to_owned());
+                }
             }
             if let Some(helper) = &draft.helper {
                 place.helpers.insert(agent.to_owned(), helper.to_string());

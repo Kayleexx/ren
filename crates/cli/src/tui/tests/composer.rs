@@ -503,3 +503,19 @@ fn a_command_ren_fills_in_stays_a_command() -> TestResult {
     assert!(matches!(app.overlay, Some(Overlay::Goal { .. })));
     Ok(())
 }
+
+#[test]
+fn a_saved_command_draft_is_still_a_command_after_reopening()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut before = app()?;
+    type_text(&mut before, "/goal find the codeword");
+    let saved = serde_json::to_string(&before.place())?;
+
+    let mut after = app()?;
+    after.restore(serde_json::from_str(&saved)?);
+    assert_eq!(after.composer.to_string(), "/goal find the codeword");
+    let sent = press(&mut after, KeyCode::Enter);
+    assert!(sent.is_empty(), "{sent:?}");
+    assert!(matches!(after.overlay, Some(Overlay::Goal { .. })));
+    Ok(())
+}
