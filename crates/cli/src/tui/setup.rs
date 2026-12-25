@@ -617,6 +617,14 @@ impl Setup {
                 KeyCode::Up | KeyCode::BackTab => *field = field.saturating_sub(1),
                 KeyCode::Down | KeyCode::Tab => *field = (*field + 1).min(2),
                 KeyCode::Enter if *field < 2 => *field += 1,
+                KeyCode::Enter if !names_a_variable(values[2].trim()) => {
+                    values[2].clear();
+                    self.error = Some(
+                        "That field takes the name of an environment variable, such as \
+                         MODEL_KEY, not the key itself. It was cleared."
+                            .to_owned(),
+                    );
+                }
                 KeyCode::Enter => {
                     *field = if Endpoint::try_from(address(&values[0])).is_err() {
                         0
@@ -698,6 +706,12 @@ impl Setup {
             }
         }
     }
+}
+
+pub(super) fn names_a_variable(text: &str) -> bool {
+    text.chars()
+        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        && (text.contains('_') || text.len() < 16)
 }
 
 fn custom_form() -> Step {

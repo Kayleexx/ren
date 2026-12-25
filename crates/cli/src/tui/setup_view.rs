@@ -5,7 +5,7 @@ use super::{
     layout::{centered, inset, introduction, readable, split},
     setup::{
         Cost, FIELDS, Item, PLACES, PROVIDERS, Setup, Step, matching_models, matching_providers,
-        server_name,
+        names_a_variable, server_name,
     },
     theme::{Figure, Theme, ends, fit, window, wrap},
 };
@@ -502,7 +502,11 @@ fn step_lines(
             for (i, (label, value)) in FIELDS.iter().zip(values).enumerate() {
                 let room = usize::from(width).saturating_sub(18);
                 let skip = value.chars().count().saturating_sub(room);
-                let mut shown: String = value.chars().skip(skip).collect();
+                let hidden = i == 2 && !names_a_variable(value);
+                let mut shown: String = match hidden {
+                    true => "*".repeat(value.chars().count().min(room)),
+                    false => value.chars().skip(skip).collect(),
+                };
                 if i == *field {
                     shown.push('_');
                 }
@@ -512,7 +516,7 @@ fn step_lines(
             lines.push(Line::default());
             lines.extend(text(
                 "A server elsewhere receives prompts, history and files your agents read. \
-                 The key is read from the environment variable.",
+                 The key is read from the environment variable you name; never paste it here.",
                 theme.attention,
                 width,
             ));
