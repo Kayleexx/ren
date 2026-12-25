@@ -53,6 +53,14 @@ impl Permissions {
                 self.index = (self.index + 1).min(count);
                 return Ask::Nothing;
             }
+            KeyCode::Char('a') => {
+                let rule = self.index.checked_sub(1);
+                let rule = rule.and_then(|at| self.rules.as_ref()?.get(at));
+                return match rule.filter(|r| r.tool.starts_with("folder:")) {
+                    Some(rule) => Ask::Change(rule.tool.clone(), Permission::Ask),
+                    None => Ask::Nothing,
+                };
+            }
             KeyCode::Left => -1,
             KeyCode::Right => 1,
             _ => return Ask::Nothing,
@@ -176,6 +184,10 @@ pub(super) fn lines(
             width,
         ));
         if roomy || row == page.index {
+            let about = match rule.tool.starts_with("folder:") && row == page.index {
+                true => "A folder outside this project. Press a to be asked again.",
+                false => about,
+            };
             let about = fit(about, usize::from(width).saturating_sub(2), g.ellipsis);
             lines.push(Line::styled(format!("  {about}"), theme.muted));
         }

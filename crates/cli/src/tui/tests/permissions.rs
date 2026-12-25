@@ -504,3 +504,31 @@ fn a_goal_stopped_for_you_is_not_cancelled_by_clearing_a_draft_or_shown_as_worki
     assert!(cancels(&control(&mut app, 'c'), older));
     Ok(())
 }
+
+#[test]
+fn a_denied_folder_can_be_set_back_to_asking() -> TestResult {
+    let mut app = app()?;
+    app.overlay = Some(Overlay::Permissions(
+        crate::tui::permissions::Permissions::new(AgentName::main()),
+    ));
+    if let Some(Overlay::Permissions(page)) = &mut app.overlay {
+        page.rules = Some(vec![protocol::PermissionView {
+            tool: "folder:/tmp/notes".to_owned(),
+            permission: protocol::Permission::Deny,
+        }]);
+    }
+    assert!(
+        press(&mut app, KeyCode::Char('a')).is_empty(),
+        "not on the agent row"
+    );
+    press(&mut app, KeyCode::Down);
+    let shown = screen(&app, 100, 30)?;
+    assert!(shown.contains("Press a to be asked again"), "{shown}");
+    let sent = press(&mut app, KeyCode::Char('a'));
+    assert!(matches!(
+        sent.as_slice(),
+        [Effect::Permissions { change: Some((tool, protocol::Permission::Ask)), .. }]
+            if tool == "folder:/tmp/notes"
+    ));
+    Ok(())
+}

@@ -110,7 +110,7 @@ Ren tells you at the bottom of the screen. Press `ctrl+a` to answer.
 
 - `o` allows it once, `a` always allows it, `d` says no, `esc` decides later.
 - `/activity` lists what needs you, what is running and what finished. `l` puts something off.
-- `/permissions` shows and changes what each agent may do.
+- `/permissions` shows and changes what each agent may do. On a folder outside the project, `a` goes back to asking you.
 
 Nothing is ever approved for you.
 
