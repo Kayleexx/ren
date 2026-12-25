@@ -83,7 +83,11 @@ impl App {
             }
             Msg::Resolved(Ok(workspace)) => {
                 self.workspace = Some(workspace);
-                self.exploring = false;
+                if std::mem::take(&mut self.exploring) {
+                    self.conversation.clear();
+                    self.steps.reset();
+                    self.notice = None;
+                }
                 self.overlay = None;
                 self.quit = self.setup_only;
                 self.refresh().into_iter().chain(self.watch()).collect()

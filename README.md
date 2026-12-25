@@ -46,7 +46,7 @@ The first screen asks where your agents should think: a local model, a hosted pr
 
 With a hosted model, your messages, the conversation and any file an agent reads are sent to that provider.
 
-No model yet? Pick "explore first" to look around.
+No model yet? Pick "explore first" to look around. Sending a message then shows an example prepared in advance, clearly marked as not live, and keeps your text until you choose a model.
 
 The first start also starts `rend`, the background program, and says so. `ren shutdown` stops it.
 

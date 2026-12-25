@@ -19,7 +19,10 @@ pub(super) const PLACES: [(&str, &str); 3] = [
         "Connect a provider",
         "Anthropic, OpenAI, Gemini and others, some with free models.",
     ),
-    ("Explore first", "Look around. No model or key needed."),
+    (
+        "Explore first",
+        "Look around and see an example. No model or key needed.",
+    ),
 ];
 
 pub(super) struct Preset {
