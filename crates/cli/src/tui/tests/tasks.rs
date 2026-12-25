@@ -532,3 +532,29 @@ fn each_answer_offers_to_be_kept_and_one_key_redoes_a_changed_one() -> TestResul
     assert_eq!(goal, "job 1", "the question is asked once, with no claim");
     Ok(())
 }
+
+#[test]
+fn a_goal_not_all_done_and_a_claim_that_nothing_backs_are_named() -> TestResult {
+    let mut app = app()?;
+    let mut goal = task(1, "main", RunState::Completed)?;
+    for unmet in [true, false] {
+        goal.unmet = unmet;
+        app.runs = vec![goal.clone()];
+        app.overlay = Some(Overlay::History {
+            query: String::new(),
+            index: 0,
+        });
+        press(&mut app, KeyCode::Enter);
+        app.update(Msg::Opened(Ok(report(goal.clone()))));
+        let shown = screen(&app, 100, 30)?;
+        assert_eq!(shown.contains("ended, not all done"), unmet, "{shown}");
+    }
+    app.overlay = None;
+    for (answer, noticed) in [("All tests passed.", true), ("Hello.", false)] {
+        answered(&mut app, &[answer]);
+        let shown = screen(&app, 100, 30)?;
+        assert!(shown.contains(answer), "{shown}");
+        assert_eq!(shown.contains("nothing was run"), noticed, "{shown}");
+    }
+    Ok(())
+}

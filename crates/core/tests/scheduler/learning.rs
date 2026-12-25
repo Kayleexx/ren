@@ -297,6 +297,11 @@ async fn a_note_learned_from_a_file_is_marked_as_soon_as_the_file_changes() -> T
     assert!(fact().await?.stale, "the file says 799 now");
     std::fs::write(&prices, "Prices\nSink: 90 euro\nInduction hob: 749 euro\n")?;
     assert!(!fact().await?.stale, "the file says it again");
+    std::fs::write(&prices, "Prices\nInduction hob: 799 euro\n")?;
+    match client.call(Request::Memory { workspace, memory }).await? {
+        Response::MemoryDetail(detail) => assert!(detail.memory.stale, "opened on its own"),
+        other => return Err(format!("{other:?}").into()),
+    }
     client.runtime.shutdown().await;
     Ok(())
 }
