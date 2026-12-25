@@ -496,6 +496,16 @@ fn a_chatgpt_plan_is_joined_by_signing_in_and_named_on_every_screen() -> TestRes
     };
     assert!(model.uses_plan() && model.validate().is_ok() && !model.is_local());
     assert_eq!(model.describe(), "gpt-x on your ChatGPT plan");
+    let model = model.clone();
+    app.update(Msg::Probed(Ok(protocol::ModelReport {
+        settings: model.clone(),
+        findings: Vec::new(),
+    })));
+    let ready = screen(&app, 100, 36)?;
+    assert!(
+        ready.contains("your ChatGPT plan") && !ready.contains("may charge you"),
+        "{ready}"
+    );
     press(&mut app, KeyCode::Esc);
     assert!(matches!(
         press(&mut app, KeyCode::F(8)).as_slice(),
@@ -504,7 +514,7 @@ fn a_chatgpt_plan_is_joined_by_signing_in_and_named_on_every_screen() -> TestRes
     app.update(Msg::SignedOut(Ok(true)));
     assert!(screen(&app, 100, 36)?.contains("Signed out of ChatGPT"));
     if let Some(workspace) = &mut app.workspace {
-        workspace.model = model.clone();
+        workspace.model = model;
     }
     app.overlay = None;
     assert!(screen(&app, 120, 36)?.contains("ChatGPT plan"));

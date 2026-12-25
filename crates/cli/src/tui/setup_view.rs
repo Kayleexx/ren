@@ -474,13 +474,17 @@ fn step_lines(
             let name = PROVIDERS[*provider].name;
             heading(&mut lines, &format!("which {name} model?"));
             lines.push(search_line(theme, filter));
-            let state = format!(
-                "showing {} {} list from {} {} prices and limits as {name} reports them",
-                cost.label(),
-                g.sep,
-                age(list.fetched_at),
-                g.sep
-            );
+            let state = if list.models.iter().any(|m| m.price == Price::Plan) {
+                "the models your plan offers".to_owned()
+            } else {
+                format!(
+                    "showing {} {} list from {} {} prices and limits as {name} reports them",
+                    cost.label(),
+                    g.sep,
+                    age(list.fetched_at),
+                    g.sep
+                )
+            };
             lines.extend(text(&state, theme.muted, width));
             let matches = matching_models(list, filter, *cost);
             if matches.is_empty() {
@@ -589,6 +593,12 @@ fn step_lines(
                     "a server on this machine",
                     "Prompts stay on this machine.",
                     "learns and dreams when idle, at no charge",
+                )
+            } else if report.settings.uses_plan() {
+                (
+                    "your ChatGPT plan, within its limits",
+                    "Prompts, history and files your agents read are sent to OpenAI.",
+                    "no extra model calls until you turn learning on",
                 )
             } else {
                 (

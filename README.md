@@ -180,6 +180,7 @@ You can use `uses`, `depends_on`, `verifies_with`, `part_of`, `replaces`, `conne
 ### Models and settings
 
 - `/model` changes the model. A key you type is kept in your desktop keyring (needs `secret-tool`). Ren never writes a key to its own files.
+- To use your ChatGPT subscription instead of a key, open `/model`, choose **Connect a provider**, then **ChatGPT plan**. You sign in on OpenAI's own page. At your plan's limit Ren stops and says so; it never switches to a paid key. This is new and has only been tested with a stand-in server so far.
 - `/settings` changes the look, the mascot, the keys and the mouse.
 - Web pages: paste a link and the agent can read it. To let it search too, run `ren settings --search <address of your SearXNG>`, or `--search tavily` with `TAVILY_API_KEY` set; `--search off` turns it off. Search words leave your computer. `/permissions` turns web access off per agent.
 - `/status` shows what is running and how much memory it uses; `u` there hides or shows the live gauge. `/shutdown` stops the background program.
@@ -267,7 +268,7 @@ Inside `crates/core/src`:
 - `storage/` is the only code that touches the database. Each change is one transaction, and published migrations are never edited.
 - `scheduler.rs` picks which task runs next. A task holds a claim, so after a crash it resumes once and steps already recorded are not repeated.
 - `harness.rs` is the loop: build the context, call the model, check the reply, run tools, save.
-- `model/` has one interface, `ModelProvider`, with an OpenAI-style and an Anthropic implementation. `tests/providers.rs` runs the same checks against each supported provider with a fake server.
+- `model/` has one interface, `ModelProvider`, with OpenAI-style, Anthropic and ChatGPT-plan implementations. `tests/providers.rs` runs the same checks against each supported provider with a fake server.
 - `tool/` reads files inside the workspace and nowhere else unless you allow a folder.
 - `watch.rs` and `kept.rs` notice when a saved answer stops being true, without calling a model.
 
