@@ -120,6 +120,8 @@ pub(super) fn groups(tools: &[String]) -> Vec<Group> {
             ("recall_memory", n) => format!("{n} memory searches"),
             ("delegate", n) => format!("{n} delegated tasks"),
             ("web_search", n) => format!("{n} web searches"),
+            ("edit_file", n) => format!("{n} file edits"),
+            ("create_file", n) => format!("{n} files created"),
             ("web_fetch", n) => format!("{n} web pages read"),
             (_, n) => format!("{n} {} calls", verb(first)),
         };

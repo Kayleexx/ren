@@ -32,7 +32,7 @@ use super::{
 use crate::client::{ClientError, new_request_id};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use protocol::{
-    ActivityView, AgentName, AgentView, ContextView, Discovery, ErrorKind, EventCursor,
+    ActivityView, AgentName, AgentView, ContextView, DiffView, Discovery, ErrorKind, EventCursor,
     HostedProvider, MessageView, ModelList, ModelReport, ModelSettings, OperationId, Permission,
     PermissionView, ProtocolError, PullProgress, Purpose, Request, RequestId, Role, RunId,
     RunReport, RunView, TaskText, Timestamp, ToolStatus, Update, WorkspaceView, state::AgentState,
@@ -139,6 +139,8 @@ pub(super) struct App {
     /// In the workspace without a model, by choice.
     pub exploring: bool,
     pub usage: Usage,
+    pub diffs: HashMap<OperationId, Option<Box<DiffView>>>,
+    pub bypass: Option<(RequestId, AgentName)>,
 }
 
 /// Rows of the settings panel that can be changed or opened.
@@ -257,6 +259,8 @@ impl App {
             finished: None,
             exploring: false,
             usage: Usage::default(),
+            diffs: HashMap::new(),
+            bypass: None,
         };
         match start {
             Start::Work(agent) => {
@@ -400,7 +404,7 @@ impl App {
     pub(super) fn attend(&mut self, needed: attention::Needed) -> Vec<Effect> {
         match needed {
             attention::Needed::Answer(operation) => {
-                self.overlay = Some(Overlay::Question(operation));
+                self.overlay = Some(Overlay::Question(operation, 0));
                 vec![]
             }
             attention::Needed::Decide(run) | attention::Needed::Broke(run) => self.open(run, false),
@@ -420,7 +424,7 @@ impl App {
             .iter()
             .find(|a| run.is_some_and(|run| a.run == run))
             .or_else(|| approvals.first());
-        self.overlay = asked.map(|a| Overlay::Question(a.operation));
+        self.overlay = asked.map(|a| Overlay::Question(a.operation, 0));
     }
 
     pub(super) fn select(&mut self, agent: AgentName) -> Vec<Effect> {
@@ -474,6 +478,14 @@ impl App {
         effects.extend(self.memory_effect());
         effects.extend(self.peek_effect());
         effects.extend(self.lookups());
+        if self
+            .bypass
+            .as_ref()
+            .is_some_and(|(_, agent)| *agent != self.selected)
+        {
+            effects.extend(self.end_bypass());
+            self.notice = Some("Bypass ended because you switched agent".to_owned());
+        }
         effects
     }
 

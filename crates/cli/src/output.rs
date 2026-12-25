@@ -2,7 +2,8 @@
 
 use crate::client::ClientError;
 use protocol::{
-    BlockState, ContextView, ErrorKind, Holding, KeptView, RepairView, RunView, StepAction,
+    BlockState, ContextView, DiffView, ErrorKind, Holding, KeptItem, KeptView, RepairView, RunView,
+    StepAction,
 };
 use regex::Regex;
 use serde::Serialize;
@@ -32,6 +33,43 @@ pub(crate) fn clean(text: &str) -> String {
             '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => None,
             c if c.is_control() => None,
             c => Some(c),
+        })
+        .collect()
+}
+
+pub(crate) fn visible(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\t' => shown.push_str("    "),
+            '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{feff}' => {
+                shown.extend(c.escape_unicode());
+            }
+            c if c.is_control() => shown.extend(c.escape_default()),
+            c => shown.push(c),
+        }
+    }
+    shown
+}
+
+pub(crate) fn diff_rows(view: &DiffView) -> Vec<(Option<u32>, char, String)> {
+    let (mut old, mut new) = (view.first, view.first);
+    view.diff
+        .split_terminator('\n')
+        .map(|line| {
+            let mark = line.chars().next().unwrap_or(' ');
+            let text = visible(line.get(mark.len_utf8()..).unwrap_or(""));
+            let at = match mark {
+                '\\' => return (None, ' ', text),
+                '-' => old,
+                _ => new,
+            };
+            old += u32::from(mark != '+');
+            new += u32::from(mark != '-');
+            (Some(at), mark, text)
         })
         .collect()
 }
@@ -117,6 +155,15 @@ pub(crate) fn holding_word(holding: Holding) -> &'static str {
     }
 }
 
+pub(crate) fn by(item: &KeptItem) -> String {
+    let names: Vec<String> = item.by.iter().map(|name| format!("@{name}")).collect();
+    if names.is_empty() {
+        String::new()
+    } else {
+        format!(" by Ren ({})", names.join(", "))
+    }
+}
+
 pub(crate) fn kept_lines(view: &KeptView) -> Vec<String> {
     let mut lines = vec![format!(
         "{:<18} {} @{} {}",
@@ -134,19 +181,22 @@ pub(crate) fn kept_lines(view: &KeptView) -> Vec<String> {
     }
     for item in &view.items {
         let places = item.changed.join(", ");
+        let by = by(item);
         let why = match item.holding {
             Holding::Unproven if view.unread.is_none() => {
                 "  (nothing it says could be matched to a file Ren read for it)".to_owned()
             }
             _ if item.changed.is_empty() => String::new(),
-            Holding::Holds => format!("  ({places} changed, but not the quoted line)"),
+            Holding::Holds => format!("  ({places} changed{by}, but not the quoted line)"),
             Holding::Changed if item.quote.is_some() => {
-                format!("  (the quoted words are still in it, but {places} changed around them)")
+                format!(
+                    "  (the quoted words are still in it, but {places} changed{by} around them)"
+                )
             }
             Holding::Changed => {
-                format!("  ({places} changed, and no exact line was quoted to look for)")
+                format!("  ({places} changed{by}, and no exact line was quoted to look for)")
             }
-            _ => format!("  ({places} changed)"),
+            _ => format!("  ({places} changed{by})"),
         };
         lines.push(format!(
             "  {:<18} {}{why}",
@@ -322,14 +372,11 @@ pub(crate) fn objective_lines(view: &protocol::ObjectiveView, completed: bool) -
     lines
 }
 
-pub(crate) const NOTHING_RAN: &str =
-    "Ren can't run commands or change files: nothing was run or changed for this answer.";
-
-pub(crate) fn claims_an_action(answer: &str) -> bool {
-    static CLAIM: LazyLock<Option<Regex>> = LazyLock::new(|| {
+pub(crate) fn false_claim(answer: &str, changed_files: bool) -> Option<&'static str> {
+    static RAN: LazyLock<Option<Regex>> = LazyLock::new(|| {
         Regex::new(concat!(
             r"(?i-u)\b(?:i|i've|i have) (?:just |also |now |then |successfully )*",
-            r"(?:ran|re-?ran|executed|compiled|edited|modified|saved|applied|committed|created)\b",
+            r"(?:ran|re-?ran|executed|compiled|committed)\b",
             r"|\b(?:i've|i have) (?:just |also |now |successfully )*(?:re-?)?run\b",
             r"|\btests? (?:has |have |all |now |suite )*(?:passed|succeeded)\b",
             r"|\ball (?:\d+ |the |of the )*tests? (?:now )?pass\b",
@@ -337,9 +384,22 @@ pub(crate) fn claims_an_action(answer: &str) -> bool {
         ))
         .ok()
     });
-    CLAIM
-        .as_ref()
-        .is_some_and(|claim| claim.is_match(&answer.replace('\u{2019}', "'")))
+    static CHANGED: LazyLock<Option<Regex>> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?i-u)\b(?:i|i've|i have) (?:just |also |now |then |successfully )*",
+            r"(?:edited|modified|saved|applied|created)\b"
+        ))
+        .ok()
+    });
+    let answer = answer.replace('\u{2019}', "'");
+    let says = |claim: &Option<Regex>| claim.as_ref().is_some_and(|c| c.is_match(&answer));
+    if says(&RAN) {
+        Some("Ren can't run commands: nothing was run for this answer.")
+    } else if !changed_files && says(&CHANGED) {
+        Some("No file was changed for this answer.")
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -351,6 +411,34 @@ mod tests {
     fn escape_sequences_are_neutralized() {
         assert_eq!(clean("a\u{1b}]0;x\u{7}b\r\n\u{202e}c"), "a]0;xb\nc");
         assert_eq!(line("one\ntwo", 5), "one t…");
+    }
+
+    #[test]
+    fn a_shown_change_numbers_both_sides_and_hides_nothing() {
+        let rows = diff_rows(&DiffView {
+            edit: protocol::EditView {
+                path: "a".into(),
+                added: 2,
+                removed: 1,
+                creates: false,
+                risk: None,
+                undone: false,
+            },
+            first: 4,
+            diff: " a\n-b\n+\tc\n+d\u{202e}e\u{1b}\n f\n\\no newline at the end".into(),
+        });
+        let row = |at, mark, text: &str| (at, mark, text.to_owned());
+        assert_eq!(
+            rows,
+            [
+                row(Some(4), ' ', "a"),
+                row(Some(5), '-', "b"),
+                row(Some(5), '+', "    c"),
+                row(Some(6), '+', "d\\u{202e}e\\u{1b}"),
+                row(Some(7), ' ', "f"),
+                row(None, ' ', "no newline at the end"),
+            ]
+        );
     }
 
     fn kept(holding: Holding, quote: Option<&str>) -> String {
@@ -365,6 +453,7 @@ mod tests {
                 holding,
                 changed: vec!["app.conf".to_owned()],
                 quote: quote.map(str::to_owned),
+                by: Vec::new(),
             }],
             checked_at: Timestamp(0),
             unwatched: false,
@@ -394,7 +483,7 @@ mod tests {
             "```\ntest result: ok. 3 passed\n```",
             "I\u{2019}ve just created the file.",
         ] {
-            assert!(claims_an_action(claim), "{claim}");
+            assert!(false_claim(claim, false).is_some(), "{claim}");
         }
         for plain in [
             "Run the tests to be sure they pass.",
@@ -404,7 +493,9 @@ mod tests {
             "If I run this in my head, it fails.",
             "`created` is set when the row is saved.",
         ] {
-            assert!(!claims_an_action(plain), "{plain}");
+            assert!(false_claim(plain, false).is_none(), "{plain}");
         }
+        assert!(false_claim("I've edited `a.py`", true).is_none());
+        assert!(false_claim("I edited it and ran the tests", true).is_some());
     }
 }

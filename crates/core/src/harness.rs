@@ -2,6 +2,7 @@
 //! always continues from storage and never repeats a recorded step.
 
 use crate::{
+    agent::lock,
     context::{self, Shape},
     gate::{Pass, ServerGate, pause},
     live::Hub,
@@ -18,9 +19,15 @@ use crate::{
     tool::{self, Effect, Sandbox, Tool},
     web::{PAGE_SHOWN, Search, Web, clip},
 };
-use protocol::{AgentName, InvocationId, MemoryKind, OperationId, Role, RunId, ToolStatus, Update};
+use protocol::{
+    AgentName, InvocationId, MemoryKind, OperationId, Role, RunId, SessionId, ToolStatus, Update,
+};
 use sha2::{Digest, Sha256};
-use std::{collections::HashSet, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tokio::{sync::Notify, task::JoinSet, time::Instant};
 
 const MAX_REPEATS: u32 = 4;
@@ -41,6 +48,41 @@ pub(crate) enum RunError {
     Storage(#[from] StorageError),
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct Bypass(Mutex<HashMap<SessionId, usize>>);
+
+impl Bypass {
+    pub(crate) fn is_on(&self, session: SessionId) -> bool {
+        lock(&self.0).contains_key(&session)
+    }
+
+    pub(crate) fn hold(self: &Arc<Self>, session: SessionId) -> Held {
+        *lock(&self.0).entry(session).or_default() += 1;
+        Held {
+            bypass: Arc::clone(self),
+            session,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct Held {
+    bypass: Arc<Bypass>,
+    session: SessionId,
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let mut held = lock(&self.bypass.0);
+        if let Some(count) = held.get_mut(&self.session) {
+            *count -= 1;
+            if *count == 0 {
+                held.remove(&self.session);
+            }
+        }
+    }
+}
+
 pub(crate) struct Harness<'a> {
     pub admission: &'a Admission<'a>,
     pub store: Store,
@@ -56,8 +98,10 @@ pub(crate) struct Harness<'a> {
     pub silence: Duration,
     pub woken: &'a Notify,
     pub web: Arc<Web>,
+    pub bypass: Arc<Bypass>,
 }
 
+mod edits;
 mod model_call;
 mod objectives;
 
@@ -208,21 +252,28 @@ impl Harness<'_> {
         segment: Vec<Pending>,
         limit: usize,
     ) -> Result<bool, RunError> {
-        let requests = segment
-            .iter()
-            .map(|pending| {
-                let known = Tool::named(&pending.call.name);
-                ToolRequest {
-                    call: pending.call.clone(),
-                    tool: known.map(Tool::name),
-                    // An unregistered name is never run, so replaying it can do nothing.
-                    effect: known.map_or(Effect::Pure, Tool::effect),
-                    refusal: pending.excess.then(excess),
-                }
-            })
-            .collect();
+        let mut requests = Vec::with_capacity(segment.len());
+        for pending in &segment {
+            let known = Tool::named(&pending.call.name);
+            let mut request = ToolRequest {
+                call: pending.call.clone(),
+                tool: known.map(Tool::name),
+                // An unregistered name is never run, so replaying it can do nothing.
+                effect: known.map_or(Effect::Pure, Tool::effect),
+                refusal: pending.excess.then(excess),
+                edit: None,
+                bypass: false,
+            };
+            if !pending.excess && known.is_some_and(Tool::edits) {
+                self.propose(execution, invocation, &mut request).await?;
+            }
+            requests.push(request);
+        }
+        let bypass = Arc::clone(&self.bypass);
         let gates = self
             .read(execution, move |db, e| {
+                let on = bypass.is_on(e.session);
+                requests.iter_mut().for_each(|request| request.bypass = on);
                 db.admit(e, invocation, requests, MAX_REPEATS)
             })
             .await?;
@@ -242,6 +293,11 @@ impl Harness<'_> {
             }
         }
         match ready.first().map(|(_, call)| Tool::named(&call.name)) {
+            Some(Some(Tool::EditFile | Tool::CreateFile)) => {
+                for (operation, call) in ready {
+                    self.edit(execution, operation, &call).await?;
+                }
+            }
             Some(Some(Tool::Delegate)) => {
                 for (operation, call) in ready {
                     self.publish_tool(execution.run, &call.summary(), ToolStatus::Started);
@@ -449,8 +505,7 @@ impl Harness<'_> {
         let stale = self
             .governor
             .run_tool(TOOL_TIMEOUT, move || {
-                let mut known: std::collections::HashMap<(String, String, String), bool> =
-                    std::collections::HashMap::new();
+                let mut known = std::collections::HashMap::new();
                 earlier
                     .into_iter()
                     .filter(|(_, seen)| {
@@ -459,6 +514,7 @@ impl Harness<'_> {
                                 observed.tool.clone(),
                                 observed.arguments.clone(),
                                 observed.before.clone(),
+                                observed.edited.clone(),
                             );
                             *known
                                 .entry(key)
@@ -637,7 +693,13 @@ fn changed(sandbox: &Sandbox, keys: &[String], observed: &Observed, limit: usize
     }
     let now = tool::execute(sandbox, &call, limit);
     let now = now.unwrap_or_else(|error| format!("error: {error}"));
-    redact(&now, keys.iter().map(String::as_str)) != observed.before
+    let now = redact(&now, keys.iter().map(String::as_str));
+    let own = observed
+        .edited
+        .iter()
+        .map(|edit| (&*edit.path, &*edit.after));
+    let seen = (&*observed.before, &*now);
+    !crate::kept::same_but_for(sandbox, &observed.tool, &observed.arguments, seen, own)
 }
 
 /// Delegation lists exactly the agents that can be asked.
@@ -751,6 +813,8 @@ fn independent(pending: &Pending) -> bool {
                     | Tool::Remember
                     | Tool::Progress
                     | Tool::StopHelper
+                    | Tool::EditFile
+                    | Tool::CreateFile
             )
         )
 }

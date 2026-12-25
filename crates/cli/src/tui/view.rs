@@ -7,6 +7,7 @@ use transcript::conversation;
 use super::{
     app::{App, Click, Overlay, SLIDE, View},
     avatar::Mood,
+    changes,
     layout::inset,
     lounge, memory_view, overlay, runs, setup_view, sidebar, suggest,
     tasks::state,
@@ -223,6 +224,16 @@ fn draw_header(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect, show
     if used + right.iter().map(Span::width).sum::<usize>() >= usize::from(area.width) {
         right = vec![Span::styled(dot, style)];
     }
+    if app.bypassing() {
+        let room = usize::from(area.width);
+        match changes::label(theme, room - used.min(room)) {
+            Some(label) => right = vec![label],
+            None => {
+                left = changes::label(theme, room + 1).into_iter().collect();
+                right.clear();
+            }
+        }
+    }
     frame.render_widget(Paragraph::new(ends(left, right, area.width)), area);
 }
 
@@ -345,8 +356,18 @@ fn footer_line(app: &App, theme: &Theme, width: u16) -> (Line<'static>, u16, Str
         _ => String::new(),
     };
     let keys = match app.view {
-        _ if matches!(app.overlay, Some(Overlay::Question(_))) => {
-            format!("o allow once {sep} a always {sep} d deny {sep} esc later")
+        _ if matches!(app.overlay, Some(Overlay::Question(..))) => {
+            let Some(Overlay::Question(operation, _)) = &app.overlay else {
+                return (Line::default(), 0, String::new());
+            };
+            let edit = app.attention.approval(*operation);
+            if edit.is_some_and(|a| a.edit.is_some()) {
+                format!(
+                    "o allow once {sep} a allow for this task {sep} d deny {sep} up/down scroll {sep} esc later"
+                )
+            } else {
+                format!("o allow once {sep} a always {sep} d deny {sep} esc later")
+            }
         }
         _ if app.overlay.is_some() => {
             format!("esc back {sep} ctrl+k actions {sep} ctrl+d detach")
@@ -420,7 +441,7 @@ fn hint_click(app: &App, key: &str) -> Option<Click> {
 }
 
 fn footer_targets(app: &App, theme: &Theme, area: Rect, start: u16, keys: &str) {
-    if matches!(app.overlay, Some(Overlay::Question(_) | Overlay::Setup(_))) {
+    if matches!(app.overlay, Some(Overlay::Question(..) | Overlay::Setup(_))) {
         return;
     }
     let sep = format!(" {} ", theme.glyphs.sep);

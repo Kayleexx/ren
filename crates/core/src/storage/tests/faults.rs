@@ -248,6 +248,8 @@ fn reading(n: usize) -> ToolRequest {
         tool: Some("read_file"),
         effect: Effect::ReadOnly,
         refusal: None,
+        edit: None,
+        bypass: false,
     }
 }
 

@@ -2,10 +2,10 @@ use crate::{
     align,
     model::ToolCall,
     quote::{self, Places},
-    storage::{Claim, Kept, Read, needle, unlabelled},
+    storage::{Claim, Kept, Latest, Read, needle, unlabelled},
     tool::{self, Sandbox},
 };
-use protocol::{Holding, KeptItem, KeptView, Timestamp};
+use protocol::{AgentName, Holding, KeptItem, KeptView, Timestamp};
 use regex::Regex;
 use std::{
     borrow::Cow,
@@ -42,6 +42,76 @@ fn source(read: &Read) -> String {
     }
 }
 
+pub(crate) fn folder(sandbox: &Sandbox, arguments: &serde_json::Value) -> Option<String> {
+    let path = arguments.get("path").and_then(|path| path.as_str());
+    sandbox.names(path.unwrap_or("."))
+}
+
+pub(crate) fn same_but_for<'a>(
+    sandbox: &Sandbox,
+    tool: &str,
+    arguments: &str,
+    (before, now): (&str, &str),
+    edits: impl Iterator<Item = (&'a str, &'a str)>,
+) -> bool {
+    if before == now {
+        return true;
+    }
+    let arguments = serde_json::from_str(arguments).unwrap_or_default();
+    let Some(place) = folder(sandbox, &arguments) else {
+        return false;
+    };
+    let ours: Vec<&str> = edits
+        .filter(|(path, after)| {
+            (tool != tool::Tool::ReadFile.name() || *path == place) && sandbox.holds(path, after)
+        })
+        .map(|(path, _)| path)
+        .collect();
+    if ours.is_empty() || tool == tool::Tool::ReadFile.name() {
+        return !ours.is_empty();
+    }
+    let listed: Vec<String> = ours
+        .iter()
+        .filter_map(|path| {
+            let inside = match place.as_str() {
+                "." => path,
+                folder => path.strip_prefix(folder)?.strip_prefix('/')?,
+            };
+            Some(match inside.split_once('/') {
+                Some((folder, _)) => format!("{folder}/"),
+                None => inside.to_owned(),
+            })
+        })
+        .collect();
+    let others = |text: &str| -> (Vec<String>, bool) {
+        let cut = CUT.iter().filter_map(|cut| text.find(cut)).min();
+        let kept = text[..cut.unwrap_or(text.len())]
+            .lines()
+            .filter(|line| {
+                if tool == tool::Tool::ListFiles.name() {
+                    !listed.iter().any(|name| name == line)
+                        && *line != "(empty)"
+                        && !(line.starts_with('[') && line.ends_with(" more entries]"))
+                } else {
+                    !line.starts_with("no matches")
+                        && !ours.iter().any(|path| {
+                            line.strip_prefix(path)
+                                .is_some_and(|rest| rest.starts_with(':'))
+                        })
+                }
+            })
+            .map(str::to_owned)
+            .collect();
+        (kept, cut.is_some())
+    };
+    let ((before, cut_before), (now, cut_now)) = (others(before), others(now));
+    if cut_before || cut_now {
+        let shown = before.len().min(now.len());
+        return before[..shown] == now[..shown];
+    }
+    before == now
+}
+
 fn now(sandbox: &Sandbox, read: &Read, limit: usize) -> String {
     let arguments = serde_json::from_str(&read.arguments).unwrap_or_default();
     run(sandbox, &read.tool, arguments, limit)
@@ -73,6 +143,7 @@ pub(crate) fn unread(kept: Kept, place: String, at: Timestamp) -> KeptView {
             holding: Holding::Unproven,
             changed: Vec::new(),
             quote: None,
+            by: Vec::new(),
         }],
         input: kept.input,
         checked_at: at,
@@ -249,7 +320,53 @@ fn checked(sandbox: &Sandbox, reads: &[(&Read, String)], path: &str, text: &str)
     }
 }
 
-fn judge(sandbox: &Sandbox, claim: &Claim, reads: &[(&Read, String)]) -> KeptItem {
+fn editors(
+    sandbox: &Sandbox,
+    reads: &[&&(&Read, String)],
+    check: Option<&str>,
+    latest: &[Latest],
+) -> Vec<AgentName> {
+    let mut found: Vec<AgentName> = Vec::new();
+    let mut add = |edit: &Latest| {
+        if !found.contains(&edit.agent) {
+            found.push(edit.agent.clone());
+        }
+    };
+    for (read, now) in reads.iter().map(|read| **read) {
+        let arguments = serde_json::from_str(&read.arguments).unwrap_or_default();
+        let place = folder(sandbox, &arguments);
+        let touched: Vec<&Latest> = latest
+            .iter()
+            .filter(|edit| {
+                if read.tool == tool::Tool::ReadFile.name() {
+                    return place.as_ref() == Some(&edit.path);
+                }
+                let shown = |text: &str| text.lines().any(|line| line.starts_with(&edit.path));
+                shown(&read.before) || shown(now)
+            })
+            .collect();
+        let edits = touched.iter().map(|edit| (&*edit.path, &*edit.after));
+        let seen = (&*read.before, &**now);
+        if touched.is_empty() || !same_but_for(sandbox, &read.tool, &read.arguments, seen, edits) {
+            return Vec::new();
+        }
+        touched.into_iter().for_each(&mut add);
+    }
+    if let Some(path) = check {
+        match latest.iter().find(|edit| edit.path == path) {
+            Some(edit) if sandbox.holds(path, &edit.after) => add(edit),
+            _ => return Vec::new(),
+        }
+    }
+    found
+}
+
+fn judge(
+    sandbox: &Sandbox,
+    claim: &Claim,
+    reads: &[(&Read, String)],
+    latest: &[Latest],
+) -> KeptItem {
     let cited: Vec<&(&Read, String)> = reads
         .iter()
         .filter(|(read, _)| {
@@ -260,11 +377,11 @@ fn judge(sandbox: &Sandbox, claim: &Claim, reads: &[(&Read, String)]) -> KeptIte
                     .is_some_and(|under| claim.cited.contains(under))
         })
         .collect();
-    let mut changed: Vec<String> = cited
+    let differ: Vec<_> = cited
         .iter()
         .filter(|(read, now)| read.before != *now)
-        .map(|(read, _)| source(read))
         .collect();
+    let mut changed: Vec<String> = differ.iter().map(|(read, _)| source(read)).collect();
     changed.dedup();
     let mut shown = claim.quotes.iter().chain(&claim.noted).next();
     let holding = if let Some((path, contains)) = &claim.check {
@@ -311,12 +428,24 @@ fn judge(sandbox: &Sandbox, claim: &Claim, reads: &[(&Read, String)]) -> KeptIte
         holding,
         changed,
         quote: shown.map(|quote| unlabelled(quote).unwrap_or(quote).to_owned()),
+        by: if matches!(holding, Holding::Broken | Holding::Changed) {
+            let check = claim.check.as_ref().map(|(path, _)| path.as_str());
+            editors(sandbox, &differ, check, latest)
+        } else {
+            Vec::new()
+        },
     }
 }
 
 pub(crate) type Seen = BTreeMap<(usize, String, String), String>;
 
-pub(crate) fn check(sandbox: &Sandbox, kept: Kept, seen: &mut Seen, at: Timestamp) -> KeptView {
+pub(crate) fn check(
+    sandbox: &Sandbox,
+    kept: Kept,
+    seen: &mut Seen,
+    latest: &[Latest],
+    at: Timestamp,
+) -> KeptView {
     let reads: Vec<(&Read, String)> = kept
         .reads
         .iter()
@@ -324,13 +453,18 @@ pub(crate) fn check(sandbox: &Sandbox, kept: Kept, seen: &mut Seen, at: Timestam
             let result = seen
                 .entry((kept.limit, read.tool.clone(), read.arguments.clone()))
                 .or_insert_with(|| now(sandbox, read, kept.limit));
+            let own = read.edited.iter().map(|edit| (&*edit.path, &*edit.after));
+            let seen = (&*read.before, &**result);
+            if same_but_for(sandbox, &read.tool, &read.arguments, seen, own) {
+                return (read, read.before.clone());
+            }
             (read, result.clone())
         })
         .collect();
     let items: Vec<KeptItem> = kept
         .claims
         .iter()
-        .map(|claim| judge(sandbox, claim, &reads))
+        .map(|claim| judge(sandbox, claim, &reads, latest))
         .collect();
     let unread = reads
         .iter()
@@ -358,7 +492,7 @@ pub(crate) fn check(sandbox: &Sandbox, kept: Kept, seen: &mut Seen, at: Timestam
 #[cfg(test)]
 mod tests {
     use super::*;
-    use protocol::{AgentName, RunId};
+    use protocol::RunId;
 
     #[test]
     fn a_changed_page_is_named_by_its_address() {
@@ -368,6 +502,7 @@ mod tests {
             tool: "web_fetch".to_owned(),
             arguments: r#"{"url":"http://example.org/release"}"#.to_owned(),
             before: String::new(),
+            edited: Vec::new(),
         };
         assert_eq!(source(&read), "http://example.org/release");
 
@@ -415,6 +550,7 @@ mod tests {
                 tool: tool.to_owned(),
                 before: run(&place.sandbox, tool, arguments.clone(), LIMIT),
                 arguments: arguments.to_string(),
+                edited: Vec::new(),
             }],
             claims: vec![Claim {
                 id: "r1".to_owned(),
@@ -429,7 +565,14 @@ mod tests {
 
     fn holding(place: &Place, kept: &Kept, now: &str) -> Result<Holding, std::io::Error> {
         std::fs::write(&place.file, now)?;
-        Ok(check(&place.sandbox, kept.clone(), &mut Seen::new(), Timestamp(0)).holding)
+        Ok(check(
+            &place.sandbox,
+            kept.clone(),
+            &mut Seen::new(),
+            &[],
+            Timestamp(0),
+        )
+        .holding)
     }
 
     #[test]
@@ -524,11 +667,17 @@ mod tests {
         if std::fs::read(&place.file).is_ok() {
             return Ok(());
         }
-        let view = check(&place.sandbox, kept.clone(), &mut Seen::new(), Timestamp(0));
+        let view = check(
+            &place.sandbox,
+            kept.clone(),
+            &mut Seen::new(),
+            &[],
+            Timestamp(0),
+        );
         assert_eq!(view.holding, Holding::Unproven);
         assert_eq!(view.unread.as_deref(), Some("app.conf"));
         std::fs::remove_file(&place.file)?;
-        let view = check(&place.sandbox, kept, &mut Seen::new(), Timestamp(0));
+        let view = check(&place.sandbox, kept, &mut Seen::new(), &[], Timestamp(0));
         assert_eq!(view.holding, Holding::Broken);
         Ok(())
     }

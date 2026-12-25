@@ -5,8 +5,8 @@ use super::{
     parse_id,
 };
 use protocol::{
-    AgentId, AgentName, ErrorKind, EventKind, MessageId, MessageView, ReportView, RequestId, Role,
-    RunId, RunView, SessionId, TaskId, TaskText, Timestamp, WorkspaceId,
+    AgentId, AgentName, AgentView, ErrorKind, EventKind, MessageId, MessageView, ReportView,
+    RequestId, Role, RunId, RunView, SessionId, TaskId, TaskText, Timestamp, WorkspaceId,
     state::{AgentState, RunState},
 };
 use rusqlite::{OptionalExtension, Row, params};
@@ -26,9 +26,100 @@ pub(super) const SELECT_RUN: &str =
         (SELECT coalesce(json_extract(k.verdict_json, '$.holding'), 'unproven')
             FROM kept k WHERE k.run_id = r.id),
         r.status = 'completed'
-            AND coalesce((SELECT unmet FROM objectives WHERE run_id = r.id), 0)
+            AND coalesce((SELECT unmet FROM objectives WHERE run_id = r.id), 0),
+        (SELECT count(DISTINCT path) FROM edits WHERE run_id = r.id AND state = 'written')
     FROM runs r CROSS JOIN sessions s ON s.id = r.session_id
     CROSS JOIN agents a ON a.id = s.agent_id";
+
+pub(super) fn submit_in(
+    tx: &Tx<'_>,
+    agent: &AgentView,
+    text: &TaskText,
+    request: RequestId,
+    objective: Option<&protocol::Budget>,
+    continues: Option<RunId>,
+) -> Result<(RunId, AgentId), StorageError> {
+    if agent.status == AgentState::Disabled {
+        return Err(StorageError::rejected(
+            ErrorKind::InvalidInput,
+            "agent is disabled",
+        ));
+    }
+    let repeated: Option<(String, String)> = tx
+        .query_row(
+            "SELECT id, input FROM runs WHERE request_id = ?1",
+            [request.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    if let Some((run, input)) = repeated {
+        if input != text.as_str() {
+            return Err(StorageError::rejected(
+                ErrorKind::InvalidInput,
+                "request id was already used for a different task",
+            ));
+        }
+        return Ok((parse_id(run)?, agent.id));
+    }
+    let pending: u32 = tx.query_row(
+        "SELECT count(*) FROM runs r JOIN sessions s ON s.id = r.session_id
+         WHERE s.agent_id = ?1 AND r.status IN ('queued', 'running', 'waiting')",
+        [agent.id.to_string()],
+        |row| row.get(0),
+    )?;
+    if pending >= MAX_PENDING_RUNS {
+        return Err(StorageError::rejected(
+            ErrorKind::QueueFull,
+            format!(
+                "@{} already has {pending} unfinished tasks; wait or cancel some",
+                agent.name
+            ),
+        ));
+    }
+    let session = match continues {
+        Some(stopped) => super::objective::continuable(tx, stopped, agent.id)?,
+        None => tx.session_of(agent.id)?,
+    };
+    let run = RunId::new(tx.new_id());
+    tx.execute(
+        "INSERT INTO runs (id, session_id, request_id, status, created_at, input, continues)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            run.to_string(),
+            session.to_string(),
+            request.to_string(),
+            RunState::Queued.as_str(),
+            tx.now().0,
+            text.as_str(),
+            continues.map(|stopped| stopped.to_string())
+        ],
+    )?;
+    if let Some(budget) = objective {
+        super::objective::create(tx, run, text.as_str(), budget)?;
+    }
+    tx.execute(
+        "INSERT INTO tasks (id, run_id, status, created_at) VALUES (?1, ?2, 'ready', ?3)",
+        params![
+            TaskId::new(tx.new_id()).to_string(),
+            run.to_string(),
+            tx.now().0
+        ],
+    )?;
+    tx.execute(
+        "INSERT INTO mailbox_messages (id, agent_id, body_json, enqueued_at)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![
+            MessageId::new(tx.new_id()).to_string(),
+            agent.id.to_string(),
+            serde_json::json!({ "run_requested": run }).to_string(),
+            tx.now().0
+        ],
+    )?;
+    // Pinned now: switching models later must not redirect work already sent.
+    pin_config(tx, run)?;
+    tx.event(EventKind::RunQueued { run })?;
+    Ok((run, agent.id))
+}
 
 impl Database {
     /// Durably queues a task. Returning means it is committed; retrying the same request is safe.
@@ -79,88 +170,7 @@ impl Database {
         continues: Option<RunId>,
     ) -> Result<(RunId, AgentId), StorageError> {
         let agent = self.agent(workspace, agent)?;
-        if agent.status == AgentState::Disabled {
-            return Err(StorageError::rejected(
-                ErrorKind::InvalidInput,
-                "agent is disabled",
-            ));
-        }
-        self.write(|tx| {
-            let repeated: Option<(String, String)> = tx
-                .query_row(
-                    "SELECT id, input FROM runs WHERE request_id = ?1",
-                    [request.to_string()],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .optional()?;
-            if let Some((run, input)) = repeated {
-                if input != text.as_str() {
-                    return Err(StorageError::rejected(
-                        ErrorKind::InvalidInput,
-                        "request id was already used for a different task",
-                    ));
-                }
-                return Ok((parse_id(run)?, agent.id));
-            }
-            let pending: u32 = tx.query_row(
-                "SELECT count(*) FROM runs r JOIN sessions s ON s.id = r.session_id
-                 WHERE s.agent_id = ?1 AND r.status IN ('queued', 'running', 'waiting')",
-                [agent.id.to_string()],
-                |row| row.get(0),
-            )?;
-            if pending >= MAX_PENDING_RUNS {
-                return Err(StorageError::rejected(
-                    ErrorKind::QueueFull,
-                    format!(
-                        "@{} already has {pending} unfinished tasks; wait or cancel some",
-                        agent.name
-                    ),
-                ));
-            }
-            let session = match continues {
-                Some(stopped) => super::objective::continuable(tx, stopped, agent.id)?,
-                None => tx.session_of(agent.id)?,
-            };
-            let run = RunId::new(tx.new_id());
-            tx.execute(
-                "INSERT INTO runs (id, session_id, request_id, status, created_at, input, continues)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![
-                    run.to_string(),
-                    session.to_string(),
-                    request.to_string(),
-                    RunState::Queued.as_str(),
-                    tx.now().0,
-                    text.as_str(),
-                    continues.map(|stopped| stopped.to_string())
-                ],
-            )?;
-            if let Some(budget) = objective {
-                super::objective::create(tx, run, text.as_str(), budget)?;
-            }
-            tx.execute(
-                "INSERT INTO tasks (id, run_id, status, created_at) VALUES (?1, ?2, 'ready', ?3)",
-                params![
-                    TaskId::new(tx.new_id()).to_string(),
-                    run.to_string(),
-                    tx.now().0
-                ],
-            )?;
-            tx.execute(
-                "INSERT INTO mailbox_messages (id, agent_id, body_json, enqueued_at)
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![
-                    MessageId::new(tx.new_id()).to_string(),
-                    agent.id.to_string(),
-                    serde_json::json!({ "run_requested": run }).to_string(),
-                    tx.now().0
-                ],
-            )?;
-            // Pinned now: switching models later must not redirect work already sent.
-            pin_config(tx, run)?;
-            tx.event(EventKind::RunQueued { run })?;
-            Ok((run, agent.id))
-        })
+        self.write(|tx| submit_in(tx, &agent, text, request, objective, continues))
     }
 
     /// Cancels unfinished work, including what it delegated. A finished run is left as it is.
@@ -406,6 +416,7 @@ struct RawRun {
     outdated: bool,
     kept: Option<String>,
     unmet: bool,
+    changed: u32,
 }
 
 fn raw_run(row: &Row<'_>) -> rusqlite::Result<RawRun> {
@@ -423,6 +434,7 @@ fn raw_run(row: &Row<'_>) -> rusqlite::Result<RawRun> {
         outdated: row.get(10)?,
         kept: row.get(11)?,
         unmet: row.get(12)?,
+        changed: row.get(13)?,
     })
 }
 
@@ -432,6 +444,7 @@ impl RawRun {
             repaired: self.repaired,
             outdated: self.outdated,
             unmet: self.unmet,
+            changed: self.changed,
             kept: self
                 .kept
                 .and_then(|word| serde_json::from_value(serde_json::Value::String(word)).ok()),

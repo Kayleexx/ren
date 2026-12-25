@@ -268,7 +268,9 @@ fn hold_unknown_outcomes(tx: &Tx<'_>, run: RunId, task: TaskId) -> Result<bool, 
     let held = tx.execute(
         "INSERT INTO approvals (operation_id, run_id, kind, status, created_at)
          SELECT id, ?2, 'outcome', 'pending', ?3 FROM tool_operations
-         WHERE task_id = ?1 AND status = 'intent' AND effect = 'external'",
+         WHERE task_id = ?1 AND status = 'intent' AND effect = 'external'
+         ON CONFLICT (operation_id) DO UPDATE SET kind = excluded.kind,
+             status = excluded.status, created_at = excluded.created_at",
         params![task.to_string(), run.to_string(), tx.now().0],
     )?;
     if held == 0 {

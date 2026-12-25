@@ -206,8 +206,9 @@ pub(super) fn conversation(
                 push(&mut lines, &status, "  ", theme.muted);
             }
             RunState::Completed => {
-                if output::claims_an_action(&message.content) {
-                    push(&mut lines, output::NOTHING_RAN, "  ! ", theme.attention);
+                let changed = run.is_some_and(|run| run.changed > 0);
+                if let Some(told) = output::false_claim(&message.content, changed) {
+                    push(&mut lines, told, "  ! ", theme.attention);
                 }
                 if let Some((run, took, at)) = app.finished
                     && run == message.run

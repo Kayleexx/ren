@@ -102,7 +102,13 @@ impl App {
         self.awaiting = None;
         self.notice = None;
         match key.code {
-            KeyCode::Char('z') if control => return vec![Effect::Suspend],
+            KeyCode::Char('z') if control => {
+                return self
+                    .end_bypass()
+                    .into_iter()
+                    .chain([Effect::Suspend])
+                    .collect();
+            }
             KeyCode::Char('r') if control && self.offline => return vec![Effect::Reconnect],
             KeyCode::Char('g') if control => {
                 self.pet.greet();

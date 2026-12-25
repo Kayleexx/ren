@@ -19,6 +19,7 @@ use protocol::{
 use ratatui::{Terminal, backend::TestBackend};
 use uuid::Uuid;
 
+mod changes;
 mod composer;
 mod creatures;
 mod layout;
@@ -34,6 +35,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 fn agent(name: &str) -> Result<AgentView, &'static str> {
     Ok(AgentView {
+        edits: protocol::Permission::Ask,
         model: None,
         id: AgentId::new(Uuid::nil()),
         name: AgentName::try_from(name.to_owned())?,
@@ -124,6 +126,7 @@ fn download(name: &str, fit: Fit, recommended: bool) -> Download {
 
 fn report(run: protocol::RunView) -> Box<protocol::RunReport> {
     Box::new(protocol::RunReport {
+        edits: Vec::new(),
         kept: None,
         redone: 0,
         reason: None,
@@ -151,6 +154,7 @@ fn task(n: u128, agent: &str, status: RunState) -> Result<protocol::RunView, &'s
         created_at: protocol::Timestamp(0),
         parent: None,
         waiting: None,
+        changed: 0,
         repaired: false,
         unmet: false,
         outdated: false,
@@ -341,6 +345,7 @@ fn asked(app: &mut App) -> TestResult {
         proposals: 0,
         cursor: protocol::EventCursor(5),
         approvals: vec![protocol::ApprovalView {
+            edit: None,
             folder: None,
             target: None,
             operation: protocol::OperationId::new(Uuid::from_u128(9)),

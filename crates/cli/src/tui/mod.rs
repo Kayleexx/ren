@@ -3,6 +3,7 @@
 mod app;
 mod attention;
 mod avatar;
+mod changes;
 mod chats;
 mod clipboard;
 mod composer;
@@ -167,6 +168,7 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
     let mut theme = theme_for(&app.prefs);
     let mut shown = app.prefs.theme;
     let mut download: Option<AbortHandle> = None;
+    let mut bypass: Option<AbortHandle> = None;
     let mut sampled: Option<Instant> = None;
     let (messages, mut inbox) = mpsc::channel(256);
 
@@ -231,6 +233,11 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
                         task.abort();
                     }
                 }
+                Effect::EndBypass => {
+                    if let Some(task) = bypass.take() {
+                        task.abort();
+                    }
+                }
                 Effect::SavePrefs => {
                     if let Err(error) = app.prefs.save(&data) {
                         app.notice = Some(format!("preferences not saved: {error}"));
@@ -247,9 +254,12 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
                 }
                 effect => {
                     let pulling = matches!(effect, Effect::Pull(_));
+                    let bypassing = matches!(effect, Effect::Bypass(..));
                     let task = perform(effect, app, context, &messages);
                     if pulling {
                         download = Some(task);
+                    } else if bypassing {
+                        bypass = Some(task);
                     }
                 }
             }
@@ -485,6 +495,19 @@ fn perform(
             Effect::Inspect(run) => Msg::Inspected(inspect(&client, run).await),
             Effect::Keep(workspace, run) => Msg::Kept(keep(&client, workspace, run).await),
             Effect::Again(workspace, run) => Msg::Again(run, check(&client, workspace, run).await),
+            Effect::Diff(operation) => Msg::Diff(
+                operation,
+                expect_reply!(client.call(Request::Diff { operation }).await, Diff),
+            ),
+            Effect::Undo(run) => Msg::Undone(expect_reply!(
+                client.call(Request::Undo { run }).await,
+                Undone
+            )),
+            Effect::Bypass(id, agent) => {
+                let Some(workspace) = workspace else { return };
+                let ended = client.bypass(workspace, agent).await;
+                Msg::BypassEnded(id, ended)
+            }
             Effect::Context(run, call) => Msg::Context(expect_reply!(
                 client.call(Request::Context { run, call }).await,
                 Context
@@ -515,6 +538,7 @@ fn perform(
             Effect::Shutdown => Msg::Stopped(client.shutdown().await.map(|_| ())),
             Effect::Suspend
             | Effect::CancelPull
+            | Effect::EndBypass
             | Effect::Later
             | Effect::SavePrefs
             | Effect::Copy(_)

@@ -4,7 +4,7 @@ use super::{
     app::{App, Field, Overlay, unfinished},
     attention,
     avatar::Mood,
-    creatures,
+    changes, creatures,
     layout::{introduction, readable, split},
     permissions,
     theme::{Figure, Theme, fit, window, wrap},
@@ -243,7 +243,7 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
                 ("running tasks keep their old purpose", "enter save")
             } else {
                 (
-                    "workspace model, own conversation, read-only",
+                    "workspace model, own conversation, asks before it changes files",
                     "enter create",
                 )
             };
@@ -329,7 +329,7 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
             }
             lines.push(Line::default());
             if let Some(workspace) = &app.workspace {
-                let folder = format!("workspace    {} (read-only)", theme.path(&workspace.root));
+                let folder = format!("workspace    {}", theme.path(&workspace.root));
                 lines.push(rows.muted(&folder));
                 let privacy = if workspace.model.is_local() {
                     "privacy      prompts and notes stay on this machine"
@@ -387,10 +387,23 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
             lines.push(rows.muted("enter stop    esc back"));
             ("shutdown", lines)
         }
-        Overlay::Question(operation) => {
+        Overlay::Bypass(chosen) => ("bypass", changes::warning(&rows, app, *chosen)),
+        Overlay::Undone(view) => ("undo", changes::undone(&rows, view)),
+        Overlay::Question(operation, skip) => {
             let mut lines = attention::question(app, theme, rows.width, *operation);
             if let Some(approval) = app.attention.approval(*operation) {
-                let (row, found) = attention::buttons(theme, approval.kind);
+                let shown = room.saturating_sub(4).max(1);
+                let furthest = lines.len().saturating_sub(shown);
+                app.furthest.set(furthest);
+                if approval.edit.is_some() && furthest > 0 {
+                    lines.drain(..(*skip).min(furthest));
+                    let more = lines.len() > shown;
+                    lines.truncate(shown);
+                    if more {
+                        lines.push(rows.muted("more below: arrows or pgdn"));
+                    }
+                }
+                let (row, found) = attention::buttons(theme, approval, app.answerable(approval));
                 lines.push(Line::default());
                 lines.push(row);
                 spots = found;
@@ -404,7 +417,13 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
         }
         Overlay::Permissions(page) => (
             "permissions",
-            permissions::lines(page, theme, readable(content).width, room),
+            permissions::lines(
+                page,
+                theme,
+                readable(content).width,
+                room,
+                (page.agent == app.selected).then(|| app.bypassing()),
+            ),
         ),
     };
 

@@ -2,6 +2,7 @@
 
 use super::{
     app::{App, unfinished},
+    changes,
     permissions::explained,
     theme::{Theme, fit, window, wrap},
 };
@@ -227,8 +228,12 @@ fn read(data: &Path) -> BTreeMap<String, i64> {
 }
 
 /// Only these keys answer; Enter and pasted text never approve anything.
-pub(super) fn answer(approval: &ApprovalView, code: KeyCode) -> Option<Decision> {
+pub(super) fn answer(approval: &ApprovalView, code: KeyCode, shown: bool) -> Option<Decision> {
     match (approval.kind, code) {
+        (ApprovalKind::Permission, KeyCode::Char('o' | 'a')) if !shown => None,
+        (ApprovalKind::Permission, KeyCode::Char('a')) if approval.edit.is_some() => {
+            Some(Decision::AllowTask)
+        }
         (ApprovalKind::Permission, KeyCode::Char('o')) => Some(Decision::AllowOnce),
         (ApprovalKind::Permission, KeyCode::Char('a')) => Some(Decision::AllowAlways),
         (ApprovalKind::Permission, KeyCode::Char('d')) => Some(Decision::Deny),
@@ -240,9 +245,16 @@ pub(super) fn answer(approval: &ApprovalView, code: KeyCode) -> Option<Decision>
 
 pub(super) fn buttons(
     theme: &Theme,
-    kind: ApprovalKind,
+    approval: &ApprovalView,
+    shown: bool,
 ) -> (Line<'static>, Vec<(u16, u16, KeyCode)>) {
-    let labels: &[(&str, char)] = match kind {
+    let labels: &[(&str, char)] = match approval.kind {
+        ApprovalKind::Permission if !shown => &[("deny", 'd')],
+        ApprovalKind::Permission if approval.edit.is_some() => &[
+            ("allow once", 'o'),
+            ("allow for this task", 'a'),
+            ("deny", 'd'),
+        ],
         ApprovalKind::Permission => &[("allow once", 'o'), ("always allow", 'a'), ("deny", 'd')],
         ApprovalKind::Outcome => &[("it happened", 'y'), ("it did not", 'n')],
     };
@@ -269,6 +281,22 @@ pub(super) fn question(
     let Some(approval) = app.attention.approval(operation) else {
         return vec![Line::styled("nothing is waiting for you", theme.muted)];
     };
+    if let (Some(edit), ApprovalKind::Permission) = (&approval.edit, approval.kind) {
+        let mut lines = changes::asked(app, theme, approval, edit, width);
+        if let Some(run) = app.runs.iter().find(|r| r.id == approval.run) {
+            let task = format!("for: {}", run.input);
+            lines.push(Line::styled(
+                fit(&task, width, theme.glyphs.ellipsis),
+                theme.muted,
+            ));
+        }
+        lines.push(Line::default());
+        match app.diff_of(operation) {
+            Some(view) => lines.extend(changes::diff(theme, view, width)),
+            None => lines.push(Line::styled("getting the change to show you", theme.muted)),
+        }
+        return lines;
+    }
     let (what, keys) = match approval.kind {
         ApprovalKind::Permission => {
             let (name, about) = explained(&approval.tool);
@@ -368,18 +396,18 @@ pub(super) fn postponed(app: &App) -> Vec<(String, Needed)> {
 
 fn listed(app: &App) -> Vec<(String, Needed)> {
     let approvals = app.attention.approvals().iter().map(|approval| {
-        let (name, _) = explained(&approval.tool);
+        let what = match &approval.edit {
+            Some(edit) if edit.creates => format!("create {}", edit.path),
+            Some(edit) => format!("edit {}", edit.path),
+            None => explained(&approval.tool).0.to_lowercase(),
+        };
         let task = app
             .runs
             .iter()
             .find(|run| run.id == approval.run)
             .and_then(|run| run.input.lines().next())
             .map_or_else(String::new, |task| format!(": {task}"));
-        let label = format!(
-            "@{} needs your answer to {}{task}",
-            approval.agent,
-            name.to_lowercase()
-        );
+        let label = format!("@{} needs your answer to {what}{task}", approval.agent);
         (label, Needed::Answer(approval.operation))
     });
     let stopped = app.attention.stopped().iter().map(|held| {

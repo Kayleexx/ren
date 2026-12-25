@@ -155,7 +155,8 @@ impl Database {
                     mark(tx, run)?;
                     continue;
                 }
-                let observed = freshness::observed(tx, run)?;
+                let mut observed = freshness::observed(tx, run)?;
+                freshness::edited_by(tx, &[run, execution.run], &mut observed)?;
                 if !observed.is_empty() {
                     found.push((run, observed));
                 }

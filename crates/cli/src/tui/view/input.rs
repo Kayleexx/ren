@@ -186,9 +186,13 @@ pub(super) fn draw_composer(
             Some(w) if area.width >= 72 => {
                 let model = app.model().unwrap_or(&w.model);
                 let place = if model.is_local() { "local" } else { "hosted" };
-                format!("{} {sep} {place} {sep} read-only", model_name(model))
+                format!(
+                    "{} {sep} {place} {sep} {}",
+                    model_name(model),
+                    app.edit_mode()
+                )
             }
-            _ => "read-only".to_owned(),
+            _ => app.edit_mode().to_owned(),
         };
         let room = usize::from(area.width).saturating_sub(about.chars().count() + 14);
         let row = ends(

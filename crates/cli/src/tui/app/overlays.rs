@@ -1,4 +1,5 @@
 use super::*;
+use crate::tui::changes;
 
 impl App {
     fn scrolled(&self, skip: usize, code: KeyCode) -> Option<usize> {
@@ -149,6 +150,7 @@ impl App {
                         ]
                     }
                     tasks::Act::Continue(run) => vec![Effect::Send(Request::Continue { run })],
+                    tasks::Act::Undo(run) => vec![Effect::Undo(run)],
                     tasks::Act::Keep(run) => self
                         .workspace
                         .as_ref()
@@ -164,6 +166,11 @@ impl App {
                 };
                 vec![]
             }
+            Overlay::Undone(_) if cancel || key.code == KeyCode::Enter => match self.under.take() {
+                Some(page) => self.open(page.report.run.id, false),
+                None => vec![],
+            },
+            Overlay::Bypass(_) if cancel => self.permissions(self.selected.clone()),
             ref other if cancel && !matches!(other, Overlay::Chats(_) | Overlay::Goal { .. }) => {
                 vec![]
             }
@@ -271,7 +278,8 @@ impl App {
                 }
             }
             Overlay::Permissions(mut page) => {
-                let ask = page.key(key.code, &self.agents);
+                let bypass = (page.agent == self.selected).then(|| self.bypassing());
+                let ask = page.key(key.code, &self.agents, bypass);
                 let agent = page.agent.clone();
                 self.overlay = Some(Overlay::Permissions(page));
                 match ask {
@@ -280,11 +288,39 @@ impl App {
                         agent,
                         change: None,
                     }],
-                    Ask::Change(tool, permission) => vec![Effect::Permissions {
-                        agent,
-                        change: Some((tool, permission)),
-                    }],
+                    Ask::Change(tool, permission) => {
+                        let ended = (tool == "edit_files" && agent == self.selected)
+                            .then(|| self.end_bypass())
+                            .flatten();
+                        let change = Some((tool, permission));
+                        ended
+                            .into_iter()
+                            .chain([Effect::Permissions { agent, change }])
+                            .collect()
+                    }
+                    Ask::Bypass if self.bypassing() => {
+                        self.notice = Some("Bypass is off".to_owned());
+                        self.end_bypass().into_iter().collect()
+                    }
+                    Ask::Bypass => {
+                        self.overlay = Some(Overlay::Bypass(None));
+                        vec![]
+                    }
                 }
+            }
+            Overlay::Bypass(chosen) => {
+                if key.code != KeyCode::Enter || chosen.is_none() {
+                    self.overlay = Some(Overlay::Bypass(changes::choose(key.code, chosen)));
+                    return vec![];
+                }
+                if chosen == Some(true) {
+                    return self.start_bypass();
+                }
+                self.permissions(self.selected.clone())
+            }
+            Overlay::Undone(view) => {
+                self.overlay = Some(Overlay::Undone(view));
+                vec![]
             }
             Overlay::Chats(mut chats) => {
                 let act = chats.key(key.code, key.modifiers);
@@ -313,15 +349,17 @@ impl App {
                     }],
                 }
             }
-            Overlay::Question(operation) => {
+            Overlay::Question(operation, skip) => {
                 let Some(approval) = self.attention.approval(operation) else {
                     return vec![];
                 };
                 if key.code == KeyCode::Esc {
                     return vec![];
                 }
-                let Some(decision) = attention::answer(approval, key.code) else {
-                    self.overlay = Some(Overlay::Question(operation));
+                let shown = self.answerable(approval);
+                let Some(decision) = attention::answer(approval, key.code, shown) else {
+                    let skip = self.scrolled(skip, key.code).unwrap_or(skip);
+                    self.overlay = Some(Overlay::Question(operation, skip));
                     return vec![];
                 };
                 // The daemon accepts one answer; another terminal may already have given it.
