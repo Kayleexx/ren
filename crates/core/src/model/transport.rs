@@ -177,9 +177,7 @@ pub(super) fn classify(
         StatusCode::FORBIDDEN => terminal(
             "this key is not allowed to use this model; check the account or pick another with /model",
         ),
-        StatusCode::NOT_FOUND => terminal(
-            "model or endpoint not found; install or load the model, or run `ren settings`",
-        ),
+        StatusCode::NOT_FOUND => terminal("model or endpoint not found; pick another with /model"),
         StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS => ModelError::Transient {
             message: match refusal_code(body) {
                 Some(code) => {
@@ -274,6 +272,9 @@ mod tests {
                 "{shown}"
             );
         }
+        let missing = classify(StatusCode::NOT_FOUND, "{}", None).to_string();
+        assert!(missing.contains("pick another with /model"), "{missing}");
+        assert!(!missing.contains("ren settings"), "{missing}");
         let page = classify(StatusCode::BAD_GATEWAY, "<html>502</html>", None).to_string();
         assert!(page.ends_with("it sent a web page)"), "{page}");
         let long = "x".repeat(2 * ERROR_CHARS);
