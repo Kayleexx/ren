@@ -271,4 +271,4 @@ Inside `crates/core/src`:
 - `tool/` reads files inside the workspace and nowhere else unless you allow a folder.
 - `watch.rs` and `kept.rs` notice when a saved answer stops being true, without calling a model.
 
-No license has been chosen yet, so all rights are reserved.
+Ren is licensed under [Apache 2.0](LICENSE).
