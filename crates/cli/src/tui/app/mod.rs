@@ -33,8 +33,9 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use protocol::{
     ActivityView, AgentName, AgentView, ContextView, Discovery, ErrorKind, EventCursor,
     HostedProvider, MessageView, ModelList, ModelReport, ModelSettings, OperationId, Permission,
-    PermissionView, PullProgress, Purpose, Request, RequestId, Role, RunId, RunReport, RunView,
-    TaskText, Timestamp, ToolStatus, Update, WorkspaceView, state::AgentState, state::RunState,
+    PermissionView, ProtocolError, PullProgress, Purpose, Request, RequestId, Role, RunId,
+    RunReport, RunView, TaskText, Timestamp, ToolStatus, Update, WorkspaceView, state::AgentState,
+    state::RunState,
 };
 use protocol::{AttachmentView, SearchScope, SearchView, SessionChange, SessionId, SessionView};
 use ratatui::text::Span;
@@ -424,10 +425,13 @@ impl App {
     }
 
     fn failed(&mut self, error: &ClientError) {
-        if matches!(
-            error,
-            ClientError::NotRunning | ClientError::Io(_) | ClientError::Timeout
-        ) {
+        let gone = match error {
+            ClientError::NotRunning | ClientError::Io(_) | ClientError::Timeout => true,
+            ClientError::Protocol(error) => matches!(error, ProtocolError::Incomplete),
+            ClientError::Refused(error) => error.kind == ErrorKind::ShuttingDown,
+            _ => false,
+        };
+        if gone {
             self.offline = true;
         } else {
             self.notice = Some(error.to_string());

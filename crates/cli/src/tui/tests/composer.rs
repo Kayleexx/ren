@@ -1,4 +1,5 @@
 use super::*;
+use protocol::{ErrorBody, ErrorKind, ProtocolError};
 
 #[test]
 fn a_task_stays_in_the_composer_until_saved_and_retries_with_the_same_id() -> TestResult {
@@ -18,6 +19,33 @@ fn a_task_stays_in_the_composer_until_saved_and_retries_with_the_same_id() -> Te
 
     app.update(Msg::Submitted(Ok(RunId::new(Uuid::nil()))));
     assert!(app.composer.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_stopping_or_vanished_daemon_is_watched_for_until_it_is_back() -> TestResult {
+    for lost in [
+        ClientError::Refused(ErrorBody {
+            kind: ErrorKind::ShuttingDown,
+            message: "the daemon is stopping".to_owned(),
+        }),
+        ClientError::Protocol(ProtocolError::Incomplete),
+    ] {
+        let mut app = app()?;
+        app.update(Msg::Changed(Err(lost)));
+        assert!(app.offline && app.notice.is_none());
+        let retry = app.update(Msg::Tick);
+        assert!(matches!(retry.as_slice(), [Effect::Refresh]));
+        let back = app.update(Msg::Snapshot(Ok(Box::new(Snapshot {
+            activity: None,
+            agent: AgentName::main(),
+            agents: app.agents.clone(),
+            runs: Vec::new(),
+            conversation: Some(Vec::new()),
+        }))));
+        assert!(!app.offline);
+        assert!(back.iter().any(|e| matches!(e, Effect::Watch(_))));
+    }
     Ok(())
 }
 

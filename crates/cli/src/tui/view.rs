@@ -274,7 +274,9 @@ fn draw_underline(
 fn notice(app: &App, theme: &Theme, width: u16) -> Option<Line<'static>> {
     let (text, style) = if app.offline {
         let sep = theme.glyphs.sep;
-        let text = format!("showing last known state {sep} ctrl+r reconnects");
+        let text = format!(
+            "daemon gone, last known state {sep} reconnects by itself {sep} ctrl+r starts it"
+        );
         (text, theme.error)
     } else if app.sending {
         (format!("saving{}", theme.glyphs.ellipsis), theme.muted)
