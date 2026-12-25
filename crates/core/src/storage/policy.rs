@@ -129,10 +129,12 @@ pub(super) fn authorize_in(
     let acts = Tool::named(tool)
         .is_some_and(|tool| matches!(tool.effect(), Effect::Internal | Effect::External));
     if acts {
+        let external = Tool::named(tool).is_some_and(|tool| tool.effect() == Effect::External);
         let redo = match freshness::assess(tx, execution.run)? {
             Verdict::Fresh => None,
-            Verdict::Added(_) => Some(Redo {
-                reason: "a new rule or decision arrived",
+            Verdict::Noted(_) if !external => None,
+            Verdict::Noted(_) | Verdict::Added(_) => Some(Redo {
+                reason: "a new note, rule or decision arrived",
                 boundary: Boundary::Start,
                 changed: Vec::new(),
             }),

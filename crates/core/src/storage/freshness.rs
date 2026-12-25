@@ -5,7 +5,7 @@ use super::{
     memory::demote_discarded,
     parse_id,
     policy::permission_of,
-    recall::{recall_now, search_now},
+    recall::{held, recall_now, search_now},
     repair::{self, Plan},
 };
 use crate::{model::ModelResponse, tool::Tool};
@@ -27,6 +27,7 @@ pub enum Repair {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Verdict {
     Fresh,
+    Noted(Vec<String>),
     Added(Vec<String>),
     Redo(Redo),
 }
@@ -187,13 +188,21 @@ fn written_by(tx: &Tx<'_>, run: RunId) -> Result<BTreeSet<String>, StorageError>
 }
 
 fn context_holds(tx: &Tx<'_>, run: RunId, ignore: &BTreeSet<String>) -> Result<bool, StorageError> {
+    Ok(entered(tx, run, ignore)?.is_some_and(|(new, displaced)| new.is_empty() && !displaced))
+}
+
+fn entered(
+    tx: &Tx<'_>,
+    run: RunId,
+    ignore: &BTreeSet<String>,
+) -> Result<Option<(Vec<String>, bool)>, StorageError> {
     let stored: Option<String> = tx.query_row(
         "SELECT recalled FROM runs WHERE id = ?1",
         [run.to_string()],
         |row| row.get(0),
     )?;
     let Some(stored) = stored else {
-        return Ok(false);
+        return Ok(None);
     };
     let seen: Seen = serde_json::from_str(&stored)?;
     let now = recall_now(tx, run)?;
@@ -213,12 +222,24 @@ fn context_holds(tx: &Tx<'_>, run: RunId, ignore: &BTreeSet<String>) -> Result<b
                 .is_none_or(|(id, _)| !ignore.contains(id))
         })
         .collect();
-    if current != recorded {
-        return Ok(false);
+    let mut displaced = false;
+    for version in recorded.difference(&current) {
+        displaced = true;
+        let id = version.split_once('@').map_or("", |(id, _)| id);
+        if held(tx, run, id, "")?.is_none_or(|note| note.version() != *version) {
+            return Ok(None);
+        }
+    }
+    let mut new = Vec::new();
+    for version in current.difference(&recorded) {
+        match version.split_once('@') {
+            Some((id, "1")) => new.push(id.to_owned()),
+            _ => return Ok(None),
+        }
     }
     for version in &seen.earlier {
         let Some((id, revision)) = version.split_once('@') else {
-            return Ok(false);
+            return Ok(None);
         };
         let holds: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM memories
@@ -227,10 +248,10 @@ fn context_holds(tx: &Tx<'_>, run: RunId, ignore: &BTreeSet<String>) -> Result<b
             |row| row.get(0),
         )?;
         if !holds {
-            return Ok(false);
+            return Ok(None);
         }
     }
-    Ok(true)
+    Ok(Some((new, displaced)))
 }
 
 struct Live {
@@ -554,6 +575,7 @@ pub(super) fn assess(tx: &Tx<'_>, run: RunId) -> Result<Verdict, StorageError> {
             .map(|change| format!("mem:{}", change.memory))
             .collect::<Vec<_>>()
     };
+    let mut noted = Vec::new();
     if tx.repair() != Repair::Selective {
         let reason = if found.iter().any(|change| change.directive.is_none()) {
             Some("something it remembers changed")
@@ -578,7 +600,14 @@ pub(super) fn assess(tx: &Tx<'_>, run: RunId) -> Result<Verdict, StorageError> {
                     .filter(|change| change.directive.is_some())
                     .map(|change| change.memory.clone()),
             );
-            if !context_holds(tx, run, &ignore)? {
+            let holds = if super::objective::coordinator(tx, run)? {
+                entered(tx, run, &ignore)?
+                    .map(|(new, _)| noted = new)
+                    .is_some()
+            } else {
+                context_holds(tx, run, &ignore)?
+            };
+            if !holds {
                 return Ok(Verdict::Redo(Redo {
                     reason: "something it remembers changed",
                     boundary: Boundary::Start,
@@ -595,15 +624,19 @@ pub(super) fn assess(tx: &Tx<'_>, run: RunId) -> Result<Verdict, StorageError> {
         }
     }
     if !found.iter().any(|change| change.directive.is_some()) {
-        return Ok(Verdict::Fresh);
+        return Ok(if noted.is_empty() {
+            Verdict::Fresh
+        } else {
+            Verdict::Noted(noted)
+        });
     }
-    Ok(Verdict::Added(
+    noted.extend(
         found
             .into_iter()
             .filter(|change| change.directive == Some(Directive::Decision))
-            .map(|change| change.memory)
-            .collect(),
-    ))
+            .map(|change| change.memory),
+    );
+    Ok(Verdict::Added(noted))
 }
 
 fn turn_of(tx: &Tx<'_>, operation: &str) -> Result<Option<i64>, StorageError> {

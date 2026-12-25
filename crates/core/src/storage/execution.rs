@@ -244,8 +244,13 @@ impl Database {
             if enforce_in(tx, execution.run)? {
                 return Ok(Committed::Ended);
             }
+            let mut noted = false;
             let redo = match freshness::assess(tx, execution.run)? {
                 Verdict::Fresh => None,
+                Verdict::Noted(_) => {
+                    noted = true;
+                    None
+                }
                 Verdict::Added(_) => Some(Redo {
                     reason: "a new rule or decision arrived",
                     boundary: Boundary::Start,
@@ -272,7 +277,8 @@ impl Database {
                 return Ok(Committed::Continue);
             }
             if super::objective::coordinator(tx, execution.run)?
-                && (super::objective::outdated(tx, execution.run, &invocation.to_string())?
+                && (noted
+                    || super::objective::outdated(tx, execution.run, &invocation.to_string())?
                     || super::objective::outstanding(tx, execution.run)?
                     || super::objective::review_pending(tx, execution)?)
             {

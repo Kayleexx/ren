@@ -514,3 +514,90 @@ fn a_decision_arriving_mid_batch_is_sent_after_every_result_in_call_order() -> O
     );
     Ok(())
 }
+
+fn goal(db: &mut Db, ws: WorkspaceId, text: &str, id: u128) -> Outcome<Execution> {
+    let budget = protocol::Budget {
+        tokens: 1_000_000,
+        calls: None,
+        active_secs: 6_000,
+        deadline: None,
+        helpers: 1,
+        review: false,
+        grows: false,
+    };
+    let main = AgentName::main();
+    let (run, _) = db.submit_with(ws, &main, &task(text)?, request(id), Some(&budget), None)?;
+    Ok(db.claim(run)?.ok_or("not claimed")?)
+}
+
+#[test]
+fn a_new_note_sharing_words_with_a_goal_is_told_to_it_without_starting_over() -> Outcome {
+    let (_temp, _lock, mut db, ws) = configured()?;
+    let plain = Urgency::Knowledge;
+    for n in 0..6 {
+        let text = format!("The release branch is kept stable by check {n}");
+        note(&mut db, ws, &text, plain, 100 + n)?;
+    }
+    let execution = goal(&mut db, ws, "prepare the release branch", 2)?;
+    let (first, before) = call_model(&mut db, &execution)?;
+    step(&mut db, &execution, first, "a")?;
+
+    note(&mut db, ws, "The release branch party", plain, 3)?;
+    let (second, shown) = call_model(&mut db, &execution)?;
+    assert_eq!(shown[..before.len()], before[..]);
+    assert!(shown.last().is_some_and(|n| n.contains("party")));
+    assert_eq!(roles(&db, &execution)?.len(), 3);
+
+    note(&mut db, ws, "The release branch cake", plain, 4)?;
+    let remember = call("remember", serde_json::json!({}));
+    db.record_tool_turn(&execution, second, &answer("", vec![remember.clone()]))?;
+    let operation = db.begin_tool(&execution, second, &remember, Effect::Internal)?;
+    assert!(matches!(
+        db.authorize(&execution, operation.id, "remember")?,
+        Authorization::Allowed
+    ));
+    db.finish_tool(&execution, operation.id, &remember.id, true, "noted")?;
+    let (third, shown) = call_model(&mut db, &execution)?;
+    assert!(shown.last().is_some_and(|n| n.contains("cake")));
+
+    note(&mut db, ws, "The release branch song", plain, 5)?;
+    assert_eq!(
+        finish_with(&mut db, &execution, third)?,
+        Committed::Continue
+    );
+    let (fourth, shown) = call_model(&mut db, &execution)?;
+    assert!(shown.last().is_some_and(|n| n.contains("song")));
+    assert_eq!(
+        finish_with(&mut db, &execution, fourth)?,
+        Committed::Accepted
+    );
+    assert!(db.repairs(execution.run)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_goal_still_starts_over_for_a_used_note_or_a_late_rule() -> Outcome {
+    for rule in [false, true] {
+        let (_temp, _lock, mut db, ws) = configured()?;
+        let plain = Urgency::Knowledge;
+        let used = note(&mut db, ws, "The release branch is stable", plain, 1)?;
+        let other = note(&mut db, ws, "Lunch is at noon", plain, 9)?;
+        let execution = goal(&mut db, ws, "prepare the release branch", 2)?;
+        let (first, _) = call_model(&mut db, &execution)?;
+        step(&mut db, &execution, first, "a")?;
+        let (second, _) = call_model(&mut db, &execution)?;
+        note(&mut db, ws, "The release branch party", plain, 3)?;
+        if rule {
+            note(&mut db, ws, "Never touch the release", Urgency::Rule, 4)?;
+            assert!(outdated(finish_with(&mut db, &execution, second)?));
+        } else {
+            correct(&mut db, ws, used, 1, "The release branch is main")?;
+            assert!(outdated(finish_with(&mut db, &execution, second)?));
+            let (third, _) = call_model(&mut db, &execution)?;
+            correct(&mut db, ws, other, 1, "The release branch is closed")?;
+            assert!(outdated(finish_with(&mut db, &execution, third)?));
+        }
+        assert_eq!(roles(&db, &execution)?, [Role::User]);
+    }
+    Ok(())
+}
