@@ -17,6 +17,6 @@ CREATE TABLE edits (
     state        TEXT NOT NULL DEFAULT 'proposed'
         CHECK (state IN ('proposed', 'writing', 'written', 'undoing', 'undone', 'dropped'))
 ) STRICT;
-CREATE INDEX edits_by_run ON edits (run_id);
+CREATE INDEX edits_by_run ON edits (run_id, path);
 CREATE INDEX edits_by_path ON edits (path, written) WHERE state = 'written';
 CREATE INDEX edits_open ON edits (state) WHERE state IN ('writing', 'undoing');

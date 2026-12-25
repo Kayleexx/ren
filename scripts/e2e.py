@@ -33,7 +33,16 @@ def say(text, contains, delay=0):
     }
 
 
+def use(name, arguments):
+    call = {"id": name, "name": name, "arguments": arguments}
+    return {"response": {"finish_reason": "tool_calls", "tool_calls": [call]}}
+
+
 script = [
+    {"role": "tool", "contains": "changed paint.txt", "reply": {"response": {"finish_reason": "stop", "content": "painted it"}}},
+    {"role": "tool", "contains": "error", "reply": {"response": {"finish_reason": "stop", "content": "left it alone"}}},
+    {"role": "tool", "contains": "heliotrope", "reply": use("edit_file", {"path": "paint.txt", "old": "heliotrope", "new": "indigo"})},
+    {"role": "user", "contains": "repaint", "reply": use("read_file", {"path": "paint.txt"})},
     {"role": "user", "contains": "while-blocked", "reply": {"response": {"finish_reason": "stop", "content": "answered meanwhile"}}},
     {
         "role": "user",
@@ -291,6 +300,53 @@ def permissions():
     enter()
     finished("needs-help twice")
     assert len([r for r in runs() if r["agent"] == "mori"]) == 1, runs()
+
+
+def file_changes():
+    paint = work / "paint.txt"
+    paint.write_text("heliotrope\nstays\n")
+    send("repaint the wall")
+    shows("@main wants to edit paint.txt")
+    shows("Allow for this task")
+    assert paint.read_text() == "heliotrope\nstays\n"
+    keys("Right")
+    enter()
+    shows("painted it")
+    assert paint.read_text() == "indigo\nstays\n"
+    shows("Undo its changes")
+    keys("Right", "Right")
+    enter()
+    shows("BACK AS IT WAS")
+    assert paint.read_text() == "heliotrope\nstays\n"
+    keys("Escape")
+    write("/permissions")
+    enter()
+    shows("Edit files")
+    for _ in range(12):
+        keys("Down")
+    shows("b: bypass")
+    keys("b")
+    shows("Turn on BYPASS for @main?")
+    enter()
+    assert "BYPASS ON" not in screen()
+    keys("Right", "Right")
+    enter()
+    shows("BYPASS ON")
+    send("repaint the door")
+    wait(lambda _: paint.read_text() == "indigo\nstays\n", "an edit without a question")
+    finished("repaint the door")
+    detach()
+    paint.write_text("heliotrope\nstays\n")
+    start()
+    assert "BYPASS ON" not in screen()
+    send("repaint the roof")
+    shows("Allow for this task")
+    assert paint.read_text() == "heliotrope\nstays\n"
+    keys("Right", "Right", "Right")
+    enter()
+    finished("repaint the roof")
+    assert paint.read_text() == "heliotrope\nstays\n"
+    paint.unlink()
 
 
 def concurrency():
@@ -1072,7 +1128,7 @@ def main():
         ren("new", "mori", "Review.")
         start()
         for journey in [
-            switching, mentions, delegation, permissions, concurrency, command_line, goal_change_and_needs_you, connections,
+            switching, mentions, delegation, permissions, file_changes, concurrency, command_line, goal_change_and_needs_you, connections,
             memory_lifecycle, temporal_evidence, sharing_and_revocation, long_input_arrives_without_another_key, creatures_and_editing,
             greeting_name, paging_names_and_periods, learning_queue, zero_inference, onboarding, unreachable_model_and_recovery, mouse_navigation,
             journal_and_permissions, graph_by_mouse, private_notes_stay_out_of_other_views,

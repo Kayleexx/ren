@@ -505,7 +505,7 @@ pub(crate) async fn follow(context: &Context, run: RunId) -> Result<u8, ClientEr
                 } else {
                     eprintln!("\n{reason}; the task is saved");
                     for question in &questions {
-                        eprintln!("{}", control::question(question));
+                        eprintln!("{}", control::question(context, question).await?);
                     }
                 }
                 // Nothing is approved by itself; the run waits until someone answers.

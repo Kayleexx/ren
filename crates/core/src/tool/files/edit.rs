@@ -601,7 +601,9 @@ impl Sandbox {
             return Ok(Written::Left("it is no longer there".to_owned()));
         };
         if digest(&found.bytes) != change.after {
-            return Ok(Written::Left("it was changed since".to_owned()));
+            return Ok(Written::Left(
+                "it was changed after Ren edited it".to_owned(),
+            ));
         }
         found.editable()?;
         let Some(before) = &change.before else {

@@ -21,7 +21,7 @@ Ren is written in Rust. It runs on Linux. It is early software: useful today, an
 
 ### What it cannot do yet
 
-Agents can **read** your project and web pages: list, read and search files, do arithmetic, and hash files. They **cannot** change files, run commands, log in to sites or fill in forms. There is no HTTP API or SDK yet.
+Agents can read your project and web pages, and create or edit files in your project after you agree. They **cannot** delete or rename files, run commands, log in to sites or fill in forms. There is no HTTP API or SDK yet.
 
 ## Install
 
@@ -137,10 +137,20 @@ jobs:
 Ren tells you at the bottom of the screen. Press `ctrl+a` to answer.
 
 - `o` allows it once, `a` always allows it, `d` says no, `esc` decides later.
+- When an agent wants to change a file, you see the change first. `a` then means "for this task", not always.
 - `/activity` lists what needs you, what is running and what finished. `l` puts something off.
 - `/permissions` shows and changes what each agent may do. On a folder outside the project, `a` goes back to asking you.
 
-Nothing is ever approved for you.
+Nothing is approved for you unless you choose it. In `/permissions`, **Edit files** has these settings for each agent:
+
+- **ask** (the default) shows you every change first.
+- **auto** edits without asking, but stops for risky changes: build files, settings, scripts, anything that looks like a secret, very large changes, or a task that has read web pages.
+- **off** means the agent never changes files.
+- `b` turns on **BYPASS**, which asks about nothing. It shows a warning first and a red label the whole time. It ends when you close the window, switch agent or start a new conversation, and Ren never remembers it.
+
+Whatever you choose, Ren never edits files outside the project, inside `.git`, or that hold passwords and keys. If a file changed after the agent read it, the change is refused and the agent must read it again.
+
+A finished or stopped task that changed files has an **Undo its changes** button (`z` when the task is open). Files you changed afterwards are left alone, and Ren tells you which.
 
 ### Look at past work
 
@@ -254,7 +264,7 @@ ren (screen and commands)  --  rend.sock  --  rend (background program)
                                                 |
                           scheduler -> agent loop -> model provider
                                 |            |
-                            ren.db      read-only tools
+                            ren.db      tools
 ```
 
 | Crate | What it holds |
@@ -270,7 +280,7 @@ Inside `crates/core/src`:
 - `scheduler.rs` picks which task runs next. A task holds a claim, so after a crash it resumes once and steps already recorded are not repeated.
 - `harness.rs` is the loop: build the context, call the model, check the reply, run tools, save.
 - `model/` has one interface, `ModelProvider`, with an OpenAI-style and an Anthropic implementation. `tests/providers.rs` runs the same checks against each supported provider with a fake server.
-- `tool/` reads files inside the workspace and nowhere else unless you allow a folder.
+- `tool/` reads files inside the workspace and nowhere else unless you allow a folder. It writes only inside the workspace.
 - `watch.rs` and `kept.rs` notice when a saved answer stops being true, without calling a model.
 
 Ren is licensed under [Apache 2.0](LICENSE).

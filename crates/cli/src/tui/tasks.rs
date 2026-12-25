@@ -236,8 +236,8 @@ pub(super) fn described(label: &str) -> String {
     };
     match tool {
         "read_file" => format!("read {}", of("path")),
-        "edit_file" => format!("edited {}", of("path")),
-        "create_file" => format!("created {}", of("path")),
+        "edit_file" => format!("edit {}", of("path")),
+        "create_file" => format!("create {}", of("path")),
         "list_files" if of("path") == "." => "listed the workspace".to_owned(),
         "list_files" => format!("listed {}", of("path")),
         "search_files" => format!("searched files for \"{}\"", of("query")),
