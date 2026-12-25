@@ -519,3 +519,46 @@ fn a_new_folder_is_named_and_asked_about_before_ren_uses_it() -> TestResult {
     assert!(app.quit, "nothing is set up without a yes");
     Ok(())
 }
+
+#[test]
+fn a_key_typed_where_a_variable_name_goes_is_never_shown_or_used() -> TestResult {
+    for key in [
+        "sk-proj-abc123def456ghi789",
+        "gsk_abcDEF123456ghiJKL789",
+        "hf_abcdefghijklmnopqrst",
+        "AKIA1234567890ABCDEF",
+    ] {
+        let mut app = App::new(Start::Work(None), "/work".into());
+        app.onboard();
+        app.update(Msg::Discovered(Ok(found(None))));
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::End);
+        press(&mut app, KeyCode::Enter);
+        type_text(&mut app, "https://models.example/v1");
+        press(&mut app, KeyCode::Enter);
+        type_text(&mut app, "some-model");
+        press(&mut app, KeyCode::Enter);
+        app.update(Msg::Paste(key.to_owned()));
+        let shown = screen(&app, 100, 32)?;
+        assert!(
+            shown.contains("some-model") && shown.contains("****"),
+            "{shown}"
+        );
+        assert!(!shown.contains(&key[..6]), "{shown}");
+        assert!(press(&mut app, KeyCode::Enter).is_empty(), "{key} was used");
+        let shown = screen(&app, 100, 32)?;
+        assert!(shown.contains("not the key itself"), "{shown}");
+        assert!(
+            !shown.contains("****") && !shown.contains(&key[..6]),
+            "{shown}"
+        );
+        type_text(&mut app, "MODEL_KEY");
+        assert!(screen(&app, 100, 32)?.contains("MODEL_KEY"));
+        assert!(matches!(
+            press(&mut app, KeyCode::Enter).as_slice(),
+            [Effect::Probe(_)]
+        ));
+    }
+    Ok(())
+}

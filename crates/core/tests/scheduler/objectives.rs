@@ -1364,11 +1364,14 @@ async fn json_answers_attached_files_and_follow_ups_are_compared_too() -> TestRe
 #[tokio::test]
 async fn a_goal_that_did_nothing_is_not_called_finished_or_true() -> TestResult {
     let script = json!([
-        { "seen": "recorded r1", "reply": reply("I could not do it") },
-        { "reply": call("p1", "progress", json!({ "updates": [
-            { "id": "r1", "text": "send the mail", "state": "blocked", "note": "no mail tool" } ] })) }
+        { "seen": "recorded r1", "reply": reply("It says \"the queue holds 40 jobs\". I could not send it.") },
+        { "seen": "the queue holds", "reply": call("p1", "progress", json!({ "updates": [
+            { "id": "r1", "text": "send the mail", "state": "blocked", "note": "no mail tool" } ] })) },
+        { "reply": call("r0", "read_file", json!({ "path": "queue.md" })) }
     ]);
     let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let queue = fixture.temp.path().join("work/queue.md");
+    std::fs::write(queue, "the queue holds 40 jobs\n")?;
     let client = fixture.start().await?;
     let run = client
         .start("main", "send the mail", Some(budget(8)))

@@ -1468,6 +1468,14 @@ mod tests {
             assert!(forbidden(name), "{name}");
         }
         for name in [
+            "Prod.ENV",
+            "env.production",
+            "secrets.yaml",
+            "client_secret.json",
+        ] {
+            assert!(known::holds_secrets(name), "{name}");
+        }
+        for name in [
             "environment.md",
             "env.rs",
             "env.example",

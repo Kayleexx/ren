@@ -241,8 +241,50 @@ fn the_shell_names_the_server_the_agent_really_uses() -> TestResult {
     let output = ren.run(&["run", "sora", "--detach", "--", "hello"])?;
     let shown = String::from_utf8(output.stderr)?;
     assert!(shown.contains("own-model"), "{shown}");
+    let output = ren.run(&["ask", "sora", "--detach", "--", "hello"])?;
+    let shown = String::from_utf8(output.stderr)?;
+    let header = shown.lines().find(|line| line.starts_with('@'));
+    assert!(
+        header.is_some_and(|line| line.contains("own-model")),
+        "{shown}"
+    );
     let output = ren.run(&["run", "main", "--detach", "--", "hello"])?;
     let shown = String::from_utf8(output.stderr)?;
     assert!(!shown.contains("own-model"), "{shown}");
+    Ok(())
+}
+
+#[test]
+fn the_shell_says_when_a_goal_is_not_all_done_or_nothing_was_run() -> TestResult {
+    let ren = Ren::new()?;
+    let script = ren.temp.path().join("claims.json");
+    let say = |text: &str| json!({ "response": { "finish_reason": "stop", "content": text } });
+    let blocked = json!({ "updates": [{ "id": "r1", "text": "send the mail", "state": "blocked",
+        "note": "no mail tool" }] });
+    let rules = json!([
+        { "role": "user", "contains": "run the tests", "reply": say("All tests passed.") },
+        { "seen": "recorded r1", "reply": say("It could not be sent.") },
+        { "role": "user", "contains": "send the mail", "reply": { "response": {
+            "finish_reason": "tool_calls",
+            "tool_calls": [{ "id": "p1", "name": "progress", "arguments": blocked }] } } },
+        { "reply": say("Hello.") }
+    ]);
+    fs::write(&script, rules.to_string())?;
+    let script = script.to_str().ok_or("not text")?;
+    ren.ok(&["settings", "--script", script, "--no-verify"])?;
+    let told = |arguments: &[&str]| -> TestResult<(Option<i32>, String)> {
+        let output = ren.run(arguments)?;
+        Ok((output.status.code(), String::from_utf8(output.stderr)?))
+    };
+    let (code, shown) = told(&["run", "main", "--goal", "--", "send the mail"])?;
+    assert_eq!(code, Some(1), "{shown}");
+    assert!(shown.contains("not all of the goal was done"), "{shown}");
+    let (code, shown) = told(&["run the tests"])?;
+    assert_eq!(code, Some(0), "{shown}");
+    assert!(shown.contains("nothing was run"), "{shown}");
+    let (code, shown) = told(&["good morning"])?;
+    assert_eq!(code, Some(0), "{shown}");
+    assert!(!shown.contains("nothing was run"), "{shown}");
+    assert!(!shown.contains("not all of the goal"), "{shown}");
     Ok(())
 }
