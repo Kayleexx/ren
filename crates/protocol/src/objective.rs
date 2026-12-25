@@ -257,7 +257,7 @@ impl ObjectiveView {
         let mut dearest = 0.0_f64;
         for model in &self.models {
             let per_token = match model.price {
-                crate::Price::Free => 0.0,
+                crate::Price::Free | crate::Price::Plan => 0.0,
                 crate::Price::Paid { input, output } => input.max(output) as f64 / 1e12,
                 crate::Price::Unknown => return None,
             };

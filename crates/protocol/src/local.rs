@@ -81,6 +81,13 @@ pub struct HostedProvider {
     pub stored_key: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanView {
+    pub access: HostedProvider,
+    pub signed_in: bool,
+    pub account: Option<String>,
+}
+
 /// What a provider's own API says a model costs. Most say nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -88,6 +95,7 @@ pub enum Price {
     #[default]
     Unknown,
     Free,
+    Plan,
     /// Millionths of a US dollar per million tokens.
     Paid {
         input: u64,
@@ -99,6 +107,8 @@ pub enum Price {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteModel {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub context_tokens: Option<u32>,
     pub max_output_tokens: Option<u32>,
     pub tools: Option<bool>,

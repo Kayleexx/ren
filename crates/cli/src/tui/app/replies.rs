@@ -354,6 +354,18 @@ impl App {
                 }
                 vec![]
             }
+            Msg::SigningIn(address) => {
+                if let Some(Overlay::Setup(setup)) = &mut self.overlay {
+                    setup.signing_in(address);
+                }
+                vec![]
+            }
+            Msg::SignedOut(result) => {
+                if let Some(Overlay::Setup(setup)) = &mut self.overlay {
+                    setup.signed_out(result.map_err(|error| error.to_string()));
+                }
+                vec![]
+            }
             Msg::Pulled(result) => match &mut self.overlay {
                 Some(Overlay::Setup(setup)) => setup.downloaded(result.map_err(|e| e.to_string())),
                 _ => vec![],

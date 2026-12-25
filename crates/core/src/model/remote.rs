@@ -39,7 +39,11 @@ pub(crate) async fn list(
     refresh: bool,
 ) -> Result<ModelList, ModelError> {
     let name = provider.endpoint.url().to_string();
-    if !refresh && let Some(list) = cached(data_dir).remove(&name) {
+    let plan = provider.server == ServerKind::Chatgpt;
+    if !refresh
+        && !plan
+        && let Some(list) = cached(data_dir).remove(&name)
+    {
         return Ok(list);
     }
     // OpenRouter lists models without a key, so only this call proves the key works.
@@ -51,6 +55,9 @@ pub(crate) async fn list(
         models: parse(&get(client, provider, key, path).await?),
         fetched_at: UNIX_EPOCH.elapsed().map_or(0, |t| t.as_millis() as u64),
     };
+    if plan {
+        return Ok(list);
+    }
     let mut all = cached(data_dir);
     all.insert(name, list.clone());
     match serde_json::to_vec(&all) {
@@ -102,6 +109,22 @@ async fn get(
 
 /// Reads the fields the various providers publish, under whichever names they use.
 fn parse(body: &Value) -> Vec<RemoteModel> {
+    if let Some(offered) = body["models"].as_array() {
+        return offered
+            .iter()
+            .filter(|entry| entry["visibility"] == "list")
+            .filter_map(|entry| {
+                Some(RemoteModel {
+                    id: entry["slug"].as_str()?.to_owned(),
+                    name: entry["display_name"].as_str().map(str::to_owned),
+                    context_tokens: None,
+                    max_output_tokens: None,
+                    tools: None,
+                    price: Price::Plan,
+                })
+            })
+            .collect();
+    }
     let number = |entry: &Value, names: &[&str]| {
         names
             .iter()
@@ -123,6 +146,7 @@ fn parse(body: &Value) -> Vec<RemoteModel> {
             let parameters = entry["supported_parameters"].as_array();
             Some(RemoteModel {
                 id: id.strip_prefix("models/").unwrap_or(id).to_owned(),
+                name: None,
                 context_tokens: number(
                     entry,
                     &[

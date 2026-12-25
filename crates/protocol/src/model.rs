@@ -45,6 +45,7 @@ pub enum ServerKind {
     LmStudio,
     /// Anthropic's Messages API rather than chat completions.
     Anthropic,
+    Chatgpt,
     #[default]
     Generic,
 }
@@ -94,8 +95,18 @@ impl ModelSettings {
     pub fn is_local(&self) -> bool {
         match self {
             Self::Mock { .. } => true,
-            Self::OpenaiCompatible { endpoint, .. } => endpoint.is_loopback(),
+            Self::OpenaiCompatible { endpoint, .. } => !self.uses_plan() && endpoint.is_loopback(),
         }
+    }
+
+    pub fn uses_plan(&self) -> bool {
+        matches!(
+            self,
+            Self::OpenaiCompatible {
+                server: ServerKind::Chatgpt,
+                ..
+            }
+        )
     }
 
     /// `(context_tokens, max_output_tokens)`.
@@ -124,12 +135,27 @@ impl ModelSettings {
         ) {
             return Err("max_concurrent must be at least 1");
         }
+        if self.uses_plan()
+            && !matches!(
+                self,
+                Self::OpenaiCompatible {
+                    api_key_env: None,
+                    stored_key: false,
+                    ..
+                }
+            )
+        {
+            return Err("a ChatGPT plan is used by signing in, not with an API key");
+        }
         Ok(())
     }
 
     pub fn place(&self) -> String {
         match self {
             Self::Mock { script } => script.display().to_string(),
+            Self::OpenaiCompatible { endpoint, .. } if self.uses_plan() => {
+                format!("{} with your ChatGPT plan", endpoint.url())
+            }
             Self::OpenaiCompatible { endpoint, .. } => endpoint.url().to_string(),
         }
     }
@@ -139,7 +165,8 @@ impl ModelSettings {
         match self {
             Self::Mock { .. } => "mock".to_owned(),
             Self::OpenaiCompatible { name, endpoint, .. } => {
-                format!("{} {}", endpoint.url(), name.as_str())
+                let plan = if self.uses_plan() { " chatgpt" } else { "" };
+                format!("{} {}{plan}", endpoint.url(), name.as_str())
             }
         }
     }
@@ -148,9 +175,10 @@ impl ModelSettings {
     pub fn describe(&self) -> String {
         match self {
             Self::Mock { .. } => "mock (scripted, not a live model)".to_owned(),
-            Self::OpenaiCompatible { name, endpoint, .. } => {
-                format!("{} at {}", name.as_str(), endpoint.url())
-            }
+            Self::OpenaiCompatible { name, endpoint, .. } => match self.uses_plan() {
+                true => format!("{} on your ChatGPT plan", name.as_str()),
+                false => format!("{} at {}", name.as_str(), endpoint.url()),
+            },
         }
     }
 }

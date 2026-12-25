@@ -228,8 +228,11 @@ async fn connection(
             }
             Err(error) => Err(error),
         },
-        Request::Pull { model } => {
-            let mut updates = runtime.pull(model);
+        request @ (Request::Pull { .. } | Request::SignIn) => {
+            let mut updates = match request {
+                Request::Pull { model } => runtime.pull(model),
+                _ => runtime.sign_in(),
+            };
             let mut ignored = [0];
             loop {
                 let update = tokio::select! {
@@ -240,7 +243,10 @@ async fn connection(
                 let Some(update) = update else {
                     return Ok(());
                 };
-                let finished = !matches!(update, Ok(Response::Pulling(_)));
+                let finished = !matches!(
+                    update,
+                    Ok(Response::Pulling(_) | Response::SigningIn { .. })
+                );
                 let outcome = update.map_or_else(Outcome::Error, Outcome::Ok);
                 reply(&mut write, id, outcome).await?;
                 if finished {

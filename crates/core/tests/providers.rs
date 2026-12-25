@@ -336,7 +336,7 @@ async fn every_provider_streams_an_answer_with_its_usage() -> TestResult {
             ServerKind::Ollama | ServerKind::LmStudio => {
                 assert!(!seen.headers.contains("authorization:"), "{name}");
             }
-            ServerKind::Generic => assert!(
+            ServerKind::Generic | ServerKind::Chatgpt => assert!(
                 seen.headers
                     .contains(&format!("authorization: bearer {KEY}")),
                 "{name}: {}",
@@ -437,7 +437,9 @@ async fn every_provider_sorts_failures_and_never_repeats_the_key() -> TestResult
 
         let echoed = match fake.server {
             ServerKind::Ollama | ServerKind::LmStudio => "bad key".to_owned(),
-            ServerKind::Anthropic | ServerKind::Generic => format!("bad key {KEY}"),
+            ServerKind::Anthropic | ServerKind::Generic | ServerKind::Chatgpt => {
+                format!("bad key {KEY}")
+            }
         };
         let error = failed(refusal(401, "", &echoed)).await?;
         assert!(

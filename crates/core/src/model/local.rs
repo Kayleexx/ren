@@ -167,9 +167,10 @@ pub async fn discover(client: &Client) -> Vec<LocalServer> {
         let listed = match server {
             ServerKind::Ollama => ollama_models(client, &endpoint).await,
             // Anthropic is never probed for locally; the default list holds neither of these.
-            ServerKind::LmStudio | ServerKind::Generic | ServerKind::Anthropic => {
-                lm_studio_models(client, &endpoint).await
-            }
+            ServerKind::LmStudio
+            | ServerKind::Generic
+            | ServerKind::Anthropic
+            | ServerKind::Chatgpt => lm_studio_models(client, &endpoint).await,
         };
         // An unreachable port just means that server is not running.
         if let Ok(mut models) = listed {
@@ -322,7 +323,8 @@ pub async fn verify(
     };
     let mut findings = Vec::new();
     let wanted = name.as_str().to_owned();
-    let local = endpoint.is_loopback();
+    let plan = *server == ServerKind::Chatgpt;
+    let local = !plan && endpoint.is_loopback();
     let mut effective = None;
 
     if *server == ServerKind::Ollama && local {
@@ -385,7 +387,17 @@ pub async fn verify(
                 offered.join(", ")
             )));
         }
-        findings.push("server reachable, key accepted and the model is listed".to_owned());
+        if plan {
+            *context_tokens = HOSTED_CONTEXT;
+            findings.push("signed in, and your plan offers this model".to_owned());
+            findings.push(
+                "uses your ChatGPT plan and its limits, never an API key; see your usage at \
+                 https://chatgpt.com/settings/usage"
+                    .to_owned(),
+            );
+        } else {
+            findings.push("server reachable, key accepted and the model is listed".to_owned());
+        }
         if let Some(model) = found {
             effective = model.context_tokens.map(|reported| {
                 let wanted = if local {
@@ -411,7 +423,14 @@ pub async fn verify(
             }
             if !local {
                 findings.push(cost(model.price));
-                findings.push("unverified: Ren has not tested this provider with a key".to_owned());
+                findings.push(
+                    if plan {
+                        "unverified: Ren has not been tested with a real ChatGPT plan"
+                    } else {
+                        "unverified: Ren has not tested this provider with a key"
+                    }
+                    .to_owned(),
+                );
             }
         }
     }
@@ -450,7 +469,14 @@ pub async fn verify(
                 .and_then(|entry| entry["loaded_context_length"].as_u64());
         }
     } else {
-        findings.push("generation and tool support not tested: it could cost money".to_owned());
+        findings.push(
+            if plan {
+                "generation and tool support not tested: it would use your plan"
+            } else {
+                "generation and tool support not tested: it could cost money"
+            }
+            .to_owned(),
+        );
     }
 
     let effective = effective.map(|tokens| tokens.min(u64::from(CONTEXT_CEILING)));
@@ -472,6 +498,7 @@ fn cost(price: Price) -> String {
     let dollars = |micro: u64| micro as f64 / 1e6;
     match price {
         Price::Free => "price: free according to the provider, within its limits".to_owned(),
+        Price::Plan => "price: part of your ChatGPT plan".to_owned(),
         Price::Paid { input, output } => format!(
             "price: ${:.2} in, ${:.2} out per million tokens",
             dollars(input),

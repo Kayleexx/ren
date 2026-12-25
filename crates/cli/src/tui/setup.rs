@@ -44,7 +44,15 @@ const fn preset(
     }
 }
 
-pub(super) const PROVIDERS: [Preset; 8] = [
+pub(super) const PLAN: &str = "ChatGPT plan";
+
+pub(super) const PROVIDERS: [Preset; 9] = [
+    preset(
+        PLAN,
+        "https://api.openai.com/v1",
+        "",
+        "sign in and use your ChatGPT subscription, no API key",
+    ),
     preset(
         "Anthropic",
         "https://api.anthropic.com/v1",
@@ -155,7 +163,11 @@ pub(super) fn matching_models<'a>(
     let filter = filter.to_lowercase();
     list.models
         .iter()
-        .filter(|m| cost.admits(m.price) && m.id.to_lowercase().contains(&filter))
+        .filter(|m| {
+            let named = m.name.as_deref().unwrap_or_default();
+            cost.admits(m.price)
+                && (m.id.to_lowercase().contains(&filter) || named.to_lowercase().contains(&filter))
+        })
         .collect()
 }
 
@@ -227,7 +239,7 @@ pub(super) fn server_name(server: ServerKind) -> &'static str {
     match server {
         ServerKind::Ollama => "Ollama",
         ServerKind::LmStudio => "LM Studio",
-        ServerKind::Anthropic | ServerKind::Generic => "Local server",
+        ServerKind::Anthropic | ServerKind::Generic | ServerKind::Chatgpt => "Local server",
     }
 }
 
@@ -249,6 +261,11 @@ pub(super) enum Step {
     },
     Connecting {
         provider: usize,
+    },
+    Plan {
+        provider: usize,
+        waiting: bool,
+        address: Option<String>,
     },
     Hosted {
         provider: usize,
@@ -366,7 +383,13 @@ impl Setup {
     }
 
     pub(super) fn listed(&mut self, access: HostedProvider, list: ModelList) {
-        if let Step::Connecting { provider } = self.step {
+        if let Step::Connecting { provider }
+        | Step::Plan {
+            provider,
+            waiting: true,
+            ..
+        } = self.step
+        {
             self.step = Step::Hosted {
                 provider,
                 access,
@@ -376,6 +399,27 @@ impl Setup {
                 index: 0,
             };
         }
+    }
+
+    pub(super) fn signing_in(&mut self, link: String) {
+        if let Step::Plan {
+            address,
+            waiting: true,
+            ..
+        } = &mut self.step
+        {
+            *address = Some(link);
+        }
+    }
+
+    pub(super) fn signed_out(&mut self, result: Result<bool, String>) {
+        self.error = Some(match result {
+            Ok(true) => "Signed out of ChatGPT.".to_owned(),
+            Ok(false) => "Signed out here, but ChatGPT did not confirm it. Remove Ren under \
+                          connected apps in your ChatGPT settings."
+                .to_owned(),
+            Err(error) => error,
+        });
     }
 
     pub(super) fn progressed(&mut self, update: PullProgress) {
@@ -408,6 +452,12 @@ impl Setup {
     /// Returns to the step that led here, keeping what was typed.
     pub(super) fn failed(&mut self, error: String) {
         self.discovering = false;
+        if let Step::Plan {
+            waiting, address, ..
+        } = &mut self.step
+        {
+            (*waiting, *address) = (false, None);
+        }
         if matches!(
             self.step,
             Step::Verifying | Step::Saving | Step::Confirm(_) | Step::Connecting { .. }
@@ -438,7 +488,10 @@ impl Setup {
     }
 
     pub(super) fn downloading(&self) -> bool {
-        matches!(self.step, Step::Downloading { .. })
+        matches!(
+            self.step,
+            Step::Downloading { .. } | Step::Plan { waiting: true, .. }
+        )
     }
 
     /// Whether the current step is a list rather than a form.
@@ -527,6 +580,8 @@ impl Setup {
                 {
                     let next = if PROVIDERS[provider].endpoint.is_empty() {
                         custom_form()
+                    } else if PROVIDERS[provider].name == PLAN {
+                        plan_step(provider)
                     } else {
                         Step::Key {
                             provider,
@@ -536,6 +591,24 @@ impl Setup {
                     self.forward(next);
                 }
             }
+            Step::Plan {
+                waiting: true,
+                address,
+                ..
+            } => {
+                if let (KeyCode::Char('c'), Some(address)) = (code, address) {
+                    return vec![Effect::Copy(address.clone())];
+                }
+            }
+            Step::Plan { waiting, .. } => match code {
+                KeyCode::Enter => {
+                    *waiting = true;
+                    self.error = None;
+                    return vec![Effect::SignIn];
+                }
+                KeyCode::F(8) => return vec![Effect::SignOut],
+                _ => {}
+            },
             Step::Key { provider, key } => match code {
                 KeyCode::Char(c) => key.0.push(c),
                 KeyCode::Backspace => {
@@ -572,6 +645,19 @@ impl Setup {
                     KeyCode::Tab => {
                         *cost = cost.next();
                         *index = 0;
+                    }
+                    KeyCode::F(key @ (5 | 8)) if access.server == ServerKind::Chatgpt => {
+                        let again = key == 5;
+                        self.step = Step::Plan {
+                            provider: *provider,
+                            waiting: again,
+                            address: None,
+                        };
+                        return vec![if again {
+                            Effect::SignIn
+                        } else {
+                            Effect::SignOut
+                        }];
                     }
                     KeyCode::F(5) => {
                         let provider = *provider;
@@ -679,6 +765,14 @@ impl Setup {
                 vec![]
             }
         }
+    }
+}
+
+fn plan_step(provider: usize) -> Step {
+    Step::Plan {
+        provider,
+        waiting: false,
+        address: None,
     }
 }
 

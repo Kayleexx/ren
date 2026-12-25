@@ -36,7 +36,7 @@ pub use input::{AgentName, MAX_PURPOSE_CHARS, MAX_TASK_BYTES, Purpose, TaskText}
 pub use kept::{Holding, KeptItem, KeptView};
 pub use local::{
     Discovery, Download, Fit, HostedProvider, LocalModel, LocalServer, ModelList, ModelReport,
-    Price, PullProgress, RemoteModel,
+    PlanView, Price, PullProgress, RemoteModel,
 };
 pub use memory::{
     Author, ConnectionClaim, ConnectionEvidence, ConnectionQuery, ConnectionsView, EntitiesView,

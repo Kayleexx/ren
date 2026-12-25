@@ -191,6 +191,7 @@ fn draw_header(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect, show
         Some(w) => match app.model().unwrap_or(&w.model) {
             ModelSettings::Mock { .. } => (g.online, "mock (not a live model)", theme.attention),
             model if model.is_local() => (g.online, "local", theme.accent),
+            model if model.uses_plan() => (g.online, "ChatGPT plan", theme.accent),
             ModelSettings::OpenaiCompatible { .. } => (g.online, "cloud", theme.attention),
         },
     };
@@ -300,6 +301,7 @@ fn notice(app: &App, theme: &Theme, width: u16) -> Option<Line<'static>> {
 fn provider(model: &ModelSettings) -> String {
     match model {
         ModelSettings::Mock { .. } => "mock".to_owned(),
+        _ if model.uses_plan() => "ChatGPT plan".to_owned(),
         ModelSettings::OpenaiCompatible {
             server: ServerKind::Ollama,
             ..
@@ -604,6 +606,7 @@ pub(super) fn status(app: &App, theme: &Theme, agent: &AgentView) -> (&'static s
 // The model by name; a hosted one also says where requests go.
 pub(super) fn model_name(model: &ModelSettings) -> String {
     match model {
+        _ if model.uses_plan() => model.describe(),
         ModelSettings::OpenaiCompatible { name, .. } if model.is_local() => {
             name.as_str().to_owned()
         }

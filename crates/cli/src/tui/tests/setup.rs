@@ -242,6 +242,7 @@ fn providers_are_searchable_and_the_key_is_never_shown_or_kept() -> TestResult {
 
     let model = |id: &str, price| RemoteModel {
         id: id.into(),
+        name: None,
         context_tokens: Some(128_000),
         max_output_tokens: None,
         tools: Some(true),
@@ -433,5 +434,79 @@ fn the_first_welcome_is_read_to_its_end() -> TestResult {
     app.runs.clear();
     let shown = screen(&app, 110, 34)?;
     assert!(shown.contains("/new adds another."), "{shown}");
+    Ok(())
+}
+
+#[test]
+fn a_chatgpt_plan_is_joined_by_signing_in_and_named_on_every_screen() -> TestResult {
+    let mut app = app()?;
+    app.update(Msg::Key(KeyEvent::new(
+        KeyCode::Char('/'),
+        KeyModifiers::NONE,
+    )));
+    type_text(&mut app, "model");
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    type_text(&mut app, "chatgpt");
+    press(&mut app, KeyCode::Enter);
+    let offer = screen(&app, 100, 36)?;
+    assert!(offer.contains("never switches to a paid key"), "{offer}");
+    assert!(matches!(
+        press(&mut app, KeyCode::Enter).as_slice(),
+        [Effect::SignIn]
+    ));
+    app.update(Msg::SigningIn("https://auth.example/x".to_owned()));
+    assert!(screen(&app, 100, 36)?.contains("Finish signing in in your browser"));
+    assert!(matches!(
+        press(&mut app, KeyCode::Char('c')).as_slice(),
+        [Effect::Copy(link)] if link == "https://auth.example/x"
+    ));
+    app.update(Msg::Listed(Err(ClientError::Timeout)));
+    assert!(matches!(
+        press(&mut app, KeyCode::Enter).as_slice(),
+        [Effect::SignIn]
+    ));
+    let access = HostedProvider {
+        endpoint: Endpoint::try_from("https://api.openai.com/v1".to_owned())?,
+        server: ServerKind::Chatgpt,
+        api_key_env: None,
+        stored_key: false,
+    };
+    let list = ModelList {
+        models: vec![RemoteModel {
+            id: "gpt-x".into(),
+            name: Some("GPT X".into()),
+            context_tokens: None,
+            max_output_tokens: None,
+            tools: None,
+            price: Price::Plan,
+        }],
+        fetched_at: 0,
+    };
+    app.update(Msg::Listed(Ok((access, list))));
+    let models = screen(&app, 100, 36)?;
+    assert!(
+        models.contains("GPT X") && models.contains("part of your ChatGPT plan"),
+        "{models}"
+    );
+    let chosen = press(&mut app, KeyCode::Enter);
+    let [Effect::Probe(model)] = chosen.as_slice() else {
+        return Err(format!("{chosen:?}").into());
+    };
+    assert!(model.uses_plan() && model.validate().is_ok() && !model.is_local());
+    assert_eq!(model.describe(), "gpt-x on your ChatGPT plan");
+    press(&mut app, KeyCode::Esc);
+    assert!(matches!(
+        press(&mut app, KeyCode::F(8)).as_slice(),
+        [Effect::SignOut]
+    ));
+    app.update(Msg::SignedOut(Ok(true)));
+    assert!(screen(&app, 100, 36)?.contains("Signed out of ChatGPT"));
+    if let Some(workspace) = &mut app.workspace {
+        workspace.model = model.clone();
+    }
+    app.overlay = None;
+    assert!(screen(&app, 120, 36)?.contains("ChatGPT plan"));
     Ok(())
 }

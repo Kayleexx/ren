@@ -7,7 +7,7 @@ use crate::{
     agent::{Inner, key_for, load_mock, lock},
     gate::ServerGate,
     harness::{Harness, RunError},
-    model::{AnthropicModel, OpenAiModel, Provider},
+    model::{AnthropicModel, ChatGptModel, OpenAiModel, Provider},
     resource::Admission,
     secret::Secret,
     storage::{Database, Execution, LEASE, Next, StorageError},
@@ -304,7 +304,10 @@ impl Inner {
 
     /// The provider for `model`, and the limit every user of that server shares.
     pub(crate) async fn provider(&self, model: &ModelSettings) -> Result<Connected, String> {
-        let key = key_for(model).await?;
+        let key = match model.uses_plan() {
+            true => None,
+            false => key_for(model).await?,
+        };
         let (provider, use_tools, server, name) = match model {
             ModelSettings::Mock { script } => {
                 let mock = load_mock(script)?;
@@ -327,6 +330,12 @@ impl Inner {
                         name: name.as_str().to_owned(),
                         key: key.clone(),
                     })
+                } else if model.uses_plan() {
+                    Provider::ChatGpt(ChatGptModel {
+                        client: self.client.clone(),
+                        plan: Arc::clone(&self.plan),
+                        name: name.as_str().to_owned(),
+                    })
                 } else {
                     Provider::OpenAi(OpenAiModel {
                         client: self.client.clone(),
@@ -338,12 +347,7 @@ impl Inner {
                         keep_alive_secs: *keep_alive_secs,
                     })
                 };
-                (
-                    provider,
-                    *tools,
-                    endpoint.url().to_string(),
-                    name.as_str().to_owned(),
-                )
+                (provider, *tools, model.place(), name.as_str().to_owned())
             }
         };
         // Every server on this machine shares its memory, so they share one limit.

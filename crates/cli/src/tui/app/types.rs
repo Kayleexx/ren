@@ -264,6 +264,8 @@ pub(in crate::tui) enum Msg {
     Discovered(Result<Discovery, ClientError>),
     Progress(PullProgress),
     Pulled(Result<(), ClientError>),
+    SigningIn(String),
+    SignedOut(Result<bool, ClientError>),
     Probed(Result<ModelReport, ClientError>),
     Status(Vec<String>),
     Opened(Result<Box<RunReport>, ClientError>),
@@ -314,6 +316,8 @@ pub(in crate::tui) enum Effect {
     Discover {
         refresh: bool,
     },
+    SignIn,
+    SignOut,
     Pull(String),
     CancelPull,
     /// Leave setup for another day.

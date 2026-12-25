@@ -1,7 +1,7 @@
 //! The typed daemon client shared by commands and the terminal UI.
 
 use protocol::{
-    DaemonStatus, ErrorBody, ErrorCategory, MAX_FRAME_BYTES, Outcome, PROTOCOL_VERSION,
+    DaemonStatus, ErrorBody, ErrorCategory, MAX_FRAME_BYTES, Outcome, PROTOCOL_VERSION, PlanView,
     ProtocolError, PullProgress, Request, RequestEnvelope, RequestId, Response, RunId, Update,
     decode_response, encode, revision_time,
 };
@@ -273,6 +273,10 @@ impl Client {
         self.open(new_request_id(), Request::Pull { model }).await
     }
 
+    pub(crate) async fn sign_in(&self) -> Result<Connection, ClientError> {
+        self.open(new_request_id(), Request::SignIn).await
+    }
+
     pub(crate) async fn follow(&self, run: RunId) -> Result<Connection, ClientError> {
         self.open(new_request_id(), Request::Follow { run }).await
     }
@@ -305,6 +309,14 @@ impl Connection {
         match self.receive().await? {
             Response::Pulling(progress) => Ok(Some(progress)),
             Response::Done => Ok(None),
+            _ => Err(ClientError::Unexpected),
+        }
+    }
+
+    pub(crate) async fn next_sign_in(&mut self) -> Result<Result<PlanView, String>, ClientError> {
+        match self.receive().await? {
+            Response::SigningIn { address } => Ok(Err(address)),
+            Response::Plan(plan) => Ok(Ok(plan)),
             _ => Err(ClientError::Unexpected),
         }
     }

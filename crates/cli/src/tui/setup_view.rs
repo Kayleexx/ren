@@ -9,7 +9,7 @@ use super::{
     },
     theme::{Figure, Theme, ends, fit, window, wrap},
 };
-use protocol::{ModelSettings, Price, RemoteModel};
+use protocol::{ModelSettings, Price, RemoteModel, ServerKind};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout},
@@ -105,6 +105,17 @@ fn footer(setup: &Setup, theme: &Theme, width: u16, first: bool) -> Line<'static
         Step::Place { .. } if first => (
             format!("{} select {sep} esc quit", g.arrows),
             "enter continue",
+        ),
+        Step::Hosted { access, .. } if access.server == ServerKind::Chatgpt => (
+            format!("type to search {sep} f5 refresh {sep} f8 sign out"),
+            "enter choose",
+        ),
+        Step::Plan { waiting: true, .. } => {
+            (format!("c copy the sign-in link {sep} esc cancel"), "")
+        }
+        Step::Plan { .. } => (
+            format!("f8 sign out {sep} esc back"),
+            "enter continue with ChatGPT",
         ),
         Step::Hosted { .. } => (
             format!("type to search {sep} tab free/paid {sep} f5 refresh"),
@@ -407,6 +418,47 @@ fn step_lines(
             );
             lines.extend(text(&leaves, theme.attention, width));
         }
+        Step::Plan {
+            waiting, address, ..
+        } => {
+            heading(&mut lines, "use your ChatGPT plan");
+            lines.push(Line::default());
+            if *waiting {
+                let now = match address {
+                    Some(_) => "Finish signing in in your browser, then come back here.",
+                    None => "asking ChatGPT",
+                };
+                lines.extend(text(now, Style::new(), width));
+                if address.is_some() {
+                    lines.extend(text(
+                        "No browser opened? Press c to copy the link, and open it on this computer.",
+                        theme.muted,
+                        width,
+                    ));
+                }
+            } else {
+                lines.extend(text(
+                    "Continue with ChatGPT opens your browser. You sign in on OpenAI's own page; \
+                     Ren never sees your password and keeps the sign-in in your keyring.",
+                    Style::new(),
+                    width,
+                ));
+                lines.push(Line::default());
+                lines.extend(text(
+                    "Replies count towards your plan's limits, shared with your other ChatGPT \
+                     apps. At the limit Ren stops and tells you; it never switches to a paid key.",
+                    theme.muted,
+                    width,
+                ));
+                lines.push(Line::default());
+                lines.extend(text(
+                    "Using this sends prompts, conversation history and files your agents read to \
+                     OpenAI.",
+                    theme.attention,
+                    width,
+                ));
+            }
+        }
         Step::Connecting { provider } => {
             let name = PROVIDERS[*provider].name;
             heading(&mut lines, &format!("asking {name} for its models"));
@@ -448,7 +500,8 @@ fn step_lines(
             let hidden = matches.len() - shown.len();
             for i in shown {
                 let model = matches[i];
-                lines.extend(theme.choice(i == *index, &model.id, &facts(model, g.sep), width));
+                let name = model.name.as_deref().unwrap_or(&model.id);
+                lines.extend(theme.choice(i == *index, name, &facts(model, g.sep), width));
             }
             if hidden > 0 {
                 let more = format!("{hidden} more {} {} to see", g.sep, g.arrows);
@@ -596,9 +649,12 @@ fn age(fetched_at: u64) -> String {
 
 /// Price, context and tool support, saying so where the provider is silent.
 fn facts(model: &RemoteModel, sep: &str) -> String {
+    if model.price == Price::Plan {
+        return "part of your ChatGPT plan".to_owned();
+    }
     let dollars = |micro: u64| micro as f64 / 1e6;
     let price = match model.price {
-        Price::Free => "free".to_owned(),
+        Price::Free | Price::Plan => "free".to_owned(),
         Price::Paid { input, output } => {
             format!("${:.2}/${:.2} per M", dollars(input), dollars(output))
         }

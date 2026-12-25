@@ -101,14 +101,14 @@ pub async fn lookup(program: &str, endpoint: &Endpoint) -> Result<Option<Secret>
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::{fs, os::unix::fs::PermissionsExt};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     /// A stand-in keyring that files each secret under its last argument.
-    const FAKE: &str = r#"#!/bin/sh
+    pub(crate) const FAKE: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
 for last; do :; done
 name=$(printf %s "$last" | tr -c 'a-z0-9' _)

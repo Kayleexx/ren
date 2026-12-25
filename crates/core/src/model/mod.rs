@@ -6,6 +6,7 @@ pub mod local;
 mod mock;
 mod openai;
 pub(crate) mod remote;
+mod responses;
 mod transport;
 
 pub use anthropic::AnthropicModel;
@@ -13,6 +14,7 @@ pub use mock::{MockModel, MockScriptError};
 pub use openai::OpenAiModel;
 pub use protocol::Role;
 use protocol::{HostedProvider, ModelSettings};
+pub use responses::ChatGptModel;
 
 use serde::{Deserialize, Serialize};
 use std::{future::Future, time::Duration};
@@ -180,13 +182,14 @@ pub enum Provider {
     Mock(MockModel),
     OpenAi(OpenAiModel),
     Anthropic(AnthropicModel),
+    ChatGpt(ChatGptModel),
 }
 
 impl Provider {
     pub(crate) fn appends(&self) -> bool {
         match self {
             Self::OpenAi(model) => model.appends(),
-            Self::Mock(_) | Self::Anthropic(_) => true,
+            Self::Mock(_) | Self::Anthropic(_) | Self::ChatGpt(_) => true,
         }
     }
 }
@@ -201,6 +204,7 @@ impl ModelProvider for Provider {
             Self::Mock(model) => model.generate(request, draft).await,
             Self::OpenAi(model) => model.generate(request, draft).await,
             Self::Anthropic(model) => model.generate(request, draft).await,
+            Self::ChatGpt(model) => model.generate(request, draft).await,
         }
     }
 }
@@ -217,6 +221,9 @@ pub async fn check(settings: &ModelSettings) -> Result<(), String> {
     else {
         return Ok(());
     };
+    if settings.uses_plan() {
+        return Err("a ChatGPT plan is checked by the running daemon".to_owned());
+    }
     let provider = HostedProvider {
         endpoint: endpoint.clone(),
         server: *server,

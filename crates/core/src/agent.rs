@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use crate::{
+    chatgpt::ChatGpt,
     clock::{Clock, SystemClock},
     config::resolve_secret,
     credential,
@@ -19,7 +20,7 @@ use crate::{
 use protocol::{
     AgentName, AttachmentView, Endpoint, EnvVarName, ErrorBody, ErrorKind, KeptView, ModelSettings,
     ModelSpend, OwnModel, Permission, Request, RequestId, Response, RunId, RunView, SearchScope,
-    SearchView, Update, WorkspaceId, state::RunState,
+    SearchView, ServerKind, Update, WorkspaceId, state::RunState,
 };
 use std::{
     collections::HashSet,
@@ -43,6 +44,8 @@ pub enum StartError {
     Storage(#[from] StorageError),
     #[error("cannot create the HTTP client: {0}")]
     Http(#[from] reqwest::Error),
+    #[error("cannot set up the ChatGPT sign-in: {0}")]
+    Plan(&'static str),
 }
 
 const SILENCE: Duration = Duration::from_secs(2 * 60);
@@ -67,6 +70,7 @@ pub(crate) struct Inner {
     pub(crate) unwatched: Mutex<HashSet<RunId>>,
     pub(crate) web: Arc<crate::web::Web>,
     pub(crate) silence: AtomicU64,
+    pub(crate) plan: Arc<ChatGpt>,
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -258,6 +262,8 @@ impl Runtime {
         probe: impl Fn() -> Sample + Send + Sync + 'static,
     ) -> Result<Self, StartError> {
         let shutdown = CancellationToken::new();
+        let client = local::client()?;
+        let plan = Arc::new(ChatGpt::new(client.clone()).map_err(StartError::Plan)?);
         let runtime = Self {
             inner: Arc::new(Inner {
                 store,
@@ -267,7 +273,8 @@ impl Runtime {
                 shutdown,
                 governor: Arc::new(Governor::new(probe)),
                 gates: ServerGates::default(),
-                client: local::client()?,
+                client,
+                plan,
                 data_dir,
                 learning_asked: tokio::sync::Notify::new(),
                 unwatched: Mutex::default(),
@@ -324,7 +331,7 @@ impl Runtime {
     ) -> Result<Response, ErrorBody> {
         let store = &self.inner.store;
         let response = match request {
-            Request::Status | Request::Follow { .. } | Request::Pull { .. } => {
+            Request::Status | Request::Follow { .. } | Request::Pull { .. } | Request::SignIn => {
                 return Err(refuse(ErrorKind::Protocol, "not a service request"));
             }
             // The connection that asked stops the process once it has replied.
@@ -352,12 +359,16 @@ impl Runtime {
             }
             Request::Models { provider, refresh } => {
                 let unavailable = |e: String| refuse(ErrorKind::ModelUnavailable, e);
-                let key = key(
-                    &provider.endpoint,
-                    provider.api_key_env.as_ref(),
-                    provider.stored_key,
-                )
-                .await
+                let key = if provider.server == ServerKind::Chatgpt {
+                    self.plan_token(&provider.endpoint).await
+                } else {
+                    key(
+                        &provider.endpoint,
+                        provider.api_key_env.as_ref(),
+                        provider.stored_key,
+                    )
+                    .await
+                }
                 .map_err(unavailable)?;
                 let list = remote::list(
                     &self.inner.client,
@@ -374,14 +385,33 @@ impl Runtime {
                 model
                     .validate()
                     .map_err(|e| refuse(ErrorKind::InvalidInput, e))?;
-                let key = key_for(&model)
-                    .await
-                    .map_err(|e| refuse(ErrorKind::ModelUnavailable, e))?;
+                let key = match &model {
+                    ModelSettings::OpenaiCompatible { endpoint, .. } if model.uses_plan() => {
+                        self.plan_token(endpoint).await
+                    }
+                    _ => key_for(&model).await,
+                }
+                .map_err(|e| refuse(ErrorKind::ModelUnavailable, e))?;
                 let report = local::verify(&self.inner.client, &model, key, &self.inner.data_dir)
                     .await
                     .map_err(|e| refuse(ErrorKind::ModelUnavailable, e))?;
                 Response::Probed(report)
             }
+            Request::Plan => Response::Plan(
+                self.inner
+                    .plan
+                    .status()
+                    .await
+                    .map_err(|e| refuse(ErrorKind::ModelUnavailable, e))?,
+            ),
+            Request::SignOut => Response::SignedOut {
+                confirmed: self
+                    .inner
+                    .plan
+                    .sign_out()
+                    .await
+                    .map_err(|e| refuse(ErrorKind::ModelUnavailable, e))?,
+            },
             Request::Setup {
                 root,
                 model,
@@ -987,6 +1017,7 @@ impl Runtime {
     /// Adds the live reason a run has not started, which storage does not keep.
     fn price(&self, model: &protocol::ModelSettings) -> protocol::Price {
         match model {
+            _ if model.uses_plan() => protocol::Price::Plan,
             protocol::ModelSettings::OpenaiCompatible { endpoint, name, .. }
                 if !model.is_local() =>
             {
@@ -998,6 +1029,34 @@ impl Runtime {
             }
             _ => protocol::Price::Free,
         }
+    }
+
+    async fn plan_token(&self, endpoint: &Endpoint) -> Result<Option<Secret>, String> {
+        if endpoint != self.inner.plan.api() {
+            return Err("a ChatGPT sign-in is only sent to OpenAI".to_owned());
+        }
+        let token = self.inner.plan.token().await;
+        token.map(Some).map_err(|error| error.to_string())
+    }
+
+    pub fn sign_in(&self) -> mpsc::Receiver<Result<Response, ErrorBody>> {
+        let (updates, receiver) = mpsc::channel(2);
+        let inner = Arc::clone(&self.inner);
+        self.inner.tasks.spawn(async move {
+            let show = async |address| {
+                let _ = updates.send(Ok(Response::SigningIn { address })).await;
+            };
+            let outcome = tokio::select! {
+                outcome = inner.plan.sign_in(show) => outcome,
+                () = updates.closed() => return,
+                () = inner.shutdown.cancelled() => return,
+            };
+            let last = outcome
+                .map(Response::Plan)
+                .map_err(|e| refuse(ErrorKind::ModelUnavailable, e));
+            let _ = updates.send(last).await;
+        });
+        receiver
     }
 
     fn explain_wait(&self, run: &mut RunView) {

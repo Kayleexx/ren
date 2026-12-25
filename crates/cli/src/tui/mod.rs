@@ -60,8 +60,8 @@ use crossterm::{
 use futures_util::StreamExt;
 use protocol::{
     AgentName, Endpoint, EnvVarName, ErrorBody, ErrorKind, EventCursor, HostedProvider, KeptView,
-    ModelList, Permission, PermissionView, Request, RunId, SessionChange, SessionId, SessionView,
-    WorkspaceId,
+    ModelList, Permission, PermissionView, Request, Response, RunId, SessionChange, SessionId,
+    SessionView, WorkspaceId,
 };
 use ratatui::DefaultTerminal;
 use ratatui::backend::Backend as _;
@@ -243,7 +243,7 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
                     app.notice = Some(clipboard::copy(&text, &mut io::stdout()).await);
                 }
                 effect => {
-                    let pulling = matches!(effect, Effect::Pull(_));
+                    let pulling = matches!(effect, Effect::Pull(_) | Effect::SignIn);
                     let task = perform(effect, app, context, explicit, &messages);
                     if pulling {
                         download = Some(task);
@@ -416,6 +416,12 @@ fn perform(
                 key,
                 refresh,
             } => Msg::Listed(connect(&client, provider, key, refresh).await),
+            Effect::SignIn => Msg::Listed(sign_in(&client, &messages).await),
+            Effect::SignOut => Msg::SignedOut(match client.call(Request::SignOut).await {
+                Ok(Response::SignedOut { confirmed }) => Ok(confirmed),
+                Ok(_) => Err(ClientError::Unexpected),
+                Err(error) => Err(error),
+            }),
             Effect::Pull(model) => Msg::Pulled(pull(&client, model, &messages).await),
             Effect::Probe(model) => Msg::Probed(expect_reply!(
                 client.call(Request::Probe { model }).await,
@@ -672,6 +678,48 @@ async fn connect(
     };
     let list = expect_reply!(client.call(request).await, Models)?;
     Ok((access, list))
+}
+
+async fn sign_in(
+    client: &Client,
+    messages: &mpsc::Sender<Msg>,
+) -> Result<(HostedProvider, ModelList), ClientError> {
+    let mut plan = expect_reply!(client.call(Request::Plan).await, Plan)?;
+    if !plan.signed_in {
+        let mut connection = client.sign_in().await?;
+        plan = loop {
+            match connection.next_sign_in().await? {
+                Ok(plan) => break plan,
+                Err(address) => {
+                    open(&address);
+                    let _ = messages.send(Msg::SigningIn(address)).await;
+                }
+            }
+        };
+    }
+    let request = Request::Models {
+        provider: plan.access.clone(),
+        refresh: true,
+    };
+    let list = expect_reply!(client.call(request).await, Models)?;
+    Ok((plan.access, list))
+}
+
+fn open(address: &str) {
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let opened = tokio::process::Command::new(program)
+        .arg(address)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    if let Ok(mut browser) = opened {
+        tokio::spawn(async move { browser.wait().await });
+    }
 }
 
 async fn pull(

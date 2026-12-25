@@ -4,9 +4,9 @@ use crate::{
     ConnectionsView, ContextView, DaemonStatus, Decision, Discovery, EntitiesView, HostedProvider,
     LearningMode, LearningView, MemoryChange, MemoryDetail, MemoryDraft, MemoryEdit, MemoryId,
     MemoryView, MessageView, ModelList, ModelReport, ModelSettings, ObjectiveAction, ObjectiveView,
-    OperationId, Permission, PermissionView, PullProgress, Purpose, RunId, RunReport, RunView,
-    SearchScope, SearchView, SessionChange, SessionId, SessionView, TaskText, Update, WorkspaceId,
-    WorkspaceView,
+    OperationId, Permission, PermissionView, PlanView, PullProgress, Purpose, RunId, RunReport,
+    RunView, SearchScope, SearchView, SessionChange, SessionId, SessionView, TaskText, Update,
+    WorkspaceId, WorkspaceView,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -31,6 +31,9 @@ pub enum Request {
         provider: HostedProvider,
         refresh: bool,
     },
+    Plan,
+    SignIn,
+    SignOut,
     /// Verifies a model. Only local servers are asked to generate, so nothing is billed.
     Probe {
         model: ModelSettings,
@@ -249,6 +252,13 @@ pub enum Response {
     Discovered(Discovery),
     Models(ModelList),
     Pulling(PullProgress),
+    Plan(PlanView),
+    SigningIn {
+        address: String,
+    },
+    SignedOut {
+        confirmed: bool,
+    },
     Probed(ModelReport),
     Workspace(WorkspaceView),
     Agent(Box<AgentView>),

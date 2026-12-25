@@ -134,6 +134,9 @@ pub(super) fn classify(
     let shown: String = said(body).chars().take(ERROR_CHARS).collect();
     let terminal = |hint: &str| ModelError::Terminal(format!("{hint} (HTTP {status}: {shown})"));
 
+    if let Some(refused) = plan_refusal(&lower, &shown) {
+        return refused;
+    }
     if says(&[
         "out of memory",
         "more system memory",
@@ -193,6 +196,29 @@ pub(super) fn classify(
         },
         _ => terminal("the server rejected the request"),
     }
+}
+
+fn plan_refusal(lower: &str, shown: &str) -> Option<ModelError> {
+    let (_, code) = lower.split_once("subscription_sharing_")?;
+    let is = |name: &str| code.starts_with(name);
+    if is("usage_unavailable") || is("user_unavailable") {
+        return Some(ModelError::transient(
+            "your ChatGPT plan cannot be used right now",
+        ));
+    }
+    let message = if is("usage_limit_exceeded") {
+        "your ChatGPT plan has reached its usage limit; see https://chatgpt.com/settings/usage, \
+         or pick another model with /model"
+            .to_owned()
+    } else if is("user_not_eligible") {
+        "this ChatGPT account cannot use its plan in other apps; pick another model with /model"
+            .to_owned()
+    } else if is("invalid_user") {
+        "ChatGPT no longer accepts this sign-in; open /model, sign out and sign in again".to_owned()
+    } else {
+        format!("your ChatGPT plan does not allow this request: {shown}")
+    };
+    Some(ModelError::Terminal(message))
 }
 
 fn said(body: &str) -> String {
