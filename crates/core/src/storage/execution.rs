@@ -354,8 +354,8 @@ impl Database {
                         Authorization::Denied => {
                             let refusal = match super::folders::wanted(tx, &record.id.to_string())?
                             {
-                                Some(folder) => {
-                                    format!("this agent is not allowed to read {folder}")
+                                Some(place) => {
+                                    format!("this agent is not allowed to read {}", place.target)
                                 }
                                 None => format!("this agent is not allowed to use {tool}"),
                             };
@@ -441,7 +441,7 @@ fn record_intent(
         ],
     )?;
     tx.execute(
-        "INSERT INTO approvals SELECT ?1, run_id, kind, status, created_at FROM approvals
+        "INSERT INTO approvals SELECT ?1, run_id, kind, status, created_at, target FROM approvals
          WHERE kind = 'permission' AND status = 'allowed' AND operation_id = (
              SELECT id FROM tool_operations WHERE invocation_id = ?2 AND call_id = ?3
                  AND superseded = 1 ORDER BY rowid DESC LIMIT 1)",

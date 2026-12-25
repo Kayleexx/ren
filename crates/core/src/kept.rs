@@ -45,18 +45,18 @@ fn now(sandbox: &Sandbox, read: &Read, limit: usize) -> String {
     run(sandbox, &read.tool, arguments, limit)
 }
 
-pub(crate) fn reachable(sandbox: &Sandbox, arguments: &str) -> bool {
+pub(crate) fn reachable(sandbox: &Sandbox, tool: &str, arguments: &str) -> bool {
     let arguments: serde_json::Value = serde_json::from_str(arguments).unwrap_or_default();
     arguments
         .get("path")
         .and_then(|p| p.as_str())
-        .is_none_or(|path| sandbox.reaches(path))
+        .is_none_or(|path| sandbox.reaches(tool, path))
 }
 
 pub(crate) fn closed(sandbox: &Sandbox, kept: &Kept) -> Option<String> {
     kept.reads
         .iter()
-        .find(|read| !reachable(sandbox, &read.arguments))
+        .find(|read| !reachable(sandbox, &read.tool, &read.arguments))
         .map(source)
 }
 

@@ -81,8 +81,10 @@ pub(crate) struct Args {
         help = "Let tasks and reports pass between this agent's model server and others"
     )]
     takes_outside_work: bool,
-    /// Offer this folder's model when you open Ren in a new folder
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Offer this folder's model when you open Ren in a new folder"
+    )]
     default: bool,
     /// Save without contacting the model server
     #[arg(long)]

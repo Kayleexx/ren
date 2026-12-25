@@ -103,12 +103,12 @@ impl Inner {
         sandbox: &Sandbox,
         run: RunId,
     ) -> Result<Sandbox, ErrorBody> {
-        let folders = self
+        let allowed = self
             .store
-            .call(move |db| db.folders_of(run))
+            .call(move |db| db.allowed_for(run))
             .await
             .map_err(storage_error)?;
-        Ok(sandbox.with_folders(folders))
+        Ok(sandbox.allowing(allowed))
     }
 
     pub(crate) async fn check(

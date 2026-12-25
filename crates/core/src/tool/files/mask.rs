@@ -3,11 +3,36 @@ use std::sync::LazyLock;
 
 pub(super) const BEFORE: usize = 16 * 1024;
 pub(super) const AFTER: usize = 4 * 1024;
-pub(super) const NOTE: &str = "[credentials are shown as *]";
+pub(super) const NOTE: &str =
+    "[some values that look like credentials are shown as *; others may not be]";
 
 const NOT_A_SECRET_NAME: [&str; 12] = [
     "_URL", "_URI", "_FILE", "_PATH", "_DIR", "_NAME", "_ENV", "_ID", "_LIMIT", "_TTL", "_LENGTH",
     "_HEADER",
+];
+
+const ORDINARY: [&str; 21] = [
+    "required",
+    "optional",
+    "undefined",
+    "nullable",
+    "encrypted",
+    "disabled",
+    "generated",
+    "redacted",
+    "incorrect",
+    "forgotten",
+    "autofill",
+    "interactive",
+    "environment",
+    "external",
+    "sensitive",
+    "confirmed",
+    "unchanged",
+    "protected",
+    "unlimited",
+    "validated",
+    "authorization",
 ];
 
 #[derive(Clone, Copy)]
@@ -17,6 +42,8 @@ enum Check {
     Assigned,
     Plain,
     Loose,
+    Mixed,
+    Written,
 }
 
 fn compiled(rules: &[(&str, Check)]) -> Vec<(Regex, Check)> {
@@ -29,7 +56,7 @@ fn compiled(rules: &[(&str, Check)]) -> Vec<(Regex, Check)> {
 static HINT: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?-u)AKIA|ASIA|ABIA|ACCA|A3T|gh[pousr]_|github_pat_|glpat-|xox|sk-|sk_|rk_|AIza|eyJ|://",
-        r"|(?i:key|secret|token|passw|credential|bearer|basic)"
+        r"|whsec_|(?i:key|secret|token|passw|passphrase|pwd|credential|bearer|basic)"
     ))
     .ok()
 });
@@ -51,6 +78,23 @@ static RULES: LazyLock<Vec<(Regex, Check)>> = LazyLock::new(|| {
             Check::Always,
         ),
         (r"(?-u)\b(AIza[\w-]{35})", Check::Always),
+        (r"(?-u)\b(whsec_[0-9A-Za-z+/=]{16,})", Check::Always),
+        (
+            r#"(?-u)(?mi)^[ \t]*(?:#+|//+|--|;|\*|<!--)?[\w .-]{0,40}?(?:password|passwd|pwd|passphrase|secret|token|api[ _-]?key|access[ _-]?key|secret[ _-]?key)[ \t]*[:=][ \t]*(?:"([^"\s$<{]{6,})",?|'([^'\s$<{]{6,})',?|([^\s"'$<{\[(*`:][^\s"'<(\[{,;`]{5,}))[ \t]*\r?$"#,
+            Check::Written,
+        ),
+        (
+            r#"(?-u)(?i)\b(?:password|passwd|pwd)=([^\s;&"'$<{(*]{6,})"#,
+            Check::Mixed,
+        ),
+        (
+            r"(?-u)(?i)<\w*(?:password|passwd|pwd|secret|token|api_?key)>([^<\s${*]{6,})</",
+            Check::Written,
+        ),
+        (
+            r#"(?-u)(?i)\b(?:password|passwd|passphrase|token|secret|api key) is:? ["'`]?([^\s"'`*]{5,}[^\s"'`.,;:!?)*])"#,
+            Check::Mixed,
+        ),
         (
             r"(?-u)\b(eyJ[\w-]{10,}\.eyJ[\w/\\-]{10,}\.[\w/\\-]{10,}={0,2})",
             Check::Always,
@@ -106,6 +150,23 @@ fn varied(value: &[u8]) -> bool {
 
 fn mixed(value: &[u8]) -> bool {
     value.iter().any(u8::is_ascii_digit) && value.iter().any(u8::is_ascii_alphabetic)
+}
+
+fn is_code(value: &[u8]) -> bool {
+    value.contains(&b'.')
+        && value
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':'))
+}
+
+fn ordinary(value: &[u8]) -> bool {
+    let value = value.to_ascii_lowercase();
+    let names = [&b"password"[..], b"secret", b"token", b"key"];
+    ORDINARY.iter().any(|word| value == word.as_bytes())
+        || names
+            .iter()
+            .any(|name| value.windows(name.len()).any(|part| part == *name))
+        || value.iter().all(u8::is_ascii_digit)
 }
 
 fn describes(name: &[u8]) -> bool {
@@ -167,12 +228,15 @@ fn key_blocks(bytes: &[u8]) -> Vec<(usize, usize)> {
 }
 
 fn secret(found: &Captures<'_>, check: Check) -> Option<(usize, usize)> {
-    let value = found.name("value").or_else(|| found.get(1))?;
+    let value = found
+        .name("value")
+        .or_else(|| found.iter().skip(1).flatten().next())?;
     let text = value.as_bytes();
     let secret = match check {
         Check::Always => true,
         Check::Random => mixed(text) && varied(text),
-        Check::Plain => mixed(text),
+        Check::Plain | Check::Mixed => mixed(text),
+        Check::Written => !is_code(text) && (mixed(text) || text.len() >= 8 && !ordinary(text)),
         Check::Loose => {
             let name = found.name("name").map_or(&b""[..], |name| name.as_bytes());
             let path = text.iter().any(|b| matches!(b, b'.' | b':'))
@@ -233,8 +297,48 @@ mod tests {
     }
 
     #[test]
+    fn everyday_ways_of_writing_a_password_are_hidden_too() {
+        for (text, secret) in [
+            ("# password: CorrectHorseBattery", "CorrectHorseBattery"),
+            ("// db password: hunter2secret", "hunter2secret"),
+            ("pwd=Tr0ub4dor", "Tr0ub4dor"),
+            ("  pwd: swordfishes", "swordfishes"),
+            ("<password>opensesame</password>", "opensesame"),
+            ("the staging password is Tr0ub4dor.", "Tr0ub4dor"),
+            ("whsec_0123456789abcdefABCDEF0123456789", "whsec_0123"),
+            ("password: swordfishes", "swordfishes"),
+            ("api_key: abcdefghijkl", "abcdefghijkl"),
+            ("db_password: swordfishes", "swordfishes"),
+            ("server=db;user=app;pwd=Tr0ub4dor;", "Tr0ub4dor"),
+        ] {
+            let masked = shown(text);
+            assert_eq!(masked.len(), text.len(), "{text}");
+            assert!(!masked.contains(secret), "{masked}");
+        }
+        for text in [
+            "password: String,",
+            "    password: string;",
+            "  password: str",
+            "password: required",
+            "the password is required",
+            "the password is stored hashed",
+            "# password: ask the owner",
+            "pwd=$(pwd)",
+            "token: Token",
+            "secret: Secret<String>",
+            "<password>${DB_PASSWORD}</password>",
+            "api_key: Option<String>",
+            "password: config.password",
+            "password: optional",
+            "Token::CloseCurlyBracket",
+        ] {
+            assert_eq!(shown(text), text);
+        }
+    }
+
+    #[test]
     fn credentials_are_overwritten_in_place_and_ordinary_code_is_left_alone() {
-        assert_eq!(RULES.len(), 14, "a rule did not compile");
+        assert_eq!(RULES.len(), 19, "a rule did not compile");
         for (text, secret) in [
             ("key AKIAIOSFODNN7ABCDEFG end", "AKIAIOSFODNN7ABCDEFG"),
             ("ghp_0123456789abcdefghijABCDEFGHIJ012345", "ghp_0123456789"),

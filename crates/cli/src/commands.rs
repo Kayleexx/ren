@@ -28,7 +28,6 @@ impl Context {
         !self.cli.json && io::stdin().is_terminal() && io::stdout().is_terminal()
     }
 
-    /// The directory used to pick a workspace.
     pub(crate) fn directory(&self) -> Result<std::path::PathBuf, ClientError> {
         let directory = match &self.cli.workspace {
             Some(path) => path.clone(),

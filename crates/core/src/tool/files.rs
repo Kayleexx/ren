@@ -10,7 +10,7 @@ mod stream;
 
 use protocol::FileHit;
 use regex::bytes::{Regex, RegexBuilder};
-use rustix::fs::{CWD, Dir, FileType, Mode, OFlags, ResolveFlags, openat, openat2};
+use rustix::fs::{CWD, Dir, FileType, Mode, OFlags, ResolveFlags, openat2};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
@@ -49,7 +49,7 @@ const SWEPT: usize = 256 * 1024;
 const OVERLAP: usize = 16 * 1024;
 const SEARCH_TIME: Duration = Duration::from_secs(8);
 pub(crate) const MISSING: &str = "no such file or directory";
-const SECRET_SUFFIXES: [&str; 5] = [".pem", ".key", ".p12", ".pfx", ".keystore"];
+const SECRET_SUFFIXES: [&str; 7] = [".pem", ".key", ".p12", ".pfx", ".keystore", ".jks", ".kdbx"];
 const SECRET_PREFIXES: [&str; 4] = ["id_rsa", "id_ed25519", "id_ecdsa", "credentials"];
 
 /// Rules out files that cannot contain the query before reading them line by line.
@@ -67,6 +67,7 @@ fn skim(query: &str, fold: bool) -> Option<Regex> {
 fn forbidden(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.starts_with('.')
+        || known::secret_settings(&lower)
         || SECRET_SUFFIXES.iter().any(|s| lower.ends_with(s))
         || SECRET_PREFIXES.iter().any(|p| lower.starts_with(p))
 }
@@ -99,12 +100,18 @@ pub(crate) fn full(root: &Path, path: &str) -> PathBuf {
     full
 }
 
-pub(crate) fn folder_of(path: &Path) -> Option<PathBuf> {
-    let found = std::fs::canonicalize(path).ok()?;
-    let folder = if found.is_dir() {
-        found
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Place {
+    pub folder: String,
+    pub target: String,
+}
+
+pub(crate) fn place_of(path: &Path) -> Option<Place> {
+    let target = std::fs::canonicalize(path).ok()?;
+    let folder = if target.is_dir() {
+        target.clone()
     } else {
-        found.parent()?.to_path_buf()
+        target.parent()?.to_path_buf()
     };
     let home = std::env::var_os("HOME").and_then(|home| std::fs::canonicalize(home).ok());
     let broad = folder.parent().is_none() || home.is_some_and(|home| home.starts_with(&folder));
@@ -115,20 +122,28 @@ pub(crate) fn folder_of(path: &Path) -> Option<PathBuf> {
     let kernel = ["/proc", "/sys", "/dev"]
         .iter()
         .any(|top| folder.starts_with(top));
-    (!broad && !hidden && !kernel).then_some(folder)
+    if broad || hidden || kernel {
+        return None;
+    }
+    Some(Place {
+        folder: folder.into_os_string().into_string().ok()?,
+        target: target.into_os_string().into_string().ok()?,
+    })
 }
 
-pub(crate) fn outside(root: &Path, arguments: &str) -> Option<String> {
+pub(crate) fn outside(root: &Path, arguments: &str) -> Option<Place> {
     let arguments: serde_json::Value = serde_json::from_str(arguments).ok()?;
     let path = full(root, arguments.get("path")?.as_str()?);
     if !path.is_absolute() || path.starts_with(root) {
         return None;
     }
-    let folder = folder_of(&path)?;
-    if folder.starts_with(root) {
-        return None;
-    }
-    folder.into_os_string().into_string().ok()
+    place_of(&path).filter(|place| !Path::new(&place.folder).starts_with(root))
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Allowed {
+    pub folders: Vec<PathBuf>,
+    pub once: Vec<(String, PathBuf)>,
 }
 
 /// Says which file was opened, when it is not the one named.
@@ -145,7 +160,8 @@ pub struct Sandbox {
     /// Ren's own data, which is never readable even if it lies inside the root.
     excluded: PathBuf,
     known: Arc<OnceLock<Option<Regex>>>,
-    folders: Arc<[PathBuf]>,
+    allowed: Arc<Allowed>,
+    linked: ResolveFlags,
 }
 
 impl Sandbox {
@@ -153,7 +169,8 @@ impl Sandbox {
         Self {
             root,
             excluded,
-            folders: Arc::from([]),
+            allowed: Arc::default(),
+            linked: ResolveFlags::empty(),
             known: Arc::default(),
         }
     }
@@ -282,11 +299,12 @@ impl Sandbox {
     }
 
     fn open(&self, relative: &Path) -> Result<File, String> {
-        let root = openat(
+        let root = openat2(
             CWD,
             &self.root,
             OFlags::DIRECTORY | OFlags::RDONLY | OFlags::CLOEXEC,
             Mode::empty(),
+            self.linked,
         )
         .map_err(|error| format!("cannot open the workspace: {error}"))?;
         // NONBLOCK keeps a FIFO from hanging the open.
@@ -522,14 +540,14 @@ impl Sandbox {
         self.root.is_dir()
     }
 
-    pub(crate) fn with_folders(&self, folders: Vec<PathBuf>) -> Self {
+    pub(crate) fn allowing(&self, allowed: Allowed) -> Self {
         Self {
-            folders: folders.into(),
+            allowed: Arc::new(allowed),
             ..self.clone()
         }
     }
 
-    pub(crate) fn mounted(&self, path: &str) -> Option<(&Path, String, Self)> {
+    pub(crate) fn mounted(&self, tool: &str, path: &str) -> Option<(PathBuf, String, Self)> {
         let path = full(&self.root, path);
         if !path.is_absolute() || path.starts_with(&self.root) {
             return None;
@@ -541,26 +559,42 @@ impl Sandbox {
                 Some(parent.join(path.file_name()?))
             })
             .unwrap_or(path);
-        let folder = self.folders.iter().find(|held| path.starts_with(held))?;
-        let rest = path.strip_prefix(folder).ok()?.to_str()?;
+        let held = self.allowed.folders.iter().find(|h| path.starts_with(h));
+        let folder = match held {
+            Some(folder) => folder.clone(),
+            None => {
+                let mut once = self.allowed.once.iter();
+                once.find(|(asked, target)| asked == tool && *target == path)?;
+                if path.is_dir() {
+                    path.clone()
+                } else {
+                    path.parent()?.to_path_buf()
+                }
+            }
+        };
+        let rest = path.strip_prefix(&folder).ok()?.to_str()?;
         let rest = if rest.is_empty() { "." } else { rest };
-        let inner = Self::new(folder.clone(), self.excluded.clone());
+        let inner = Self {
+            linked: ResolveFlags::NO_SYMLINKS,
+            ..Self::new(folder.clone(), self.excluded.clone())
+        };
         Some((folder, rest.to_owned(), inner))
     }
 
-    pub(crate) fn reaches(&self, path: &str) -> bool {
+    pub(crate) fn reaches(&self, tool: &str, path: &str) -> bool {
         let full = full(&self.root, path);
         !full.is_absolute()
             || full.starts_with(&self.root)
             || self
-                .mounted(path)
+                .mounted(tool, path)
                 .is_some_and(|(_, _, inner)| inner.is_present())
     }
 
-    pub(crate) fn folders(&self, path: &str, deep: bool, limit: usize) -> (Vec<PathBuf>, bool) {
-        if let Some((_, rest, inner)) = self.mounted(path) {
-            return inner.folders(&rest, deep, limit);
+    pub(crate) fn folders(&self, tool: &str, path: &str, limit: usize) -> (Vec<PathBuf>, bool) {
+        if let Some((_, rest, inner)) = self.mounted(tool, path) {
+            return inner.folders(tool, &rest, limit);
         }
+        let deep = tool == "search_files";
         let Ok(mut start) = self.relative(path) else {
             return (Vec::new(), true);
         };
@@ -795,7 +829,7 @@ impl Sandbox {
         path: &str,
         mut each: impl FnMut(&str, usize) -> bool,
     ) -> Result<bool, String> {
-        if let Some((_, rest, inner)) = self.mounted(path) {
+        if let Some((_, rest, inner)) = self.mounted("read_file", path) {
             return inner.sweep(&rest, each);
         }
         let (found, _) = self.locate(path)?;
@@ -1010,7 +1044,7 @@ mod tests {
             "/sys/class",
             "/dev/shm",
         ] {
-            assert_eq!(folder_of(Path::new(path)), None, "{path}");
+            assert_eq!(place_of(Path::new(path)), None, "{path}");
         }
     }
 
@@ -1333,7 +1367,42 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let gone = Sandbox::new(temp.path().join("gone"), temp.path().join("data"));
         for path in [".", "a/b.txt"] {
-            assert_eq!(gone.folders(path, true, 8), (Vec::new(), false), "{path}");
+            assert_eq!(
+                gone.folders("search_files", path, 8),
+                (Vec::new(), false),
+                "{path}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn settings_files_named_for_secrets_are_not_read_or_listed() -> TestResult {
+        for name in [
+            "Prod.ENV",
+            "staging.env",
+            "env.production",
+            "env.local",
+            "secrets.yaml",
+            "secrets.prod.json",
+            "client_secret.json",
+            "service.jks",
+            "vault.kdbx",
+            "prod.pfx",
+        ] {
+            assert!(forbidden(name), "{name}");
+        }
+        for name in [
+            "environment.md",
+            "env.rs",
+            "env.example",
+            "secret.rs",
+            "secrets.md",
+            "secret_test.py",
+            "keys.ts",
+            "environment.yml",
+        ] {
+            assert!(!forbidden(name), "{name}");
         }
         Ok(())
     }
@@ -1350,11 +1419,14 @@ mod tests {
         std::os::unix::fs::symlink(&notes, base.join("shortcut"))?;
         std::os::unix::fs::symlink(base.join("secret.txt"), notes.join("out.txt"))?;
         let plain = Sandbox::new(project, base.join("data"));
-        let granted = plain.with_folders(vec![notes.clone()]);
+        let granted = plain.allowing(Allowed {
+            folders: vec![notes.clone()],
+            once: Vec::new(),
+        });
         let path = |tail: &str| format!("{}/{tail}", base.display());
 
-        assert!(plain.mounted(&path("notes/a.txt")).is_none());
-        let Some((_, rest, inner)) = granted.mounted(&path("shortcut/a.txt")) else {
+        assert!(plain.mounted("read_file", &path("notes/a.txt")).is_none());
+        let Some((_, rest, inner)) = granted.mounted("read_file", &path("shortcut/a.txt")) else {
             return Err("a link to the folder should reach it".into());
         };
         assert_eq!(
@@ -1364,17 +1436,28 @@ mod tests {
             ),
             ("a.txt", true)
         );
-        assert!(granted.mounted(&path("secret.txt")).is_none());
-        assert!(granted.mounted(&path("notes/out.txt")).is_none());
-        assert!(granted.mounted(&path("notes/../secret.txt")).is_none());
-        assert!(!granted.reaches(&path("secret.txt")));
-        assert!(granted.reaches("../notes/a.txt"));
-        assert!(granted.mounted("../notes/a.txt").is_some());
-        assert!(granted.mounted("../secret.txt").is_none());
+        assert!(granted.mounted("read_file", &path("secret.txt")).is_none());
+        assert!(
+            granted
+                .mounted("read_file", &path("notes/out.txt"))
+                .is_none()
+        );
+        assert!(
+            granted
+                .mounted("read_file", &path("notes/../secret.txt"))
+                .is_none()
+        );
+        assert!(!granted.reaches("read_file", &path("secret.txt")));
+        assert!(granted.reaches("read_file", "../notes/a.txt"));
+        assert!(granted.mounted("read_file", "../notes/a.txt").is_some());
+        assert!(granted.mounted("read_file", "../secret.txt").is_none());
         let asked = outside(&base.join("project"), r#"{"path":"../notes"}"#);
-        assert_eq!(asked, notes.to_str().map(str::to_owned));
+        assert_eq!(
+            asked.map(|place| place.folder),
+            notes.to_str().map(str::to_owned)
+        );
         std::fs::rename(&notes, base.join("moved"))?;
-        assert!(!granted.reaches(&path("notes/a.txt")));
+        assert!(!granted.reaches("read_file", &path("notes/a.txt")));
         Ok(())
     }
 }

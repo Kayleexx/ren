@@ -41,7 +41,6 @@ pub enum Request {
         model: ModelSettings,
         make_default: bool,
     },
-    /// The workspace for `directory`: the nearest registered ancestor.
     Resolve {
         directory: PathBuf,
     },

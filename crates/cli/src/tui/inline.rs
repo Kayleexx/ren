@@ -371,10 +371,15 @@ pub(super) fn permission(
     };
     let agent = &approval.agent;
     let title = match approval.kind {
-        ApprovalKind::Permission => match &approval.folder {
-            Some(folder) => format!(
-                "{} @{agent} wants to read a folder outside this project: {folder}",
-                theme.glyphs.alert
+        ApprovalKind::Permission => match &approval.target {
+            Some(target) => format!(
+                "{} @{agent} wants to {} outside this project: {target}",
+                theme.glyphs.alert,
+                match approval.tool.as_str() {
+                    "list_files" => "list a folder",
+                    "search_files" => "search",
+                    _ => "read a file",
+                }
             ),
             None => format!(
                 "{} @{agent} wants to: {}",
@@ -417,14 +422,21 @@ pub(super) fn permission(
         .collect();
     let always = if approval.tool == "delegate" {
         format!("@{agent} may ask any agent without asking again. Undo in permissions.")
+    } else if let Some(folder) = &approval.folder {
+        format!("@{agent} may read everything in {folder}, until you change it in permissions.")
     } else {
         format!(
             "every later such call by @{agent} in this workspace, until you change it in permissions."
         )
     };
     let about = match (approval.kind, chosen) {
-        (ApprovalKind::Permission, Some(0)) if approval.folder.is_some() => {
-            "Allow once: this folder, for this task only.".to_owned()
+        (ApprovalKind::Permission, Some(0)) if approval.target.is_some() => {
+            match approval.tool.as_str() {
+                "read_file" => "Allow once: this file only, for this task.",
+                "list_files" => "Allow once: the names in this folder, for this task.",
+                _ => "Allow once: searching here, for this task.",
+            }
+            .to_owned()
         }
         (ApprovalKind::Permission, Some(0)) => "Allow once: this request only.".to_owned(),
         (ApprovalKind::Permission, Some(1)) => format!("Always allow: {always}"),

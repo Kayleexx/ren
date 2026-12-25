@@ -10,6 +10,34 @@ const MAX_PER_FILE: usize = 200;
 const MIN_VALUE: usize = 8;
 const MAX_VALUE: usize = 4096;
 
+const ENVIRONMENTS: [&str; 7] = [
+    "local",
+    "production",
+    "prod",
+    "staging",
+    "development",
+    "dev",
+    "test",
+];
+const SETTINGS: [&str; 8] = [
+    ".yaml",
+    ".yml",
+    ".json",
+    ".toml",
+    ".ini",
+    ".txt",
+    ".properties",
+    ".env",
+];
+
+pub(super) fn secret_settings(lower: &str) -> bool {
+    lower.ends_with(".env")
+        || lower
+            .strip_prefix("env.")
+            .is_some_and(|rest| ENVIRONMENTS.contains(&rest))
+        || lower.contains("secret") && SETTINGS.iter().any(|end| lower.ends_with(end))
+}
+
 pub(super) fn holds_secrets(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     let settings = name.strip_prefix("credentials").is_some_and(|rest| {
@@ -17,6 +45,7 @@ pub(super) fn holds_secrets(name: &str) -> bool {
     });
     name.starts_with(".env") && !name.ends_with(".example") && !name.ends_with(".sample")
         || settings
+        || secret_settings(&name)
         || ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"].contains(&name.as_str())
         || name.ends_with(".pem")
         || name.ends_with(".key")

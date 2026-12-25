@@ -151,19 +151,26 @@ pub(super) fn authorize_in(
         return Ok(Authorization::Denied);
     }
     let mut ask = permission == Permission::Ask;
-    if let Some(folder) = super::folders::wanted(tx, &operation.to_string())? {
-        match super::folders::rule(tx, &agent, &folder)? {
+    let place = super::folders::wanted(tx, &operation.to_string())?;
+    let target = place.as_ref().map(|place| place.target.as_str());
+    if let Some(place) = &place {
+        match super::folders::rule(tx, &agent, &place.folder)? {
             Some((_, Permission::Deny)) => return Ok(Authorization::Denied),
             Some((key, _)) => notice::depend(tx, execution.run, &grant_key(&agent, &key))?,
-            None if super::folders::named(tx, execution.run, &folder)?
-                || super::folders::allowed_in_task(tx, execution.run, &folder)? =>
+            None if super::folders::named(tx, execution.run, place)?
+                || super::folders::allowed_in_task(tx, execution.run, tool, place)? =>
             {
                 tx.execute(
                     "INSERT OR IGNORE INTO approvals
-                     VALUES (?1, ?2, 'permission', 'allowed', ?3)",
-                    params![operation.to_string(), execution.run.to_string(), tx.now().0],
+                     VALUES (?1, ?2, 'permission', 'allowed', ?3, ?4)",
+                    params![
+                        operation.to_string(),
+                        execution.run.to_string(),
+                        tx.now().0,
+                        target
+                    ],
                 )?;
-                let key = super::folders::key(&folder);
+                let key = super::folders::key(&place.folder);
                 notice::depend(tx, execution.run, &grant_key(&agent, &key))?;
             }
             None => ask = true,
@@ -171,8 +178,15 @@ pub(super) fn authorize_in(
     }
     if ask {
         tx.execute(
-            "INSERT OR IGNORE INTO approvals VALUES (?1, ?2, 'permission', 'pending', ?3)",
-            params![operation.to_string(), execution.run.to_string(), tx.now().0],
+            "INSERT INTO approvals VALUES (?1, ?2, 'permission', 'pending', ?3, ?4)
+             ON CONFLICT (operation_id) DO UPDATE SET status = 'pending', target = excluded.target
+             WHERE target IS NOT excluded.target",
+            params![
+                operation.to_string(),
+                execution.run.to_string(),
+                tx.now().0,
+                target
+            ],
         )?;
         let status: String = tx.query_row(
             "SELECT status FROM approvals WHERE operation_id = ?1",
@@ -336,9 +350,18 @@ impl Database {
         decision: Decision,
     ) -> Result<RunId, StorageError> {
         self.write(|tx| {
-            let found: Option<(String, String, String, String, String, String)> = tx
+            let found: Option<(
+                String,
+                String,
+                String,
+                String,
+                String,
+                String,
+                Option<String>,
+            )> = tx
                 .query_row(
-                    "SELECT a.run_id, a.kind, r.session_id, o.call_id, o.tool, s.agent_id
+                    "SELECT a.run_id, a.kind, r.session_id, o.call_id, o.tool, s.agent_id,
+                         a.target
                      FROM approvals a JOIN runs r ON r.id = a.run_id
                      JOIN sessions s ON s.id = r.session_id
                      JOIN tool_operations o ON o.id = a.operation_id
@@ -352,11 +375,12 @@ impl Database {
                             row.get(3)?,
                             row.get(4)?,
                             row.get(5)?,
+                            row.get(6)?,
                         ))
                     },
                 )
                 .optional()?;
-            let Some((run, kind, session, call, tool, agent)) = found else {
+            let Some((run, kind, session, call, tool, agent, target)) = found else {
                 return Err(StorageError::rejected(
                     ErrorKind::NotFound,
                     "that question was already answered or no longer applies",
@@ -368,9 +392,13 @@ impl Database {
             let (status, told) = match (kind, decision) {
                 (ApprovalKind::Permission, Decision::AllowOnce) => ("allowed", None),
                 (ApprovalKind::Permission, Decision::AllowAlways) => {
-                    let folder = super::folders::wanted(tx, &operation.to_string())?;
-                    let granted = folder.map_or_else(|| tool.clone(), |f| super::folders::key(&f));
-                    grant(tx, parse_id(agent)?, &granted, Permission::Allow)?;
+                    let place = super::folders::wanted(tx, &operation.to_string())?;
+                    let same = place.as_ref().map(|place| &place.target) == target.as_ref();
+                    if same {
+                        let granted =
+                            place.map_or_else(|| tool.clone(), |p| super::folders::key(&p.folder));
+                        grant(tx, parse_id(agent)?, &granted, Permission::Allow)?;
+                    }
                     ("allowed", None)
                 }
                 (ApprovalKind::Permission, Decision::Deny) => (

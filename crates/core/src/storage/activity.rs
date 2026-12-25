@@ -121,7 +121,7 @@ impl Database {
 
     fn approvals(&self, filter: &str, value: &str) -> Result<Vec<ApprovalView>, StorageError> {
         let mut statement = self.connection.prepare(&format!(
-            "SELECT p.operation_id, p.run_id, a.name, o.tool, o.arguments_json, p.kind, r.config_json
+            "SELECT p.operation_id, p.run_id, a.name, o.tool, o.arguments_json, p.kind, p.target
              FROM approvals p JOIN tool_operations o ON o.id = p.operation_id
              JOIN runs r ON r.id = p.run_id JOIN sessions s ON s.id = r.session_id
              JOIN agents a ON a.id = s.agent_id
@@ -134,13 +134,18 @@ impl Database {
             let kind: String = row.get(5)?;
             let tool: String = row.get(3)?;
             let arguments: String = row.get(4)?;
-            let config: serde_json::Value = serde_json::from_str(&row.get::<_, String>(6)?)?;
-            let folder = config
-                .get("root")
-                .and_then(|root| root.as_str())
-                .filter(|_| matches!(tool.as_str(), "list_files" | "read_file" | "search_files"))
-                .and_then(|root| crate::tool::outside(std::path::Path::new(root), &arguments));
+            let target: Option<String> = row.get(6)?;
+            let folder = target.as_deref().map(|target| {
+                let path = std::path::Path::new(target);
+                match tool.as_str() {
+                    "read_file" => path.parent().unwrap_or(path),
+                    _ => path,
+                }
+                .to_string_lossy()
+                .into_owned()
+            });
             approvals.push(ApprovalView {
+                target,
                 folder,
                 operation: parse_id(row.get(0)?)?,
                 run: parse_id(row.get(1)?)?,

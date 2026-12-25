@@ -212,10 +212,10 @@ ren shutdown                                  # stop the background program
 ## Privacy and safety
 
 - Agents read inside the folder you started in. The first time you use a folder, Ren asks before setting it up. A second clone or worktree counts as its own folder.
--  For a folder outside it, they ask you first, unless you typed its path in your message.
+- For a folder outside it, they ask you first, unless you typed its path in your message. **Allow once** covers the one file or folder shown, for that task. If it changes to something else while Ren waits, Ren asks again.
 - Only web addresses you gave, search results and links on the same site are opened. Addresses on your own computer or private network are refused.
-- Hidden files such as `.env`, key files and links out of the folder are never read.
-- Keys, tokens, private keys and passwords that Ren recognises are shown to the model as `*`. **It cannot recognise every secret**, so keep real ones out of the folder if it matters. Values in the folder's `.env`, credential and key files are also masked wherever they are copied (three folders deep).
+- Hidden files such as `.env`, settings files named for secrets (`prod.env`, `secrets.yaml`), key files and links out of the folder are never read.
+- Ren looks for keys, tokens and passwords in the files agents read and shows the model `*` instead. It goes by how they are written, so **it will miss some**, such as a password that is an ordinary word in a sentence. Keep real secrets out of the folder if it matters. Values in the folder's `.env`, credential and key files are also masked wherever they are copied (three folders deep).
 - With a local model and web search off, nothing leaves your machine except pages you ask it to open.
 
 ## Your data

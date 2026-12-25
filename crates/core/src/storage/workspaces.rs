@@ -48,7 +48,6 @@ impl Database {
         self.workspace(id)
     }
 
-    /// The nearest registered ancestor of `directory`.
     pub fn resolve(&self, directory: &Path) -> Result<WorkspaceView, StorageError> {
         match chosen(&self.connection, directory)? {
             Some(id) => self.workspace(parse_id(id)?),

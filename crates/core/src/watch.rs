@@ -244,8 +244,7 @@ fn wanted(sandbox: &Sandbox, kept: &Kept) -> (Vec<PathBuf>, bool) {
             .get("path")
             .and_then(|p| p.as_str())
             .unwrap_or(".");
-        let deep = read.tool == "search_files";
-        let (found, all) = sandbox.folders(path, deep, MOST_FOLDERS);
+        let (found, all) = sandbox.folders(&read.tool, path, MOST_FOLDERS);
         folders.extend(found);
         complete &= all;
     }

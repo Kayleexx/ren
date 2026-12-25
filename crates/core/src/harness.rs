@@ -352,8 +352,8 @@ impl Harness<'_> {
     }
 
     async fn files(&self, run: RunId) -> Result<Sandbox, RunError> {
-        let folders = self.store.call(move |db| db.folders_of(run)).await?;
-        Ok(self.sandbox.with_folders(folders))
+        let allowed = self.store.call(move |db| db.allowed_for(run)).await?;
+        Ok(self.sandbox.allowing(allowed))
     }
 
     async fn attach(&self, execution: &Execution) -> Result<(), RunError> {
@@ -491,7 +491,9 @@ impl Harness<'_> {
             .run_tool(TOOL_TIMEOUT, move || {
                 let unknown: std::collections::BTreeSet<_> = sources
                     .iter()
-                    .filter(|source| !crate::kept::reachable(&sandbox, &source.arguments))
+                    .filter(|source| {
+                        !crate::kept::reachable(&sandbox, "read_file", &source.arguments)
+                    })
                     .map(|source| source.note.clone())
                     .collect();
                 let mut holds = std::collections::BTreeMap::new();
@@ -650,7 +652,7 @@ fn changed(sandbox: &Sandbox, keys: &[String], observed: &Observed, limit: usize
         origin: None,
         extra: None,
     };
-    if !crate::kept::reachable(sandbox, &observed.arguments) {
+    if !crate::kept::reachable(sandbox, &observed.tool, &observed.arguments) {
         return false;
     }
     let now = tool::execute(sandbox, &call, limit);
