@@ -243,7 +243,11 @@ fn the_shell_names_the_server_the_agent_really_uses() -> TestResult {
     assert!(shown.contains("own-model"), "{shown}");
     let output = ren.run(&["ask", "sora", "--detach", "--", "hello"])?;
     let shown = String::from_utf8(output.stderr)?;
-    assert!(shown.contains("own-model"), "{shown}");
+    let header = shown.lines().find(|line| line.starts_with('@'));
+    assert!(
+        header.is_some_and(|line| line.contains("own-model")),
+        "{shown}"
+    );
     let output = ren.run(&["run", "main", "--detach", "--", "hello"])?;
     let shown = String::from_utf8(output.stderr)?;
     assert!(!shown.contains("own-model"), "{shown}");
