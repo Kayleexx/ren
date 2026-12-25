@@ -51,6 +51,14 @@ pub struct LearnJob {
     day: i64,
     reserved: u64,
     pub dream: Option<Dream>,
+    part: Option<Part>,
+    rest: Option<Part>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Part {
+    message: i64,
+    from: usize,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -154,6 +162,8 @@ pub(super) fn dream_job(
         day: 0,
         reserved: 0,
         dream: Some(dream),
+        part: None,
+        rest: None,
     })
 }
 
@@ -509,6 +519,7 @@ impl Database {
 
     pub fn next_learn_job(&mut self) -> Result<Option<LearnJob>, StorageError> {
         let day = today(self.clock.now());
+        let parts = self.learning.clone();
         self.write(|tx| {
             let waiting = tx
                 .prepare_cached(&format!(
@@ -536,10 +547,9 @@ impl Database {
                 if !allowed(mode, Some(&model)) || (mode == LearningMode::Manual && !requested) {
                     continue;
                 }
-                let Some(mut job) = gather(tx, session, done, upto, workspace, agent, model)?
-                else {
-                    continue;
-                };
+                let session = parse_id(session)?;
+                let part = parts.get(&session).copied();
+                let mut job = gather(tx, session, (done, upto, part), workspace, agent, model)?;
                 if !reserve(tx, &mut job, day)? {
                     continue;
                 }
@@ -552,13 +562,12 @@ impl Database {
 
 fn gather(
     tx: &Tx<'_>,
-    session: String,
-    done: i64,
-    upto: i64,
+    session: SessionId,
+    (done, upto, part): (i64, i64, Option<Part>),
     workspace: String,
     agent: String,
     model: ModelSettings,
-) -> Result<Option<LearnJob>, StorageError> {
+) -> Result<LearnJob, StorageError> {
     let mut statement = tx.prepare_cached(
                 &format!("SELECT m.role, m.content, r.id, r.input, m.seq,
                     r.parent_run IS NULL AND NOT EXISTS (
@@ -574,7 +583,7 @@ fn gather(
                            AND (n.status = 'superseded' OR n.author = 'user'))
                  ORDER BY m.seq LIMIT 64"),
             )?;
-    let mut rows = statement.query(params![session, done, upto])?;
+    let mut rows = statement.query(params![session.to_string(), done, upto])?;
     let (mut transcript, mut sources) = (String::new(), String::new());
     let mut runs: Vec<(String, String)> = Vec::new();
     let mut excluded = std::collections::HashSet::new();
@@ -582,13 +591,20 @@ fn gather(
     let mut said = Vec::new();
     let mut deterministic_only = true;
     let mut covered = None;
+    let mut rest = None;
+    let mut room = MAX_TRANSCRIPT;
     while let Some(row) = rows.next()? {
         let seq: i64 = row.get(4)?;
-        covered = Some(seq);
         let (role, content): (String, String) = (row.get(0)?, row.get(1)?);
         let run: String = row.get(2)?;
         if excluded.contains(&run) {
+            covered = Some(seq);
             continue;
+        }
+        let from = part.filter(|part| part.message == seq);
+        let left = &content[content.floor_char_boundary(from.map_or(0, |part| part.from))..];
+        if left.len() > room && room < MAX_TRANSCRIPT {
+            break;
         }
         if !runs.iter().any(|(id, _)| *id == run) {
             let told: Option<String> = row.get(7)?;
@@ -597,6 +613,7 @@ fn gather(
             let elsewhere = told.is_some_and(|told| told.place() != model.place());
             if elsewhere || super::graph::used(tx, super::parse_id(run.clone())?)? {
                 excluded.insert(run);
+                covered = Some(seq);
                 continue;
             }
             let input: String = row.get(3)?;
@@ -609,30 +626,46 @@ fn gather(
             }
             runs.push((run.clone(), input));
         }
-        if content.is_empty() {
+        if left.is_empty() {
+            covered = Some(seq);
             continue;
         }
-        let room = MAX_TRANSCRIPT.saturating_sub(transcript.len());
-        let part = &content[..content.floor_char_boundary(room.min(4000))];
+        let shown = if left.len() > room {
+            let fits = &left[..left.floor_char_boundary(room)];
+            let end = fits.rfind('\n').or_else(|| fits.rfind(' '));
+            &fits[..end.map_or(fits.len(), |end| end + 1)]
+        } else {
+            left
+        };
+        room -= shown.len();
         if role != "assistant" {
-            sources.push_str(part);
+            sources.push_str(shown);
             sources.push('\n');
-            if row.get::<_, bool>(6)? && part.len() == content.len() {
+            if row.get::<_, bool>(6)? && shown.len() == content.len() {
                 relation_sources.push(Source {
                     sequence: seq,
                     run,
-                    text: part.to_owned(),
+                    text: shown.to_owned(),
                 });
             }
         }
-        transcript.push_str(&format!("{role}: {part}\n"));
+        transcript.push_str(&format!("{role}: {shown}\n"));
+        if shown.len() < left.len() {
+            covered = Some(seq - 1);
+            rest = Some(Part {
+                message: seq,
+                from: content.len() - left.len() + shown.len(),
+            });
+            break;
+        }
+        covered = Some(seq);
     }
     drop(rows);
     drop(statement);
     let shared = permission_of(tx, &agent, Tool::SharedMemory.name())? == Permission::Allow;
     let known = known_notes(tx, &workspace, &agent, shared, &sources)?;
-    Ok(Some(LearnJob {
-        session: parse_id(session)?,
+    Ok(LearnJob {
+        session,
         model,
         transcript,
         known,
@@ -650,7 +683,9 @@ fn gather(
         day: 0,
         reserved: 0,
         dream: None,
-    }))
+        part,
+        rest,
+    })
 }
 
 impl Database {
@@ -706,7 +741,10 @@ impl Database {
         error: Option<&str>,
     ) -> Result<Published, StorageError> {
         let session = job.session.to_string();
-        self.write(|tx| {
+        if job.dream.is_none() && self.learning.get(&job.session) != job.part.as_ref() {
+            return Ok(Published::Stale);
+        }
+        let published = self.write(|tx| {
             // Published already, switched off, or part of what was read has been forgotten.
             let done: i64 = match job.dream {
                 Some(dream) => {
@@ -799,7 +837,8 @@ impl Database {
                 )?;
             } else {
                 tx.execute(
-                    "UPDATE learn_jobs SET done_seq = ?2, error = ?4, attempts = 0, requested = 0,
+                    "UPDATE learn_jobs SET done_seq = ?2, error = ?4, attempts = 0,
+                         requested = CASE WHEN ?2 < upto_seq THEN requested ELSE 0 END,
                          usage = coalesce(?3, usage) WHERE session_id = ?1",
                     params![
                         session,
@@ -822,7 +861,14 @@ impl Database {
                 )?;
             }
             Ok(Published::Done(written))
-        })
+        })?;
+        if job.dream.is_none() && published != Published::Stale {
+            match job.rest {
+                Some(rest) => self.learning.insert(job.session, rest),
+                None => self.learning.remove(&job.session),
+            };
+        }
+        Ok(published)
     }
 }
 

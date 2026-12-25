@@ -196,3 +196,51 @@ fn a_full_review_pile_says_why_nothing_is_dreamed() -> Outcome {
     assert!(db.learning(workspace)?.review_first);
     Ok(())
 }
+
+#[test]
+fn learning_reads_every_word_in_parts_before_moving_on() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    set_mode(&mut db, workspace, LearningMode::Manual)?;
+    let long = |from: usize, words: usize| {
+        (from..from + words)
+            .map(|n| format!("word{n:05}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    for (id, text) in [
+        long(0, 500),
+        long(500, 900),
+        long(1400, 3000),
+        long(4400, 5),
+    ]
+    .iter()
+    .enumerate()
+    {
+        another_task(&mut db, workspace, "main", text, id as u128)?;
+    }
+    db.dream(workspace, false, false)?;
+    let (mut shown, mut jobs) = (String::new(), 0);
+    while let Some(job) = db.next_learn_job()? {
+        jobs += 1;
+        assert!(jobs < 10, "it never finished");
+        assert!(job.transcript.len() < 13_000, "{}", job.transcript.len());
+        if jobs == 2 {
+            db.learn_failed(&job, "busy")?;
+            let again = db.next_learn_job()?.ok_or("given up at once")?;
+            assert_eq!(again.transcript, job.transcript);
+        }
+        shown.push_str(&job.transcript);
+        db.publish_learned(&job, &[])?;
+        if jobs < 3 {
+            assert_eq!(
+                db.publish_learned(&job, &[])?,
+                crate::storage::Published::Stale
+            );
+        }
+    }
+    let missing: Vec<usize> = (0..4405)
+        .filter(|n| !shown.contains(&format!("word{n:05}")))
+        .collect();
+    assert!(missing.is_empty(), "never shown: {}", missing.len());
+    Ok(())
+}
