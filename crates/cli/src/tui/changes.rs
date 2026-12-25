@@ -174,7 +174,7 @@ pub(super) fn warning(rows: &Rows<'_>, app: &App, chosen: Option<bool>) -> Vec<L
         "@{agent} will create and change files in this project without asking you, risky ones \
          included: build files, settings and scripts.\n\n\
          A web page or a file could trick the agent into a bad change, and nothing would stop it.\n\n\
-         Still blocked: files with passwords or keys, .git, and everything outside this project. \
+         Still blocked: files Ren recognises as holding passwords or keys, .git, and everything outside this project. \
          You can undo the changes when the task ends.\n\n\
          It ends when you close this window, switch agent or start a new conversation. Ren never \
          turns it on by itself."

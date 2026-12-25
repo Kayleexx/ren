@@ -148,7 +148,7 @@ Nothing is approved for you unless you choose it. In `/permissions`, **Edit file
 - **off** means the agent never changes files.
 - `b` turns on **BYPASS**, which asks about nothing. It shows a warning first and a red label the whole time. It ends when you close the window, switch agent or start a new conversation, and Ren never remembers it.
 
-Whatever you choose, Ren never edits files outside the project, inside `.git`, or that hold passwords and keys. If a file changed after the agent read it, the change is refused and the agent must read it again.
+Whatever you choose, Ren never edits files outside the project, inside `.git`, or that it recognises as holding passwords or keys. It cannot recognise every one. If a file changed after the agent read it, the change is refused and the agent must read it again.
 
 A finished or stopped task that changed files has an **Undo its changes** button (`z` when the task is open). Files you changed afterwards are left alone, and Ren tells you which.
 
