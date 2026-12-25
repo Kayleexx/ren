@@ -344,3 +344,49 @@ fn a_search_also_narrows_the_connections_view() -> TestResult {
     assert!(!shown.contains("Billing"), "{shown}");
     Ok(())
 }
+
+#[test]
+fn a_long_connection_ends_in_an_ellipsis_and_the_chosen_one_is_whole() -> TestResult {
+    let mut app = app()?;
+    app.show(View::Memory);
+    remembered(&mut app, MemoryStatus::Current)?;
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Right);
+    let long = |end: &str| format!("{}{end}", "very-long-name ".repeat(6));
+    let claim = |end: &str| protocol::ConnectionClaim {
+        memory: MemoryId::new(Uuid::from_u128(7)),
+        subject: "gateway".to_owned(),
+        subject_label: "Gateway".to_owned(),
+        predicate: "depends_on".to_owned(),
+        object: long(end),
+        object_label: long(end),
+        private: false,
+        valid_from: None,
+        recorded_at: Timestamp(0),
+        revision: 1,
+        recorded_sequence: 1,
+        valid_until: None,
+        conflicting: false,
+        evidence: None,
+    };
+    let ask = app.memory.ask(None);
+    let graph = protocol::ConnectionsView {
+        claims: vec![claim("first-end"), claim("second-end")],
+        lagging: false,
+        limited: false,
+        next: None,
+    };
+    let mut loaded = app.memory.loaded.take().ok_or("nothing loaded")?;
+    loaded.graph = ask.graph.map(|sent| (sent, Box::new(graph)));
+    app.memory.receive(loaded);
+    let shown = screen(&app, 60, 40)?;
+    assert!(
+        shown.contains("first-end") && !shown.contains("second-end"),
+        "{shown}"
+    );
+    assert!(
+        shown.lines().any(|line| line.trim_end().ends_with("...")),
+        "{shown}"
+    );
+    Ok(())
+}

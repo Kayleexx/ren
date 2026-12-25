@@ -609,14 +609,13 @@ fn detail(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
                         ""
                     }
                 );
-                lines.push(Line::styled(
-                    text,
-                    if index == page.graph_index {
-                        theme.accent
-                    } else {
-                        theme.strong
-                    },
-                ));
+                if index == page.graph_index {
+                    let whole = wrap(&text, width).into_iter();
+                    lines.extend(whole.map(|line| Line::styled(line, theme.accent)));
+                } else {
+                    let short = fit(&text, width, theme.glyphs.ellipsis);
+                    lines.push(Line::styled(short, theme.strong));
+                }
                 if index == page.graph_index {
                     let valid = match (claim.valid_from, claim.valid_until) {
                         (Some(start), Some(end)) => {
@@ -634,7 +633,9 @@ fn detail(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
                         theme.muted,
                     ));
                     if let Some(evidence) = &claim.evidence {
-                        lines.push(Line::styled(format!("  {}", evidence.locator), theme.muted));
+                        let from = format!("  {}", evidence.locator);
+                        let from = fit(&from, width, theme.glyphs.ellipsis);
+                        lines.push(Line::styled(from, theme.muted));
                     }
                     let chips = [
                         ("follow ↵", KeyCode::Enter),
