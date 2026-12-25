@@ -198,3 +198,51 @@ fn interrupting_the_client_cancels_the_task() -> TestResult {
     assert_eq!(work["runs"][0]["status"], "cancelled");
     Ok(())
 }
+
+#[test]
+fn leaving_a_task_that_was_already_running_does_not_stop_it() -> TestResult {
+    let (endpoint, requests) = fake_model(vec![None])?;
+    let ren = Ren::new()?;
+    use_endpoint(&ren, &endpoint)?;
+    let run = ren.ok(&["run", "main", "--detach", "--", "wait forever"])?;
+    requests.recv_timeout(DEADLINE)?;
+    let mut watching = ren
+        .command(&["continue", run.trim()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    thread::sleep(Duration::from_millis(500));
+    Command::new("kill")
+        .args(["-INT", &watching.id().to_string()])
+        .status()?;
+    assert_eq!(watching.wait()?.code(), Some(130));
+    let work = ren.json(&["work", "--json"])?;
+    assert_eq!(work["runs"][0]["status"], "running");
+    Ok(())
+}
+
+#[test]
+fn the_shell_names_the_server_the_agent_really_uses() -> TestResult {
+    let (endpoint, _requests) = fake_model(vec![None])?;
+    let ren = Ren::new()?;
+    use_mock(&ren)?;
+    ren.ok(&["new", "sora", "helps"])?;
+    let own = [
+        "settings",
+        "--agent",
+        "sora",
+        "--model",
+        "own-model",
+        "--endpoint",
+        &endpoint,
+        "--no-verify",
+    ];
+    ren.ok(&own)?;
+    let output = ren.run(&["run", "sora", "--detach", "--", "hello"])?;
+    let shown = String::from_utf8(output.stderr)?;
+    assert!(shown.contains("own-model"), "{shown}");
+    let output = ren.run(&["run", "main", "--detach", "--", "hello"])?;
+    let shown = String::from_utf8(output.stderr)?;
+    assert!(!shown.contains("own-model"), "{shown}");
+    Ok(())
+}

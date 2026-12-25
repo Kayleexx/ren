@@ -382,8 +382,10 @@ impl Database {
                     let run: RunId = parse_id(id)?;
                     let mut reads = reads(tx, run)?;
                     let mut claims = claims(tx, run)?;
-                    let recorded = !objective::requirements(tx, run)?.is_empty();
-                    if claims.is_empty() && recorded {
+                    if claims.is_empty()
+                        && objective::coordinator(tx, run)?
+                        && !objective::requirements(tx, run)?.is_empty()
+                    {
                         claims.push(Claim {
                             cited: Vec::new(),
                             ..whole_answer(&input, None, &[])

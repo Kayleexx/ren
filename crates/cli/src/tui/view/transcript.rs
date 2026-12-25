@@ -1,4 +1,5 @@
 use super::{CAT, company, duration, pad_top};
+use crate::output;
 use crate::tui::app::{Anchor, App, elapsed};
 use crate::tui::markdown::Block as Part;
 use crate::tui::tasks::described;
@@ -205,6 +206,9 @@ pub(super) fn conversation(
                 push(&mut lines, &status, "  ", theme.muted);
             }
             RunState::Completed => {
+                if output::claims_an_action(&message.content) {
+                    push(&mut lines, output::NOTHING_RAN, "  ! ", theme.attention);
+                }
                 if let Some((run, took, at)) = app.finished
                     && run == message.run
                 {

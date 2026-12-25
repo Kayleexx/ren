@@ -400,6 +400,7 @@ impl App {
         if snapshot.agent != self.selected {
             return self.refresh().into_iter().collect();
         }
+        self.workspace = snapshot.workspace.or(self.workspace.take());
         self.agents = snapshot.agents;
         self.announce(&snapshot.runs);
         self.runs = snapshot.runs;

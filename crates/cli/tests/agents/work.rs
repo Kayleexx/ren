@@ -291,7 +291,8 @@ fn a_strict_check_fails_when_ren_cannot_tell() -> TestResult {
         .to_owned();
     assert_eq!(ren.code(&["check", &run])?, Some(2), "it is not kept");
     ren.ok(&["check", &run, "--keep"])?;
-    assert_eq!(ren.code(&["check", "--strict"])?, Some(0));
+    let strict = ren.run(&["check", "--strict"])?;
+    assert_eq!(strict.status.code(), Some(0), "{strict:?}");
     fs::write(ren.work().join("storage.toml"), "engine = \"other\"\n")?;
     let checked = ren.run(&["check", &run])?;
     let shown = String::from_utf8(checked.stdout)?;

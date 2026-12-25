@@ -46,6 +46,7 @@ fn questions_news_and_delegated_work_come_from_records_and_need_a_deliberate_ans
     let operation = protocol::OperationId::new(Uuid::from_u128(9));
     app.notice = Some("reconnected".into());
     app.update(Msg::Snapshot(Ok(Box::new(Snapshot {
+        workspace: None,
         agent: AgentName::main(),
         agents: app.agents.clone(),
         runs: vec![parent.clone(), run(2, "sora", Some(1), RunState::Running)?],
@@ -301,6 +302,7 @@ fn an_answer_only_ever_applies_to_the_request_on_screen() -> TestResult {
         items: vec![],
     };
     app.update(Msg::Snapshot(Ok(Box::new(Snapshot {
+        workspace: None,
         agent: AgentName::main(),
         agents: app.agents.clone(),
         runs: vec![],
@@ -515,6 +517,16 @@ fn a_goal_stopped_for_you_is_not_cancelled_by_clearing_a_draft_or_shown_as_worki
     (running.id, running.status) = (older, RunState::Running);
     app.runs.push(running);
     assert!(cancels(&control(&mut app, 'c'), older));
+
+    let quick = RunId::new(Uuid::from_u128(6));
+    let mut now = app.runs[1].clone();
+    (now.id, now.status) = (quick, RunState::Running);
+    app.runs[1].status = RunState::Queued;
+    app.runs.insert(0, now);
+    assert!(
+        cancels(&control(&mut app, 'c'), quick),
+        "the paused task stays"
+    );
     Ok(())
 }
 

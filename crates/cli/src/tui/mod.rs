@@ -69,7 +69,7 @@ use ratatui::backend::Backend as _;
 use runtime::{credential, secret::Secret};
 use std::{
     io::{self, Write},
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 use tokio::{
@@ -373,6 +373,7 @@ fn perform(
     let client = context.client.clone();
     let messages = messages.clone();
     let workspace = app.workspace.as_ref().map(|w| w.id);
+    let root = app.workspace.as_ref().map(|w| w.root.clone());
     let directory = app.directory.clone();
     let agent = app.selected.clone();
     let since = app.attention.since();
@@ -381,9 +382,9 @@ fn perform(
     });
     tokio::spawn(async move {
         let message = match effect {
-            Effect::Refresh => match workspace {
-                Some(workspace) => Msg::Snapshot(
-                    snapshot(&client, workspace, agent, since)
+            Effect::Refresh => match workspace.zip(root) {
+                Some((workspace, root)) => Msg::Snapshot(
+                    snapshot(&client, root, workspace, agent, since)
                         .await
                         .map(Box::new),
                 ),
@@ -708,6 +709,7 @@ async fn rules(
 
 async fn snapshot(
     client: &Client,
+    root: PathBuf,
     workspace: WorkspaceId,
     agent: AgentName,
     since: EventCursor,
@@ -724,7 +726,9 @@ async fn snapshot(
         workspace,
         after: since,
     };
-    let (agents, runs, conversation, activity) = tokio::join!(
+    let place = Request::Resolve { directory: root };
+    let (place, agents, runs, conversation, activity) = tokio::join!(
+        client.call(place),
         client.call(Request::ListAgents { workspace }),
         client.call(runs_request),
         client.call(conversation_request),
@@ -737,7 +741,9 @@ async fn snapshot(
         other => Some(other?),
     };
     let activity = expect_reply!(activity, Activity)?;
+    let place = expect_reply!(place, Workspace)?;
     Ok(Snapshot {
+        workspace: (place.id == workspace).then_some(place),
         activity: Some(activity),
         agent,
         agents,

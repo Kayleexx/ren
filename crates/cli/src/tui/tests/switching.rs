@@ -60,6 +60,7 @@ fn another_agent_finishing_is_announced_without_switching() -> TestResult {
     let mut app = app()?;
     app.runs = vec![task(1, "sora", RunState::Running)?];
     app.update(Msg::Snapshot(Ok(Box::new(Snapshot {
+        workspace: None,
         activity: None,
         agent: AgentName::main(),
         agents: app.agents.clone(),
@@ -287,6 +288,7 @@ fn a_snapshot_for_the_agent_left_behind_changes_nothing() -> TestResult {
     type_text(&mut app, "@sora");
     press(&mut app, KeyCode::Enter);
     let late = Snapshot {
+        workspace: None,
         agent: AgentName::main(),
         agents: vec![],
         runs: vec![],
@@ -338,5 +340,25 @@ fn opening_ren_on_a_named_agent_wins_over_where_it_was_left() -> TestResult {
     plain.restore(left.place());
     assert!(plain.selected.is_main());
     assert_eq!(plain.composer, "for main");
+    Ok(())
+}
+
+#[test]
+fn a_model_changed_elsewhere_is_shown_on_the_open_screen() -> TestResult {
+    let mut app = app()?;
+    let mut workspace = app.workspace.clone().ok_or("no workspace")?;
+    workspace.model = ModelSettings::Mock {
+        script: "/elsewhere".into(),
+    };
+    let snapshot = Snapshot {
+        workspace: Some(workspace.clone()),
+        agent: app.selected.clone(),
+        agents: app.agents.clone(),
+        runs: Vec::new(),
+        conversation: Some(Vec::new()),
+        activity: None,
+    };
+    app.update(Msg::Snapshot(Ok(Box::new(snapshot))));
+    assert_eq!(app.workspace, Some(workspace));
     Ok(())
 }

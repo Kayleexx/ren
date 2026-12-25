@@ -7,8 +7,8 @@ use crate::{
 };
 use clap::CommandFactory;
 use protocol::{
-    AgentName, Budget, Decision, ErrorBody, ErrorKind, Purpose, Request, RunId, TaskText,
-    ToolStatus, Update, WorkspaceView, state::RunState,
+    AgentName, Budget, Decision, ErrorBody, ErrorKind, ModelSettings, Purpose, Request, RunId,
+    TaskText, ToolStatus, Update, WorkspaceView, state::RunState,
 };
 use runtime::{
     config::Config,
@@ -246,6 +246,7 @@ async fn run(cli: Cli) -> Result<u8, ClientError> {
 }
 
 async fn carry_on(context: &Context, run: Option<String>, detach: bool) -> Result<u8, ClientError> {
+    let mut watching = false;
     let run = match run {
         Some(text) => {
             let run = control::run_id(&text)?;
@@ -255,11 +256,15 @@ async fn carry_on(context: &Context, run: Option<String>, detach: bool) -> Resul
                 let reply = context.client.call(Request::Continue { run }).await;
                 expect_reply!(reply, Accepted)?
             } else {
+                watching = true;
                 run
             }
         }
         None => match control::latest_unfinished(context).await? {
-            Some(run) => run,
+            Some(run) => {
+                watching = true;
+                run
+            }
             None => {
                 let task = "continue".to_owned();
                 return submit(context, "main", None, task, detach, None, false).await;
@@ -270,7 +275,7 @@ async fn carry_on(context: &Context, run: Option<String>, detach: bool) -> Resul
         println!("{run}");
         return Ok(0);
     }
-    follow(context, run).await
+    follow(context, run, watching).await
 }
 
 async fn create(context: &Context, name: String, purpose: String) -> Result<(), ClientError> {
@@ -343,16 +348,17 @@ async fn offer_agent(
     context: &Context,
     workspace: &WorkspaceView,
     name: &AgentName,
-) -> Result<(), ClientError> {
+) -> Result<ModelSettings, ClientError> {
     let request = Request::ListAgents {
         workspace: workspace.id,
     };
     let agents = expect_reply!(context.client.call(request).await, Agents)?;
-    if agents
-        .iter()
-        .any(|a| a.name.as_str().eq_ignore_ascii_case(name.as_str()))
-    {
-        return Ok(());
+    let found = agents
+        .into_iter()
+        .find(|a| a.name.as_str().eq_ignore_ascii_case(name.as_str()));
+    if let Some(agent) = found {
+        let own = agent.model.map(|own| own.settings);
+        return Ok(own.unwrap_or_else(|| workspace.model.clone()));
     }
     let suggestion = format!("no agent named `{name}`; create it with `ren new {name} <purpose>`");
     if !context.interactive() {
@@ -368,7 +374,8 @@ async fn offer_agent(
     if purpose.trim().is_empty() {
         return Err(usage(suggestion));
     }
-    create(context, name.to_string(), purpose.trim().to_owned()).await
+    create(context, name.to_string(), purpose.trim().to_owned()).await?;
+    Ok(workspace.model.clone())
 }
 
 fn named(agent: &str) -> Result<AgentName, ClientError> {
@@ -389,15 +396,15 @@ async fn submit(
     let helper = helper.map(named).transpose()?;
     let text = TaskText::try_from(task).map_err(usage)?;
     let workspace = context.workspace().await?;
-    offer_agent(context, &workspace, &agent).await?;
+    let mut model = offer_agent(context, &workspace, &agent).await?;
     if let Some(helper) = &helper {
-        offer_agent(context, &workspace, helper).await?;
+        model = offer_agent(context, &workspace, helper).await?;
     }
     if !context.cli.json {
         eprintln!(
             "@{agent} · {} · {}",
             output::line(&workspace.root.display().to_string(), 60),
-            output::line(&workspace.model.describe(), 80)
+            output::line(&model.describe(), 80)
         );
     }
     let request = match helper {
@@ -434,11 +441,14 @@ async fn submit(
         }
         return Ok(0);
     }
-    follow(context, run).await
+    follow(context, run, false).await
 }
 
-/// Prints a run until it finishes or needs an answer. Ctrl+C cancels it.
-pub(crate) async fn follow(context: &Context, run: RunId) -> Result<u8, ClientError> {
+pub(crate) async fn follow(
+    context: &Context,
+    run: RunId,
+    watching: bool,
+) -> Result<u8, ClientError> {
     // A person sees the draft as it arrives; scripts only ever see the accepted result.
     let live = !context.cli.json && !context.cli.plain && io::stdout().is_terminal();
     let mut connection = context.client.follow(run).await?;
@@ -449,6 +459,10 @@ pub(crate) async fn follow(context: &Context, run: RunId) -> Result<u8, ClientEr
         let update = tokio::select! {
             update = connection.next_update() => update?,
             _ = interrupt.recv() => {
+                if watching {
+                    eprintln!("\nstopped watching; the task goes on. `ren stop {run}` stops it");
+                    return Ok(130);
+                }
                 let view = expect_reply!(context.client.call(Request::Cancel { run }).await, Run)?;
                 eprintln!("\ntask {}", view.status.as_str());
                 return Ok(130);
@@ -525,6 +539,9 @@ pub(crate) async fn follow(context: &Context, run: RunId) -> Result<u8, ClientEr
                             }
                             if live {
                                 eprintln!("— accepted —");
+                            }
+                            if output::claims_an_action(&result) {
+                                eprintln!("{}", output::NOTHING_RAN);
                             }
                             if run.unmet {
                                 eprintln!(
