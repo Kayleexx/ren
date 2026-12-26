@@ -495,7 +495,7 @@ pub(super) fn permission(
         .as_ref()
         .filter(|_| approval.kind == ApprovalKind::Permission);
     let mut lines = match edit {
-        Some(edit) => changes::asked(app, theme, approval, edit, inner),
+        Some(edit) => changes::asked(app, theme, approval, edit, inner, false),
         None => wrapped(&title, theme.attention),
     };
     if edit.is_none() {
@@ -515,9 +515,15 @@ pub(super) fn permission(
         lines.extend(wrapped(keys, theme.accent));
         return (barred(theme, theme.attention, lines), Vec::new());
     }
-    if edit.is_some() {
+    if let Some(edit) = edit {
         match app.diff_of(approval.operation) {
-            Some(view) => lines.extend(changes::diff(theme, view, inner)),
+            Some(view) => {
+                lines.extend(changes::diff(theme, view, inner));
+                match edit.added + edit.removed > changes::TALL {
+                    true => lines.extend(changes::asked(app, theme, approval, edit, inner, true)),
+                    false => lines.push(Line::default()),
+                }
+            }
             None => {
                 lines.extend(wrapped("getting the change to show you", theme.muted));
                 return (barred(theme, theme.attention, lines), Vec::new());
@@ -654,6 +660,7 @@ pub(super) fn kept_rows(
     let known = app.runs.iter().find(|r| r.id == run && r.parent.is_none());
     let mut lines = Vec::new();
     if let Some((text, style)) = known.and_then(|run| ended(app, theme, run)) {
+        lines.push(Line::default());
         lines.extend(
             wrap(&text, width.saturating_sub(2))
                 .into_iter()
@@ -728,7 +735,7 @@ fn ended(app: &App, theme: &Theme, run: &RunView) -> Option<(String, Style)> {
     };
     Some(match run.status {
         RunState::Completed if run.undone > 0 && run.changed == 0 => {
-            let mark = if theme.unicode { "↶" } else { "<" };
+            let mark = if theme.unicode { "↩" } else { "<" };
             (format!("{mark} Undone. {back}"), theme.attention)
         }
         RunState::Completed => {

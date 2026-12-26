@@ -757,7 +757,11 @@ fn runs_on(model: &ModelSettings) -> String {
             };
             format!("{app}, on {}: {cost}", server.paid_by(*kind))
         }
-        _ => "an online model, which may charge you".to_owned(),
+        ModelSettings::OpenaiCompatible { endpoint, .. } => format!(
+            "online at {}, which may charge you",
+            endpoint.url().host_str().unwrap_or_default()
+        ),
+        ModelSettings::Mock { .. } => "a script, not a model".to_owned(),
     }
 }
 

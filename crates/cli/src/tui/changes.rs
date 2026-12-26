@@ -16,7 +16,7 @@ use ratatui::{
 
 pub(super) const UNDO: &str = "Undo its changes";
 pub(super) const ANSWERS: [&str; 3] = ["Yes", "Yes to all for this task", "No"];
-const TALL: u32 = 12;
+pub(super) const TALL: u32 = 12;
 
 #[derive(Debug)]
 pub(super) struct Undoing {
@@ -153,6 +153,7 @@ pub(super) fn asked(
     approval: &ApprovalView,
     edit: &EditView,
     width: usize,
+    again: bool,
 ) -> Vec<Line<'static>> {
     let does = if edit.creates { "create" } else { "edit" };
     let path = output::visible(&edit.path);
@@ -163,6 +164,10 @@ pub(super) fn asked(
     };
     let title = format!("@{} wants to {does} {path}   {size}", approval.agent);
     let mut lines = styled(&title, width, theme.attention);
+    if again {
+        lines.insert(0, Line::default());
+        return lines;
+    }
     if let Some(risk) = &edit.risk {
         let auto = app
             .agents

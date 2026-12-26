@@ -253,7 +253,7 @@ pub(super) fn question(
         return vec![Line::styled("nothing is waiting for you", theme.muted)];
     };
     if let (Some(edit), ApprovalKind::Permission) = (&approval.edit, approval.kind) {
-        let mut lines = changes::asked(app, theme, approval, edit, width);
+        let mut lines = changes::asked(app, theme, approval, edit, width, false);
         if let Some(run) = app.runs.iter().find(|r| r.id == approval.run) {
             let task = format!("for: {}", run.input);
             lines.push(Line::styled(

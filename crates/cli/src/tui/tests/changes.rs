@@ -93,6 +93,20 @@ fn a_change_can_be_allowed_only_once_it_is_on_screen() -> TestResult {
     }
     press(&mut app, KeyCode::Esc);
 
+    let mut long = diff(60);
+    long.edit.added = 61;
+    let run = app.runs[0].clone();
+    if let Some(view) = &mut app.attention.activity {
+        view.approvals[0].edit = Some(long.edit.clone());
+    }
+    app.update(Msg::Diff(operation(), Ok(long)));
+    let shown = screen(&app, 100, 30)?;
+    assert!(
+        shown.contains("line 59") && shown.contains("@main wants to edit src/config.rs"),
+        "the question scrolled away: {shown}"
+    );
+    let _ = asked(&mut app, None)?;
+    assert_eq!(app.runs[0].id, run.id);
     app.update(Msg::Diff(operation(), Ok(diff(0))));
     let shown = screen(&app, 80, 24)?;
     for text in ["11   fn timeout", "12 -     30", "12 +     60", "13   }"] {

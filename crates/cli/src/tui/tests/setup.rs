@@ -355,6 +355,10 @@ fn the_last_setup_screen_says_what_memory_will_cost() -> TestResult {
     for (endpoint, expected) in [
         ("http://127.0.0.1:9999/v1", "learning by itself is off"),
         ("https://models.example.com/v1", "learning by itself is off"),
+        (
+            "https://models.example.com/v1",
+            "online at models.example.com",
+        ),
     ] {
         let mut app = App::new(Start::Work(None), "/work".into());
         app.onboard();

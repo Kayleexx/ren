@@ -125,7 +125,7 @@ def file_changes():
     enter()
     shows("UNDONE")
     keys("Escape")
-    shows("↶ Undone")
+    shows("↩ Undone")
     assert paint.read_text() == "heliotrope\nstays\n"
     write("/permissions")
     enter()
