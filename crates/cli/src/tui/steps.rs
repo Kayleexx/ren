@@ -254,7 +254,7 @@ pub(super) fn lines(
         if !open {
             if let Some(call) = (first..at).find_map(why) {
                 out.push(Line::styled(
-                    fit(&format!("       {}", call.why), width, g.ellipsis),
+                    fit(&format!("       {}", said(&call.why)), width, g.ellipsis),
                     theme.attention,
                 ));
             }
@@ -274,7 +274,7 @@ pub(super) fn lines(
             ));
             if let Some(call) = why(first + offset) {
                 out.push(Line::styled(
-                    fit(&format!("        {}", call.why), width, g.ellipsis),
+                    fit(&format!("        {}", said(&call.why)), width, g.ellipsis),
                     theme.attention,
                 ));
             }
@@ -285,6 +285,14 @@ pub(super) fn lines(
                 ));
             }
         }
+    }
+}
+
+fn said(why: &str) -> &str {
+    if why == "the user denied this action" {
+        "you said no"
+    } else {
+        why
     }
 }
 

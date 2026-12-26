@@ -305,6 +305,7 @@ fn done_undone_stopped_and_failed_read_differently() -> TestResult {
         shown.contains("Nothing changed: you said no") && !shown.contains("Done"),
         "{shown}"
     );
+    assert!(!shown.contains("the user denied"), "{shown}");
     Ok(())
 }
 
