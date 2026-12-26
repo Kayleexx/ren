@@ -18,7 +18,7 @@ use ratatui::{
     widgets::Paragraph,
 };
 
-const BACKGROUND: &str = "A small background program, rend, is now running. It keeps working when you \
+const BACKGROUND: &str = "A small helper program, rend, is now running. It keeps working when you \
      close this window. `ren shutdown` stops it.";
 
 pub(super) fn draw(app: &App, setup: &Setup, theme: &Theme, frame: &mut Frame<'_>) {
@@ -447,16 +447,16 @@ fn step_lines(
             let row = format!("api key       {typed}_");
             lines.extend(theme.choice(true, &row, "", width));
             let how = format!(
-                "Paste it to save it in your keyring. Or press enter to use a key saved \
-                 earlier, or ${} if it was set when Ren started.",
+                "Paste it here; your computer's password store keeps it. If you saved one before, or \
+                 set {} before starting Ren, just press enter.",
                 preset.variable
             );
             lines.extend(text(&how, theme.muted, width));
             lines.push(Line::default());
             let host = preset.endpoint.split('/').nth(2).unwrap_or(preset.endpoint);
             let leaves = format!(
-                "Using this sends prompts, conversation history and files your agents read to \
-                 {host}. It may cost money."
+                "Using this may cost money. What you write and the files your agents read are \
+                 sent to {host}."
             );
             lines.extend(text(&leaves, theme.attention, width));
         }
@@ -481,7 +481,7 @@ fn step_lines(
             } else {
                 lines.extend(text(
                     "Continue with ChatGPT opens your browser. You sign in on OpenAI's own page; \
-                     Ren never sees your password and keeps the sign-in in your keyring.",
+                     Ren never sees your password and keeps the sign-in in your computer's password store.",
                     Style::new(),
                     width,
                 ));

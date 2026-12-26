@@ -302,20 +302,24 @@ impl Runtime {
                     .call(move |db| db.setup(&root, &model, make_default))
                     .await
                     .map_err(storage_error)?;
-                Response::Workspace(view)
+                Response::Workspace(Box::new(self.with_price(view)))
             }
-            Request::Resolve { directory } => Response::Workspace(
-                store
-                    .call(move |db| db.resolve(&directory))
-                    .await
-                    .map_err(storage_error)?,
-            ),
-            Request::DefaultWorkspace => Response::Workspace(
-                store
-                    .call(|db| db.default_workspace())
-                    .await
-                    .map_err(storage_error)?,
-            ),
+            Request::Resolve { directory } => Response::Workspace(Box::new(
+                self.with_price(
+                    store
+                        .call(move |db| db.resolve(&directory))
+                        .await
+                        .map_err(storage_error)?,
+                ),
+            )),
+            Request::DefaultWorkspace => Response::Workspace(Box::new(
+                self.with_price(
+                    store
+                        .call(|db| db.default_workspace())
+                        .await
+                        .map_err(storage_error)?,
+                ),
+            )),
             Request::CreateAgent {
                 workspace,
                 name,

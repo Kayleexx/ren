@@ -256,7 +256,7 @@ pub(super) fn lines(
     // A short screen keeps the rules in view and only the warning that matters.
     let notes = if roomy {
         format!(
-            "For @{} here, running tasks included. Deny ends a running task that \
+            "For @{} here, running tasks included. No ends a running task that \
              already used the tool. Agents cannot delete files or run commands.\n\
              {} choose {} left/right change",
             page.agent, g.arrows, g.sep

@@ -181,6 +181,10 @@ fn filters(theme: &Theme, page: &MemoryPage, width: usize) -> Line<'static> {
         };
         format!("{found}{more}")
     };
+    let named: usize = KINDS
+        .into_iter()
+        .map(|(name, kind)| name.chars().count() + count(kind).len() + 6)
+        .sum();
     let mut spans = vec![Span::raw("  ")];
     let mut used = 2;
     for (index, (name, kind)) in KINDS.into_iter().enumerate() {
@@ -188,7 +192,10 @@ fn filters(theme: &Theme, page: &MemoryPage, width: usize) -> Line<'static> {
             None => (format!("{name} {}", count(None)), theme.muted),
             Some(of) => {
                 let (glyph, tone) = kit::kind(theme, of);
-                (format!("{glyph} {}", count(kind)), tone)
+                match named <= width {
+                    true => (format!("{glyph} {name} {}", count(kind)), tone),
+                    false => (format!("{glyph} {}", count(kind)), tone),
+                }
             }
         };
         let style = if index == page.kind {
@@ -313,8 +320,9 @@ fn list(theme: &Theme, page: &MemoryPage, frame: &mut Frame<'_>, area: Rect) {
             (false, _) => None,
             (true, protocol::LearningMode::Auto) => Some("  not with an online model".to_owned()),
             (true, _) => Some(format!(
-                "  used today {} of {} tokens",
-                view.used_today, view.daily_limit
+                "  read today: {} of {}",
+                kit::words(view.used_today),
+                kit::words(view.daily_limit)
             )),
         };
         if view.mode != protocol::LearningMode::Off {
@@ -615,7 +623,7 @@ fn detail(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
                     claim.predicate.replace('_', " "),
                     claim.object_label,
                     if claim.conflicting {
-                        " · competing claim"
+                        " · another note disagrees"
                     } else {
                         ""
                     }
@@ -686,15 +694,15 @@ fn detail(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
                     if graph.next.is_some() {
                         "Older links exist · alt+o shows them"
                     } else {
-                        "Showing a bounded neighborhood"
+                        "Showing only the nearest ones"
                     }
                 };
                 lines.push(Line::styled(status, theme.muted));
             }
         }
         let keys =
-            "/ search · ↑/↓ choose · enter follow · esc back · t time · h all periods · g source";
-        for line in wrap(keys, width) {
+            "↑/↓ choose · enter follow · esc back · t pick a date · h show past ones · g its note";
+        for line in wrap(&super::view::held(keys, "·"), width) {
             lines.push(Line::styled(line, theme.muted));
         }
     }

@@ -24,6 +24,8 @@ pub struct WorkspaceView {
     pub root: PathBuf,
     pub model: ModelSettings,
     pub is_default: bool,
+    #[serde(default)]
+    pub price: crate::Price,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

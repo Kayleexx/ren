@@ -172,9 +172,9 @@ pub enum Support {
 impl Support {
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Claimed => "said done, nothing cited",
-            Self::Evidenced => "evidence cited",
-            Self::Current => "evidence still current",
+            Self::Claimed => "said done, nothing to show for it",
+            Self::Evidenced => "shown by its work",
+            Self::Current => "shown by its work, still true",
             Self::Reviewed => "another agent agreed, not proof",
             Self::Disputed => "another agent disagreed",
             Self::Checked => "checked by Ren",

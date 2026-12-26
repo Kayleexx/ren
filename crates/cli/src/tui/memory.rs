@@ -750,7 +750,7 @@ impl MemoryPage {
         if self.mode == Mode::Changes {
             return format!("/ search {sep} a add {sep} left/right views");
         }
-        format!("/ search {sep} a add {sep} v kind {sep} o owner {sep} left/right views")
+        format!("/ search {sep} a add {sep} v kind {sep} o whose {sep} left/right views")
     }
 }
 

@@ -273,6 +273,13 @@ impl Runtime {
         .map_err(|e| refuse(ErrorKind::Storage, e.to_string()))
     }
 
+    pub(super) fn with_price(&self, view: protocol::WorkspaceView) -> protocol::WorkspaceView {
+        protocol::WorkspaceView {
+            price: self.price(&view.model),
+            ..view
+        }
+    }
+
     pub(super) fn priced(
         &self,
         models: Vec<(protocol::ModelSettings, u64, u64)>,

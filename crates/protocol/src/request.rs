@@ -272,7 +272,7 @@ pub enum Response {
         confirmed: bool,
     },
     Probed(ModelReport),
-    Workspace(WorkspaceView),
+    Workspace(Box<WorkspaceView>),
     Agent(Box<AgentView>),
     Agents(Vec<AgentView>),
     /// The run is durably queued; it has not necessarily started.

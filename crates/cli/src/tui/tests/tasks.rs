@@ -404,7 +404,7 @@ fn the_task_list_says_which_work_was_redone_or_has_gone_stale() -> TestResult {
     app.show(View::Runs);
     let shown = screen(&app, 120, 30)?;
     assert!(shown.contains("redone  @main"), "{shown}");
-    assert!(shown.contains("may be old  @main"), "{shown}");
+    assert!(shown.contains("out of date?  @main"), "{shown}");
     Ok(())
 }
 

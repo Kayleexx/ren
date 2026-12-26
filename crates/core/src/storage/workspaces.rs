@@ -104,6 +104,7 @@ impl Database {
             root: root.into(),
             model: serde_json::from_str(&model)?,
             is_default,
+            price: protocol::Price::Unknown,
         })
     }
 }

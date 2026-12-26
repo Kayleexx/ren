@@ -338,7 +338,7 @@ pub(super) fn provider(model: &ModelSettings) -> String {
         ModelSettings::OpenaiCompatible { endpoint, .. } => endpoint
             .url()
             .host_str()
-            .unwrap_or("custom endpoint")
+            .unwrap_or("your own server")
             .to_owned(),
     }
 }

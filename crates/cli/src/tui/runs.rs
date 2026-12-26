@@ -232,7 +232,7 @@ fn row(app: &App, theme: &Theme, run: &RunView, chosen: bool, width: usize) -> L
         .replace("just now", "now");
     let nested = if run.parent.is_some() { "  " } else { "" };
     let tag = match (run.outdated, run.repaired) {
-        (true, _) => "may be old  ",
+        (true, _) => "out of date?  ",
         (false, true) => "redone  ",
         (false, false) => "",
     };

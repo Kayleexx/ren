@@ -18,7 +18,7 @@ impl MemoryPage {
 
     pub(in crate::tui) fn graph_time_label(&self) -> String {
         if self.graph_query.periods {
-            return "Every period · dates are when each claim applied".to_owned();
+            return "Now and before · the dates say when each was true".to_owned();
         }
         let zone = when::zone();
         let day = self

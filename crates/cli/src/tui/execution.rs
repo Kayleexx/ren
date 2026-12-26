@@ -287,15 +287,15 @@ pub(super) fn tree(
     let spent = report.spent;
     if spent.model_calls > 0 {
         let mut text = format!(
-            "{}, {} tokens",
+            "{}, about {} read and written",
             super::kit::many(spent.model_calls, "step"),
-            spent.tokens
+            super::kit::words(spent.tokens)
         );
         if spent.wasted_calls > 0 {
             text.push_str(&format!(
-                "; {}, {} tokens did not end up in the answer",
+                "; {}, about {}, did not end up in the answer",
                 super::kit::many(spent.wasted_calls, "step"),
-                spent.wasted_tokens
+                super::kit::words(spent.wasted_tokens)
             ));
         }
         if let Some(note) = spent.unreported() {

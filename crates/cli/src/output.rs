@@ -351,17 +351,14 @@ pub(crate) fn objective_lines(view: &protocol::ObjectiveView, completed: bool) -
             ));
         }
     }
-    lines.push(match view.cost_ceiling() {
-        Some((_, 0.0)) => "  cost     none".to_owned(),
-        Some((spent, cap)) => format!(
+    match view.cost_ceiling() {
+        Some((_, 0.0)) => lines.push("  cost     none".to_owned()),
+        Some((spent, cap)) => lines.push(format!(
             "  cost     at most ${spent:.2} so far, at most ${cap:.2} for the whole budget \
              (an upper bound from the provider's listed prices)"
-        ),
-        None => {
-            "  cost     unknown: the provider lists no reliable price, so only tokens are limited"
-                .to_owned()
-        }
-    });
+        )),
+        None => {}
+    }
     lines.push(format!(
         "  tokens   {} reused from cache, {} for calls that were cut off, {} call(s) estimated",
         s.cached_tokens, s.uncertain_tokens, s.unreported_calls

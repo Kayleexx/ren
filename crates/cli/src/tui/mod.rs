@@ -183,7 +183,7 @@ async fn session(context: &Context, app: &mut App) -> Result<(), ClientError> {
         Err(ClientError::Refused(body)) if body.kind == ErrorKind::NotSetUp => {
             let known = context.client.call(Request::DefaultWorkspace).await;
             if let Ok(known) = expect_reply!(known, Workspace) {
-                app.new_folder(known);
+                app.new_folder(*known);
             } else if app.prefs.explore {
                 app.exploring = true;
             } else {
@@ -409,7 +409,9 @@ fn perform(
             Effect::Reconnect => Msg::Reconnected(client.ensure_daemon().await),
             Effect::Resolve => {
                 let request = Request::Resolve { directory };
-                Msg::Resolved(expect_reply!(client.call(request).await, Workspace))
+                Msg::Resolved(
+                    expect_reply!(client.call(request).await, Workspace).map(|view| *view),
+                )
             }
             Effect::Submit { id, request } => {
                 Msg::Submitted(expect_reply!(client.call_as(id, request).await, Accepted))
@@ -445,7 +447,9 @@ fn perform(
                     model,
                     make_default: false,
                 };
-                Msg::Resolved(expect_reply!(client.call(request).await, Workspace))
+                Msg::Resolved(
+                    expect_reply!(client.call(request).await, Workspace).map(|view| *view),
+                )
             }
             Effect::Status => {
                 let size = |process| {
@@ -644,9 +648,13 @@ async fn inspect(client: &Client, run: RunId) -> Result<Box<inspector::Inspected
 async fn edit(data: &Path, text: &str) -> Result<String, String> {
     let editor = std::env::var("VISUAL")
         .or_else(|_| std::env::var("EDITOR"))
-        .map_err(|_| "set $EDITOR to write in your editor".to_owned())?;
+        .map_err(|_| {
+            "tell your shell which editor you use first, such as: export EDITOR=nano".to_owned()
+        })?;
     let mut words = editor.split_whitespace();
-    let program = words.next().ok_or("$EDITOR is empty")?;
+    let program = words
+        .next()
+        .ok_or("EDITOR is empty in your shell; set it to your editor's name")?;
     let path = data.join("compose.md");
     let failed = |error: io::Error| format!("editor: {error}");
     std::fs::write(&path, text).map_err(failed)?;
@@ -838,7 +846,7 @@ async fn snapshot(
     let activity = expect_reply!(activity, Activity)?;
     let place = expect_reply!(place, Workspace)?;
     Ok(Snapshot {
-        workspace: (place.id == workspace).then_some(place),
+        workspace: (place.id == workspace).then_some(*place),
         activity: Some(activity),
         agent,
         agents,

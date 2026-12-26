@@ -320,7 +320,7 @@ pub(super) fn lines(
         }
     }
     if objective.requirements.is_empty() {
-        lines.push(Line::styled("  no requirements recorded yet", theme.muted));
+        lines.push(Line::styled("  no requirements yet", theme.muted));
     }
     for r in &objective.requirements {
         let (mark, tone) = match r.state {
@@ -365,28 +365,23 @@ pub(super) fn lines(
     let budget = objective.budget;
     let calls = budget
         .calls
-        .map_or(format!("{} model calls", spent.calls), |c| {
-            format!("{} of {c} model calls", spent.calls)
+        .map_or(super::kit::many(spent.calls, "step"), |c| {
+            format!("{} of {c} steps", spent.calls)
         });
     let mut used = format!(
-        "used {} of {} tokens {} {calls} {} {} of {} min working",
-        spent.tokens,
-        budget.tokens,
+        "read and wrote about {} of {} {} {calls} {} {} of {} min working",
+        super::kit::words(spent.tokens),
+        super::kit::words(budget.tokens),
         g.sep,
         g.sep,
         spent.active_secs / 60,
         budget.active_secs / 60,
     );
-    if spent.cached_tokens > 0 {
-        used.push_str(&format!(
-            " {} {} tokens reused from cache",
-            g.sep, spent.cached_tokens
-        ));
-    }
     if spent.uncertain_tokens > 0 {
         used.push_str(&format!(
-            " {} {} counted for calls that were cut off",
-            g.sep, spent.uncertain_tokens
+            " {} {} of them in steps that were cut off",
+            g.sep,
+            super::kit::words(spent.uncertain_tokens)
         ));
     }
     if spent.unreported_calls > 0 {
@@ -404,8 +399,10 @@ pub(super) fn lines(
                 "on this machine"
             };
             let line = format!(
-                "{} ({place}): {} tokens, {} calls",
-                model.model, model.tokens, model.calls
+                "{} ({place}): about {}, {}",
+                model.model,
+                super::kit::words(model.tokens),
+                super::kit::many(model.calls, "step")
             );
             for line in wrap(&line, width) {
                 lines.push(Line::styled(line, theme.muted));
@@ -421,10 +418,10 @@ pub(super) fn lines(
     match objective.cost_ceiling() {
         Some((_, 0.0)) => {}
         Some((spent, cap)) => used.push_str(&format!(
-            " {} at most ${spent:.2} of at most ${cap:.2}",
+            " {} cost at most about ${spent:.2} so far, ${cap:.2} in all",
             g.sep
         )),
-        None => used.push_str(&format!(" {} cost unknown", g.sep)),
+        None => {}
     }
     for line in wrap(&used, width) {
         lines.push(Line::styled(line, theme.muted));
@@ -484,13 +481,13 @@ pub(super) fn card(
     for line in [
         format!("up to {calls} steps"),
         format!(
-            "up to {} tokens, the unit online models charge by",
-            grouped(budget.tokens)
+            "reads and writes up to about {}",
+            super::kit::words(budget.tokens)
         ),
         if budget.grows {
             "up to 4 times more while it keeps finishing parts".to_owned()
         } else {
-            "these limits stay as they are".to_owned()
+            "stops and asks you when it reaches a limit".to_owned()
         },
         format!("up to {} of working time", minutes(budget.active_secs)),
         format!("{} helpers at once", budget.helpers),
@@ -503,10 +500,18 @@ pub(super) fn card(
         lines.push(rows.row(false, &line));
     }
     lines.push(Line::default());
-    let cost = if model.is_local() {
-        "Runs on this computer."
-    } else {
-        "The task page shows the most it can cost when your provider lists prices."
+    let own = app
+        .agents
+        .iter()
+        .any(|agent| agent.name == app.selected && agent.model.is_some());
+    let price = app.workspace.as_ref().filter(|_| !own).map(|w| w.price);
+    let cost = match price {
+        _ if model.is_local() => "Runs on this computer.".to_owned(),
+        Some(protocol::Price::Paid { input, output }) => format!(
+            "Costs at most about ${:.2}, an estimate from the prices your provider lists.",
+            budget.tokens as f64 * input.max(output) as f64 / 1e12
+        ),
+        _ => String::new(),
     };
     let explained = lines.len();
     lines.extend(rows.prose(

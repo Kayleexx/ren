@@ -5,7 +5,7 @@ pub(super) const CANCELLING: &str = "cancelling…";
 
 pub(in crate::tui) const ACTIONS: [(&str, &str); 23] = [
     ("model", "choose who does the thinking"),
-    ("sessions", "start a new chat or find an old one"),
+    ("chats", "start a new chat or find an old one"),
     ("new", "make another agent: new <name> <purpose>"),
     ("goal", "a bigger job: say yes once and it keeps going"),
     ("home", "all your agents"),
@@ -28,19 +28,19 @@ pub(in crate::tui) const ACTIONS: [(&str, &str); 23] = [
     ("help", "keys and commands"),
     ("copy", "copy an answer or a code block"),
     ("raw", "show answers as written or rendered"),
-    ("detach", "leave; work keeps running"),
+    ("leave", "close this window; work keeps running"),
     ("shutdown", "stop Ren completely, work included"),
 ];
 
 const FIRST: [&str; 9] = [
-    "model", "sessions", "new", "cancel", "settings", "help", "copy", "detach", "activity",
+    "model", "chats", "new", "cancel", "settings", "help", "copy", "leave", "activity",
 ];
 
 /// The key that does the same as an action.
 pub(in crate::tui) fn shortcut(action: &str) -> &'static str {
     match action {
         "cancel" => "ctrl+c",
-        "detach" => "ctrl+d",
+        "leave" => "ctrl+d",
         "help" => "?",
         "copy" => "ctrl+y",
         "raw" => "ctrl+r",
@@ -57,7 +57,9 @@ pub(super) fn aliases(action: &str) -> &'static str {
         "ask" => "delegate help helper invite",
         "goal" => "objective long project budget autonomous keep going plan",
         "home" => "lounge welcome agents overview",
-        "sessions" => "new chat conversation threads find previous resume rename archive clear",
+        "chats" => {
+            "sessions new chat conversation threads find previous resume rename archive clear"
+        }
         "context" => "tokens lens what it saw inputs memory files",
         "sidebar" => "agents team list helpers tree rail",
         "editor" => "long prompt compose vim",
@@ -71,7 +73,7 @@ pub(super) fn aliases(action: &str) -> &'static str {
         }
         "settings" => "quiet motion animations gauge theme mouse keys",
         "status" => "doctor daemon runtime health usage cpu memory ram",
-        "detach" => "quit exit leave",
+        "leave" => "detach quit exit",
         _ => "",
     }
 }
@@ -245,7 +247,7 @@ impl App {
                     None => self.begin_mention(true),
                 }
             }
-            "sessions" => {
+            "chats" | "sessions" => {
                 let query = arguments.collect::<Vec<_>>().join(" ");
                 self.overlay = Some(Overlay::Chats(Chats {
                     query: query.clone(),
@@ -317,7 +319,7 @@ impl App {
                 let state = if self.raw { "as written" } else { "rendered" };
                 self.notice = Some(format!("answers shown {state}"));
             }
-            "detach" => self.quit = true,
+            "leave" | "detach" => self.quit = true,
             "shutdown" => self.overlay = Some(Overlay::ConfirmShutdown),
             _ => {}
         }

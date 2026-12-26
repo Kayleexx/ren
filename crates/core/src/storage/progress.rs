@@ -53,14 +53,14 @@ pub(super) fn stalled(turns: &[Turn]) -> Option<String> {
     let halves: usize = repeated.iter().map(|r| if *r { 2 } else { 1 }).sum();
     if repeats >= REPEATS {
         return Some(format!(
-            "stopped: the last {streak} model turns found nothing new, and {repeats} of them \
+            "stopped: the last {streak} steps found nothing new, and {repeats} of them \
              repeated earlier steps or answers"
         ));
     }
     let patience = PATIENCE + progressed;
     (halves >= patience * 2).then(|| {
         format!(
-            "stopped: {streak} model turns in a row added no new evidence (after {progressed} \
+            "stopped: {streak} steps in a row found nothing new (after {progressed} \
              that did, the limit was {patience})"
         )
     })
@@ -118,7 +118,7 @@ mod tests {
                 &format!("further angle {k} brings up {} ideas", k * 13),
             ));
         }
-        assert!(stalled(&thinking).is_some_and(|r| r.contains("no new evidence")));
+        assert!(stalled(&thinking).is_some_and(|r| r.contains("found nothing new")));
         thinking.extend((0..10).map(|_| turn(3, 1, "")));
         assert!(
             stalled(&thinking).is_none(),

@@ -461,11 +461,11 @@ fn the_budget_card_and_an_objective_page_fit_every_size_and_say_what_they_mean()
         "found nothing new",
         "earlier goal",
         "advice, not proof",
-        "cost unknown",
-        "reused from cache",
+        "read and wrote about",
     ] {
         assert!(shown.contains(expected), "{expected}\n{shown}");
     }
+    assert!(!shown.contains("cost"), "{shown}");
     Ok(())
 }
 

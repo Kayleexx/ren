@@ -272,7 +272,7 @@ pub(super) fn told(label: &str, how: Told) -> String {
         "hashed" => ("hash", "hashed"),
         "asked" => ("ask", "asked"),
         "noted:" => ("note:", "noted:"),
-        "recorded" => ("record", "recorded"),
+        "noted" => ("note", "noted"),
         "stopped" => ("stop", "stopped"),
         _ => return said,
     };
@@ -305,8 +305,8 @@ pub(super) fn described(label: &str) -> String {
         "recall_memory" => format!("searched memory for \"{}\"", of("query")),
         "remember" => format!("noted: {}", of("content")),
         "progress" => match arguments["updates"].as_array().map_or(0, Vec::len) {
-            0 | 1 => "recorded progress".to_owned(),
-            n => format!("recorded progress on {n} requirements"),
+            0 | 1 => "noted what is done".to_owned(),
+            n => format!("noted what is done on {n} parts"),
         },
         "stop_helper" => "stopped a helper".to_owned(),
         "web_search" => format!("searched the web for \"{}\"", of("query")),
@@ -517,7 +517,7 @@ fn lens_head(view: &ContextView, theme: &Theme, width: usize) -> Vec<Line<'stati
         Line::from(vec![
             Span::styled(format!("@{}", view.agent), theme.accent),
             Span::styled(
-                format!(" {} model call {} of {}", g.sep, view.call, view.calls),
+                format!(" {} step {} of {}", g.sep, view.call, view.calls),
                 theme.muted,
             ),
         ]),
@@ -533,12 +533,14 @@ fn lens_head(view: &ContextView, theme: &Theme, width: usize) -> Vec<Line<'stati
     ));
     let counted = match view.reported_input {
         Some(measured) => format!(
-            "{measured} input tokens, measured by the provider (window {})",
-            view.budget
+            "given about {}, counted by the provider; it can hold {}",
+            super::kit::words(measured),
+            super::kit::words(view.budget)
         ),
         None => format!(
-            "about {} input tokens, estimated, not measured (window {})",
-            view.estimated, view.budget
+            "given about {}, a rough count; it can hold {}",
+            super::kit::words(view.estimated),
+            super::kit::words(view.budget)
         ),
     };
     lines.extend(
@@ -548,7 +550,10 @@ fn lens_head(view: &ContextView, theme: &Theme, width: usize) -> Vec<Line<'stati
     );
     if let Some(cached) = view.cached_input {
         lines.push(Line::styled(
-            format!("{cached} of them came from the provider's cache"),
+            format!(
+                "{} of them were already with the provider, which is cheaper",
+                super::kit::words(cached)
+            ),
             theme.muted,
         ));
     }
@@ -663,9 +668,9 @@ fn keys(page: &TaskPage, sep: &str) -> String {
     let mut keys = vec!["c what it was given".to_owned()];
     if let Some(kept) = &page.kept {
         let auto = if kept.auto {
-            "a stop redoing"
+            "a stop asking again by itself"
         } else {
-            "a redo by itself"
+            "a ask again by itself when it changes"
         };
         keys.push(auto.to_owned());
     }
@@ -701,7 +706,7 @@ fn keys(page: &TaskPage, sep: &str) -> String {
         for (key, label) in [
             ('p', "pause"),
             ('r', "allow twice as much"),
-            ('y', "confirm"),
+            ('y', "mark it as done"),
         ] {
             if super::objective::steer(objective, run, key).is_some() {
                 let label = if key == 'p' && objective.stop.is_some() {

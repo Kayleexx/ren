@@ -74,7 +74,7 @@ Letters you type are always text, on every screen. Shortcuts use `alt` with a le
 
 If you send a message while a task is working, it waits its turn. To get an answer sooner, type `/now <message>`. The task pauses at its next step, answers you, then carries on. The quick answer is told what the paused task was doing, so you can ask how far it has got. If a message is already waiting, `/now` alone moves it up.
 
-`/sessions` starts a new conversation (first row) or brings back an old one.
+`/chats` starts a new conversation (first row) or brings back an old one.
 
 ### Make and manage agents
 
@@ -91,7 +91,7 @@ If you send a message while a task is working, it waits its turn. To get an answ
 
 On the task page, `alt+p` pauses or resumes, `alt+r` doubles the budget, `alt+e` changes the goal, `alt+s` stops it and `alt+y` confirms the result. Changing one part keeps the work done on the others.
 
-It stops and asks you when it is finished, out of budget or time, waiting for permission, or no longer making progress. With a model on this computer, the token and call limits can rise up to four times while parts keep getting finished. A budget counts tokens, not money.
+It stops and asks you when it is finished, out of budget or time, waiting for permission, or no longer making progress. With a model on this computer, the limits can rise up to four times while parts keep getting finished. A budget counts words read and written, not money. The card shows an estimate of the most it can cost only when your provider publishes the price.
 
 ### Check that an answer still holds
 
@@ -187,7 +187,7 @@ Learning is **off** until you turn it on. Before anything is spent, Ren says whi
 
 - `alt+l` turns it on or off. Turned on, Ren reads each finished task again and writes down facts worth keeping. When nothing else is running it also tidies up its notes.
 - `alt+d` tidies up now. `alt+shift+d` goes through all older tasks; press it again to stop.
-- Online models stop at 20,000 tokens a day. Change it with `ren memory learning --limit 50000`.
+- Online models stop at about 15,000 words a day (20,000 "tokens", the unit providers charge by). Change it with `ren memory learning --limit 50000`, in tokens.
 
 A note belongs to one agent unless you share it. Forgetting also removes it from the backups Ren made before upgrades. The task it came from keeps its own text until you delete that task. Backups you made yourself are not touched.
 
@@ -201,10 +201,10 @@ You can use `uses`, `depends_on`, `verifies_with`, `part_of`, `replaces`, `conne
 
 ### Models and settings
 
-- `/model` changes the model. A key you type is kept in your desktop keyring (needs `secret-tool`). Ren never writes a key to its own files.
+- `/model` changes the model. The one you use now comes first, then the ones you used before, then those that can read files and act. **Show more** lists the rest. Type to search all of them, or type a model's exact name. Prices are shown only when the provider publishes them. A key you type is kept in your computer's password store (the desktop keyring; needs `secret-tool`). Ren never writes a key to its own files.
 - To use your ChatGPT subscription instead of a key, choose **Connect a provider**, then **ChatGPT plan**, on the first screen or later with `/model`. This needs a running desktop keyring. You sign in on OpenAI's own page. At your plan's limit Ren stops and says so; it never switches to a paid key. This is new and has only been tested with a stand-in server so far.
 - To use your Claude plan, install Claude Code, run `claude auth login`, then choose **Connect a provider** and **Claude Code**. Ren starts the app you installed and never sees its sign-in. If the app would use a paid API key instead of your plan, Ren says so and asks first. Only Ren's own tools can be used, so approvals and undo work as usual. It has not been tried with a real plan yet.
-- `/settings` changes the look, the mascot, the keys and the mouse.
+- `/settings` changes the look, the cat, the keys and the mouse.
 - Web pages: paste a link and the agent can read it. To let it search too, run `ren settings --search <address of your SearXNG>`, or `--search tavily` with `TAVILY_API_KEY` set; `--search off` turns it off. Search words leave your computer. `/permissions` turns web access off per agent.
 - `/status` shows what is running and how much memory it uses; `alt+u` there hides or shows the live gauge. `/shutdown` stops the background program.
 

@@ -65,7 +65,7 @@ impl Limit {
             Self::Time => "stopped: the task used its time budget",
             Self::Deadline => "stopped: the deadline passed",
             Self::Unavailable => "stopped: the model server stayed unavailable",
-            Self::Stalled => "stopped: no new information in the last model turns",
+            Self::Stalled => "stopped: no new information in the last steps",
         }
     }
 

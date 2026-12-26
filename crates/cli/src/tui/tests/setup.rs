@@ -123,7 +123,7 @@ fn settings_change_appearance_and_play_never_reaches_the_daemon() -> TestResult 
     let shown = screen(&app, 90, 30)?;
     for expected in [
         "theme",
-        "mascot",
+        "the cat",
         "animations",
         "WHO DOES THE THINKING",
         "privacy",

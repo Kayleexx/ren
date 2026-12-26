@@ -29,6 +29,10 @@ pub(super) fn many<N: std::fmt::Display + PartialEq + From<u8>>(count: N, word: 
     format!("{count} {word}{plural}")
 }
 
+pub(super) fn words(tokens: u64) -> String {
+    format!("{} words", super::objective::grouped(tokens * 3 / 4))
+}
+
 pub(super) fn bar_glyph(theme: &Theme) -> &'static str {
     if theme.unicode { "▌" } else { "|" }
 }

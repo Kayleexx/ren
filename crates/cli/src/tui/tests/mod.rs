@@ -33,6 +33,7 @@ mod setup;
 mod switching;
 mod tasks;
 mod team;
+mod words;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -59,6 +60,7 @@ fn app() -> Result<App, &'static str> {
             script: "/s".into(),
         },
         is_default: true,
+        price: Price::Unknown,
     });
     app.agents = vec![agent("main")?, agent("sora")?];
     app.prefs.everything = true;

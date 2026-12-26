@@ -40,7 +40,7 @@ impl Context {
     pub(crate) async fn resolve(&self) -> Result<WorkspaceView, ClientError> {
         let directory = self.directory()?;
         let request = Request::Resolve { directory };
-        expect_reply!(self.client.call(request).await, Workspace)
+        expect_reply!(self.client.call(request).await, Workspace).map(|view| *view)
     }
 
     /// The workspace, running first-time setup if a person is present to answer it.
