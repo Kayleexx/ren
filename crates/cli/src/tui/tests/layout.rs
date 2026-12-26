@@ -39,6 +39,7 @@ fn renders_draft_memory_offline_and_sanitizes_output() -> TestResult {
             tools: Vec::new(),
             failed: Vec::new(),
             unfinished: Vec::new(),
+            incomplete: false,
         }]),
     }))));
     app.update(Msg::Update(

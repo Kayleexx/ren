@@ -36,6 +36,7 @@ mod learning;
 mod models;
 mod objectives;
 mod outages;
+mod replies;
 mod stalls;
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;

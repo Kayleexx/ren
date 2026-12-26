@@ -35,6 +35,7 @@ pub(super) fn conversation() -> Vec<MessageView> {
         tools: tools.iter().map(|tool| (*tool).to_owned()).collect(),
         failed: Vec::new(),
         unfinished: Vec::new(),
+        incomplete: false,
         report: None,
     };
     vec![

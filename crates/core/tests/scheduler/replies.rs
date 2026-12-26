@@ -1,0 +1,91 @@
+use super::*;
+
+fn words(from: &str) -> String {
+    (0..200)
+        .map(|n| format!("{from}{n}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+async fn said(client: &Client) -> TestResult<Vec<protocol::MessageView>> {
+    match client
+        .call(Request::Conversation {
+            workspace: client.workspace,
+            agent: AgentName::main(),
+        })
+        .await?
+    {
+        Response::Conversation(messages) => Ok(messages),
+        other => Err(format!("{other:?}").into()),
+    }
+}
+
+#[tokio::test]
+async fn a_stopped_reply_keeps_its_words_and_is_never_taken_for_an_answer() -> TestResult {
+    let whole = words("harbour");
+    let script = json!([
+        { "seen": "harbour3", "reply": reply("LEAKED") },
+        { "contains": "write a lot", "word_ms": 20, "reply": reply(&whole) },
+        { "reply": reply("a new answer") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client.submit("main", "write a lot").await?;
+    client.until(run, |r| r.steps.len() == 1).await?;
+    sleep(Duration::from_millis(500)).await;
+    client.call(Request::Cancel { run }).await?;
+
+    let report = client.finished(run).await?;
+    assert_eq!(report.run.status, RunState::Cancelled);
+    assert_eq!(report.run.result, None);
+    let kept = report.incomplete.ok_or("the words are gone")?;
+    assert!(kept.starts_with("harbour0 harbour1 harbour2 harbour3"));
+    assert!(whole.starts_with(&kept) && kept.len() < whole.len());
+
+    let shown = said(&client).await?;
+    let last = shown.last().ok_or("nothing shown")?;
+    assert_eq!((last.incomplete, &last.content), (true, &kept));
+    assert!(shown.iter().rev().skip(1).all(|m| !m.incomplete));
+
+    let next = client.submit("main", "and now?").await?;
+    let report = client.finished(next).await?;
+    assert_eq!(report.run.result.as_deref(), Some("a new answer"));
+    assert_eq!(report.incomplete, None);
+    let notes = client
+        .call(Request::Memories {
+            workspace: client.workspace,
+            query: None,
+            history: true,
+            limit: 50,
+        })
+        .await?;
+    assert!(!format!("{notes:?}").contains("harbour"), "{notes:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_reply_is_saved_while_it_is_written_and_a_restart_starts_it_clean() -> TestResult {
+    let whole = words("lantern");
+    let script = json!([
+        { "contains": "slow one", "word_ms": 20, "times": 1, "reply": reply(&whole) },
+        { "reply": reply("whole answer") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client.submit("main", "slow one").await?;
+    let early = client
+        .until(run, |r| r.incomplete.as_ref().is_some_and(|t| t.len() > 20))
+        .await?;
+    assert!(whole.starts_with(&early.incomplete.unwrap_or_default()));
+    client.runtime.shutdown().await;
+    drop(client);
+
+    let script = json!([{ "reply": reply("whole answer") }]);
+    std::fs::write(fixture.temp.path().join("script.json"), script.to_string())?;
+    let client = fixture.start().await?;
+    let report = client.finished(run).await?;
+    assert_eq!(report.run.result.as_deref(), Some("whole answer"));
+    assert_eq!(report.incomplete, None);
+    assert!(said(&client).await?.iter().all(|m| !m.incomplete));
+    Ok(())
+}

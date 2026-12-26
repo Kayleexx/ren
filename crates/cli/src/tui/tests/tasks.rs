@@ -269,6 +269,7 @@ fn a_repair_is_shown_from_the_record_and_a_redone_helper_is_listed_once() -> Tes
         action,
     };
     let report = protocol::RunReport {
+        incomplete: None,
         edits: Vec::new(),
         kept: None,
         run: parent,

@@ -156,11 +156,16 @@ impl Runtime {
             .inner
             .tasks
             .spawn(Arc::clone(&runtime.inner).watcher());
+        runtime
+            .inner
+            .tasks
+            .spawn(Arc::clone(&runtime.inner).reply_saver());
         Ok(runtime)
     }
 
     /// Stops executing. Unfinished runs stay recorded and resume on the next start.
     pub async fn shutdown(&self) {
+        self.inner.hub.save(&self.inner.store).await;
         self.inner.shutdown.cancel();
         self.inner.tasks.close();
         self.inner.tasks.wait().await;

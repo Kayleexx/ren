@@ -129,6 +129,7 @@ fn download(name: &str, fit: Fit, recommended: bool) -> Download {
 
 fn report(run: protocol::RunView) -> Box<protocol::RunReport> {
     Box::new(protocol::RunReport {
+        incomplete: None,
         edits: Vec::new(),
         kept: None,
         redone: 0,
@@ -179,6 +180,7 @@ fn answered(app: &mut App, answers: &[&str]) {
             tools: Vec::new(),
             failed: Vec::new(),
             unfinished: Vec::new(),
+            incomplete: false,
         })
         .collect();
 }
@@ -304,6 +306,7 @@ fn said(run: RunId, report: Option<protocol::ReportView>) -> MessageView {
         tools: Vec::new(),
         failed: Vec::new(),
         unfinished: Vec::new(),
+        incomplete: false,
     }
 }
 

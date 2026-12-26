@@ -728,6 +728,13 @@ pub(super) fn record_response(
     if changed != 1 {
         return Err(StorageError::Superseded);
     }
+    let run: String = tx.query_row(
+        "SELECT t.run_id FROM model_invocations i JOIN attempts a ON a.id = i.attempt_id
+         JOIN tasks t ON t.id = a.task_id WHERE i.id = ?1",
+        [invocation.to_string()],
+        |row| row.get(0),
+    )?;
+    super::replies::forget(tx, &run)?;
     super::budget::charge(tx, &invocation.to_string())
 }
 

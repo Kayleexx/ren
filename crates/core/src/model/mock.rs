@@ -18,6 +18,8 @@ struct Rule {
     /// Takes this long to answer, so concurrency and interruption can be driven.
     #[serde(default)]
     delay_ms: u64,
+    #[serde(default)]
+    word_ms: u64,
     reply: Reply,
     #[serde(skip)]
     used: AtomicU32,
@@ -92,6 +94,9 @@ impl ModelProvider for MockModel {
             Reply::Response(response) => {
                 for word in response.content.split_inclusive(' ') {
                     draft(word);
+                    if rule.word_ms > 0 {
+                        tokio::time::sleep(std::time::Duration::from_millis(rule.word_ms)).await;
+                    }
                 }
                 Ok(response.clone())
             }

@@ -25,6 +25,7 @@ use std::{
 use tokio::{sync::Notify, time};
 
 const CLOCK: Duration = Duration::from_millis(500);
+const REPLY_SAVED_EVERY: Duration = Duration::from_secs(1);
 const FAILURE_PAUSE: Duration = Duration::from_secs(2);
 
 pub(crate) struct Connected {
@@ -251,9 +252,24 @@ impl Inner {
         }
     }
 
+    pub(crate) async fn reply_saver(self: Arc<Self>) {
+        loop {
+            tokio::select! {
+                () = self.shutdown.cancelled() => return,
+                () = self.hub.written.notified() => {}
+            }
+            self.hub.save(&self.store).await;
+            tokio::select! {
+                () = self.shutdown.cancelled() => return,
+                () = time::sleep(REPLY_SAVED_EVERY) => {}
+            }
+        }
+    }
+
     /// Brings memory in line with storage after a change: stops what ended, tells followers what
     /// needs them, and wakes agents that now have work. Safe to call at any time.
     pub(crate) async fn settle(self: &Arc<Self>) -> Result<(), StorageError> {
+        self.hub.save(&self.store).await;
         let live = self.hub.runs();
         let changed = self
             .store

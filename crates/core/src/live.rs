@@ -1,19 +1,28 @@
 //! In-memory progress of unfinished runs. Never authoritative: storage is.
 
-use protocol::{RunId, RunView, Update};
+use crate::storage::{Store, Written};
+use protocol::{InvocationId, RunId, RunView, Update};
 use std::{
     collections::HashMap,
     sync::{Mutex, MutexGuard, PoisonError},
 };
-use tokio::sync::broadcast;
+use tokio::sync::{Notify, broadcast};
 use tokio_util::sync::CancellationToken;
 
 /// A slow follower beyond this is resynchronized instead of slowing the run.
 const BACKLOG: usize = 256;
 
 #[derive(Debug)]
+struct Reply {
+    invocation: InvocationId,
+    from: usize,
+    saved: usize,
+}
+
+#[derive(Debug)]
 struct Live {
     draft: String,
+    reply: Option<Reply>,
     waiting: Option<String>,
     updates: Option<broadcast::Sender<Update>>,
     cancel: CancellationToken,
@@ -23,6 +32,8 @@ struct Live {
 pub(crate) struct Hub {
     runs: Mutex<HashMap<RunId, Live>>,
     shutdown: CancellationToken,
+    pub(crate) written: Notify,
+    saving: tokio::sync::Mutex<()>,
 }
 
 impl Hub {
@@ -30,6 +41,8 @@ impl Hub {
         Self {
             runs: Mutex::default(),
             shutdown,
+            written: Notify::new(),
+            saving: tokio::sync::Mutex::default(),
         }
     }
 
@@ -41,6 +54,7 @@ impl Hub {
     fn with<T>(&self, run: RunId, action: impl FnOnce(&mut Live) -> T) -> T {
         action(self.lock().entry(run).or_insert_with(|| Live {
             draft: String::new(),
+            reply: None,
             waiting: None,
             updates: None,
             cancel: self.shutdown.child_token(),
@@ -56,9 +70,14 @@ impl Hub {
         self.with(run, |live| {
             match &update {
                 Update::Waiting { reason } => live.waiting.clone_from(reason),
-                Update::Draft { text } => live.draft.push_str(text),
-                Update::DraftDiscarded { .. } => live.draft.clear(),
-                Update::Tool { .. } => live.draft.clear(),
+                Update::Draft { text } => {
+                    live.draft.push_str(text);
+                    self.written.notify_one();
+                }
+                Update::DraftDiscarded { .. } | Update::Tool { .. } => {
+                    live.draft.clear();
+                    live.reply = None;
+                }
                 Update::Blocked { .. } | Update::Finished { .. } => {}
             }
             // An error only means nobody is following.
@@ -66,6 +85,47 @@ impl Hub {
                 let _ = updates.send(update);
             }
         });
+    }
+
+    pub(crate) fn begin_reply(&self, run: RunId, invocation: InvocationId) {
+        self.with(run, |live| {
+            live.reply = Some(Reply {
+                invocation,
+                from: live.draft.len(),
+                saved: 0,
+            });
+        });
+    }
+
+    pub(crate) async fn save(&self, store: &Store) {
+        let _one = self.saving.lock().await;
+        let written = self.unsaved();
+        if written.is_empty() {
+            return;
+        }
+        if let Err(error) = store.call(move |db| db.save_replies(&written)).await {
+            tracing::warn!(%error, "could not save an unfinished reply");
+        }
+    }
+
+    fn unsaved(&self) -> Vec<Written> {
+        let mut runs = self.lock();
+        let parts = runs.iter_mut().filter_map(|(run, live)| {
+            let reply = live.reply.as_mut()?;
+            let text = live.draft.get(reply.from + reply.saved..)?;
+            if text.is_empty() {
+                return None;
+            }
+            let part = Written {
+                run: *run,
+                invocation: reply.invocation,
+                at: reply.saved,
+                text: text.to_owned(),
+            };
+            reply.saved += text.len();
+            Some(part)
+        });
+        parts.collect()
     }
 
     /// What a new follower missed, and every later update, with no gap between them.

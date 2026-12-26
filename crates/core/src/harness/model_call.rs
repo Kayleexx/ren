@@ -182,6 +182,7 @@ impl Harness<'_> {
                     Begin::Stopped(reason) => return failed(reason.to_owned()),
                 };
                 invocation = begun;
+                self.hub.begin_reply(execution.run, invocation);
                 request.answer_directly = directly;
                 if cuts > 0 {
                     ask_for_less(&mut request, self.provider.appends());
@@ -237,6 +238,7 @@ impl Harness<'_> {
                 Ok(response) => return Ok(Generated::Response(invocation, response)),
                 Err(rejected) => rejected,
             };
+            self.hub.save(&self.store).await;
             let uncertain = matches!(error, ModelError::Interrupted(_));
             let reason = self.clean(&error.to_string());
             let why = reason.clone();

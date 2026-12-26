@@ -166,6 +166,8 @@ pub struct MessageView {
     pub failed: Vec<FailedCall>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unfinished: Vec<usize>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete: bool,
     pub report: Option<ReportView>,
 }
 
@@ -468,4 +470,6 @@ pub struct RunReport {
     pub kept: Option<crate::KeptView>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub edits: Vec<EditView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incomplete: Option<String>,
 }

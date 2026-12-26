@@ -37,6 +37,7 @@ fn asked(app: &mut App, risk: Option<&str>) -> Result<Vec<Effect>, Box<dyn std::
         tools: Vec::new(),
         failed: Vec::new(),
         unfinished: Vec::new(),
+        incomplete: false,
     }];
     let approvals = vec![ApprovalView {
         edit: Some(edit(risk)),

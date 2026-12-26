@@ -62,6 +62,7 @@ fn questions_news_and_delegated_work_come_from_records_and_need_a_deliberate_ans
             tools: Vec::new(),
             failed: Vec::new(),
             unfinished: Vec::new(),
+            incomplete: false,
         }]),
         activity: Some(protocol::ActivityView {
             broken: Vec::new(),

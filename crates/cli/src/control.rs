@@ -102,6 +102,12 @@ pub(crate) async fn inspect(context: &Context, run: String) -> Result<(), Client
     if let Some(error) = &report.run.error {
         println!("failed: {}", output::line(error, 300));
     }
+    if let Some(text) = &report.incomplete
+        && !unfinished(report.run.status)
+    {
+        println!("not finished; this was written before it stopped:");
+        println!("{}", output::clean(text));
+    }
     for approval in &report.approvals {
         println!("{}", question(context, approval).await?);
     }

@@ -303,6 +303,7 @@ impl Database {
                      9223372036854775807)",
         )?;
         let mut messages = Vec::new();
+        let mut ended = std::collections::HashSet::new();
         let mut bytes = 0;
         while let Some(row) = rows.next()? {
             let status: String = row.get(1)?;
@@ -344,15 +345,35 @@ impl Database {
             } else {
                 None
             };
+            let status = RunState::parse(&status).ok_or(StorageError::Value(status))?;
+            if super::replies::shown(status)
+                && ended.insert(run)
+                && let Some(mut content) = self.unfinished_reply(run)?
+            {
+                truncate(&mut content, MESSAGE_BYTES);
+                bytes += content.len();
+                messages.push(MessageView {
+                    run,
+                    run_status: status,
+                    role: Role::Assistant,
+                    content,
+                    tools: Vec::new(),
+                    failed: Vec::new(),
+                    unfinished: Vec::new(),
+                    incomplete: true,
+                    report: None,
+                });
+            }
             messages.push(MessageView {
                 report,
                 run,
-                run_status: RunState::parse(&status).ok_or(StorageError::Value(status))?,
+                run_status: status,
                 role: Role::parse(&role).ok_or(StorageError::Value(role))?,
                 content,
                 tools,
                 failed,
                 unfinished,
+                incomplete: false,
             });
         }
         messages.reverse();

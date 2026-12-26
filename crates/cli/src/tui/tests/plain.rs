@@ -1,4 +1,5 @@
 use super::*;
+use crate::tui::tasks::NOT_FINISHED;
 use protocol::{ModelName, SignIn};
 
 fn ended(app: &mut App, run: protocol::RunView, tools: &[&str]) {
@@ -11,6 +12,7 @@ fn ended(app: &mut App, run: protocol::RunView, tools: &[&str]) {
         tools: tools.iter().map(|tool| (*tool).to_owned()).collect(),
         failed: Vec::new(),
         unfinished: Vec::new(),
+        incomplete: false,
     }];
     app.runs = vec![run];
 }
@@ -316,5 +318,34 @@ fn an_agent_with_no_tasks_is_not_greeted_as_an_old_friend() -> TestResult {
     assert!(!screen(&app, 120, 30)?.contains("you're back"));
     app.runs = vec![task(1, "main", RunState::Completed)?];
     assert!(screen(&app, 120, 30)?.contains("you're back"));
+    Ok(())
+}
+
+#[test]
+fn a_stopped_answer_keeps_its_words_and_says_it_is_not_finished() -> TestResult {
+    let mut app = app()?;
+    let run = task(1, "main", RunState::Cancelled)?;
+    ended(&mut app, run.clone(), &[]);
+    app.conversation[0].content = "Venus is the".into();
+    app.conversation[0].incomplete = true;
+    let shown = screen(&app, 100, 30)?;
+    let note = shown.find(NOT_FINISHED).ok_or("no note")?;
+    assert!(note < shown.find("Venus is the").ok_or("no words")?);
+    assert!(
+        shown.contains("Stopped") && !shown.contains("Done"),
+        "{shown}"
+    );
+
+    let mut report = *report(run);
+    report.incomplete = Some("Venus is the".into());
+    app.overlay = Some(Overlay::Task(crate::tui::tasks::TaskPage::new(Box::new(
+        report,
+    ))));
+    let shown = screen(&app, 100, 30)?;
+    assert!(
+        shown.contains(NOT_FINISHED) && shown.contains("Venus is the"),
+        "{shown}"
+    );
+    assert!(!shown.contains("No answer was recorded"), "{shown}");
     Ok(())
 }

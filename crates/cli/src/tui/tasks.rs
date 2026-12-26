@@ -30,6 +30,8 @@ pub(super) fn state(run: &RunView) -> &'static str {
     }
 }
 
+pub(super) const NOT_FINISHED: &str = "not finished; this was written before it stopped";
+
 pub(super) fn undone(run: &RunView) -> bool {
     run.status == RunState::Completed && run.undone > 0 && run.changed == 0
 }
@@ -413,7 +415,16 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
                 (None, None, None) if unfinished(run.status) => {
                     lines.extend(plain("No answer yet.", theme.muted));
                 }
+                (None, None, None) if report.incomplete.is_some() => {}
                 (None, None, None) => lines.extend(plain("No answer was recorded.", theme.muted)),
+            }
+            if let Some(text) = &report.incomplete
+                && !unfinished(run.status)
+            {
+                lines.extend(plain(NOT_FINISHED, theme.attention));
+                for part in markdown::render(theme, text, width, app.raw) {
+                    lines.extend_from_slice(&part.lines[..part.len]);
+                }
             }
             lines.extend(changes::made(theme, &report.edits, width));
             for step in tools.iter().filter(|s| s.status == "needs_resolution") {

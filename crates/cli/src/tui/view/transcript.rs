@@ -2,7 +2,7 @@ use super::{CAT, company, duration, pad_top};
 use crate::output;
 use crate::tui::app::{Anchor, App, elapsed};
 use crate::tui::markdown::Block as Part;
-use crate::tui::tasks::{Told, told};
+use crate::tui::tasks::{NOT_FINISHED, Told, told};
 use crate::tui::theme::{Theme, wrap};
 use crate::tui::{attention, execution, inline, markdown, sidebar, steps};
 use protocol::state::RunState;
@@ -116,6 +116,9 @@ pub(super) fn conversation(
                         .map_or(message.content.as_str(), |(_, said)| said),
                     None => &message.content,
                 };
+                if message.incomplete {
+                    push(&mut lines, NOT_FINISHED, "  ", theme.attention);
+                }
                 if !content.is_empty() {
                     transcript.text(&mut lines);
                     let inner = width.saturating_sub(2);

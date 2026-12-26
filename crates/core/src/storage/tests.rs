@@ -9,6 +9,7 @@ mod graph_bench;
 mod memory;
 mod recall_bench;
 mod repair;
+mod replies;
 mod reports;
 mod sessions;
 

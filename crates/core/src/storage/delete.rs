@@ -61,6 +61,7 @@ fn statements() -> Vec<String> {
     all.extend(
         [
             "session_messages",
+            "unfinished_replies",
             "edits",
             "approvals",
             "repairs",

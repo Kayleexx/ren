@@ -244,6 +244,7 @@ impl Database {
             steps,
             children,
             objective: None,
+            incomplete: self.unfinished_reply(run)?,
         })
     }
 
