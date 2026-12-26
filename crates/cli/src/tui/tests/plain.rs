@@ -276,9 +276,24 @@ fn done_undone_stopped_and_failed_read_differently() -> TestResult {
     ended(&mut app, run.clone(), &[r#"read_file {"path":"a.txt"}"#]);
     assert!(screen(&app, 100, 30)?.contains("Tell me if this changes"));
     run.kept = Some(protocol::Holding::Holds);
-    ended(&mut app, run, &[r#"read_file {"path":"a.txt"}"#]);
+    ended(&mut app, run.clone(), &[r#"read_file {"path":"a.txt"}"#]);
     let shown = screen(&app, 100, 30)?;
     assert!(shown.contains("Watching"), "{shown}");
+
+    run.kept = Some(protocol::Holding::Unproven);
+    ended(&mut app, run, &[r#"edit_file {"path":"a.txt"}"#]);
+    for message in &mut app.conversation {
+        message.failed = vec![protocol::FailedCall {
+            at: 0,
+            why: "the file is read-only".into(),
+        }];
+    }
+    let shown = screen(&app, 100, 30)?;
+    assert!(
+        shown.contains("Done, but no file was changed") && shown.contains("Can't tell if this"),
+        "{shown}"
+    );
+    assert!(!shown.contains("Watching"), "{shown}");
     Ok(())
 }
 

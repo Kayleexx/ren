@@ -669,11 +669,16 @@ pub(super) fn kept_rows(
     }
     if let Some(holding) = kept {
         let eye = if theme.unicode { "◉" } else { "o" };
-        let said = format!(
-            "  {eye} Watching {} {}",
-            theme.glyphs.sep,
-            holding_word(holding)
-        );
+        let said = match holding {
+            Holding::Unproven => {
+                "  Can't tell if this changes: the answer quotes nothing from a file".to_owned()
+            }
+            _ => format!(
+                "  {eye} Watching {} {}",
+                theme.glyphs.sep,
+                holding_word(holding)
+            ),
+        };
         let style = match button {
             Some(_) => theme.attention,
             None => theme.muted,
@@ -709,6 +714,16 @@ pub(super) fn kept_rows(
         .map(|(line, x, width, click)| (first + line, x + 2, width, click))
         .collect();
     (lines, hits)
+}
+
+fn refused_edit(app: &App, run: RunId) -> bool {
+    let messages = app.conversation.iter().filter(|m| m.run == run);
+    messages.into_iter().any(|m| {
+        let failed = m.failed.iter().filter_map(|call| m.tools.get(call.at));
+        failed
+            .into_iter()
+            .any(|tool| tool.starts_with("edit_file") || tool.starts_with("create_file"))
+    })
 }
 
 fn ended(app: &App, theme: &Theme, run: &RunView) -> Option<(String, Style)> {
@@ -751,6 +766,10 @@ fn ended(app: &App, theme: &Theme, run: &RunView) -> Option<(String, Style)> {
                         "{} Ended, but some parts are not done{changed}{undone}",
                         g.alert
                     ),
+                    theme.attention,
+                ),
+                false if run.changed + run.undone == 0 && refused_edit(app, run.id) => (
+                    format!("{} Done, but no file was changed", g.alert),
                     theme.attention,
                 ),
                 false => (
