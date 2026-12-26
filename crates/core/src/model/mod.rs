@@ -19,6 +19,7 @@ pub use openai::OpenAiModel;
 pub use protocol::Role;
 use protocol::{HostedProvider, ModelSettings};
 pub use responses::ChatGptModel;
+pub use transport::KEY_REJECTED;
 
 use serde::{Deserialize, Serialize};
 use std::{future::Future, time::Duration};

@@ -41,6 +41,7 @@ script = [
     {"role": "tool", "contains": "changed paint.txt", "reply": {"response": {"finish_reason": "stop", "content": "painted it"}}},
     {"role": "tool", "contains": "error", "reply": {"response": {"finish_reason": "stop", "content": "left it alone"}}},
     {"role": "tool", "contains": "heliotrope", "reply": use("edit_file", {"path": "paint.txt", "old": "heliotrope", "new": "indigo"})},
+    {"role": "tool", "contains": "vermilion", "reply": use("edit_file", {"path": "paint.txt", "old": "vermilion", "new": "indigo"})},
     {"role": "user", "contains": "repaint", "reply": use("read_file", {"path": "paint.txt"})},
     {"role": "user", "contains": "while-blocked", "reply": {"response": {"finish_reason": "stop", "content": "answered meanwhile"}}},
     {

@@ -68,7 +68,7 @@ use protocol::{
 };
 use ratatui::DefaultTerminal;
 use ratatui::backend::Backend as _;
-use runtime::{credential, secret::Secret};
+use runtime::{credential, model::KEY_REJECTED, secret::Secret};
 use std::{
     io::{self, Write},
     path::{Path, PathBuf},
@@ -682,10 +682,13 @@ async fn connect(
     let endpoint = Endpoint::try_from(preset.endpoint.to_owned()).map_err(|e| invalid(e.into()))?;
     let typed = !key.0.trim().is_empty();
     let app = preset.app();
+    let mut earlier = None;
     let stored = if app.is_some() {
         false
     } else if typed {
         let secret = Secret::new(key.0.trim().to_owned());
+        let found = credential::lookup(credential::PROGRAM, &endpoint).await;
+        earlier = found.ok().flatten();
         credential::store(credential::PROGRAM, &endpoint, &secret)
             .await
             .map_err(|e| invalid(e.to_string()))?;
@@ -711,8 +714,16 @@ async fn connect(
         provider: access.clone(),
         refresh,
     };
-    let list = expect_reply!(client.call(request).await, Models)?;
-    Ok((access, list))
+    let listed = client.call(request).await;
+    if let Err(ClientError::Refused(refused)) = &listed
+        && typed
+        && refused.message.contains(KEY_REJECTED)
+    {
+        credential::put_back(credential::PROGRAM, &access.endpoint, earlier)
+            .await
+            .map_err(|e| invalid(e.to_string()))?;
+    }
+    Ok((access, expect_reply!(listed, Models)?))
 }
 
 async fn sign_in(

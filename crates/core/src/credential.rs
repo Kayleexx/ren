@@ -99,6 +99,15 @@ pub async fn store(
     }
 }
 
+pub async fn put_back(
+    program: &str,
+    endpoint: &Endpoint,
+    earlier: Option<Secret>,
+) -> Result<(), CredentialError> {
+    let earlier = earlier.unwrap_or_else(|| Secret::new(String::new()));
+    store(program, endpoint, &earlier).await
+}
+
 /// `None` when nothing is stored for this endpoint.
 pub async fn lookup(program: &str, endpoint: &Endpoint) -> Result<Option<Secret>, CredentialError> {
     let output = finish(command(program, "lookup", endpoint), None).await?;
@@ -146,6 +155,12 @@ esac
         let found = lookup(program, &one).await?.ok_or("stored key")?;
         assert_eq!(found.expose(), "sk-private");
         assert!(lookup(program, &two).await?.is_none());
+        for (earlier, left) in [(Some(found), Some("sk-private")), (None, None)] {
+            store(program, &one, &Secret::new("sk-mistyped".into())).await?;
+            put_back(program, &one, earlier).await?;
+            let now = lookup(program, &one).await?;
+            assert_eq!(now.as_ref().map(Secret::expose), left);
+        }
         assert!(!fs::read_to_string(dir.path().join("args"))?.contains("sk-private"));
         assert!(matches!(
             lookup("/nonexistent/secret-tool", &one).await,

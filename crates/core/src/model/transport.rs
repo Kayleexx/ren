@@ -6,6 +6,8 @@ use protocol::Endpoint;
 use reqwest::{RequestBuilder, StatusCode, header};
 use std::time::Duration;
 
+pub const KEY_REJECTED: &str = "the provider rejected the API key";
+
 /// Bounds a runaway or hostile server.
 const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 pub(super) const ERROR_CHARS: usize = 400;
@@ -175,7 +177,7 @@ pub(super) fn classify(
     }
     match status {
         StatusCode::UNAUTHORIZED => {
-            terminal("the provider rejected the API key; open /model to set it again")
+            terminal(&format!("{KEY_REJECTED}; open /model to set it again"))
         }
         StatusCode::FORBIDDEN => terminal(
             "this key is not allowed to use this model; check the account or pick another with /model",

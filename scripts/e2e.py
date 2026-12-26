@@ -878,14 +878,14 @@ def stored(text):
 
 def deleting_a_task():
     paint = work / "paint.txt"
-    paint.write_text("heliotrope\nstays\n")
+    paint.write_text("vermilion\nstays\n")
     start("@main")
     send("repaint the shed")
     shows("Yes to all for this task")
     keys("Right")
     enter()
     finished("repaint the shed")
-    copies = lambda: [p for p in (base / "data").rglob("*") if p.is_file() and b"heliotrope" in p.read_bytes()]
+    copies = lambda: [p for p in (base / "data").rglob("*") if p.is_file() and b"vermilion" in p.read_bytes()]
     assert stored("repaint the shed") and copies(), "the task and its saved copy must be there first"
     click_on("activity")
     shows("repaint the shed")
@@ -907,7 +907,7 @@ def deleting_a_task():
     while time.monotonic() < end and (stored("repaint the shed") or copies()):
         time.sleep(0.1)
     assert not stored("repaint the shed"), stored("repaint the shed")
-    assert not copies(), (copies(), stored("heliotrope"))
+    assert not copies(), (copies(), stored("vermilion"))
     assert paint.read_text() == "indigo\nstays\n", "deleting history must not touch the project"
     paint.unlink()
     keys("Escape")
