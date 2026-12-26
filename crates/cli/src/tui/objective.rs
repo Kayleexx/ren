@@ -528,9 +528,7 @@ pub(super) fn card(
         }
     }
     lines.push(Line::default());
-    lines.push(
-        rows.muted("enter start    left/right size    tab check by another agent    esc back"),
-    );
+    lines.push(rows.muted("enter start    left/right size    tab extra check    esc back"));
     if lines.len() > room {
         lines.drain(explained);
         lines.retain(|line| line.width() > 0);
