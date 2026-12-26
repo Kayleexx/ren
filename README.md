@@ -62,7 +62,7 @@ You start on **Home**. **Memory** and **Activity** show up at the top once there
 | **Memory** | What is remembered, how it changed, and how facts connect |
 | **Activity** | Every task, its steps, its helpers and what it cost |
 
-Press `?` any time to see the keys. Press `ctrl+k` to find anything: actions, agents, tasks, notes, files. Type `/` in an empty message box to see the main actions, and keep typing to find any other. The mouse works too.
+Letters you type are always text, on every screen. Shortcuts use `alt` with a letter, such as `alt+s`; the bottom of each screen shows the ones that work there. (On a Mac, turn on "Use Option as Meta key" in your terminal, or click them.) Press `?` any time to see the keys. Press `ctrl+k` to find anything: actions, agents, tasks, notes, files. Type `/` in an empty message box to see the main actions, and keep typing to find any other. The mouse works too.
 
 ### Talk to an agent
 
@@ -79,7 +79,7 @@ If you send a message while a task is working, it waits its turn. To get an answ
 ### Make and manage agents
 
 - `/new sora Help me research storage` creates an agent.
-- Press `↑` on Home (or type `/team`) to see your team: what each one is doing, what it may use and what it remembers. There, `enter` talks, `t` shows tasks, `m` memory, `p` permissions, `e` edits, `+` adds one.
+- Press `↑` on Home (or type `/team`) to see your team: what each one is doing, what it may use and what it remembers. There, `enter` talks, `alt+t` shows tasks, `alt+m` memory, `alt+p` permissions, `alt+e` edits, `+` adds one.
 - `ctrl+t` (or `/sidebar`) opens a side list of agents next to your chat. `/switch` picks another one.
 - `/ask @sora read the config` gives part of your work to Sora. The report comes back to your chat.
 
@@ -89,13 +89,13 @@ If you send a message while a task is working, it waits its turn. To get an answ
 2. Read the card: it says how much the goal may use, and that it may edit files in the project without asking each time. Risky files are still asked about. Pick a size with `left` and `right`, then press `enter`.
 3. Watch it on the task page. It lists what must be true, who is helping, and how much budget is used.
 
-On the task page, `p` pauses or resumes, `r` doubles the budget, `e` changes the goal, `s` stops it and `y` confirms the result. Changing one part keeps the work done on the others.
+On the task page, `alt+p` pauses or resumes, `alt+r` doubles the budget, `alt+e` changes the goal, `alt+s` stops it and `alt+y` confirms the result. Changing one part keeps the work done on the others.
 
 It stops and asks you when it is finished, out of budget or time, waiting for permission, or no longer making progress. With a model on this computer, the token and call limits can rise up to four times while parts keep getting finished. A budget counts tokens, not money.
 
 ### Check that an answer still holds
 
-Finished goals are kept for you. Under any other finished answer that read a file, choose **Tell me if this changes**: press `→` then `enter` on the newest one, or click it. A task's page in **Activity** does the same with `k`.
+Finished goals are kept for you. Under any other finished answer that read a file, choose **Tell me if this changes**: press `→` then `enter` on the newest one, or click it. A task's page in **Activity** does the same with `alt+k`.
 
 Ren watches what the answer read: files right away, web pages about once an hour. It says one of three things:
 
@@ -109,8 +109,8 @@ When a kept answer changes, **Check again** appears under it. With an empty mess
 
 On the task page of a result that is no longer true:
 
-- `r` does it again. The new result replaces the broken one.
-- `a` lets it redo by itself from now on. This only uses a model on your computer, at most 3 times a day for one result, and stops if a redo does not finish.
+- `alt+r` does it again. The new result replaces the broken one.
+- `alt+a` lets it redo by itself from now on. This only uses a model on your computer, at most 3 times a day for one result, and stops if a redo does not finish.
 
 ### Check before you push, or in CI
 
@@ -144,28 +144,28 @@ Ren tells you at the bottom of the screen. Press `ctrl+a` to answer.
 
 - Pick **Yes**, **Always yes** or **No** with `←` `→` and press `enter`, or click one. `esc` decides later.
 - When an agent wants to change a file, you see the change first. The choices are **Yes**, **Yes to all for this task** and **No**.
-- `/activity` lists what needs you, what is running and what finished. `l` puts something off.
-- `/permissions` shows and changes what each agent may do. On a folder outside the project, `a` goes back to asking you.
+- `/activity` lists what needs you, what is running and what finished. Type to search. `alt+l` puts something off.
+- `/permissions` shows and changes what each agent may do. On a folder outside the project, `alt+a` goes back to asking you.
 
 Nothing is approved for you unless you choose it. In `/permissions`, **Edit files** has these settings for each agent:
 
 - **ask me** (the default) shows you every change first.
 - **without asking** edits right away, but stops for risky changes: build files, settings, scripts, anything that looks like a secret, very large changes, or a task that has read web pages.
 - **never** means the agent does not change files.
-- `b` turns on **BYPASS**, which asks about nothing. It shows a warning first and a red label the whole time. It ends when you close the window, switch agent or start a new conversation, and Ren never remembers it.
+- `alt+b` turns on **BYPASS**, which asks about nothing. It shows a warning first and a red label the whole time. It ends when you close the window, switch agent or start a new conversation, and Ren never remembers it.
 
 Whatever you choose, Ren never edits files outside the project, inside `.git`, or that it recognises as holding passwords or keys. It cannot recognise every one. If a file changed after the agent read it, the change is refused and the agent must read it again.
 
-A finished or stopped task that changed files has an **Undo its changes** button (`z` when the task is open). Ren shows what will change and asks first. Files you changed afterwards are left alone, and Ren tells you which. If a newer task changed the same file, it names that task so you can undo it first.
+A finished or stopped task that changed files has an **Undo its changes** button (`alt+z` when the task is open). Ren shows what will change and asks first. Files you changed afterwards are left alone, and Ren tells you which. If a newer task changed the same file, it names that task so you can undo it first.
 
 ### Look at past work
 
 Open **Activity** (or press `ctrl+l` from a chat).
 
 - `/` searches your tasks.
-- `enter` opens one. `d` switches between the answer, the steps and technical details. `c` lists everything the model was given, with long parts shortened.
-- `u` carries on a task that failed or was stopped.
-- `x` deletes a finished task for good, after asking: what you asked, the answer, its steps and helpers, and notes that came only from it. It is also removed from the copies Ren saved before upgrades. Your project files stay as they are. An online model may keep its own copy.
+- `enter` opens one. `alt+d` switches between the answer, the steps and technical details. `alt+c` lists everything the model was given, with long parts shortened.
+- `alt+u` carries on a task that failed or was stopped.
+- `alt+x` deletes a finished task for good, after asking: what you asked, the answer, its steps and helpers, and notes that came only from it. It is also removed from the copies Ren saved before upgrades. Your project files stay as they are. An online model may keep its own copy.
 
 A task ends with one clear line: **Done**, **Undone**, **Stopped** or **It did not finish**, and which files changed.
 
@@ -173,10 +173,10 @@ A task ends with one clear line: **Done**, **Undone**, **Stopped** or **It did n
 
 Open **Memory** with `tab`.
 
-- `a` adds a note. `/` searches.
-- Open a note with `enter`: `e` corrects it, `f` forgets it, `p` shares it or makes it private, `g` shows where it was used.
+- Type to search. `alt+a` adds a note.
+- Open a note with `enter`: `alt+e` corrects it, `alt+f` forgets it, `alt+p` shares it or makes it private, `alt+g` shows where it was used.
 - `left` and `right` switch between **remembered**, **changes** and **connections**.
-- Suggestions wait for you: `y` accepts, `n` rejects. A rejected or forgotten note is not saved again unless you say it again.
+- Suggestions wait for you: `alt+y` accepts, `alt+n` rejects. A rejected or forgotten note is not saved again unless you say it again.
 - A note saves itself only when it uses your own words. Anything taken from a file or thought up by the model is a suggestion.
 - If a note came from a file and the file no longer says it, it shows **source changed** and is not used until the file says it again.
 - A new note that only changes a number ("the garage is 520 cm" after "the garage is 500 cm") takes the place of the old one. If you word it differently, both stay; forget the old one yourself.
@@ -185,13 +185,13 @@ Open **Memory** with `tab`.
 
 Learning is **off** until you turn it on. Before anything is spent, Ren says which model it uses and who pays.
 
-- `l` turns it on or off. Turned on, Ren reads each finished task again and writes down facts worth keeping. When nothing else is running it also tidies up its notes.
-- `d` tidies up now. `D` goes through all older tasks; press it again to stop.
+- `alt+l` turns it on or off. Turned on, Ren reads each finished task again and writes down facts worth keeping. When nothing else is running it also tidies up its notes.
+- `alt+d` tidies up now. `alt+shift+d` goes through all older tasks; press it again to stop.
 - Online models stop at 20,000 tokens a day. Change it with `ren memory learning --limit 50000`.
 
 A note belongs to one agent unless you share it. Forgetting also removes it from the backups Ren made before upgrades. The task it came from keeps its own text until you delete that task. Backups you made yourself are not touched.
 
-**Connections** draws how things relate. Press `a` and write a line like this:
+**Connections** draws how things relate. Press `alt+a` and write a line like this:
 
 ```text
 graph: gateway=Gateway | depends_on | identity=Identity
@@ -206,7 +206,7 @@ You can use `uses`, `depends_on`, `verifies_with`, `part_of`, `replaces`, `conne
 - To use your Claude plan, install Claude Code, run `claude auth login`, then choose **Connect a provider** and **Claude Code**. Ren starts the app you installed and never sees its sign-in. If the app would use a paid API key instead of your plan, Ren says so and asks first. Only Ren's own tools can be used, so approvals and undo work as usual. It has not been tried with a real plan yet.
 - `/settings` changes the look, the mascot, the keys and the mouse.
 - Web pages: paste a link and the agent can read it. To let it search too, run `ren settings --search <address of your SearXNG>`, or `--search tavily` with `TAVILY_API_KEY` set; `--search off` turns it off. Search words leave your computer. `/permissions` turns web access off per agent.
-- `/status` shows what is running and how much memory it uses; `u` there hides or shows the live gauge. `/shutdown` stops the background program.
+- `/status` shows what is running and how much memory it uses; `alt+u` there hides or shows the live gauge. `/shutdown` stops the background program.
 
 To select text with the mouse, hold `shift`, or press `f2` to turn mouse capture off. `ctrl+y` copies an answer or a code block.
 

@@ -23,6 +23,7 @@ mod changes;
 mod composer;
 mod creatures;
 mod layout;
+mod letters;
 mod memory;
 mod mouse;
 mod permissions;
@@ -66,6 +67,10 @@ fn app() -> Result<App, &'static str> {
 
 fn press(app: &mut App, code: KeyCode) -> Vec<Effect> {
     app.update(Msg::Key(KeyEvent::new(code, KeyModifiers::NONE)))
+}
+
+fn alt(app: &mut App, c: char) -> Vec<Effect> {
+    app.update(Msg::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT)))
 }
 
 fn control(app: &mut App, c: char) -> Vec<Effect> {

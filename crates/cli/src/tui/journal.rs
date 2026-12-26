@@ -286,7 +286,15 @@ impl App {
 
     pub(super) fn click(&mut self, click: Click) -> Vec<Effect> {
         match click {
-            Click::Key(code) => self.key(KeyEvent::new(code, KeyModifiers::NONE)),
+            Click::Key(code) => {
+                let letter = matches!(code, KeyCode::Char(c) if c.is_alphabetic());
+                let held = if letter {
+                    KeyModifiers::ALT
+                } else {
+                    KeyModifiers::NONE
+                };
+                self.key(KeyEvent::new(code, held))
+            }
             Click::Act(name) => self.act(name, ""),
             Click::Picker => {
                 self.picker("");

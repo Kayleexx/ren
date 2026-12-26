@@ -400,7 +400,7 @@ fn footer_line(app: &App, theme: &Theme, width: u16) -> (Line<'static>, u16, Str
             "left/right choose {sep} down what happened {sep} enter open {sep} / actions {sep} ? help"
         ),
         View::Work if app.steps.focus.is_some() => {
-            format!("up/down move {sep} enter open {sep} a all {sep} esc leave")
+            format!("up/down move {sep} enter open {sep} alt+a all {sep} esc leave")
         }
         View::Work if app.conversation.is_empty() && app.runs.is_empty() => {
             format!("down picks an example {sep} / actions {sep} ? help {sep} ctrl+d leave")
@@ -411,10 +411,12 @@ fn footer_line(app: &App, theme: &Theme, width: u16) -> (Line<'static>, u16, Str
         View::Work => {
             format!("/ actions {sep} ctrl+k find anything {sep} ? help {sep} ctrl+d leave")
         }
-        View::Memory => format!("{} {sep} ? help", app.memory.keys(sep)),
-        View::Team => format!("{} {sep} ? help", team_keys(app, sep)),
+        View::Memory => held(&format!("{} {sep} ? help", app.memory.keys(sep)), sep),
+        View::Team => held(&format!("{} {sep} ? help", team_keys(app, sep)), sep),
         View::Runs => {
-            format!("up/down task {sep} enter open {sep} s stop {sep} / search {sep} ? help")
+            format!(
+                "up/down task {sep} enter open {sep} type to search {sep} alt+s stop {sep} ? help"
+            )
         }
     };
     let mouse = format!(
@@ -477,12 +479,32 @@ fn footer_targets(app: &App, theme: &Theme, area: Rect, start: u16, keys: &str) 
             at += sep.chars().count() as u16;
         }
         let width = hint.chars().count() as u16;
+        let hint = hint.strip_prefix(HOLD).unwrap_or(hint);
         let key = hint.split(' ').next().unwrap_or("");
+        let key = key.strip_prefix("alt+").unwrap_or(key);
         if let Some(click) = hint_click(app, key) {
             theme.target(Rect::new(at, area.y, width, 1), click);
         }
         at += width;
     }
+}
+
+const HOLD: &str = "hold alt: ";
+
+pub(super) fn held(keys: &str, sep: &str) -> String {
+    let sep = format!(" {sep} ");
+    let lettered = |hint: &&str| {
+        let mut key = hint.split(' ').next().unwrap_or_default().chars();
+        key.next().is_some_and(char::is_alphabetic) && key.next().is_none()
+    };
+    let (letters, others): (Vec<&str>, Vec<&str>) = keys.split(&sep).partition(lettered);
+    let letters = (!letters.is_empty()).then(|| format!("{HOLD}{}", letters.join(&sep)));
+    let others = (!others.is_empty()).then(|| others.join(&sep));
+    others
+        .into_iter()
+        .chain(letters)
+        .collect::<Vec<_>>()
+        .join(&sep)
 }
 
 fn highlighted(theme: &Theme, keys: &str) -> Vec<Span<'static>> {

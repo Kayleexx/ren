@@ -198,7 +198,7 @@ fn list(
         let next = found.get(position + 1).map(Listed::group);
         if matches!(item, Listed::Need { .. }) && next != Some(group) {
             spots.push((lines.len(), Click::Key(KeyCode::Char('l'))));
-            lines.push(Line::styled("    enter open, l later", theme.muted));
+            lines.push(Line::styled("    enter open, alt+l later", theme.muted));
         }
     }
     if found.is_empty() {

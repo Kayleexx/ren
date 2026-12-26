@@ -187,8 +187,8 @@ pub(super) fn note(
         sheet.gap();
         sheet.say(what, theme.attention);
         let keys = match page.held.filter(|(_, held, _)| *held == note.id) {
-            Some((_, _, true)) => "accepted    u undo    any other key saves it",
-            Some((_, _, false)) => "rejected    u undo    any other key saves it",
+            Some((_, _, true)) => "accepted    alt+u undo    any other key saves it",
+            Some((_, _, false)) => "rejected    alt+u undo    any other key saves it",
             None => "y accept    n reject",
         };
         sheet.say(keys, theme.attention);
@@ -216,7 +216,8 @@ pub(super) fn note(
         "make private"
     };
     sheet.gap();
-    let actions = format!("e correct   f forget   p {sharing}   u how important   t topics");
+    let actions =
+        format!("hold alt: e correct   f forget   p {sharing}   u how important   t topics");
     if Span::raw(actions.as_str()).width() <= width {
         sheet.say(&actions, theme.muted);
     } else {

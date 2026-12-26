@@ -35,7 +35,18 @@ impl Steps {
         self.open.contains(&group)
     }
 
-    pub(super) fn handle(&mut self, code: KeyCode, control: bool) -> bool {
+    pub(super) fn all(&mut self) -> bool {
+        if self.focus.is_some() {
+            if self.open.len() >= self.groups.get() {
+                self.open.clear();
+            } else {
+                self.open.extend(0..self.groups.get());
+            }
+        }
+        self.focus.is_some()
+    }
+
+    pub(super) fn handle(&mut self, code: KeyCode) -> bool {
         let Some(at) = self.focus else {
             return false;
         };
@@ -52,13 +63,6 @@ impl Steps {
             }
             KeyCode::Left => {
                 self.open.remove(&at);
-            }
-            KeyCode::Char('a') if !control => {
-                if self.open.len() > last {
-                    self.open.clear();
-                } else {
-                    self.open.extend(0..=last);
-                }
             }
             KeyCode::Esc => self.focus = None,
             _ => {
@@ -332,13 +336,13 @@ mod tests {
         steps.groups.set(3);
         steps.toggle_mode();
         assert_eq!(steps.focus, Some(2));
-        assert!(steps.handle(KeyCode::Up, false) && steps.focus == Some(1));
-        assert!(steps.handle(KeyCode::Enter, false) && steps.is_open(1) && !steps.is_open(2));
-        assert!(steps.handle(KeyCode::Enter, false) && !steps.is_open(1));
-        assert!(steps.handle(KeyCode::Char('a'), false));
+        assert!(steps.handle(KeyCode::Up) && steps.focus == Some(1));
+        assert!(steps.handle(KeyCode::Enter) && steps.is_open(1) && !steps.is_open(2));
+        assert!(steps.handle(KeyCode::Enter) && !steps.is_open(1));
+        assert!(steps.all());
         assert!((0..3).all(|n| steps.is_open(n)));
-        assert!(steps.handle(KeyCode::Down, false) && steps.focus == Some(2));
-        assert!(!steps.handle(KeyCode::Char('x'), false) && steps.focus.is_none());
-        assert!(!steps.handle(KeyCode::Down, false));
+        assert!(steps.handle(KeyCode::Down) && steps.focus == Some(2));
+        assert!(!steps.handle(KeyCode::Char('x')) && steps.focus.is_none());
+        assert!(!steps.handle(KeyCode::Down));
     }
 }

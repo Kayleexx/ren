@@ -37,7 +37,7 @@ fn memory_changes_name_the_revision_on_screen_and_forgetting_needs_enter() -> Te
 
     press(&mut app, KeyCode::Enter);
     assert!(screen(&app, 100, 30)?.contains("you wrote this"));
-    press(&mut app, KeyCode::Char('e'));
+    alt(&mut app, 'e');
     type_text(&mut app, "!");
     let sent = press(&mut app, KeyCode::Enter);
     assert!(
@@ -48,7 +48,7 @@ fn memory_changes_name_the_revision_on_screen_and_forgetting_needs_enter() -> Te
     // Nothing on screen changes until the daemon has answered.
     assert!(!screen(&app, 100, 30)?.contains("SQLite]0;x!"));
 
-    let asked = press(&mut app, KeyCode::Char('p'));
+    let asked = alt(&mut app, 'p');
     assert!(change(&asked).is_none(), "sharing is confirmed first");
     let shared = press(&mut app, KeyCode::Enter);
     assert!(matches!(
@@ -57,10 +57,10 @@ fn memory_changes_name_the_revision_on_screen_and_forgetting_needs_enter() -> Te
     ));
 
     // Neither pasted text nor any other key confirms forgetting.
-    press(&mut app, KeyCode::Char('f'));
+    alt(&mut app, 'f');
     assert!(change(&app.update(Msg::Paste("\ny\n".to_owned()))).is_none());
-    assert!(change(&press(&mut app, KeyCode::Char('y'))).is_none());
-    press(&mut app, KeyCode::Char('f'));
+    assert!(change(&alt(&mut app, 'y')).is_none());
+    alt(&mut app, 'f');
     assert!(screen(&app, 100, 30)?.contains("Forget this?"));
     let gone = press(&mut app, KeyCode::Enter);
     assert!(matches!(
@@ -90,11 +90,11 @@ fn memory_search_and_review_stay_in_the_view() -> TestResult {
     remembered(&mut app, MemoryStatus::Proposed)?;
     press(&mut app, KeyCode::Enter);
     assert!(screen(&app, 80, 30)?.contains("y accept"));
-    assert!(change(&press(&mut app, KeyCode::Char('y'))).is_none());
+    assert!(change(&alt(&mut app, 'y')).is_none());
     assert!(screen(&app, 80, 30)?.contains("u undo"));
-    assert!(change(&press(&mut app, KeyCode::Char('u'))).is_none());
+    assert!(change(&alt(&mut app, 'u')).is_none());
     assert!(screen(&app, 80, 30)?.contains("y accept"), "undone");
-    assert!(change(&press(&mut app, KeyCode::Char('n'))).is_none());
+    assert!(change(&alt(&mut app, 'n')).is_none());
     assert!(screen(&app, 80, 30)?.contains("rejected"));
     // Escape steps back out: the note, then the search, then the view.
     let rejected = press(&mut app, KeyCode::Esc);
@@ -203,7 +203,7 @@ fn connections_never_act_on_a_note_they_do_not_show() -> TestResult {
     press(&mut app, KeyCode::Right);
     press(&mut app, KeyCode::Enter);
     assert_eq!(app.memory.open, None);
-    press(&mut app, KeyCode::Char('f'));
+    alt(&mut app, 'f');
     assert!(!app.memory.confirming);
 
     press(&mut app, KeyCode::Left);
@@ -222,7 +222,7 @@ fn a_narrow_window_shows_the_note_being_written() -> TestResult {
     app.show(View::Memory);
     remembered(&mut app, MemoryStatus::Current)?;
     screen(&app, 48, 20)?;
-    press(&mut app, KeyCode::Char('a'));
+    alt(&mut app, 'a');
     type_text(&mut app, "written blind");
     let shown = screen(&app, 48, 20)?;
     assert!(shown.contains("written blind"), "{shown}");
@@ -235,8 +235,8 @@ fn a_filtered_list_says_how_to_come_back_and_a_note_answers_the_help_key() -> Te
     app.show(View::Memory);
     app.update(Msg::Tick);
     remembered(&mut app, MemoryStatus::Current)?;
-    press(&mut app, KeyCode::Char('v'));
-    press(&mut app, KeyCode::Char('v'));
+    alt(&mut app, 'v');
+    alt(&mut app, 'v');
     let narrowed = screen(&app, 100, 30)?;
     assert!(narrowed.contains("esc shows all"), "{narrowed}");
     press(&mut app, KeyCode::Esc);
@@ -265,7 +265,7 @@ fn a_short_screen_still_lists_the_notes() -> TestResult {
     let shown = screen(&app, 34, 12)?;
     assert!(shown.contains("The database is"), "{shown}");
     assert!(shown.contains("1 to review"), "{shown}");
-    assert!(shown.contains("y n"), "{shown}");
+    assert!(shown.contains("alt+y/n"), "{shown}");
     Ok(())
 }
 
@@ -291,7 +291,7 @@ fn the_connections_date_is_typed_as_a_date() -> TestResult {
     remembered(&mut app, MemoryStatus::Current)?;
     app.memory.go(crate::tui::memory::Mode::Connections);
 
-    press(&mut app, KeyCode::Char('t'));
+    alt(&mut app, 't');
     let asked = screen(&app, 120, 30)?;
     assert!(asked.contains("When was it true?"), "{asked}");
     type_text(&mut app, "yesterdy");
@@ -299,13 +299,13 @@ fn the_connections_date_is_typed_as_a_date() -> TestResult {
     let refused = screen(&app, 120, 30)?;
     assert!(refused.contains("Try yesterday"), "{refused}");
 
-    press(&mut app, KeyCode::Char('t'));
+    alt(&mut app, 't');
     type_text(&mut app, "2024-02-29");
     press(&mut app, KeyCode::Enter);
     let shown = screen(&app, 120, 30)?;
     assert!(shown.contains("As of 2024-02-29"), "{shown}");
 
-    press(&mut app, KeyCode::Char('t'));
+    alt(&mut app, 't');
     press(&mut app, KeyCode::Down);
     assert!(
         matches!(&app.memory.typing, Some((_, text)) if text == "yesterday"),

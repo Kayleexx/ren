@@ -141,10 +141,7 @@ fn a_long_change_scrolls_above_its_buttons_and_auto_says_why_it_stopped() -> Tes
     }
     let shown = screen(&app, 80, 24)?;
     assert!(shown.contains("line 59") && shown.contains("Yes to all for this task"));
-    assert_eq!(
-        decided(&press(&mut app, KeyCode::Char('d'))),
-        Some(Decision::Deny)
-    );
+    assert_eq!(decided(&alt(&mut app, 'd')), Some(Decision::Deny));
     Ok(())
 }
 
@@ -189,7 +186,7 @@ fn bypass_takes_a_warning_and_a_choice_and_stays_labelled_until_it_ends() -> Tes
     at_edit_row(&mut app);
     let shown = screen(&app, 100, 30)?;
     assert!(shown.contains(" without asking [ask me] never "), "{shown}");
-    assert!(press(&mut app, KeyCode::Char('b')).is_empty());
+    assert!(alt(&mut app, 'b').is_empty());
     let shown = screen(&app, 80, 24)?;
     assert!(shown.contains("Turn on BYPASS for @main?"), "{shown}");
     assert!(shown.contains("left/right, then enter"), "{shown}");
@@ -200,7 +197,7 @@ fn bypass_takes_a_warning_and_a_choice_and_stays_labelled_until_it_ends() -> Tes
     assert!(!app.bypassing(), "the first choice keeps asking");
 
     at_edit_row(&mut app);
-    press(&mut app, KeyCode::Char('b'));
+    alt(&mut app, 'b');
     press(&mut app, KeyCode::Right);
     press(&mut app, KeyCode::Right);
     let effects = press(&mut app, KeyCode::Enter);
@@ -274,17 +271,17 @@ fn a_finished_task_offers_undo_and_says_what_was_left_alone() -> TestResult {
     app.open(run.id, false);
     app.update(Msg::Opened(Ok(page)));
     assert!(screen(&app, 80, 24)?.contains("FILES IT CHANGED"));
-    assert!(press(&mut app, KeyCode::Char('z')).is_empty());
+    assert!(alt(&mut app, 'z').is_empty());
     let shown = screen(&app, 80, 24)?;
     assert!(
         shown.contains("WILL BE DELETED") && shown.contains("src/made.rs"),
         "{shown}"
     );
-    assert!(press(&mut app, KeyCode::Char('z')).is_empty());
+    assert!(alt(&mut app, 'z').is_empty());
     assert!(press(&mut app, KeyCode::Enter).is_empty());
     press(&mut app, KeyCode::Esc);
     assert!(matches!(app.overlay, Some(Overlay::Task(_))));
-    press(&mut app, KeyCode::Char('z'));
+    alt(&mut app, 'z');
     press(&mut app, KeyCode::Left);
     press(&mut app, KeyCode::Right);
     let effects = press(&mut app, KeyCode::Enter);
@@ -310,7 +307,7 @@ fn bypass_set_in_another_window_is_labelled_here_too() -> TestResult {
     at_edit_row(&mut app);
     let shown = screen(&app, 100, 30)?;
     assert!(shown.contains("BYPASS ON in another window"), "{shown}");
-    press(&mut app, KeyCode::Char('b'));
+    alt(&mut app, 'b');
     assert!(!app.bypassing() && matches!(app.overlay, Some(Overlay::Permissions(_))));
 
     app.overlay = None;
@@ -342,9 +339,6 @@ fn an_answer_that_cannot_be_sent_leaves_the_question_open() -> TestResult {
     }
     assert!(screen(&app, 100, 30)?.contains("lost touch"));
     app.offline = false;
-    assert_eq!(
-        decided(&press(&mut app, KeyCode::Char('o'))),
-        Some(Decision::AllowOnce)
-    );
+    assert_eq!(decided(&alt(&mut app, 'o')), Some(Decision::AllowOnce));
     Ok(())
 }

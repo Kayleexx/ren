@@ -118,14 +118,14 @@ fn word(tool: &str, choice: Permission) -> &'static str {
 
 fn editing(permission: Permission, bypass: Option<bool>, chosen: bool) -> &'static str {
     match (permission, bypass, chosen) {
-        (_, Some(true), true) => "BYPASS ON: nothing is asked. Press b to turn it off.",
+        (_, Some(true), true) => "BYPASS ON: nothing is asked. Press alt+b to turn it off.",
         (_, Some(true), false) => "BYPASS ON: nothing is asked.",
         (Permission::Ask, Some(_), true) => {
-            "Shows you each change and asks first. b: bypass, never ask"
+            "Shows you each change and asks first. alt+b: bypass, never ask"
         }
         (Permission::Ask, ..) => "Shows you each change and asks first.",
         (Permission::Allow, Some(_), true) => {
-            "Edits without asking; stops at risky ones. b: bypass, never ask"
+            "Edits without asking; stops at risky ones. alt+b: bypass, never ask"
         }
         (Permission::Allow, ..) => "Edits without asking; stops at risky ones.",
         (Permission::Deny, ..) => "Never changes files.",

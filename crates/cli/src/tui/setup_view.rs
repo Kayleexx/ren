@@ -95,7 +95,7 @@ fn footer(setup: &Setup, theme: &Theme, width: u16, first: bool) -> Line<'static
     let (hint, action) = match &setup.step {
         Step::Models { .. } => (
             format!(
-                "{} select {sep} / search {sep} r rescan {sep} f refresh list",
+                "{} select {sep} / search {sep} alt+r look again {sep} alt+f refresh list",
                 g.arrows
             ),
             "enter choose",
@@ -104,7 +104,7 @@ fn footer(setup: &Setup, theme: &Theme, width: u16, first: bool) -> Line<'static
         Step::Downloading { .. } => ("esc cancel download".to_owned(), ""),
         Step::Verifying | Step::Saving => ("esc back".to_owned(), ""),
         Step::Confirm(_) => (
-            format!("d details {sep} esc choose another model"),
+            format!("alt+d details {sep} esc choose another model"),
             "enter start",
         ),
         Step::Folder { .. } => (
@@ -125,7 +125,7 @@ fn footer(setup: &Setup, theme: &Theme, width: u16, first: bool) -> Line<'static
             "enter continue",
         ),
         Step::Plan { waiting: true, .. } => {
-            (format!("c copy the sign-in link {sep} esc cancel"), "")
+            (format!("alt+c copy the sign-in link {sep} esc cancel"), "")
         }
         Step::Plan { .. } => ("esc back".to_owned(), "enter continue with ChatGPT"),
         Step::Hosted { .. } => (
@@ -473,7 +473,7 @@ fn step_lines(
                 lines.extend(text(now, Style::new(), width));
                 if address.is_some() {
                     lines.extend(text(
-                        "No browser opened? Press c to copy the link, and open it on this computer.",
+                        "No browser opened? Press alt+c to copy the link, and open it on this computer.",
                         theme.muted,
                         width,
                     ));

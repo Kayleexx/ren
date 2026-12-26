@@ -7,7 +7,7 @@ fn team_acts_on_the_chosen_agent() -> TestResult {
     app.view = View::Team;
     // A free agent is talked to.
     assert!(screen(&app, 120, 40)?.contains("enter talk"));
-    press(&mut app, KeyCode::Char('s'));
+    alt(&mut app, 's');
     assert!(app.overlay.is_none());
     press(&mut app, KeyCode::Down);
     for (width, height) in [(120, 40), (80, 24)] {
@@ -17,14 +17,14 @@ fn team_acts_on_the_chosen_agent() -> TestResult {
             "{shown}"
         );
     }
-    let effects = press(&mut app, KeyCode::Char('s'));
+    let effects = alt(&mut app, 's');
     assert!(matches!(effects.as_slice(), [Effect::Open(_)]));
     app.update(Msg::Opened(Ok(report(app.runs[0].clone()))));
     assert!(matches!(&app.overlay, Some(Overlay::Task(page)) if page.confirming));
     press(&mut app, KeyCode::Esc);
     press(&mut app, KeyCode::Esc);
     app.view = View::Team;
-    press(&mut app, KeyCode::Char('t'));
+    alt(&mut app, 't');
     assert!(screen(&app, 80, 24)?.contains("@sora"));
     Ok(())
 }
@@ -36,7 +36,7 @@ fn the_team_profile_shows_model_access_and_only_its_own_actions() -> TestResult 
     assert!(effects.iter().any(
         |e| matches!(e, Effect::Permissions { agent, change: None } if agent.as_str() == "main")
     ));
-    assert!(press(&mut app, KeyCode::Char('x')).is_empty(), "asked once");
+    assert!(alt(&mut app, 'x').is_empty(), "asked once");
     let rule = |tool: &str, permission| protocol::PermissionView {
         tool: tool.into(),
         permission,
@@ -81,9 +81,9 @@ fn the_team_profile_shows_model_access_and_only_its_own_actions() -> TestResult 
         !short.contains("127.0.0.1") && !short.contains("ollama"),
         "{short}"
     );
-    press(&mut app, KeyCode::Char('d'));
+    alt(&mut app, 'd');
     assert!(screen(&app, 120, 40)?.contains("http://127.0.0.1:11434/v1"));
-    press(&mut app, KeyCode::Char('d'));
+    alt(&mut app, 'd');
     for (width, height) in [(30, 9), (60, 22), (100, 30), (300, 70)] {
         screen(&app, width, height)?;
     }
@@ -318,7 +318,7 @@ fn a_creature_can_be_chosen_for_a_new_agent_and_changed_later() -> TestResult {
         if avatar.creature == 1 && avatar.valid())));
     press(&mut app, KeyCode::Esc);
     press(&mut app, KeyCode::Down);
-    press(&mut app, KeyCode::Char('e'));
+    alt(&mut app, 'e');
     assert!(screen(&app, 110, 30)?.contains("edit agent"));
     press(&mut app, KeyCode::Char('!'));
     let effects = press(&mut app, KeyCode::Enter);

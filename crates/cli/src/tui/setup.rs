@@ -535,6 +535,15 @@ impl Setup {
             )
     }
 
+    pub(super) fn look_for(&mut self, letter: char) -> bool {
+        let Step::Models { index } = &mut self.step else {
+            return false;
+        };
+        *index = 0;
+        self.search = Some(letter.to_string());
+        true
+    }
+
     pub(super) fn paste(&mut self, text: &str) {
         match &mut self.step {
             Step::Form { values, field } => values[*field].push_str(text.trim()),
@@ -835,7 +844,7 @@ impl Setup {
             }
             Item::Download(_) if !self.running.contains(&ServerKind::Ollama) => {
                 self.error = Some(
-                    "Downloads go through Ollama. Install and start it yourself, then press r."
+                    "Downloads go through Ollama. Install and start it yourself, then press alt+r."
                         .to_owned(),
                 );
             }

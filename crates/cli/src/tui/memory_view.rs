@@ -139,7 +139,7 @@ fn introduction(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
         lines.push(Line::default());
     }
     lines.push(Line::styled("Nothing remembered yet.", theme.strong));
-    let about = "Finished tasks are remembered here. Add facts yourself, or press l to let Ren pick them out.";
+    let about = "Finished tasks are remembered here. Add facts yourself, or press alt+l to let Ren pick them out.";
     lines.extend(
         wrap(about, width)
             .into_iter()
@@ -226,8 +226,8 @@ fn summary(theme: &Theme, page: &MemoryPage, width: usize) -> Option<Line<'stati
     let learning = view.mode != protocol::LearningMode::Off;
     let parts = [
         (proposals > 0).then(|| format!("{} {proposals} to review", g.alert)),
-        (learning && view.review_first).then(|| "y n to review".to_owned()),
-        (learning && view.dreaming).then(|| "tidying up, D stops".to_owned()),
+        (learning && view.review_first).then(|| "alt+y/n".to_owned()),
+        (learning && view.dreaming).then(|| "tidying up, alt+d stops".to_owned()),
         view.last_error
             .as_deref()
             .map(|problem| format!("problem: {}", fit(problem, width / 2, g.ellipsis))),
@@ -306,7 +306,7 @@ fn list(theme: &Theme, page: &MemoryPage, frame: &mut Frame<'_>, area: Rect) {
     let mode_row = foot.len();
     foot.push(Line::from(modes));
     if let Some(view) = page.loaded.as_ref().map(|l| &l.learning) {
-        let text = format!("  automatic learning {} {} l", learns(view.mode), g.sep);
+        let text = format!("  automatic learning {} {} alt+l", learns(view.mode), g.sep);
         foot.push(Line::styled(fit(&text, width, g.ellipsis), theme.muted));
         let cost = match (view.hosted, view.mode) {
             (_, protocol::LearningMode::Off) => None,
@@ -319,9 +319,9 @@ fn list(theme: &Theme, page: &MemoryPage, frame: &mut Frame<'_>, area: Rect) {
         };
         if view.mode != protocol::LearningMode::Off {
             let (keys, told) = if view.review_first {
-                ("y n", "  review these first".to_owned())
+                ("alt+y/n", "  review these first".to_owned())
             } else if view.dreaming {
-                ("D stops", "  tidying up".to_owned())
+                ("alt+d stops", "  tidying up".to_owned())
             } else {
                 let told = match view.last_dream {
                     Some(at) => {
@@ -329,7 +329,7 @@ fn list(theme: &Theme, page: &MemoryPage, frame: &mut Frame<'_>, area: Rect) {
                     }
                     None => "  not tidied up yet".to_owned(),
                 };
-                ("d tidies up", told)
+                ("alt+d tidies up", told)
             };
             let text = format!("{told} {} {keys}", g.sep);
             foot.push(Line::styled(fit(&text, width, g.ellipsis), theme.muted));
@@ -650,9 +650,9 @@ fn detail(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
                     }
                     let chips = [
                         ("follow ↵", KeyCode::Enter),
-                        ("source g", KeyCode::Char('g')),
-                        ("ask an agent q", KeyCode::Char('q')),
-                        ("back b", KeyCode::Char('b')),
+                        ("source alt+g", KeyCode::Char('g')),
+                        ("ask an agent alt+q", KeyCode::Char('q')),
+                        ("back alt+b", KeyCode::Char('b')),
                     ];
                     let mut spans = vec![Span::raw("  ")];
                     let mut at = 2u16;
@@ -684,7 +684,7 @@ fn detail(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
                     "Graph query limit reached. Narrow the search or use Memory notes."
                 } else {
                     if graph.next.is_some() {
-                        "Older links exist · o shows them"
+                        "Older links exist · alt+o shows them"
                     } else {
                         "Showing a bounded neighborhood"
                     }

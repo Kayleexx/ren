@@ -117,7 +117,7 @@ fn questions_news_and_delegated_work_come_from_records_and_need_a_deliberate_ans
     assert!(control(&mut app, 'd').is_empty() && app.quit);
     app.quit = false;
     control(&mut app, 'a');
-    let effects = press(&mut app, KeyCode::Char('o'));
+    let effects = alt(&mut app, 'o');
     assert!(matches!(
         effects.as_slice(),
         [Effect::Send(Request::Decide { operation: id, decision: protocol::Decision::AllowOnce })]
@@ -317,7 +317,7 @@ fn an_answer_only_ever_applies_to_the_request_on_screen() -> TestResult {
         activity: Some(replaced),
     }))));
     assert!(app.overlay.is_none());
-    let effects = press(&mut app, KeyCode::Char('o'));
+    let effects = alt(&mut app, 'o');
     assert!(!effects.iter().any(|e| matches!(e, Effect::Send(_))));
     Ok(())
 }
@@ -445,7 +445,7 @@ fn something_put_off_stays_listed_survives_a_restart_and_is_never_answered() -> 
     app.act("activity", "/activity");
     let shown = screen(&app, 100, 30)?;
     assert!(shown.contains("NEEDS YOU"), "{shown}");
-    let effects = press(&mut app, KeyCode::Char('l'));
+    let effects = alt(&mut app, 'l');
     assert!(
         effects.iter().all(|e| matches!(e, Effect::Open(_))),
         "{effects:?}"
@@ -461,13 +461,13 @@ fn something_put_off_stays_listed_survives_a_restart_and_is_never_answered() -> 
     reopened.attention.apply(Some(view(vec![question.clone()])));
     assert_eq!(reopened.attention.needs(), 0);
     reopened.act("activity", "/activity");
-    let effects = press(&mut reopened, KeyCode::Char('l'));
+    let effects = alt(&mut reopened, 'l');
     assert!(
         effects.iter().all(|e| matches!(e, Effect::Open(_))),
         "{effects:?}"
     );
     assert_eq!(reopened.attention.needs(), 1);
-    press(&mut reopened, KeyCode::Char('l'));
+    alt(&mut reopened, 'l');
     reopened.attention.apply(Some(view(Vec::new())));
     reopened.attention.apply(Some(view(vec![question])));
     assert_eq!(
@@ -559,14 +559,11 @@ fn a_denied_folder_can_be_set_back_to_asking() -> TestResult {
             permission: protocol::Permission::Deny,
         }]);
     }
-    assert!(
-        press(&mut app, KeyCode::Char('a')).is_empty(),
-        "not on the agent row"
-    );
+    assert!(alt(&mut app, 'a').is_empty(), "not on the agent row");
     press(&mut app, KeyCode::Down);
     let shown = screen(&app, 100, 30)?;
     assert!(shown.contains("Press a to be asked again"), "{shown}");
-    let sent = press(&mut app, KeyCode::Char('a'));
+    let sent = alt(&mut app, 'a');
     assert!(matches!(
         sent.as_slice(),
         [Effect::Permissions { change: Some((tool, protocol::Permission::Ask)), .. }]

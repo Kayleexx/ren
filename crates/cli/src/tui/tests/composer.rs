@@ -337,7 +337,7 @@ fn ctrl_u_and_ctrl_w_erase_in_every_single_line_field() -> Result<(), Box<dyn st
     assert!(matches!(&app.overlay, Some(Overlay::YourName(name)) if name.is_empty()));
     app.overlay = None;
     app.view = View::Memory;
-    press(&mut app, KeyCode::Char('a'));
+    alt(&mut app, 'a');
     type_text(&mut app, "naïve words here");
     control(&mut app, 'w');
     let typed = |app: &App| app.memory.typing.as_ref().map(|(_, text)| text.clone());

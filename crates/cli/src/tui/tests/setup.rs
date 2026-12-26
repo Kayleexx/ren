@@ -469,7 +469,7 @@ fn a_chatgpt_plan_is_joined_by_signing_in_and_named_on_every_screen() -> TestRes
     app.update(Msg::SigningIn("https://auth.example/x".to_owned()));
     assert!(screen(&app, 100, 36)?.contains("Finish signing in in your browser"));
     assert!(matches!(
-        press(&mut app, KeyCode::Char('c')).as_slice(),
+        alt(&mut app, 'c').as_slice(),
         [Effect::Copy(link)] if link == "https://auth.example/x"
     ));
     app.update(Msg::Listed(Err(ClientError::Timeout)));

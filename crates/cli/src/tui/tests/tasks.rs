@@ -43,7 +43,7 @@ fn history_opens_a_finished_task_and_status_is_a_screen() -> TestResult {
     app.update(Msg::Status(vec!["cpus            4".into()]));
     let shown = screen(&app, 80, 24)?;
     assert!(shown.contains("cpus") && shown.contains("u hide the live usage gauge"));
-    let effects = press(&mut app, KeyCode::Char('u'));
+    let effects = alt(&mut app, 'u');
     assert!(matches!(effects.as_slice(), [Effect::SavePrefs]) && !app.prefs.usage);
     assert!(screen(&app, 80, 24)?.contains("u show the live usage gauge"));
     Ok(())
@@ -83,20 +83,20 @@ fn any_task_is_found_read_and_stopped_without_typing_an_id() -> TestResult {
     assert!(screen(&app, 100, 30)?.contains("ctrl+w ctrl+u"));
     press(&mut app, KeyCode::Esc);
     assert!(screen(&app, 100, 30)?.contains("No answer yet."));
-    press(&mut app, KeyCode::Char('d'));
+    alt(&mut app, 'd');
     assert!(screen(&app, 100, 30)?.contains("read Cargo.toml"));
-    press(&mut app, KeyCode::Char('d'));
+    alt(&mut app, 'd');
     assert!(screen(&app, 100, 30)?.contains("attempts 1"));
 
     // Stopping needs Enter after asking; anything else keeps the task.
-    assert!(press(&mut app, KeyCode::Char('s')).is_empty());
+    assert!(alt(&mut app, 's').is_empty());
     assert!(screen(&app, 100, 30)?.contains("enter stop"));
-    assert!(press(&mut app, KeyCode::Char('y')).is_empty());
-    press(&mut app, KeyCode::Char('s'));
+    assert!(alt(&mut app, 'y').is_empty());
+    alt(&mut app, 's');
     // A newer record must not lose the question, and ctrl+c backs out of it.
     app.update(Msg::Opened(Ok(record)));
     assert!(control(&mut app, 'c').is_empty());
-    press(&mut app, KeyCode::Char('s'));
+    alt(&mut app, 's');
     let effects = press(&mut app, KeyCode::Enter);
     assert!(matches!(
         effects.as_slice(),
@@ -369,7 +369,7 @@ fn runs_lists_by_state_previews_the_chosen_task_and_follows_ctrl_l() -> TestResu
     assert!(app.overlay.is_none(), "a preview takes no focus");
     let preview = screen(&app, 140, 36)?;
     assert!(preview.contains("enter opens this task"), "{preview}");
-    assert!(press(&mut app, KeyCode::Char('s')).is_empty(), "finished");
+    assert!(alt(&mut app, 's').is_empty(), "finished");
     press(&mut app, KeyCode::Char('/'));
     assert!(matches!(app.overlay, Some(Overlay::History { .. })));
     Ok(())

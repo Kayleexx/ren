@@ -487,7 +487,7 @@ fn help_and_status_scroll_on_a_small_screen_and_say_there_is_more() -> TestResul
         assert!(end.contains("ctrl+d") || end.contains("line 39"), "{end}");
         press(&mut app, KeyCode::PageUp);
         assert!(app.overlay.is_some(), "scrolling closed it");
-        press(&mut app, KeyCode::Char('x'));
+        press(&mut app, KeyCode::Esc);
         assert!(app.overlay.is_none());
     }
     Ok(())

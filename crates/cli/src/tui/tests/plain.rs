@@ -88,7 +88,7 @@ fn deleting_a_task_asks_first_and_says_what_goes() -> TestResult {
     app.open(run, false);
     app.update(Msg::Opened(Ok(report(app.runs[0].clone()))));
     assert!(screen(&app, 140, 30)?.contains("x delete"));
-    assert!(press(&mut app, KeyCode::Char('x')).is_empty());
+    assert!(alt(&mut app, 'x').is_empty());
     let shown = screen(&app, 100, 30)?;
     for text in ["Delete this task", "saved copies", "stay as they are"] {
         assert!(shown.contains(text), "{text}: {shown}");
@@ -141,7 +141,7 @@ fn learning_and_tidying_memory_ask_before_they_use_the_model() -> TestResult {
         loaded.learning.hosted = true;
         loaded.learning.daily_limit = 50_000;
     }
-    assert!(change(&press(&mut app, KeyCode::Char('d'))).is_none());
+    assert!(change(&alt(&mut app, 'd')).is_none());
     let shown = screen(&app, 100, 30)?;
     assert!(shown.contains("uses your online model"), "{shown}");
     press(&mut app, KeyCode::Right);
@@ -149,7 +149,7 @@ fn learning_and_tidying_memory_ask_before_they_use_the_model() -> TestResult {
     let asked = press(&mut app, KeyCode::Enter);
     assert!(matches!(change(&asked), Some(Request::Dream { .. })));
 
-    let off = press(&mut app, KeyCode::Char('l'));
+    let off = alt(&mut app, 'l');
     assert!(matches!(
         change(&off),
         Some(Request::Learning {
@@ -160,7 +160,7 @@ fn learning_and_tidying_memory_ask_before_they_use_the_model() -> TestResult {
     if let Some(loaded) = &mut app.memory.loaded {
         loaded.learning.mode = protocol::LearningMode::Off;
     }
-    assert!(change(&press(&mut app, KeyCode::Char('l'))).is_none());
+    assert!(change(&alt(&mut app, 'l')).is_none());
     let shown = screen(&app, 100, 30)?;
     assert!(shown.contains("50k tokens a day"), "{shown}");
     press(&mut app, KeyCode::Esc);

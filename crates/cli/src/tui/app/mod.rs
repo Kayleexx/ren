@@ -49,6 +49,7 @@ use std::{
 
 mod actions;
 mod keys;
+mod letters;
 mod lookups;
 mod overlays;
 mod replies;
@@ -498,7 +499,8 @@ impl App {
         let moved_on = match message {
             Msg::Key(key) => {
                 let answering = matches!(key.code, KeyCode::Char('y' | 'n' | 'u'));
-                !(answering && self.view == View::Memory && self.overlay.is_none())
+                let held = key.modifiers.contains(KeyModifiers::ALT);
+                !(answering && held && self.view == View::Memory && self.overlay.is_none())
             }
             Msg::Paste(_) | Msg::Click(_) => true,
             _ => false,

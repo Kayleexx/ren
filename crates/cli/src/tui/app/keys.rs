@@ -97,7 +97,10 @@ impl App {
 
     pub(in crate::tui) fn key(&mut self, key: KeyEvent) -> Vec<Effect> {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
-        let key = self.translated(key);
+        let key = match self.lettered(self.translated(key)) {
+            Ok(key) => key,
+            Err(done) => return done,
+        };
         // Moving on means a task asked for earlier must not pop up.
         self.awaiting = None;
         self.notice = None;
@@ -204,7 +207,7 @@ impl App {
                 self.steps.toggle_mode();
                 return vec![];
             }
-            if self.steps.handle(key.code, control) {
+            if self.steps.handle(key.code) {
                 return vec![];
             }
         }

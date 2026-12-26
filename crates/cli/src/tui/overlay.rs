@@ -35,15 +35,15 @@ const KEYS: [(&str, &str); 25] = [
     ("ctrl+r", "answers rendered or as written"),
     ("ctrl+g", "say hi to ren, or click it"),
     ("ctrl+a", "answer what an agent is asking"),
-    ("t  p  s", "on an agent: tasks, permissions, stop"),
-    ("y  n", "in Memory: accept or reject a suggestion"),
+    ("alt+t p s", "on an agent: tasks, permissions, stop"),
+    ("alt+y n", "in Memory: accept or reject a suggestion"),
     (
-        "l  d",
+        "alt+l d",
         "in Memory: automatic learning; tidy up once it is on",
     ),
     ("esc", "close"),
     ("ctrl+l", "everything the shown task did"),
-    ("x", "on a task page: delete it for good"),
+    ("alt+x", "on a task page: delete it for good"),
     ("ctrl+c", "stop the shown task"),
     ("ctrl+d", "leave; work keeps running"),
 ];
@@ -382,7 +382,7 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
                 .collect();
             let turn = if app.prefs.usage { "hide" } else { "show" };
             lines.push(Line::default());
-            lines.push(rows.muted(&format!("u {turn} the live usage gauge    esc close")));
+            lines.push(rows.muted(&format!("alt+u {turn} the live usage gauge    esc close")));
             ("status", lines)
         }
         Overlay::YourName(name) => (

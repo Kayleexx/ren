@@ -61,6 +61,10 @@ pub(super) enum Planned {
 }
 
 impl Plan {
+    pub(super) fn typing(&self) -> bool {
+        self.typing.is_some()
+    }
+
     pub(super) fn new(objective: &ObjectiveView) -> Self {
         Self {
             run: objective.run,
@@ -237,7 +241,7 @@ impl Plan {
             shown.extend([("save", KeyCode::Enter), ("cancel", KeyCode::Esc)]);
         } else {
             let note = if self.removing {
-                "remove it? press x again. It will not count as done."
+                "remove it? press alt+x again. It will not count as done."
             } else {
                 "Changing one part keeps the work on the others."
             };
@@ -245,7 +249,7 @@ impl Plan {
             shown.extend([("change", KeyCode::Enter), ("up", KeyCode::Up)]);
             shown.push(("down", KeyCode::Down));
             if self.index < add {
-                shown.push(("remove", KeyCode::Char('x')));
+                shown.push(("alt+x remove", KeyCode::Char('x')));
             }
             shown.push(("back", KeyCode::Esc));
         }

@@ -725,7 +725,7 @@ fn keys(page: &TaskPage, sep: &str) -> String {
     if super::sure::deletable(run) {
         keys.push("x delete".to_owned());
     }
-    keys.join(&format!(" {sep} "))
+    super::view::held(&keys.join(&format!(" {sep} ")), sep)
 }
 
 pub(super) fn draw_page(
@@ -813,10 +813,10 @@ fn kept_section(theme: &Theme, kept: &KeptView, width: usize) -> Vec<Line<'stati
         title.push_str(&format!(" {} could not read {place}", g.sep));
     }
     if kept.unwatched {
-        title.push_str(&format!(" {} not watched, press k to check", g.sep));
+        title.push_str(&format!(" {} not watched, press alt+k to check", g.sep));
     }
     if !broke(Some(kept)).is_empty() {
-        title.push_str(&format!(" {} r to redo", g.sep));
+        title.push_str(&format!(" {} alt+r to redo", g.sep));
     }
     let mut rows = vec![(title, tone(kept.holding))];
     if kept.auto {
