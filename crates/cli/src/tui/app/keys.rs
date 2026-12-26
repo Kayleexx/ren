@@ -227,6 +227,13 @@ impl App {
             }
             KeyCode::Char('t') if control => return self.act("sidebar", ""),
             KeyCode::Char('l') if control => return self.latest_task(),
+            KeyCode::Char('c') if control && self.view == View::Runs => {
+                return self.runs_key(KeyCode::Char('s'));
+            }
+            KeyCode::Char('c') if control && self.view != View::Work => {
+                self.notice = Some("ctrl+c stops a task from its own chat, on home".to_owned());
+                return vec![];
+            }
             KeyCode::Char('c') if control => return self.interrupt(),
             KeyCode::Char('d') if control && self.composer.is_empty() => self.quit = true,
             KeyCode::Char('k') if control => {

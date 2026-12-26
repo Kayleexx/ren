@@ -453,7 +453,7 @@ fn step_lines(
             lines.extend(theme.choice(true, &row, "", width));
             let how = format!(
                 "Paste it to save it in your keyring. Or press enter to use a key saved \
-                 earlier, or ${} from the daemon's environment.",
+                 earlier, or ${} if it was set when Ren started.",
                 preset.variable
             );
             lines.extend(text(&how, theme.muted, width));
@@ -626,6 +626,13 @@ fn step_lines(
                 let row = format!("{label:<14}{shown}");
                 lines.extend(theme.choice(i == *field, &row, "", width));
             }
+            lines.push(Line::default());
+            lines.extend(text(
+                "Example: https://models.example/v1, then the model's name, then MODEL_KEY. \
+                 Leave the last one empty if the server needs no key.",
+                theme.muted,
+                width,
+            ));
             lines.push(Line::default());
             lines.extend(text(
                 "A server elsewhere receives prompts, history and files your agents read. \

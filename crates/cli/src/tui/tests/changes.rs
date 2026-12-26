@@ -133,6 +133,29 @@ fn a_long_change_scrolls_above_its_buttons_and_auto_says_why_it_stopped() -> Tes
     Ok(())
 }
 
+#[test]
+fn a_change_is_never_allowed_while_its_buttons_are_out_of_sight() -> TestResult {
+    let mut app = app()?;
+    asked(&mut app, None)?;
+    app.update(Msg::Diff(operation(), Ok(diff(60))));
+    screen(&app, 80, 24)?;
+    press(&mut app, KeyCode::PageUp);
+    press(&mut app, KeyCode::PageUp);
+    assert!(!screen(&app, 80, 24)?.contains("Allow once"));
+    press(&mut app, KeyCode::Right);
+    assert!(screen(&app, 80, 24)?.contains("Allow once"));
+    press(&mut app, KeyCode::PageUp);
+    press(&mut app, KeyCode::PageUp);
+    assert!(!screen(&app, 80, 24)?.contains("Allow once"));
+    assert_eq!(decided(&press(&mut app, KeyCode::Enter)), None);
+    assert!(screen(&app, 80, 24)?.contains("Allow once"));
+    assert_eq!(
+        decided(&press(&mut app, KeyCode::Enter)),
+        Some(Decision::AllowOnce)
+    );
+    Ok(())
+}
+
 fn at_edit_row(app: &mut App) {
     press(app, KeyCode::Char('/'));
     type_text(app, "permissions");
@@ -204,6 +227,17 @@ fn a_finished_task_offers_undo_and_says_what_was_left_alone() -> TestResult {
     assert!(shown.contains("changed 2 files") && shown.contains("Undo its changes"));
     press(&mut app, KeyCode::Right);
     press(&mut app, KeyCode::Right);
+    assert!(press(&mut app, KeyCode::Enter).is_empty(), "undone unasked");
+    let shown = screen(&app, 80, 24)?;
+    assert!(shown.contains("There is no redo"), "{shown}");
+    press(&mut app, KeyCode::Left);
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
+    assert!(app.overlay.is_none(), "saying no did not go back");
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Left);
+    press(&mut app, KeyCode::Right);
     let effects = press(&mut app, KeyCode::Enter);
     assert!(matches!(effects.as_slice(), [Effect::Undo(id)] if *id == run.id));
     app.update(Msg::Undone(Ok(protocol::UndoView {
@@ -214,18 +248,34 @@ fn a_finished_task_offers_undo_and_says_what_was_left_alone() -> TestResult {
         }],
     })));
     let shown = screen(&app, 80, 24)?;
-    assert!(shown.contains("BACK AS IT WAS") && shown.contains("src/a.rs"));
+    assert!(shown.contains("UNDONE") && shown.contains("src/a.rs"));
     assert!(shown.contains("src/b.rs: it was changed since"), "{shown}");
     press(&mut app, KeyCode::Esc);
     assert!(app.overlay.is_none());
 
     let mut page = report(run.clone());
-    page.edits = vec![edit(None)];
+    page.edits = vec![edit(None), edit(None)];
+    page.edits[0].path = "src/made.rs".into();
+    page.edits[0].creates = true;
     app.open(run.id, false);
     app.update(Msg::Opened(Ok(page)));
     assert!(screen(&app, 80, 24)?.contains("FILES IT CHANGED"));
-    let effects = press(&mut app, KeyCode::Char('z'));
+    assert!(press(&mut app, KeyCode::Char('z')).is_empty());
+    let shown = screen(&app, 80, 24)?;
+    assert!(
+        shown.contains("WILL BE DELETED") && shown.contains("src/made.rs"),
+        "{shown}"
+    );
+    assert!(press(&mut app, KeyCode::Char('z')).is_empty());
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
+    press(&mut app, KeyCode::Esc);
+    assert!(matches!(app.overlay, Some(Overlay::Task(_))));
+    press(&mut app, KeyCode::Char('z'));
+    press(&mut app, KeyCode::Left);
+    press(&mut app, KeyCode::Right);
+    let effects = press(&mut app, KeyCode::Enter);
     assert!(matches!(effects.as_slice(), [Effect::Undo(_)]));
+    assert!(matches!(app.overlay, Some(Overlay::Task(_))));
     Ok(())
 }
 

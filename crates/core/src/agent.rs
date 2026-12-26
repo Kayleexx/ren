@@ -1437,7 +1437,10 @@ async fn key(
     variable
         .map(|variable| {
             resolve_secret(variable, |name| std::env::var_os(name)).map_err(|error| {
-                format!("{error} in the daemon's environment; restart rend with it")
+                format!(
+                    "{error} where Ren can see it. Quit Ren, run `ren shutdown`, set it in your \
+                     terminal, then start `ren` there again"
+                )
             })
         })
         .transpose()

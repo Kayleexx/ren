@@ -2,6 +2,14 @@ use super::*;
 use crate::tui::changes;
 
 impl App {
+    pub(in crate::tui) fn keep_under(&mut self, page: TaskPage) {
+        self.under = Some(Box::new(page));
+    }
+
+    pub(in crate::tui) fn uncover(&mut self) {
+        self.overlay = self.under.take().map(|page| Overlay::Task(*page));
+    }
+
     fn scrolled(&self, skip: usize, code: KeyCode) -> Option<usize> {
         let skip = match code {
             KeyCode::Up => skip.saturating_sub(1),
@@ -150,7 +158,7 @@ impl App {
                         ]
                     }
                     tasks::Act::Continue(run) => vec![Effect::Send(Request::Continue { run })],
-                    tasks::Act::Undo(run) => vec![Effect::Undo(run)],
+                    tasks::Act::Undo(run) => self.ask_undo(run),
                     tasks::Act::Keep(run) => self
                         .workspace
                         .as_ref()
@@ -170,6 +178,11 @@ impl App {
                 Some(page) => self.open(page.report.run.id, false),
                 None => vec![],
             },
+            Overlay::Undo(_) if cancel => {
+                self.uncover();
+                vec![]
+            }
+            Overlay::Undo(asked) => self.answer_undo(asked, key.code),
             Overlay::Bypass(_) if cancel => self.permissions(self.selected.clone()),
             ref other if cancel && !matches!(other, Overlay::Chats(_) | Overlay::Goal { .. }) => {
                 vec![]

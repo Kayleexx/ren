@@ -56,7 +56,7 @@ const fn preset(
 
 pub(super) const PLAN: &str = "ChatGPT plan";
 
-pub(super) const PROVIDERS: [Preset; 10] = [
+pub(super) const PROVIDERS: [Preset; 11] = [
     preset(
         PLAN,
         "https://api.openai.com/v1",
@@ -98,6 +98,12 @@ pub(super) const PROVIDERS: [Preset; 10] = [
         "https://openrouter.ai/api/v1",
         "OPENROUTER_API_KEY",
         "many models, publishes prices, some free",
+    ),
+    preset(
+        "Vercel AI Gateway",
+        "https://ai-gateway.vercel.sh/v1",
+        "AI_GATEWAY_API_KEY",
+        "many models with one key, publishes prices",
     ),
     preset(
         "Groq",

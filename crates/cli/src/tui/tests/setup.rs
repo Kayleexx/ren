@@ -740,3 +740,32 @@ fn claude_code_asks_before_using_a_paid_key_instead_of_the_plan() -> TestResult 
     assert!(models.contains("which Claude Code model?"), "{models}");
     Ok(())
 }
+
+#[test]
+fn vercel_is_found_and_the_custom_form_shows_what_goes_where() -> TestResult {
+    let mut app = App::new(Start::Work(None), "/work".into());
+    app.onboard();
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    type_text(&mut app, "gateway");
+    let shown = screen(&app, 100, 36)?;
+    assert!(shown.contains("Vercel AI Gateway"), "{shown}");
+    for _ in 0..7 {
+        press(&mut app, KeyCode::Backspace);
+    }
+    press(&mut app, KeyCode::End);
+    press(&mut app, KeyCode::Enter);
+    let shown = screen(&app, 100, 36)?;
+    assert!(
+        shown.contains("https://models.example/v1") && shown.contains("MODEL_KEY"),
+        "{shown}"
+    );
+    type_text(&mut app, "Vercel AI Gateway");
+    press(&mut app, KeyCode::Enter);
+    type_text(&mut app, "some-model");
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Enter);
+    let shown = screen(&app, 100, 36)?;
+    assert!(shown.contains("should look like"), "{shown}");
+    Ok(())
+}

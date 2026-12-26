@@ -43,6 +43,7 @@ pub(in crate::tui) enum Overlay {
     /// The oldest open question.
     Question(OperationId, usize),
     Bypass(Option<bool>),
+    Undo(crate::tui::changes::Undoing),
     Undone(Box<UndoView>),
     /// Latest tasks of every agent, narrowed by what is typed.
     History {

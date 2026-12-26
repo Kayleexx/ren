@@ -1,5 +1,5 @@
 use super::{
-    app::{App, Effect, unfinished},
+    app::{App, Effect, Overlay, unfinished},
     overlay::Rows,
     theme::{Theme, wrap},
 };
@@ -18,6 +18,14 @@ pub(super) const UNDO: &str = "Undo its changes";
 pub(super) const ANSWERS: [&str; 3] = ["Allow once", "Allow for this task", "Deny"];
 const TALL: u32 = 12;
 
+#[derive(Debug)]
+pub(super) struct Undoing {
+    run: RunId,
+    made: Vec<String>,
+    changed: Vec<String>,
+    chosen: Option<bool>,
+}
+
 impl App {
     pub(super) fn diff_of(&self, operation: OperationId) -> Option<&DiffView> {
         self.diffs.get(&operation)?.as_deref()
@@ -29,9 +37,7 @@ impl App {
 
     pub(super) fn diff_effects(&mut self) -> Vec<Effect> {
         let open = match &self.overlay {
-            Some(super::app::Overlay::Question(operation, _)) => {
-                self.attention.approval(*operation)
-            }
+            Some(Overlay::Question(operation, _)) => self.attention.approval(*operation),
             _ => None,
         };
         let wanted: Vec<OperationId> = [self.pending_here(), open]
@@ -54,6 +60,44 @@ impl App {
         self.runs
             .iter()
             .any(|r| r.id == run && r.parent.is_none() && r.changed > 0 && !unfinished(r.status))
+    }
+
+    pub(super) fn ask_undo(&mut self, run: RunId) -> Vec<Effect> {
+        let (mut made, mut changed) = (Vec::new(), Vec::new());
+        if let Some(Overlay::Task(page)) = self.overlay.take() {
+            for edit in page.report.edits.iter().filter(|edit| !edit.undone) {
+                let paths = if edit.creates {
+                    &mut made
+                } else {
+                    &mut changed
+                };
+                if !paths.contains(&edit.path) {
+                    paths.push(edit.path.clone());
+                }
+            }
+            changed.retain(|path| !made.contains(path));
+            self.keep_under(page);
+        }
+        self.overlay = Some(Overlay::Undo(Undoing {
+            run,
+            made,
+            changed,
+            chosen: None,
+        }));
+        vec![]
+    }
+
+    pub(super) fn answer_undo(&mut self, mut asked: Undoing, code: KeyCode) -> Vec<Effect> {
+        if code != KeyCode::Enter || asked.chosen.is_none() {
+            asked.chosen = choose(code, asked.chosen);
+            self.overlay = Some(Overlay::Undo(asked));
+            return vec![];
+        }
+        self.uncover();
+        match asked.chosen {
+            Some(true) => vec![Effect::Undo(asked.run)],
+            _ => vec![],
+        }
     }
 
     pub(super) fn bypassing(&self) -> bool {
@@ -197,6 +241,45 @@ pub(super) fn warning(rows: &Rows<'_>, app: &App, chosen: Option<bool>) -> Vec<L
     );
     lines.extend(rows.prose(&text, Style::new()));
     lines.push(Line::default());
+    lines.extend(either(rows, "Keep asking me", "Turn on BYPASS", chosen));
+    lines
+}
+
+pub(super) fn undoing(rows: &Rows<'_>, asked: &Undoing) -> Vec<Line<'static>> {
+    let theme = rows.theme;
+    let mut lines = rows.prose("Undo what this task did to your files?", theme.attention);
+    lines.push(Line::default());
+    let named = [
+        ("WILL BE DELETED", &asked.made, theme.error),
+        ("GO BACK AS THEY WERE", &asked.changed, theme.accent),
+    ];
+    for (title, paths, style) in named {
+        if paths.is_empty() {
+            continue;
+        }
+        lines.push(Line::styled(title, theme.muted));
+        for path in paths {
+            lines.extend(rows.prose(&output::visible(path), style));
+        }
+        lines.push(Line::default());
+    }
+    if asked.made.is_empty() && asked.changed.is_empty() {
+        lines.extend(rows.prose(
+            "Files it made are deleted. Files it changed go back as they were.",
+            Style::new(),
+        ));
+    }
+    lines.extend(rows.prose(
+        "Files you changed afterwards are left alone. There is no redo.",
+        Style::new(),
+    ));
+    lines.push(Line::default());
+    lines.extend(either(rows, "Keep the changes", "Undo them", asked.chosen));
+    lines
+}
+
+fn either(rows: &Rows<'_>, no: &str, yes: &str, chosen: Option<bool>) -> [Line<'static>; 2] {
+    let theme = rows.theme;
     let button = |name: &str, on: bool, style: Style| {
         if on {
             let mark = theme.glyphs.pointer;
@@ -206,13 +289,14 @@ pub(super) fn warning(rows: &Rows<'_>, app: &App, chosen: Option<bool>) -> Vec<L
             Span::styled(format!("  {name} "), theme.surface)
         }
     };
-    lines.push(Line::from(vec![
-        button("Keep asking me", chosen == Some(false), theme.accent),
-        Span::raw("  "),
-        button("Turn on BYPASS", chosen == Some(true), theme.error),
-    ]));
-    lines.push(rows.muted("left/right choose, then enter    esc back"));
-    lines
+    [
+        Line::from(vec![
+            button(no, chosen == Some(false), theme.accent),
+            Span::raw("  "),
+            button(yes, chosen == Some(true), theme.error),
+        ]),
+        rows.muted("left/right choose, then enter    esc back"),
+    ]
 }
 
 pub(super) fn choose(code: KeyCode, chosen: Option<bool>) -> Option<bool> {
@@ -227,7 +311,7 @@ pub(super) fn undone(rows: &Rows<'_>, view: &UndoView) -> Vec<Line<'static>> {
     let theme = rows.theme;
     let mut lines = Vec::new();
     if !view.undone.is_empty() {
-        lines.push(Line::styled("BACK AS IT WAS", theme.muted));
+        lines.push(Line::styled("UNDONE", theme.muted));
         for path in &view.undone {
             let text = format!("{} {}", theme.glyphs.done, output::visible(path));
             lines.extend(rows.prose(&text, theme.accent));

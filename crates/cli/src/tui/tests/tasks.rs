@@ -564,3 +564,32 @@ fn a_goal_not_all_done_and_a_claim_that_nothing_backs_are_named() -> TestResult 
     }
     Ok(())
 }
+
+#[test]
+fn ctrl_c_never_stops_a_task_that_is_not_the_one_in_view() -> TestResult {
+    let mut app = app()?;
+    app.runs = vec![
+        task(0, "main", RunState::Completed)?,
+        task(1, "main", RunState::Running)?,
+    ];
+    for view in [View::Runs, View::Memory, View::Team] {
+        app.show(view);
+        for index in 0..2 {
+            app.run_index = index;
+            let effects = control(&mut app, 'c');
+            assert!(
+                !effects
+                    .iter()
+                    .any(|e| matches!(e, Effect::Send(Request::Cancel { .. }))),
+                "{view:?} {index}"
+            );
+        }
+    }
+    app.show(View::Work);
+    assert!(
+        control(&mut app, 'c')
+            .iter()
+            .any(|e| matches!(e, Effect::Send(Request::Cancel { .. })))
+    );
+    Ok(())
+}

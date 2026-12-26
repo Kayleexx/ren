@@ -105,7 +105,7 @@ impl App {
 
     pub(super) fn after_task(&mut self, run: RunId, at: usize) -> Vec<Effect> {
         match self.after_names(run).get(at) {
-            Some(name) if name == UNDO => vec![Effect::Undo(run)],
+            Some(name) if name == UNDO => self.ask_undo(run),
             Some(_) => self.keep_or_redo(run),
             None => Vec::new(),
         }
@@ -232,6 +232,17 @@ impl App {
         }
         let (asked, names) = self.offer()?;
         let held = self.focused(asked);
+        let reading = &self.reading;
+        let away = reading.anchor.get().is_some() || reading.pending.get() != 0;
+        if away
+            && matches!(asked, Asked::Approval(_))
+            && matches!(key.code, KeyCode::Left | KeyCode::Right | KeyCode::Enter)
+        {
+            reading.follow();
+            if key.code == KeyCode::Enter && held.is_some() {
+                return Some(Vec::new());
+            }
+        }
         match key.code {
             KeyCode::Right => {
                 let next = held.map_or(0, |at| (at + 1).min(names.len() - 1));

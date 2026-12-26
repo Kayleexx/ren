@@ -316,7 +316,11 @@ def file_changes():
     shows("Undo its changes")
     keys("Right", "Right")
     enter()
-    shows("BACK AS IT WAS")
+    shows("There is no redo")
+    assert paint.read_text() == "indigo\nstays\n"
+    keys("Right", "Right")
+    enter()
+    shows("UNDONE")
     assert paint.read_text() == "heliotrope\nstays\n"
     keys("Escape")
     write("/permissions")

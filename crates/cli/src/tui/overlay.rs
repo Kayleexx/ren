@@ -388,6 +388,7 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
             ("shutdown", lines)
         }
         Overlay::Bypass(chosen) => ("bypass", changes::warning(&rows, app, *chosen)),
+        Overlay::Undo(asked) => ("undo", changes::undoing(&rows, asked)),
         Overlay::Undone(view) => ("undo", changes::undone(&rows, view)),
         Overlay::Question(operation, skip) => {
             let mut lines = attention::question(app, theme, rows.width, *operation);

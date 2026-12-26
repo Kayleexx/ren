@@ -340,7 +340,9 @@ impl TryFrom<String> for Endpoint {
     type Error = &'static str;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        let url = Url::parse(&value).map_err(|_| "endpoint is not a valid URL")?;
+        let url = Url::parse(&value).map_err(
+            |_| "that is not a web address; it should look like https://models.example/v1",
+        )?;
         if !matches!(url.scheme(), "http" | "https") || !url.has_host() {
             return Err("endpoint must be an http or https URL with a host");
         }

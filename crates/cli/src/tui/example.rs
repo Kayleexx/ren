@@ -19,7 +19,7 @@ timeout_seconds = 30
 
 With a model, main would:
 
-- read the files in this folder, and only read them
+- read the files in this folder, and ask you before changing one
 - remember what you tell it, and show you what it remembers
 - tell you later if the line it quoted has changed
 
