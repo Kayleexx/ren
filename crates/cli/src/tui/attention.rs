@@ -300,15 +300,27 @@ pub(super) fn question(
     let (what, keys) = match approval.kind {
         ApprovalKind::Permission => {
             let (name, about) = explained(&approval.tool);
+            let (about, later) = match &approval.folder {
+                Some(folder) => (
+                    "This is outside this project.",
+                    format!("this agent may read everything in {folder}"),
+                ),
+                None => (
+                    about,
+                    "every later call by this agent in this workspace".to_owned(),
+                ),
+            };
             (
                 format!(
                     "@{} wants to: {}\n{about}",
                     approval.agent,
                     name.to_lowercase()
                 ),
-                "press o  allow once: only this call\npress a  always allow: every later call by this \
-                 agent in this workspace, until you change it in permissions\npress d  deny\n\
-                 Enter does not answer. esc decides later.",
+                format!(
+                    "press o  allow once: only this call\npress a  always allow: {later}, until you \
+                     change it in permissions\npress d  deny\nEnter does not answer. esc decides \
+                     later."
+                ),
             )
         }
         ApprovalKind::Outcome => (
@@ -316,7 +328,8 @@ pub(super) fn question(
                 "This action may already have happened: @{} {}\nCheck before answering.",
                 approval.agent, approval.tool
             ),
-            "press y  it happened\npress n  it did not\nEnter does not answer. esc decides later.",
+            "press y  it happened\npress n  it did not\nEnter does not answer. esc decides later."
+                .to_owned(),
         ),
     };
     let task = app
@@ -324,7 +337,7 @@ pub(super) fn question(
         .iter()
         .find(|r| r.id == approval.run)
         .map_or_else(String::new, |r| format!("\nfor: {}", r.input));
-    let mut lines: Vec<Line<'static>> = wrap(keys, width)
+    let mut lines: Vec<Line<'static>> = wrap(&keys, width)
         .into_iter()
         .map(|l| Line::styled(l, theme.attention))
         .collect();

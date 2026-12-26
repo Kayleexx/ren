@@ -163,7 +163,7 @@ A finished or stopped task that changed files has an **Undo its changes** button
 Open **Activity** (or press `ctrl+l` from a chat).
 
 - `/` searches your tasks.
-- `enter` opens one. `d` switches between summary, steps and problems. `c` shows exactly what the model was given.
+- `enter` opens one. `d` switches between summary, steps and problems. `c` lists everything the model was given, with long parts shortened.
 - `u` carries on a task that failed or was stopped.
 
 ### Memory

@@ -377,6 +377,21 @@ async fn a_queued_message_can_be_moved_ahead_and_is_told_about_the_paused_work()
     client.call(Request::Hurry { run: asked }).await?;
     let answered = client.finished(asked).await?;
     assert_eq!(answered.run.result.as_deref(), Some("knows"));
+    let given = client
+        .call(Request::Context {
+            run: asked,
+            call: None,
+        })
+        .await?;
+    let Response::Context(given) = given else {
+        return Err("no context".into());
+    };
+    assert!(
+        given
+            .blocks
+            .iter()
+            .any(|b| b.text == "work that is paused or unfinished")
+    );
     let other = client.inspect(long).await?.run.status;
     assert!(other != RunState::Completed, "{other:?}");
     client.finished(long).await?;

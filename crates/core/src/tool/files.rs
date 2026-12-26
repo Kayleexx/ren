@@ -1061,6 +1061,12 @@ pub fn references(text: &str) -> Vec<Reference> {
     found
 }
 
+pub(crate) fn hidden(text: &str) -> String {
+    let mut bytes = text.as_bytes().to_vec();
+    mask::mask(&mut bytes, None);
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -78,6 +78,7 @@ impl Database {
                     )
                 }
                 "rule" | "note" | "change" => self.noted(&source, revision)?,
+                "conversation" if source.is_empty() => (why.clone(), BlockState::Current),
                 "conversation" => {
                     let (first, state) = self.turn_of(&source)?;
                     (format!("{revision} earlier task(s), from: {first}"), state)

@@ -129,6 +129,17 @@ fn save_observed(
     request: Option<RequestId>,
     observation: Option<&Observation>,
 ) -> Result<(u32, Vec<RunId>), StorageError> {
+    let masked;
+    let note = match note.author {
+        Author::User => note,
+        _ => {
+            masked = Note {
+                content: crate::tool::hidden(&note.content),
+                ..note.clone()
+            };
+            &masked
+        }
+    };
     let revision = previous.map_or(1, |(_, revision)| revision + 1);
     let now = tx.now().0;
     let topics = note.topics.join(" ");

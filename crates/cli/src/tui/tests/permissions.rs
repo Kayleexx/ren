@@ -565,3 +565,32 @@ fn a_denied_folder_can_be_set_back_to_asking() -> TestResult {
     ));
     Ok(())
 }
+
+#[test]
+fn a_file_outside_the_project_is_never_called_inside_it() -> TestResult {
+    let mut app = app()?;
+    app.attention.apply(Some(protocol::ActivityView {
+        broken: Vec::new(),
+        stopped: Vec::new(),
+        proposals: 0,
+        cursor: protocol::EventCursor::START,
+        items: Vec::new(),
+        approvals: vec![protocol::ApprovalView {
+            edit: None,
+            folder: Some("/srv/clients".into()),
+            target: Some("/srv/clients/notes.txt".into()),
+            operation: protocol::OperationId::new(Uuid::from_u128(2)),
+            run: RunId::new(Uuid::from_u128(1)),
+            agent: AgentName::main(),
+            tool: "read_file".into(),
+            arguments: r#"{"path":"/srv/clients/notes.txt"}"#.into(),
+            kind: protocol::ApprovalKind::Permission,
+        }],
+    }));
+    control(&mut app, 'a');
+    let shown = screen(&app, 100, 30)?;
+    assert!(!shown.contains("inside this project"), "{shown}");
+    assert!(shown.contains("outside this project"), "{shown}");
+    assert!(shown.contains("everything in /srv/clients"), "{shown}");
+    Ok(())
+}

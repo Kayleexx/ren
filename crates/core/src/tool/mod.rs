@@ -4,6 +4,7 @@
 mod calc;
 pub(crate) mod evidence;
 mod files;
+pub(crate) use files::hidden;
 
 pub(crate) use files::{
     Allowed, CHANGED, MAX_REFERENCES, MISSING, Place, Standing, full, outside, place_of, temporary,

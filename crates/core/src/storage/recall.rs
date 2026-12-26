@@ -493,7 +493,7 @@ impl Database {
             owned(tx, execution)?;
             let run = execution.run.to_string();
             let reader = reader(tx, execution.run)?;
-            let (succeeded, output) = match checked(content, topics) {
+            let (succeeded, output) = match checked(&crate::tool::hidden(content), topics) {
                 Err(error) => (false, format!("error: {error}")),
                 Ok((content, topics)) => {
                     let owner = Some(reader.agent.as_str());
@@ -632,8 +632,8 @@ pub(super) fn experience(tx: &Tx<'_>, run: RunId, answer: &str) -> Result<(), St
         status: MemoryStatus::Current,
         content: format!(
             "Asked: {}\nAnswered: {}",
-            clip(&input, 200),
-            clip(answer, 400)
+            clip(&crate::tool::hidden(&input), 200),
+            clip(&crate::tool::hidden(answer), 400)
         ),
         topics: Vec::new(),
         author: Author::Agent,

@@ -1009,6 +1009,27 @@ fn copies_that_differ_only_in_punctuation_and_articles_are_one_note() -> Outcome
 }
 
 #[test]
+fn a_key_typed_in_chat_never_becomes_a_note() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    let key = ["sk-", "Zq81LmVt72RkWp49", "XcBn63HsYd05"].concat();
+    let long = format!("{} OPENAI_API_KEY is {key}", "please keep this ".repeat(10));
+    for (n, asked) in [format!("my key is {key}, remember it"), long]
+        .iter()
+        .enumerate()
+    {
+        let run = started(&mut db, workspace, "main", asked, 1 + n as u128)?;
+        answered(&mut db, &run, &format!("Your key is {key}."))?;
+    }
+    let kept = "SELECT count(*) FROM memories WHERE content LIKE 'Asked: %'";
+    assert_eq!(count(&db, kept)?, 2);
+    for table in ["memories", "memory_revisions"] {
+        let leaked = format!("SELECT count(*) FROM {table} WHERE content LIKE '%Zq81Lm%'");
+        assert_eq!(count(&db, &leaked)?, 0, "{table}");
+    }
+    Ok(())
+}
+
+#[test]
 fn only_the_newest_automatic_records_stay_in_use() -> Outcome {
     let (_temp, _lock, mut db, workspace) = configured()?;
     for n in 0..super::super::recall::MAX_KEPT_EXPERIENCES + 3 {
