@@ -35,7 +35,17 @@ pub enum ModelSettings {
         /// Requests in flight to this endpoint at once; chosen automatically when absent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_concurrent: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sign_in: Option<SignIn>,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SignIn {
+    Plan,
+    ApiKey,
+    Other,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,8 +56,27 @@ pub enum ServerKind {
     /// Anthropic's Messages API rather than chat completions.
     Anthropic,
     Chatgpt,
+    ClaudeCode,
     #[default]
     Generic,
+}
+
+impl ServerKind {
+    pub fn app(self) -> Option<&'static str> {
+        match self {
+            Self::ClaudeCode => Some("Claude Code"),
+            Self::Ollama | Self::LmStudio | Self::Anthropic | Self::Chatgpt | Self::Generic => None,
+        }
+    }
+
+    pub fn paid_by(self, sign_in: SignIn) -> &'static str {
+        match (sign_in, self) {
+            (SignIn::Plan, Self::ClaudeCode) => "your Claude plan",
+            (SignIn::Plan, _) => "your ChatGPT plan",
+            (SignIn::ApiKey, _) => "an API key",
+            (SignIn::Other, _) => "another paid service",
+        }
+    }
 }
 
 const fn yes() -> bool {
@@ -76,6 +105,7 @@ impl ModelSettings {
             server: ServerKind::Generic,
             keep_alive_secs: None,
             max_concurrent: None,
+            sign_in: None,
         }
     }
 
@@ -95,7 +125,7 @@ impl ModelSettings {
     pub fn is_local(&self) -> bool {
         match self {
             Self::Mock { .. } => true,
-            Self::OpenaiCompatible { endpoint, .. } => !self.uses_plan() && endpoint.is_loopback(),
+            Self::OpenaiCompatible { endpoint, .. } => !self.signs_in() && endpoint.is_loopback(),
         }
     }
 
@@ -107,6 +137,17 @@ impl ModelSettings {
                 ..
             }
         )
+    }
+
+    pub fn app(&self) -> Option<&'static str> {
+        match self {
+            Self::Mock { .. } => None,
+            Self::OpenaiCompatible { server, .. } => server.app(),
+        }
+    }
+
+    pub fn signs_in(&self) -> bool {
+        self.uses_plan() || self.app().is_some()
     }
 
     /// `(context_tokens, max_output_tokens)`.
@@ -135,7 +176,7 @@ impl ModelSettings {
         ) {
             return Err("max_concurrent must be at least 1");
         }
-        if self.uses_plan()
+        if self.signs_in()
             && !matches!(
                 self,
                 Self::OpenaiCompatible {
@@ -145,7 +186,21 @@ impl ModelSettings {
                 }
             )
         {
-            return Err("a ChatGPT plan is used by signing in, not with an API key");
+            return Err(match self.uses_plan() {
+                true => "a ChatGPT plan is used by signing in, not with an API key",
+                false => "Claude Code signs in by itself, not with a key from Ren",
+            });
+        }
+        if self.app().is_none()
+            && matches!(
+                self,
+                Self::OpenaiCompatible {
+                    sign_in: Some(_),
+                    ..
+                }
+            )
+        {
+            return Err("sign_in is only for Claude Code");
         }
         Ok(())
     }
@@ -153,6 +208,7 @@ impl ModelSettings {
     pub fn place(&self) -> String {
         match self {
             Self::Mock { script } => script.display().to_string(),
+            Self::OpenaiCompatible { server, .. } if let Some(app) = server.app() => app.to_owned(),
             Self::OpenaiCompatible { endpoint, .. } if self.uses_plan() => {
                 format!("{} with your ChatGPT plan", endpoint.url())
             }
@@ -175,6 +231,21 @@ impl ModelSettings {
     pub fn describe(&self) -> String {
         match self {
             Self::Mock { .. } => "mock (scripted, not a live model)".to_owned(),
+            Self::OpenaiCompatible {
+                name,
+                server,
+                sign_in,
+                ..
+            } if let Some(app) = server.app() => match sign_in {
+                Some(kind) => {
+                    format!(
+                        "{} through {app}, on {}",
+                        name.as_str(),
+                        server.paid_by(*kind)
+                    )
+                }
+                None => format!("{} through {app}", name.as_str()),
+            },
             Self::OpenaiCompatible { name, endpoint, .. } => match self.uses_plan() {
                 true => format!("{} on your ChatGPT plan", name.as_str()),
                 false => format!("{} at {}", name.as_str(), endpoint.url()),

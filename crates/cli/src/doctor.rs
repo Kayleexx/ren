@@ -144,7 +144,7 @@ async fn check_workspace_model(report: &mut Report, directory: &DataDir) {
             if let Some(line) = contacting(&model) {
                 println!("      {line}");
             }
-            match model.uses_plan() {
+            match model.signs_in() {
                 true => Ok(format!("{}, not contacted", model.describe())),
                 false => model::check(&model).await.map(|()| model.describe()),
             }
@@ -158,7 +158,7 @@ async fn check_workspace_model(report: &mut Report, directory: &DataDir) {
 }
 
 fn contacting(model: &ModelSettings) -> Option<String> {
-    if model.uses_plan() {
+    if model.signs_in() {
         return None;
     }
     let ModelSettings::OpenaiCompatible {

@@ -7,7 +7,7 @@ use crate::{
     agent::{Inner, key_for, load_mock, lock},
     gate::ServerGate,
     harness::{Harness, RunError},
-    model::{AnthropicModel, ChatGptModel, OpenAiModel, Provider},
+    model::{AnthropicModel, ChatGptModel, ClaudeCodeModel, OpenAiModel, Provider},
     resource::Admission,
     secret::Secret,
     storage::{Database, Execution, LEASE, Next, StorageError},
@@ -321,6 +321,7 @@ impl Inner {
                 streaming,
                 server,
                 keep_alive_secs,
+                sign_in,
                 ..
             } => {
                 let provider = if *server == ServerKind::Anthropic {
@@ -329,6 +330,13 @@ impl Inner {
                         endpoint: endpoint.clone(),
                         name: name.as_str().to_owned(),
                         key: key.clone(),
+                    })
+                } else if *server == ServerKind::ClaudeCode {
+                    Provider::ClaudeCode(ClaudeCodeModel {
+                        program: ClaudeCodeModel::PROGRAM.into(),
+                        data_dir: self.data_dir.clone(),
+                        name: name.as_str().to_owned(),
+                        sign_in: *sign_in,
                     })
                 } else if model.uses_plan() {
                     Provider::ChatGpt(ChatGptModel {
