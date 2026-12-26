@@ -103,7 +103,7 @@ pub(super) const PROVIDERS: [Preset; 11] = [
         "Vercel AI Gateway",
         "https://ai-gateway.vercel.sh/v1",
         "AI_GATEWAY_API_KEY",
-        "many models with one key, publishes prices",
+        "many models with one key",
     ),
     preset(
         "Groq",

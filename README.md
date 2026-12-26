@@ -156,7 +156,7 @@ Nothing is approved for you unless you choose it. In `/permissions`, **Edit file
 
 Whatever you choose, Ren never edits files outside the project, inside `.git`, or that it recognises as holding passwords or keys. It cannot recognise every one. If a file changed after the agent read it, the change is refused and the agent must read it again.
 
-A finished or stopped task that changed files has an **Undo its changes** button (`z` when the task is open). Files you changed afterwards are left alone, and Ren tells you which.
+A finished or stopped task that changed files has an **Undo its changes** button (`z` when the task is open). Ren shows what will change and asks first. Files you changed afterwards are left alone, and Ren tells you which.
 
 ### Look at past work
 
