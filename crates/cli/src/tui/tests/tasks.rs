@@ -593,3 +593,24 @@ fn ctrl_c_never_stops_a_task_that_is_not_the_one_in_view() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn ctrl_c_stops_the_task_at_work_and_not_the_one_waiting_its_turn() -> TestResult {
+    let mut app = app()?;
+    let mut allowed = task(0, "main", RunState::Running)?;
+    allowed.waiting = Some("next, after this agent's other task".to_owned());
+    let working = task(1, "main", RunState::Running)?;
+    let expected = working.id;
+    for runs in [
+        vec![working.clone(), allowed.clone()],
+        vec![allowed, working],
+    ] {
+        app.runs = runs;
+        let effects = control(&mut app, 'c');
+        assert!(matches!(
+            effects[..],
+            [Effect::Send(Request::Cancel { run })] if run == expected
+        ));
+    }
+    Ok(())
+}

@@ -696,3 +696,31 @@ async fn every_window_is_told_when_bypass_starts_and_ends() -> TestResult {
     assert!(!bypassed().await?);
     Ok(())
 }
+
+#[tokio::test]
+async fn an_allowed_edit_says_it_waits_its_turn_and_is_then_written() -> TestResult {
+    let work = Work::new(json!([
+        { "role": "user", "contains": "long read", "delay_ms": 1500, "reply": reply("read") },
+        { "role": "tool", "contains": "changed ", "reply": reply("done") },
+        { "role": "tool", "contains": "heliotrope",
+          "reply": change("note.txt", "heliotrope", "indigo") },
+        { "role": "user", "reply": read("note.txt") }
+    ]))
+    .await?;
+    let edit = work.client.submit("main", "rename the colour").await?;
+    let question = work.asked(edit).await?;
+    let other = work.client.submit("main", "long read").await?;
+    work.client
+        .until(other, |report| report.run.status == RunState::Running)
+        .await?;
+    work.answer(&question, Decision::AllowOnce).await?;
+    assert_eq!(
+        work.client.inspect(edit).await?.run.waiting.as_deref(),
+        Some("next, after this agent's other task")
+    );
+    assert_eq!(work.client.inspect(other).await?.run.waiting, None);
+    let report = work.client.finished(edit).await?;
+    assert_eq!(report.run.result.as_deref(), Some("done"));
+    assert_eq!(work.text("note.txt")?, "indigo\nstays\n");
+    Ok(())
+}

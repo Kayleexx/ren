@@ -339,7 +339,10 @@ impl App {
             .iter()
             .rev()
             .filter(|run| run.agent == *agent && unfinished(run.status))
-            .min_by_key(|run| (self.held(run.id), run.status != RunState::Running))
+            .min_by_key(|run| {
+                let paused = run.status != RunState::Running;
+                (self.held(run.id), paused, run.waiting.is_some())
+            })
     }
 
     fn latest(&self) -> Option<(RunId, RunState)> {

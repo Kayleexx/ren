@@ -20,7 +20,14 @@ const MESSAGE_BYTES: usize = 32 * 1024;
 // CROSS JOIN keeps `runs` outermost, so listing walks newest first and stops at the limit.
 pub(super) const SELECT_RUN: &str =
     "SELECT r.id, a.name, r.input, r.status, r.result, r.error, r.created_at, r.parent_run,
-        (SELECT wait_reason FROM tasks WHERE run_id = r.id), r.generation > 0,
+        coalesce((SELECT wait_reason FROM tasks WHERE run_id = r.id),
+            CASE WHEN r.status = 'running'
+                AND EXISTS (SELECT 1 FROM tasks WHERE run_id = r.id AND status = 'ready')
+                AND EXISTS (SELECT 1 FROM runs o JOIN sessions p ON p.id = o.session_id
+                    JOIN tasks t ON t.run_id = o.id
+                    WHERE p.agent_id = s.agent_id AND o.status = 'running'
+                        AND t.status = 'running')
+            THEN 'turn' END), r.generation > 0,
         r.outdated OR coalesce((SELECT json_extract(k.verdict_json, '$.holding')
             IN ('changed', 'broken') FROM kept k WHERE k.run_id = r.id), 0),
         (SELECT coalesce(json_extract(k.verdict_json, '$.holding'), 'unproven')
@@ -461,6 +468,7 @@ impl RawRun {
                 match reason {
                     "permission" => "waiting for your permission",
                     "input" => "stopped until you decide",
+                    "turn" => "next, after this agent's other task",
                     "dependency" => "waiting on other agents",
                     _ => "waiting for resources",
                 }
