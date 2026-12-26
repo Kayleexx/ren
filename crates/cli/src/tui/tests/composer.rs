@@ -407,7 +407,10 @@ fn a_saved_step_that_failed_is_not_marked_done() -> TestResult {
     turn.role = protocol::Role::Assistant;
     turn.run_status = RunState::Completed;
     turn.tools = vec![r#"calculator {"expression":"6*7"}"#.into()];
-    turn.failed = vec![0];
+    turn.failed = vec![protocol::FailedCall {
+        at: 0,
+        why: "the file is read-only".into(),
+    }];
     app.conversation = vec![turn];
     let shown = screen(&app, 100, 30)?;
     assert!(
@@ -432,6 +435,8 @@ fn slash_now_alone_moves_the_waiting_message_ahead() -> TestResult {
         parent: None,
         waiting: None,
         changed: 0,
+        files: Vec::new(),
+        undone: 0,
         repaired: false,
         unmet: false,
         outdated: false,
@@ -520,5 +525,30 @@ fn a_saved_command_draft_is_still_a_command_after_reopening()
     let sent = press(&mut after, KeyCode::Enter);
     assert!(sent.is_empty(), "{sent:?}");
     assert!(matches!(after.overlay, Some(Overlay::Goal { .. })));
+    Ok(())
+}
+
+#[test]
+fn a_failed_edit_says_which_file_and_why_and_a_group_names_its_files() -> TestResult {
+    let mut app = app()?;
+    let mut turn = said(RunId::new(Uuid::from_u128(1)), None);
+    turn.tools = vec![
+        r#"create_file {"path":"index.html"}"#.into(),
+        r#"create_file {"path":"style.css"}"#.into(),
+        r#"edit_file {"path":"src/lib.rs"}"#.into(),
+    ];
+    turn.failed = vec![protocol::FailedCall {
+        at: 2,
+        why: "the old text was not found".into(),
+    }];
+    app.conversation = vec![turn];
+    let shown = screen(&app, 100, 30)?;
+    for text in [
+        "created index.html, style.css",
+        "could not edit src/lib.rs",
+        "the old text was not found",
+    ] {
+        assert!(shown.contains(text), "{text}: {shown}");
+    }
     Ok(())
 }

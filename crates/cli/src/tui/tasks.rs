@@ -232,6 +232,47 @@ fn keepable(run: &RunView) -> bool {
     run.parent.is_none() && run.status == RunState::Completed
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Told {
+    Done,
+    Failed,
+    Open,
+}
+
+impl Told {
+    pub(super) fn of(status: &str) -> Self {
+        match status {
+            "succeeded" | "completed" => Self::Done,
+            "failed" | "denied" | "cancelled" => Self::Failed,
+            _ => Self::Open,
+        }
+    }
+}
+
+pub(super) fn told(label: &str, how: Told) -> String {
+    let said = described(label);
+    let (verb, rest) = said.split_once(' ').unwrap_or((&said, ""));
+    let (now, past) = match verb {
+        "read" => ("read", "read"),
+        "edit" => ("edit", "edited"),
+        "create" => ("create", "created"),
+        "listed" => ("list", "listed"),
+        "searched" => ("search", "searched"),
+        "calculated" => ("calculate", "calculated"),
+        "hashed" => ("hash", "hashed"),
+        "asked" => ("ask", "asked"),
+        "noted:" => ("note:", "noted:"),
+        "recorded" => ("record", "recorded"),
+        "stopped" => ("stop", "stopped"),
+        _ => return said,
+    };
+    match how {
+        Told::Done => format!("{past} {rest}"),
+        Told::Failed => format!("could not {now} {rest}"),
+        Told::Open => said,
+    }
+}
+
 pub(super) fn described(label: &str) -> String {
     let Some((tool, arguments)) = label.split_once(' ') else {
         return label.to_owned();
@@ -245,7 +286,7 @@ pub(super) fn described(label: &str) -> String {
         "read_file" => format!("read {}", of("path")),
         "edit_file" => format!("edit {}", of("path")),
         "create_file" => format!("create {}", of("path")),
-        "list_files" if of("path") == "." => "listed the workspace".to_owned(),
+        "list_files" if of("path") == "." => "listed this folder".to_owned(),
         "list_files" => format!("listed {}", of("path")),
         "search_files" => format!("searched files for \"{}\"", of("query")),
         "calculate" => format!("calculated {}", of("expression")),
@@ -389,13 +430,19 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
                 lines.push(Line::styled("no tools used", theme.muted));
             }
             for step in &tools {
-                let text = format!(
-                    "{} {} {}",
-                    described(&step.label),
-                    g.sep,
-                    outcome(&step.status)
-                );
+                let how = Told::of(&step.status);
+                let text = match how {
+                    Told::Open => {
+                        let status = outcome(&step.status);
+                        format!("{} {} {status}", described(&step.label), g.sep)
+                    }
+                    Told::Done => format!("{} {}", g.done, told(&step.label, how)),
+                    Told::Failed => format!("{} {}", g.failed, told(&step.label, how)),
+                };
                 lines.extend(plain(&text, Style::new()));
+                if let Some(why) = &step.why {
+                    lines.extend(plain(&format!("  {why}"), theme.attention));
+                }
             }
         }
         Detail::Diagnostics => {
@@ -405,8 +452,11 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
             );
             lines.extend(plain(&counts, theme.muted));
             for step in &report.steps {
-                let text = format!("{:<16} {}", step.status, step.label);
+                let text = format!("{:<16} {}", outcome(&step.status), step.label);
                 lines.extend(plain(&text, theme.muted));
+                if let Some(why) = &step.why {
+                    lines.extend(plain(&format!("{:<16} {why}", ""), theme.attention));
+                }
             }
             for failure in &report.failures {
                 lines.extend(plain(

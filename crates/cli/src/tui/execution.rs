@@ -1,7 +1,7 @@
 use super::{
     app::{App, unfinished},
     kit,
-    tasks::{described, label},
+    tasks::{Told, described, label, told},
     theme::{Theme, fit, wrap},
 };
 use protocol::{RepairStep, RepairView, RunReport, RunView, StepAction, state::RunState};
@@ -257,11 +257,15 @@ pub(super) fn tree(
             lines.push(Line::from(vec![
                 Span::styled(format!("{symbol} "), tone),
                 Span::raw(fit(
-                    &described(&step.label),
+                    &told(&step.label, Told::of(&step.status)),
                     width.saturating_sub(2),
                     g.ellipsis,
                 )),
             ]));
+            if let Some(why) = &step.why {
+                let why = fit(&format!("  {why}"), width, g.ellipsis);
+                lines.push(Line::styled(why, theme.attention));
+            }
         }
     }
     lines.extend(delegation(app, theme, report, width));

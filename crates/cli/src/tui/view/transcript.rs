@@ -2,7 +2,7 @@ use super::{CAT, company, duration, pad_top};
 use crate::output;
 use crate::tui::app::{Anchor, App, elapsed};
 use crate::tui::markdown::Block as Part;
-use crate::tui::tasks::described;
+use crate::tui::tasks::{Told, told};
 use crate::tui::theme::{Theme, wrap};
 use crate::tui::{attention, execution, inline, markdown, sidebar, steps};
 use protocol::state::RunState;
@@ -185,7 +185,12 @@ pub(super) fn conversation(
                     }
                     let activity = match activity.split_once(' ') {
                         Some((mark @ ("✓" | "✗"), call)) => {
-                            format!("{mark} {}", described(call))
+                            let how = if mark == "✓" {
+                                Told::Done
+                            } else {
+                                Told::Failed
+                            };
+                            format!("{mark} {}", told(call, how))
                         }
                         _ => activity.clone(),
                     };
