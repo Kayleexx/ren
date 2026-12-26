@@ -159,7 +159,7 @@ def judge(lab, world, report, kill_at=None, late=False, recovery=None):
     twice = lab.rows("SELECT parent_operation, count(*) FROM runs WHERE parent_operation IS NOT NULL GROUP BY 1 HAVING count(*) > 1")
     check(not twice, f"helpers hired twice {twice}")
     if world.busy:
-        notes = lab.rows("SELECT count(*) FROM memories WHERE status = 'current' AND kind = 'fact'")[0][0]
+        notes = lab.rows("SELECT count(*) FROM memories WHERE status = 'proposed' AND kind = 'fact'")[0][0]
         check(notes == 1, f"{notes} notes kept")
         check(world.changed and report["repairs"], "the changed file was not repaired")
     spent, stored = objective["spent"]["tokens"], lab.rows("SELECT sum(reserved) FROM model_invocations")[0][0]
