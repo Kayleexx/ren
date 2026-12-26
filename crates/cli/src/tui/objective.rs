@@ -31,6 +31,7 @@ pub(super) fn steer(
                     helpers: b.helpers,
                     review: b.review,
                     grows: b.grows,
+                    edits: b.edits,
                 },
             })
         }

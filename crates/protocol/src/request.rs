@@ -165,6 +165,9 @@ pub enum Request {
     Undo {
         run: RunId,
     },
+    DeleteTask {
+        run: RunId,
+    },
     Bypass {
         workspace: WorkspaceId,
         agent: AgentName,

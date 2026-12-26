@@ -163,6 +163,7 @@ impl Database {
             helpers: 2,
             review: false,
             grows: false,
+            edits: false,
         };
         let broken: Vec<String> = self
             .verdict(run)?

@@ -1,5 +1,6 @@
 mod claims;
 mod context;
+mod delete;
 mod dream;
 mod edits;
 mod faults;
@@ -701,5 +702,18 @@ fn building_a_prompt_costs_the_same_however_much_has_been_folded_away() -> TestR
     };
     let (short, long) = (cost(100)?, cost(5000)?);
     assert!(long < short + short / 5, "{short} steps, then {long}");
+    Ok(())
+}
+
+#[test]
+fn web_search_is_listed_only_once_a_service_is_set() -> TestResult {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    let listed = |db: &Database| -> Result<bool, Box<dyn std::error::Error>> {
+        let rules = db.permissions(workspace, &name("main")?)?;
+        Ok(rules.iter().any(|rule| rule.tool == "web_search"))
+    };
+    assert!(!listed(&db)?);
+    db.set_web_search_service(Some("https://search.example/"))?;
+    assert!(listed(&db)?);
     Ok(())
 }

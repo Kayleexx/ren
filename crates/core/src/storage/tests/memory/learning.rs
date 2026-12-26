@@ -290,3 +290,35 @@ fn memory_cost() -> Outcome {
     );
     Ok(())
 }
+
+#[test]
+fn nothing_is_learned_until_the_user_turns_it_on() -> Outcome {
+    let (_temp, _lock, db, workspace) = configured()?;
+    let view = db.learning(workspace)?;
+    assert_eq!(view.mode, LearningMode::Off);
+    assert!(!view.enabled);
+    Ok(())
+}
+
+#[test]
+fn history_names_who_made_each_change() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    let run = started(&mut db, workspace, "main", "the port is 8080", 1)?;
+    answered(&mut db, &run, "noted")?;
+    let note = listed(&db, workspace)?.pop().ok_or("no note")?;
+    assert_eq!(note.author, protocol::Author::Agent);
+    let shared = MemoryEdit {
+        owner: Some(None),
+        ..MemoryEdit::default()
+    };
+    db.revise(workspace, note.id, note.revision, &shared)?;
+    let authors: Vec<protocol::Author> = db
+        .memory(workspace, note.id)?
+        .revisions
+        .iter()
+        .map(|revision| revision.author)
+        .collect();
+    assert!(authors.contains(&protocol::Author::User), "{authors:?}");
+    assert!(authors.contains(&protocol::Author::Agent), "{authors:?}");
+    Ok(())
+}

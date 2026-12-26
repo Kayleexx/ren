@@ -156,6 +156,8 @@ fn task(n: u128, agent: &str, status: RunState) -> Result<protocol::RunView, &'s
         parent: None,
         waiting: None,
         changed: 0,
+        files: Vec::new(),
+        undone: 0,
         repaired: false,
         unmet: false,
         outdated: false,

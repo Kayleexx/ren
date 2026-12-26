@@ -49,6 +49,8 @@ fn avatars_follow_records_hide_with_the_mascot_and_stop_for_reduced_motion() -> 
         parent: None,
         waiting: None,
         changed: 0,
+        files: Vec::new(),
+        undone: 0,
         repaired: false,
         unmet: false,
         outdated: false,

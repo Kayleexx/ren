@@ -121,6 +121,10 @@ pub struct RunView {
     pub kept: Option<crate::Holding>,
     #[serde(default)]
     pub changed: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub undone: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,10 +163,16 @@ pub struct MessageView {
     pub tools: Vec<String>,
     /// Which of `tools` were refused or failed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub failed: Vec<usize>,
+    pub failed: Vec<FailedCall>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unfinished: Vec<usize>,
     pub report: Option<ReportView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailedCall {
+    pub at: usize,
+    pub why: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -351,6 +361,8 @@ pub struct ActivityView {
 pub struct RunStep {
     pub label: String,
     pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

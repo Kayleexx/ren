@@ -232,10 +232,10 @@ pub(super) fn mode(connection: &Connection, workspace: &str) -> Result<LearningM
         |row| row.get(0),
     )?;
     Ok(match chosen {
-        None => LearningMode::Auto,
-        Some(0) => LearningMode::Off,
+        None | Some(0) => LearningMode::Off,
         Some(1) => LearningMode::On,
-        Some(_) => LearningMode::Manual,
+        Some(2) => LearningMode::Manual,
+        Some(_) => LearningMode::Auto,
     })
 }
 
@@ -450,10 +450,10 @@ impl Database {
         self.write(|tx| {
             if let Some(mode) = mode {
                 let stored = match mode {
-                    LearningMode::Auto => None,
-                    LearningMode::Off => Some(0),
-                    LearningMode::On => Some(1),
-                    LearningMode::Manual => Some(2),
+                    LearningMode::Off => 0,
+                    LearningMode::On => 1,
+                    LearningMode::Manual => 2,
+                    LearningMode::Auto => 3,
                 };
                 tx.execute(
                     "UPDATE workspaces SET learning = ?2 WHERE id = ?1",
@@ -780,11 +780,12 @@ impl Database {
                 return Ok(Published::Stale);
             }
             for (run, _) in &job.runs {
-                let withheld: bool =
-                    tx.query_row("SELECT withheld FROM runs WHERE id = ?1", [run], |row| {
-                        row.get(0)
-                    })?;
-                if withheld {
+                let usable: bool = tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM runs WHERE id = ?1 AND withheld = 0)",
+                    [run],
+                    |row| row.get(0),
+                )?;
+                if !usable {
                     return Ok(Published::Stale);
                 }
             }

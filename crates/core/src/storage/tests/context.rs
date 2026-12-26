@@ -529,6 +529,7 @@ fn goal(db: &mut Db, ws: WorkspaceId, text: &str, id: u128) -> Outcome<Execution
         helpers: 1,
         review: false,
         grows: false,
+        edits: false,
     };
     let main = AgentName::main();
     let (run, _) = db.submit_with(ws, &main, &task(text)?, request(id), Some(&budget), None)?;

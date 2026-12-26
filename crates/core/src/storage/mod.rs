@@ -12,6 +12,7 @@ mod copies;
 #[cfg(debug_assertions)]
 mod crash;
 mod delegate;
+mod delete;
 mod dream;
 mod edits;
 mod events;

@@ -574,6 +574,7 @@ impl Database {
                 None
             };
             let (next, _) = save_observed(tx, &id, Some((&before, revision)), &after, None, None, observation.or(retained.as_ref()))?;
+            by_user(tx, &id, next)?;
             if reworded {
                 evidence(tx, &id, next, None, "you corrected this", None)?;
             }
@@ -610,6 +611,7 @@ impl Database {
                 closed.author = Author::User;
                 closed.status = MemoryStatus::Current;
                 let (next, _) = save(tx, &id, Some((&proposal, revision)), &closed, None, None)?;
+                by_user(tx, &id, next)?;
                 tx.execute(
                     "INSERT INTO evidence SELECT memory_id, ?2, run_id, source, quote, observed_at FROM evidence
                      WHERE memory_id = ?1 AND revision = ?3",
@@ -622,7 +624,8 @@ impl Database {
             } else {
                 MemoryStatus::Superseded
             };
-            save(tx, &id, Some((&proposal, revision)), &closed, None, None)?;
+            let (next, _) = save(tx, &id, Some((&proposal, revision)), &closed, None, None)?;
+            by_user(tx, &id, next)?;
             if closed.status == MemoryStatus::Current {
                 retire(tx, &id, &closed)?;
             }
@@ -655,12 +658,7 @@ impl Database {
         memory: MemoryId,
         expected: u32,
     ) -> Result<u32, StorageError> {
-        self.connection.pragma_update(None, "secure_delete", true)?;
-        let forgotten = self.write(|tx| {
-            tx.execute(
-                "INSERT INTO memory_text (memory_text, rank) VALUES ('secure-delete', 1)",
-                [],
-            )?;
+        self.scrub(|tx| {
             let (_, revision) = mine(tx, workspace, memory)?;
             expect(revision, expected)?;
             let mut queue = vec![memory.to_string()];
@@ -668,7 +666,7 @@ impl Database {
             let mut affected = Vec::new();
             let mut forgotten = 0_u32;
             while let Some(id) = queue.pop() {
-                let Some((note, revision)) = load(tx, &id)? else {
+                let Some((note, _)) = load(tx, &id)? else {
                     continue;
                 };
                 if note.status == MemoryStatus::Forgotten {
@@ -676,13 +674,7 @@ impl Database {
                 }
                 let runs = carriers(tx, &id)?;
                 trust::dismiss(tx, &note.workspace, &note.content)?;
-                let mut gone = note.clone();
-                gone.status = MemoryStatus::Forgotten;
-                gone.content.clear();
-                gone.topics.clear();
-                let (_, hit) = save(tx, &id, Some((&note, revision)), &gone, None, None)?;
-                affected.extend(hit);
-                erase(tx, &id)?;
+                affected.extend(vanish(tx, &id)?);
                 forgotten += 1;
                 for run in runs {
                     if !withheld.insert(run.clone()) {
@@ -704,18 +696,33 @@ impl Database {
                 enforce_in(tx, run)?;
             }
             Ok(forgotten.saturating_sub(1))
-        });
-        self.connection
-            .pragma_update(None, "secure_delete", false)?;
-        let others = forgotten?;
-        self.connection
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
-        self.erase_forgotten_from_copies()?;
-        Ok(others)
+        })
     }
 }
 
-fn ids(tx: &Tx<'_>, query: &str, value: &str) -> Result<Vec<String>, StorageError> {
+pub(super) fn vanish(tx: &Tx<'_>, id: &str) -> Result<Vec<RunId>, StorageError> {
+    let Some((note, revision)) = load(tx, id)? else {
+        return Ok(Vec::new());
+    };
+    let mut gone = note.clone();
+    gone.status = MemoryStatus::Forgotten;
+    gone.content.clear();
+    gone.topics.clear();
+    let (next, hit) = save(tx, id, Some((&note, revision)), &gone, None, None)?;
+    by_user(tx, id, next)?;
+    erase(tx, id)?;
+    Ok(hit)
+}
+
+fn by_user(tx: &Tx<'_>, id: &str, revision: u32) -> Result<(), StorageError> {
+    tx.execute(
+        "UPDATE memory_revisions SET author = 'user' WHERE memory_id = ?1 AND revision = ?2",
+        params![id, revision],
+    )?;
+    Ok(())
+}
+
+pub(super) fn ids(tx: &Tx<'_>, query: &str, value: &str) -> Result<Vec<String>, StorageError> {
     let mut statement = tx.prepare_cached(query)?;
     let ids = statement
         .query_map([value], |row| row.get(0))?

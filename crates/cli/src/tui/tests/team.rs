@@ -361,6 +361,8 @@ fn only_agents_that_are_really_busy_are_counted_as_working() -> TestResult {
         parent: None,
         waiting: None,
         changed: 0,
+        files: Vec::new(),
+        undone: 0,
         repaired: false,
         unmet: false,
         outdated: false,

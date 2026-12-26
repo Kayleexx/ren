@@ -15,6 +15,7 @@ fn excerpt(text: &str) -> String {
 }
 
 const WITHDRAWN: &str = "(forgotten since)";
+const DELETED: &str = "(deleted since)";
 
 impl Database {
     pub fn context(&self, run: RunId, call: Option<u32>) -> Result<ContextView, StorageError> {
@@ -142,11 +143,17 @@ impl Database {
     }
 
     fn turn_of(&self, run: &str) -> Result<(String, BlockState), StorageError> {
-        let (input, withheld): (String, bool) = self.connection.query_row(
-            "SELECT input, withheld FROM runs WHERE id = ?1",
-            [run],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
+        let found: Option<(String, bool)> = self
+            .connection
+            .query_row(
+                "SELECT input, withheld FROM runs WHERE id = ?1",
+                [run],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((input, withheld)) = found else {
+            return Ok((DELETED.to_owned(), BlockState::Withdrawn));
+        };
         Ok(if withheld {
             (WITHDRAWN.to_owned(), BlockState::Withdrawn)
         } else {

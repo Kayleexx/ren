@@ -1,0 +1,5 @@
+ALTER TABLE objectives ADD COLUMN edits INTEGER NOT NULL DEFAULT 0;
+
+CREATE TABLE deleted_runs (
+    run_id TEXT PRIMARY KEY
+) STRICT;

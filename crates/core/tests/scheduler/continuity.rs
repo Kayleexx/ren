@@ -242,6 +242,7 @@ async fn a_changed_file_reopens_only_what_cited_it_and_leaves_running_helpers_al
         helpers: 2,
         review: false,
         grows: false,
+        edits: false,
     };
     let run = client
         .start("main", "settle everything", Some(budget))

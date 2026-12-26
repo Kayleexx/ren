@@ -169,3 +169,118 @@ fn an_unclear_change_after_a_crash_is_left_for_the_user_to_say() -> Outcome {
     assert!(db.claim(execution.run)?.is_some());
     Ok(())
 }
+
+#[test]
+fn a_goal_approved_with_its_edits_asks_only_about_risky_ones() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    let approve = |db: &mut Database,
+                   edits: bool,
+                   id: u128|
+     -> Result<Execution, Box<dyn std::error::Error>> {
+        let model = protocol::ModelSettings::Mock {
+            script: "/s".into(),
+        };
+        let budget = protocol::Budget {
+            edits,
+            ..protocol::Preset::Quick.budget(&model)
+        };
+        let goal = Some(budget);
+        let (run, _) = db.submit_with(
+            workspace,
+            &AgentName::main(),
+            &task("go")?,
+            request(id),
+            goal.as_ref(),
+            None,
+        )?;
+        Ok(db.claim(run)?.ok_or("not claimed")?)
+    };
+    let covered = approve(&mut db, true, 1)?;
+    assert!(matches!(
+        ask(&mut db, &covered, "a.rs", false)?,
+        Gate::Run(_)
+    ));
+    assert!(matches!(
+        ask(&mut db, &covered, "b.rs", false)?,
+        Gate::Run(_)
+    ));
+    for n in 0..20 {
+        let Gate::Run(operation) = ask(&mut db, &covered, &format!("f{n}.rs"), false)? else {
+            return Err("asked too early".into());
+        };
+        db.start_edit(&covered, operation)?;
+        db.settle_edit(operation, Ok(()))?;
+    }
+    assert_eq!(ask(&mut db, &covered, "last.rs", false)?, Gate::Asked);
+    Ok(())
+}
+
+#[test]
+fn a_failed_edit_keeps_its_reason_and_its_file_name() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    let execution = started(&mut db, workspace, 1)?;
+    let long = "x".repeat(400);
+    let mut asked = call(
+        "create_file",
+        serde_json::json!({ "content": long, "path": "a.rs" }),
+    );
+    asked.id = "a".to_owned();
+    let invocation = begin(&mut db, &execution)?.ok_or("revoked")?;
+    db.record_tool_turn(&execution, invocation, &answer("", vec![asked.clone()]))?;
+    let request = ToolRequest {
+        call: asked,
+        tool: Some("create_file"),
+        effect: Effect::ReadOnly,
+        refusal: None,
+        edit: Some(Box::new(staged("a.rs"))),
+        bypass: true,
+    };
+    let gates = db.admit(&execution, invocation, vec![request], 4)?;
+    let Some(Gate::Run(operation)) = gates.first() else {
+        return Err("asked".into());
+    };
+    db.start_edit(&execution, *operation)?;
+    db.settle_edit(*operation, Err("the file is read-only".to_owned()))?;
+
+    let messages = db.conversation(workspace, &AgentName::main())?;
+    let failed: Vec<_> = messages
+        .iter()
+        .flat_map(|message| &message.failed)
+        .collect();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].why, "nothing was changed: the file is read-only");
+    let report = db.inspect_run(execution.run)?;
+    let step = report
+        .steps
+        .iter()
+        .find(|step| step.why.is_some())
+        .ok_or("no reason")?;
+    assert_eq!(
+        step.why.as_deref(),
+        Some("nothing was changed: the file is read-only")
+    );
+    assert!(step.label.contains("\"path\":\"a.rs\""), "{}", step.label);
+    Ok(())
+}
+
+#[test]
+fn an_undone_task_says_so_and_a_changed_one_names_its_files() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    let execution = started(&mut db, workspace, 1)?;
+    let Gate::Run(operation) = ask(&mut db, &execution, "a.rs", true)? else {
+        return Err("asked".into());
+    };
+    db.start_edit(&execution, operation)?;
+    db.settle_edit(operation, Ok(()))?;
+    db.cancel(execution.run)?;
+    let run = db.run(execution.run)?;
+    assert_eq!(
+        (run.files.as_slice(), run.undone),
+        (&["a.rs".to_owned()][..], 0)
+    );
+    assert!(db.start_undo(operation)?);
+    db.settle_undo(operation, true)?;
+    let run = db.run(execution.run)?;
+    assert_eq!((run.files.len(), run.changed, run.undone), (0, 0, 1));
+    Ok(())
+}

@@ -5,8 +5,9 @@ use super::{
     parse_id,
 };
 use protocol::{
-    AgentId, AgentName, AgentView, ErrorKind, EventKind, MessageId, MessageView, ReportView,
-    RequestId, Role, RunId, RunView, SessionId, TaskId, TaskText, Timestamp, WorkspaceId,
+    AgentId, AgentName, AgentView, ErrorKind, EventKind, FailedCall, MessageId, MessageView,
+    ReportView, RequestId, Role, RunId, RunView, SessionId, TaskId, TaskText, Timestamp,
+    WorkspaceId,
     state::{AgentState, RunState},
 };
 use rusqlite::{OptionalExtension, Row, params};
@@ -34,7 +35,12 @@ pub(super) const SELECT_RUN: &str =
             FROM kept k WHERE k.run_id = r.id),
         r.status = 'completed'
             AND coalesce((SELECT unmet FROM objectives WHERE run_id = r.id), 0),
-        (SELECT count(DISTINCT path) FROM edits WHERE run_id = r.id AND state = 'written')
+        (SELECT count(DISTINCT path) FROM edits WHERE run_id = r.id AND state = 'written'),
+        (SELECT json_group_array(path) FROM (SELECT DISTINCT path FROM edits
+            WHERE run_id = r.id AND state = 'written' ORDER BY path LIMIT 3)),
+        (SELECT count(DISTINCT u.path) FROM edits u WHERE u.run_id = r.id AND u.state = 'undone'
+            AND NOT EXISTS (SELECT 1 FROM edits w WHERE w.run_id = r.id AND w.path = u.path
+                AND w.state = 'written'))
     FROM runs r CROSS JOIN sessions s ON s.id = r.session_id
     CROSS JOIN agents a ON a.id = s.agent_id";
 
@@ -288,7 +294,8 @@ impl Database {
         )?;
         let mut rows = statement.query([agent.id.to_string()])?;
         let mut answered = self.connection.prepare_cached(
-            "SELECT tool_call_id, content LIKE 'error: %' FROM session_messages INDEXED BY session_messages_by_run
+            "SELECT tool_call_id, CASE WHEN content LIKE 'error: %' THEN substr(content, 8, 240) END
+             FROM session_messages INDEXED BY session_messages_by_run
              WHERE run_id = ?1 AND seq > ?2 AND role = 'tool' AND superseded = 0
                  AND seq < coalesce(
                      (SELECT min(seq) FROM session_messages INDEXED BY session_messages_by_run
@@ -308,7 +315,7 @@ impl Database {
                 None => Vec::new(),
             };
             let tools = calls.iter().map(crate::model::ToolCall::summary).collect();
-            let results: Vec<(String, bool)> = if calls.is_empty() {
+            let results: Vec<(String, Option<String>)> = if calls.is_empty() {
                 Vec::new()
             } else {
                 let at = params![row.get::<_, String>(0)?, row.get::<_, i64>(6)?];
@@ -318,7 +325,10 @@ impl Database {
             };
             let result = |at: usize| results.iter().find(|(id, _)| *id == calls[at].id);
             let failed = (0..calls.len())
-                .filter(|at| result(*at).is_some_and(|(_, error)| *error))
+                .filter_map(|at| {
+                    let why = result(at)?.1.clone()?;
+                    Some(FailedCall { at, why })
+                })
                 .collect();
             let unfinished = (0..calls.len())
                 .filter(|at| result(*at).is_none())
@@ -424,6 +434,8 @@ struct RawRun {
     kept: Option<String>,
     unmet: bool,
     changed: u32,
+    files: String,
+    undone: u32,
 }
 
 fn raw_run(row: &Row<'_>) -> rusqlite::Result<RawRun> {
@@ -442,6 +454,8 @@ fn raw_run(row: &Row<'_>) -> rusqlite::Result<RawRun> {
         kept: row.get(11)?,
         unmet: row.get(12)?,
         changed: row.get(13)?,
+        files: row.get(14)?,
+        undone: row.get(15)?,
     })
 }
 
@@ -452,6 +466,8 @@ impl RawRun {
             outdated: self.outdated,
             unmet: self.unmet,
             changed: self.changed,
+            files: serde_json::from_str(&self.files)?,
+            undone: self.undone,
             kept: self
                 .kept
                 .and_then(|word| serde_json::from_value(serde_json::Value::String(word)).ok()),

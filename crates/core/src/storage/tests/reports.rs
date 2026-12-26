@@ -263,6 +263,7 @@ fn a_goal_finished_when_a_thousand_are_kept_says_it_is_not_checked() -> Outcome 
         helpers: 1,
         review: false,
         grows: false,
+        edits: false,
     };
     let mut goals = Vec::new();
     for id in [900_001, 900_002] {
@@ -307,6 +308,7 @@ fn an_automatic_redo_gets_twice_what_the_goal_used_and_is_marked_at_once() -> Ou
         helpers: 1,
         review: false,
         grows: false,
+        edits: false,
     };
     let main = AgentName::main();
     let goal = task("find the port")?;

@@ -12,6 +12,8 @@ pub struct Budget {
     pub review: bool,
     #[serde(default)]
     pub grows: bool,
+    #[serde(default)]
+    pub edits: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +50,7 @@ impl Preset {
             helpers: if model.is_local() { 2 } else { 4 },
             review: false,
             grows: model.is_local(),
+            edits: false,
         }
     }
 }

@@ -19,6 +19,7 @@ pub(super) fn budget() -> Budget {
         helpers: 2,
         review: false,
         grows: false,
+        edits: false,
     }
 }
 

@@ -810,6 +810,7 @@ fn a_hosted_model_learns_only_within_the_daily_limit_the_user_set() -> Outcome {
         None,
     );
     db.setup(temp.path(), &hosted, false)?;
+    db.set_learning(workspace, Some(LearningMode::Auto), None)?;
     assert_eq!(db.learning(workspace)?.mode, LearningMode::Auto);
     let unasked = started(&mut db, workspace, "main", "our staging host is marlin", 1)?;
     answered(&mut db, &unasked, "understood")?;

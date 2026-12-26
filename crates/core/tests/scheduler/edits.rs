@@ -509,6 +509,7 @@ async fn a_goal_that_changes_what_it_read_finishes_and_its_result_holds() -> Tes
         helpers: 1,
         review: false,
         grows: false,
+        edits: false,
     };
     let run = work
         .client

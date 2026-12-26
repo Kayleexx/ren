@@ -1,4 +1,4 @@
-use super::{Database, StorageError, copies};
+use super::{Database, StorageError, Tx, copies, delete::erase_runs};
 use rusqlite::{Connection, params};
 use std::path::{Path, PathBuf};
 
@@ -41,9 +41,15 @@ const ERASE: [(&str, &str); 9] = [
     ),
 ];
 
-fn erase(copy: &Path, notes: &[String], runs: &[String]) -> Result<(), rusqlite::Error> {
+fn erase(
+    copy: &Path,
+    notes: &[String],
+    runs: &[String],
+    deleted: &[String],
+) -> Result<(), rusqlite::Error> {
     let mut connection = Connection::open(copy)?;
     connection.pragma_update(None, "secure_delete", true)?;
+    connection.pragma_update(None, "foreign_keys", true)?;
     let has = |connection: &Connection, table: &str| {
         connection.query_row(
             "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = ?1)",
@@ -68,6 +74,7 @@ fn erase(copy: &Path, notes: &[String], runs: &[String]) -> Result<(), rusqlite:
             statement.execute(params![note])?;
         }
     }
+    erase_runs(&transaction, deleted, true)?;
     for run in runs {
         transaction.execute("UPDATE runs SET withheld = 1 WHERE id = ?1", [run])?;
     }
@@ -75,15 +82,33 @@ fn erase(copy: &Path, notes: &[String], runs: &[String]) -> Result<(), rusqlite:
 }
 
 impl Database {
+    pub(super) fn scrub<T>(
+        &mut self,
+        change: impl FnOnce(&Tx<'_>) -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
+        self.connection.pragma_update(None, "secure_delete", true)?;
+        let changed = self.write(|tx| {
+            tx.execute(
+                "INSERT INTO memory_text (memory_text, rank) VALUES ('secure-delete', 1)",
+                [],
+            )?;
+            change(tx)
+        });
+        self.connection
+            .pragma_update(None, "secure_delete", false)?;
+        let changed = changed?;
+        self.connection
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        self.erase_forgotten_from_copies()?;
+        Ok(changed)
+    }
+
     /// Upgrade backups keep everything except what has since been forgotten.
     pub(super) fn erase_forgotten_from_copies(&mut self) -> Result<(), StorageError> {
         let Some(path) = self.connection.path().map(PathBuf::from) else {
             return Ok(());
         };
         let kept = copies(&path);
-        if kept.is_empty() {
-            return Ok(());
-        }
         let column = |query: &str| -> Result<Vec<String>, StorageError> {
             let mut statement = self.connection.prepare(query)?;
             let found = statement
@@ -92,15 +117,19 @@ impl Database {
             Ok(found)
         };
         let notes = column("SELECT id FROM memories WHERE status = 'forgotten'")?;
-        if notes.is_empty() {
+        let deleted = column("SELECT run_id FROM deleted_runs")?;
+        if notes.is_empty() && deleted.is_empty() {
             return Ok(());
         }
         let runs = column("SELECT id FROM runs WHERE withheld = 1")?;
         for copy in kept {
-            if erase(&copy, &notes, &runs).is_err() {
+            if erase(&copy, &notes, &runs, &deleted).is_err() {
                 std::fs::remove_file(&copy)
                     .map_err(|source| StorageError::File { path: copy, source })?;
             }
+        }
+        if !deleted.is_empty() {
+            self.connection.execute("DELETE FROM deleted_runs", [])?;
         }
         Ok(())
     }

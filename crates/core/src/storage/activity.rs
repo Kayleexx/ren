@@ -177,23 +177,38 @@ impl Database {
              WHERE t.run_id = ?1 AND a.status = 'abandoned'",
         )?;
         let mut statement = self.connection.prepare(
-            "SELECT 'model call' AS label, i.status, i.created_at AS at, i.rowid AS row
+            "SELECT 'model call' AS label, i.status, i.created_at AS at, i.rowid AS row,
+                    NULL AS arguments, NULL AS why
              FROM model_invocations i JOIN attempts a ON a.id = i.attempt_id
              JOIN tasks t ON t.id = a.task_id WHERE t.run_id = ?1
              UNION ALL
-             SELECT o.tool || ' ' || substr(o.arguments_json, 1, 120), o.status, o.created_at,
-                    o.rowid
+             SELECT o.tool, o.status, o.created_at, o.rowid, o.arguments_json,
+                    CASE WHEN o.status = 'failed' THEN json_extract(o.outcome_json, '$') END
              FROM tool_operations o JOIN tasks t ON t.id = o.task_id WHERE t.run_id = ?1
              ORDER BY at, row LIMIT 200",
         )?;
         let steps = statement
             .query_map([run.to_string()], |row| {
-                Ok(RunStep {
-                    label: row.get(0)?,
-                    status: row.get(1)?,
-                })
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get(1)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                ))
             })?
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|step| {
+                let (name, status, arguments, why) = step?;
+                let label = match arguments {
+                    Some(json) => crate::model::described(&name, serde_json::from_str(&json)?),
+                    None => name,
+                };
+                let why = why.map(|why| {
+                    let why = why.strip_prefix("error: ").unwrap_or(&why);
+                    why.chars().take(240).collect()
+                });
+                Ok(RunStep { label, status, why })
+            })
+            .collect::<Result<Vec<_>, StorageError>>()?;
         let mut statement = self.connection.prepare(&format!(
             "{SELECT_RUN} WHERE r.parent_run = ?1 AND EXISTS (
                  SELECT 1 FROM tool_operations o

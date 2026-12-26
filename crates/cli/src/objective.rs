@@ -238,6 +238,7 @@ mod tests {
             helpers: 2,
             review: false,
             grows: false,
+            edits: false,
         };
         let calls = Some(15);
         assert_eq!(raised(now, None, calls, None)?, Budget { calls, ..now });

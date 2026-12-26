@@ -34,6 +34,7 @@ pub enum EventKind {
     KeptChanged { run: RunId },
     RunFailed { run: RunId },
     RunCancelled { run: RunId },
+    RunDeleted { run: RunId },
     RunWaiting { run: RunId },
     RunRepaired { run: RunId },
     PermissionChanged { agent: AgentId },

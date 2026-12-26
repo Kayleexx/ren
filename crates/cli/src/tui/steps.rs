@@ -152,7 +152,10 @@ pub(super) fn lines(
     for group in groups(&turn.tools) {
         let first = at;
         at += group.calls.len();
-        let lost = failed.iter().filter(|n| (first..at).contains(*n)).count();
+        let lost = failed
+            .iter()
+            .filter(|call| (first..at).contains(&call.at))
+            .count();
         let (mark, note) = match lost {
             0 if (first..at).any(pending) => (g.ellipsis, String::new()),
             0 => (g.done, String::new()),
@@ -196,7 +199,7 @@ pub(super) fn lines(
             continue;
         }
         for (offset, (call, args)) in group.calls.iter().enumerate() {
-            let mark = if failed.contains(&(first + offset)) {
+            let mark = if failed.iter().any(|call| call.at == first + offset) {
                 g.failed
             } else if pending(first + offset) {
                 g.ellipsis

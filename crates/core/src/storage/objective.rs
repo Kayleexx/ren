@@ -82,8 +82,8 @@ pub(super) fn create(
         .map_err(|reason| StorageError::rejected(ErrorKind::InvalidInput, reason))?;
     tx.execute(
         "INSERT INTO objectives (run_id, goal, tokens, calls, active_ms, deadline_at, helpers,
-             created_at, review, grows)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+             created_at, review, grows, edits)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             run.to_string(),
             goal,
@@ -94,7 +94,8 @@ pub(super) fn create(
             budget.helpers,
             tx.now().0,
             budget.review,
-            if budget.grows { GROWTHS } else { 0 }
+            if budget.grows { GROWTHS } else { 0 },
+            budget.edits
         ],
     )?;
     Ok(())
@@ -463,6 +464,11 @@ fn view(tx: &Tx<'_>, root: RunId, detailed: bool) -> Result<Option<ObjectiveView
         None => None,
     };
     let secs = |ms: i64| ms.max(0).unsigned_abs() / 1000;
+    let (grows, edits) = tx.query_row(
+        "SELECT grows > 0, edits FROM objectives WHERE run_id = ?1",
+        [root.to_string()],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
     Ok(Some(ObjectiveView {
         run: root,
         goal,
@@ -476,11 +482,8 @@ fn view(tx: &Tx<'_>, root: RunId, detailed: bool) -> Result<Option<ObjectiveView
             deadline: deadline.map(Timestamp),
             helpers,
             review,
-            grows: tx.query_row(
-                "SELECT grows > 0 FROM objectives WHERE run_id = ?1",
-                [root.to_string()],
-                |row| row.get(0),
-            )?,
+            grows,
+            edits,
         },
         spent: Spent {
             tokens: spent.tokens,

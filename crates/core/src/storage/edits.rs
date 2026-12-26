@@ -208,7 +208,8 @@ pub(super) fn authorize(
     }
     let id = operation.to_string();
     let (risk, for_task, continued): (Option<String>, bool, bool) = tx.query_row(
-        "SELECT e.risk, EXISTS (SELECT 1 FROM edits t WHERE t.run_id = ?2 AND t.for_task = 1),
+        "SELECT e.risk, EXISTS (SELECT 1 FROM edits t WHERE t.run_id = ?2 AND t.for_task = 1)
+                    OR EXISTS (SELECT 1 FROM objectives g WHERE g.run_id = ?2 AND g.edits = 1),
                 r.continues IS NOT NULL
          FROM edits e JOIN runs r ON r.id = e.run_id WHERE e.operation_id = ?1",
         params![id, run.to_string()],

@@ -991,5 +991,7 @@ async fn a_step_that_failed_still_reads_as_failed_afterwards() -> TestResult {
         .map(|message| message.failed.len())
         .collect();
     assert_eq!(failed, [0, 1], "{messages:?}");
+    let mut why = messages.iter().flat_map(|message| &message.failed);
+    assert!(why.all(|call| call.why.contains("no such file")));
     Ok(())
 }

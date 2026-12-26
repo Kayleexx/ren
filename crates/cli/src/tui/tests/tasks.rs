@@ -14,6 +14,8 @@ fn history_opens_a_finished_task_and_status_is_a_screen() -> TestResult {
         parent: None,
         waiting: None,
         changed: 0,
+        files: Vec::new(),
+        undone: 0,
         repaired: false,
         unmet: false,
         outdated: false,
@@ -71,6 +73,7 @@ fn any_task_is_found_read_and_stopped_without_typing_an_id() -> TestResult {
     record.steps = vec![protocol::RunStep {
         label: "read_file {\"path\":\"Cargo.toml\"}".into(),
         status: "succeeded".into(),
+        why: None,
     }];
     app.update(Msg::Opened(Ok(record.clone())));
     // Plain answer first, then what it did, then the raw record.
@@ -385,6 +388,8 @@ fn the_task_list_says_which_work_was_redone_or_has_gone_stale() -> TestResult {
         parent: None,
         waiting: None,
         changed: 0,
+        files: Vec::new(),
+        undone: 0,
         repaired,
         unmet: false,
         outdated,
@@ -416,6 +421,8 @@ fn a_task_page_passes_the_everyday_keys_through() -> TestResult {
         parent: None,
         waiting: None,
         changed: 0,
+        files: Vec::new(),
+        undone: 0,
         repaired: false,
         unmet: false,
         outdated: false,

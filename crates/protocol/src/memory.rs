@@ -174,10 +174,10 @@ fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LearningMode {
-    #[default]
     Auto,
     On,
     Manual,
+    #[default]
     Off,
 }
 

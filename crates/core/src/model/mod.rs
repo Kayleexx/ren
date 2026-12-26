@@ -79,18 +79,21 @@ pub struct ToolCall {
 impl ToolCall {
     /// A short, single-line description for people.
     pub fn summary(&self) -> String {
-        let mut arguments = self.arguments.clone();
-        if let Some(fields) = arguments.as_object_mut() {
-            for value in fields.values_mut() {
-                if let serde_json::Value::String(text) = value
-                    && text.chars().count() > 60
-                {
-                    *text = text.chars().take(59).chain(['…']).collect();
-                }
+        described(&self.name, self.arguments.clone())
+    }
+}
+
+pub(crate) fn described(name: &str, mut arguments: serde_json::Value) -> String {
+    if let Some(fields) = arguments.as_object_mut() {
+        for value in fields.values_mut() {
+            if let serde_json::Value::String(text) = value
+                && text.chars().count() > 60
+            {
+                *text = text.chars().take(59).chain(['…']).collect();
             }
         }
-        format!("{} {arguments}", self.name)
     }
+    format!("{name} {arguments}")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

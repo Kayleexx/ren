@@ -499,6 +499,14 @@ impl Runtime {
                     .map_err(storage_error)?,
             )),
             Request::Undo { run } => Response::Undone(self.undo(run).await?),
+            Request::DeleteTask { run } => {
+                let notes = store
+                    .call(move |db| db.delete_task(run))
+                    .await
+                    .map_err(storage_error)?;
+                self.settle().await?;
+                Response::Forgotten(notes)
+            }
             Request::Auto { run, on } => {
                 store
                     .call(move |db| db.set_auto(run, on))

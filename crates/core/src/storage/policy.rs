@@ -313,9 +313,11 @@ impl Database {
         agent: &AgentName,
     ) -> Result<Vec<PermissionView>, StorageError> {
         let agent = self.agent(workspace, agent)?.id.to_string();
+        let searches = self.web_search_service()?.is_some();
         let mut views = Tool::ALL
             .into_iter()
             .chain(Tool::WEB)
+            .filter(|tool| searches || *tool != Tool::WebSearch)
             .chain([Tool::EditFiles])
             .map(|tool| {
                 Ok(PermissionView {

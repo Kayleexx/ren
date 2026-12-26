@@ -195,6 +195,7 @@ async fn an_objective_runs_a_thousand_turns_with_a_bounded_prompt() -> TestResul
         helpers: 1,
         review: false,
         grows: false,
+        edits: false,
     };
     let run = client
         .start("main", "read the book page by page", Some(budget))
@@ -425,6 +426,7 @@ pub(super) fn budget(calls: u64) -> Budget {
         helpers: 2,
         review: false,
         grows: false,
+        edits: false,
     }
 }
 
@@ -601,6 +603,7 @@ async fn a_limit_grows_only_while_parts_are_being_finished() -> TestResult {
     let client = fixture.start().await?;
     let growing = Budget {
         grows: true,
+        edits: false,
         ..budget(2)
     };
     let run = client.start("main", "two parts", Some(growing)).await?;
@@ -619,6 +622,7 @@ async fn a_limit_grows_only_while_parts_are_being_finished() -> TestResult {
     let client = fixture.start().await?;
     let growing = Budget {
         grows: true,
+        edits: false,
         ..budget(2)
     };
     let run = client.start("main", "going nowhere", Some(growing)).await?;
