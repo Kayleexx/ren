@@ -568,8 +568,12 @@ fn layout(theme: &Theme, text: &str, width: usize) -> Vec<Line<'static>> {
         code: None,
         table: Vec::new(),
     };
-    for event in Parser::new_ext(text, options()) {
+    for (event, at) in Parser::new_ext(text, options()).into_offset_iter() {
+        let named = text.get(at).is_some_and(|source| source.starts_with("__"));
         match event {
+            Event::Start(Tag::Strong) | Event::End(TagEnd::Strong) if named => {
+                out.text("__", out.style());
+            }
             Event::Start(tag) => out.start(tag),
             Event::End(tag) => out.end(tag),
             Event::Text(part) => {
@@ -636,6 +640,11 @@ mod tests {
     fn structure_replaces_markers_and_code_stays_literal() {
         let lines = shown(&theme(), DOCUMENT, 60);
         let text = lines.join("\n");
+        assert!(
+            shown(&theme(), "see __init__.py and **this**", 60)
+                .join("\n")
+                .contains("see __init__.py and this")
+        );
         for expected in [
             "Title\n━━━━━",
             "Some bold, slanted and code, a link (https://example.com).",

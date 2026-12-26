@@ -7,7 +7,8 @@ mod files;
 pub(crate) use files::hidden;
 
 pub(crate) use files::{
-    Allowed, CHANGED, MAX_REFERENCES, MISSING, Place, Standing, full, outside, place_of, temporary,
+    Allowed, CHANGED, CHANGED_SINCE, MAX_REFERENCES, MISSING, Place, Standing, full, outside,
+    place_of, temporary,
 };
 pub use files::{Change, Reference, Sandbox, Staged, holds_key, references};
 

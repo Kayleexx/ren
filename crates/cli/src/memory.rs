@@ -503,7 +503,7 @@ async fn forget(
         }
         eprint!(
             "Forget \"{}\"? Its text is erased and tasks that saw it are no longer replayed to \
-             models. Your own task history and backups keep what they hold. [y/N] ",
+             models. The task it came from keeps its own text until you delete that task. [y/N] ",
             output::line(&found.memory.content, 80)
         );
         io::stderr().flush()?;

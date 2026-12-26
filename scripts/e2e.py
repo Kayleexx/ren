@@ -925,6 +925,16 @@ def asking_before_spending_or_sharing():
     wait(lambda s: "looks like a key" not in s, "the message to come back")
     assert (invocations(), len(runs())) == before, "a held message must not be sent"
     keys("C-u")
+    detach()
+    typed = shlex.join([str(ren_bin), "my key is sk-ant-api03-" + "Zq8Xw2Lm5Rt7Yp1Nc4Vb6Kd9" * 3])
+    tmux("new-session", "-d", "-s", "e", "-x", "130", "-y", "40", "-c", str(work), f"{typed}; sleep 60")
+    shows("Send it anyway? [y/N]")
+    tmux("send-keys", "-t", "e", "-l", "n")
+    enter()
+    shows("nothing was sent")
+    tmux("kill-session", "-t", "e")
+    assert (invocations(), len(runs())) == before, "a refused message must not be sent"
+    start("@main")
     click_on("memory")
     shows("automatic learning off")
     for key in ("l", "d"):

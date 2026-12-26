@@ -204,9 +204,9 @@ pub(super) fn note(
     if page.confirming {
         sheet.gap();
         sheet.say(
-            "Forget this? Its text and what was derived from it are erased, and tasks that saw \
-             it are no longer replayed to models. Your task history and backups keep what they \
-             already hold. Enter forgets.",
+            "Forget this? Its text and what was derived from it are erased, and tasks that saw it are \
+             no longer sent to a model again. The task it came from keeps its own text until you \
+             delete that task. Enter forgets.",
             theme.error,
         );
     }

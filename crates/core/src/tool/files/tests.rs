@@ -477,3 +477,14 @@ fn a_granted_folder_is_reached_by_its_path_and_never_left() -> TestResult {
     assert!(!granted.reaches("read_file", &path("notes/a.txt")));
     Ok(())
 }
+
+#[test]
+fn a_project_folder_that_is_gone_says_so() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let project = temp.path().canonicalize()?.join("project");
+    let sandbox = Sandbox::new(project.clone(), temp.path().join("data"));
+    let said = sandbox.open(Path::new("a.txt")).err().ok_or("opened")?;
+    assert!(said.contains("the project folder is gone"), "{said}");
+    assert!(said.contains(&project.display().to_string()), "{said}");
+    Ok(())
+}

@@ -28,7 +28,7 @@ fn greeting(app: &App, theme: &Theme) -> (String, String) {
             "welcome to ren. meet main.",
             "Send anything to see an example.".to_owned(),
         )
-    } else if app.runs.is_empty() {
+    } else if !app.runs.iter().any(|run| run.agent == app.selected) && working == 0 {
         let ready = if app.agents.len() > 1 {
             "Your agents are ready."
         } else {

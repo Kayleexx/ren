@@ -725,3 +725,32 @@ async fn an_allowed_edit_says_it_waits_its_turn_and_is_then_written() -> TestRes
     assert_eq!(work.text("note.txt")?, "indigo\nstays\n");
     Ok(())
 }
+
+#[tokio::test]
+async fn an_undo_that_a_newer_task_blocks_names_that_task() -> TestResult {
+    let script = json!([
+        { "role": "tool", "contains": "changed note.txt", "reply": reply("done") },
+        { "role": "tool", "contains": "indigo", "reply": change("note.txt", "indigo", "amber") },
+        { "role": "tool", "contains": "heliotrope", "reply": change("note.txt", "heliotrope", "indigo") },
+        { "role": "user", "reply": read("note.txt") }
+    ]);
+    let work = Work::new(script).await?;
+    work.auto().await?;
+    let first = work.client.submit("main", "paint it").await?;
+    work.client.finished(first).await?;
+    let second = work.client.submit("main", "paint it again").await?;
+    work.client.finished(second).await?;
+    assert!(work.text("note.txt")?.starts_with("amber"));
+
+    let view = work.undo(first).await?;
+    assert_eq!(view.left.len(), 1, "{view:?}");
+    let why = &view.left[0].why;
+    assert!(
+        why.contains("paint it again") && why.contains("undo that one first"),
+        "{why}"
+    );
+    assert_eq!(work.undo(second).await?.undone, ["note.txt"]);
+    assert_eq!(work.undo(first).await?.undone, ["note.txt"]);
+    assert_eq!(work.text("note.txt")?, NOTE);
+    Ok(())
+}

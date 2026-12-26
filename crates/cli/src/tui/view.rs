@@ -353,8 +353,8 @@ fn footer_line(app: &App, theme: &Theme, width: u16) -> (Line<'static>, u16, Str
         // Team shows the model in the agent's profile.
         Some(_) if count > 0 && app.view == View::Team => format!("{count} agent{plural}"),
         Some(_) if app.view == View::Runs => match app.runs.len() {
-            1 => "1 task".to_owned(),
-            n => format!("latest {n} tasks"),
+            0 => "no tasks yet".to_owned(),
+            n => super::kit::many(n, "task"),
         },
         Some(w) if count > 0 => {
             let busy = app.busy();

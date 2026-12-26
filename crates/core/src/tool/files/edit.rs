@@ -604,9 +604,7 @@ impl Sandbox {
             return Ok(Written::Left("it is no longer there".to_owned()));
         };
         if digest(&found.bytes) != change.after {
-            return Ok(Written::Left(
-                "it was changed after Ren edited it".to_owned(),
-            ));
+            return Ok(Written::Left(CHANGED_SINCE.to_owned()));
         }
         found.editable()?;
         let Some(before) = &change.before else {
@@ -682,6 +680,7 @@ impl Sandbox {
     }
 }
 
+pub(crate) const CHANGED_SINCE: &str = "it was changed after Ren edited it";
 pub(crate) const CHANGED: &str = "the file changed after you read it; read it again";
 const NETWORK: &str = "files on a network folder are not edited";
 

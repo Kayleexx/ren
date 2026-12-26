@@ -383,6 +383,28 @@ fn named(agent: &str) -> Result<AgentName, ClientError> {
     AgentName::try_from(name.to_owned()).map_err(usage)
 }
 
+fn warn_of_key(context: &Context, task: &str) -> Result<(), ClientError> {
+    if !runtime::tool::holds_key(task) {
+        return Ok(());
+    }
+    eprint!(
+        "This looks like a key or password. If it is sent, it goes to the model and stays in this \
+         task's history until you delete the task. "
+    );
+    if !context.interactive() {
+        eprintln!();
+        return Ok(());
+    }
+    eprint!("Send it anyway? [y/N] ");
+    io::stderr().flush()?;
+    let mut answer = String::new();
+    io::stdin().lock().read_line(&mut answer)?;
+    match answer.trim().eq_ignore_ascii_case("y") {
+        true => Ok(()),
+        false => Err(usage("nothing was sent")),
+    }
+}
+
 async fn submit(
     context: &Context,
     agent: &str,
@@ -394,6 +416,7 @@ async fn submit(
 ) -> Result<u8, ClientError> {
     let agent = named(agent)?;
     let helper = helper.map(named).transpose()?;
+    warn_of_key(context, &task)?;
     let text = TaskText::try_from(task).map_err(usage)?;
     let workspace = context.workspace().await?;
     let mut model = offer_agent(context, &workspace, &agent).await?;

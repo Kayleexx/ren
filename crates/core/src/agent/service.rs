@@ -1,4 +1,7 @@
 use super::*;
+use crate::tool::CHANGED_SINCE;
+
+const NAMED_CHARS: usize = 60;
 
 #[derive(Debug)]
 pub struct Bypassing {
@@ -109,6 +112,20 @@ impl Runtime {
                 let left = view.left.iter().any(|left| left.path == path);
                 match undone {
                     Err(why) if !left => {
+                        let newer = inner
+                            .store
+                            .call(move |db| db.changed_later(operation))
+                            .await?;
+                        let why = match newer {
+                            Some(task) if why == CHANGED_SINCE => {
+                                let asked: String = task.chars().take(NAMED_CHARS).collect();
+                                let asked = asked.lines().next().unwrap_or_default();
+                                format!(
+                                    "a newer task changed it too (\"{asked}\"); undo that one first"
+                                )
+                            }
+                            _ => why,
+                        };
                         view.undone.retain(|earlier| *earlier != path);
                         view.left.push(LeftView { path, why });
                     }

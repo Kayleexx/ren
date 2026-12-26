@@ -127,10 +127,7 @@ fn footer(setup: &Setup, theme: &Theme, width: u16, first: bool) -> Line<'static
         Step::Plan { waiting: true, .. } => {
             (format!("c copy the sign-in link {sep} esc cancel"), "")
         }
-        Step::Plan { .. } => (
-            format!("f8 sign out {sep} esc back"),
-            "enter continue with ChatGPT",
-        ),
+        Step::Plan { .. } => ("esc back".to_owned(), "enter continue with ChatGPT"),
         Step::Hosted { .. } => (
             format!("type to search {sep} tab free/paid {sep} f5 refresh"),
             "enter choose",

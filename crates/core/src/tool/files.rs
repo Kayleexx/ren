@@ -10,7 +10,7 @@ mod mask;
 mod references;
 mod stream;
 
-pub(crate) use edit::{CHANGED, Standing, temporary};
+pub(crate) use edit::{CHANGED, CHANGED_SINCE, Standing, temporary};
 pub use edit::{Change, Staged};
 use protocol::FileHit;
 pub use references::{Reference, references};
@@ -321,7 +321,11 @@ impl Sandbox {
             rustix::io::Errno::LOOP => {
                 "the project folder is now a link, which is not followed".to_owned()
             }
-            other => format!("cannot open the workspace: {other}"),
+            rustix::io::Errno::NOENT => format!(
+                "the project folder is gone: {} was deleted or moved",
+                self.root.display()
+            ),
+            other => format!("cannot open the project folder: {other}"),
         })?;
         // NONBLOCK keeps a FIFO from hanging the open.
         openat2(

@@ -274,3 +274,13 @@ fn done_undone_stopped_and_failed_read_differently() -> TestResult {
     assert!(shown.contains("Watching"), "{shown}");
     Ok(())
 }
+
+#[test]
+fn an_agent_with_no_tasks_is_not_greeted_as_an_old_friend() -> TestResult {
+    let mut app = app()?;
+    app.runs = vec![task(1, "sora", RunState::Completed)?];
+    assert!(!screen(&app, 120, 30)?.contains("you're back"));
+    app.runs = vec![task(1, "main", RunState::Completed)?];
+    assert!(screen(&app, 120, 30)?.contains("you're back"));
+    Ok(())
+}

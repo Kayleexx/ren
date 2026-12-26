@@ -464,6 +464,23 @@ impl Database {
         Ok(found)
     }
 
+    pub fn changed_later(&self, operation: OperationId) -> Result<Option<String>, StorageError> {
+        let newer = self.connection.query_row(
+            "SELECT r.input FROM edits mine
+             JOIN runs m ON m.id = mine.run_id JOIN sessions s ON s.id = m.session_id
+             JOIN agents a ON a.id = s.agent_id
+             JOIN edits e ON e.path = mine.path AND e.run_id != mine.run_id
+                 AND e.state = 'written' AND e.written > mine.written
+             JOIN runs r ON r.id = e.run_id JOIN sessions t ON t.id = r.session_id
+             JOIN agents b ON b.id = t.agent_id
+             WHERE mine.operation_id = ?1 AND a.workspace_id = b.workspace_id
+             ORDER BY e.written DESC LIMIT 1",
+            [operation.to_string()],
+            |row| row.get(0),
+        );
+        Ok(newer.optional()?)
+    }
+
     pub fn start_undo(&mut self, operation: OperationId) -> Result<bool, StorageError> {
         self.write(|tx| {
             Ok(tx.execute(
