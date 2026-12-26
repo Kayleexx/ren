@@ -44,7 +44,9 @@ impl App {
                 }
                 View::Runs => {
                     let own = self.runs.iter().filter(|run| run.parent.is_none()).count();
-                    own >= SEVERAL || own < self.runs.len() || self.attention.needs() > 0
+                    own >= SEVERAL
+                        || own < self.runs.len()
+                        || self.attention.needs() > self.attention.approvals().len()
                 }
             }
     }

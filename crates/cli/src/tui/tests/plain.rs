@@ -228,9 +228,16 @@ fn memory_activity_and_goals_stay_away_until_they_matter() -> TestResult {
     assert!(screen(&app, 100, 30)?.contains("settings"));
 
     asked(&mut app)?;
-    assert!(header(&app)?.contains("activity"));
+    let waiting = header(&app)?;
+    assert!(
+        !waiting.contains("activity"),
+        "one question is answered on home"
+    );
     app.attention.activity = None;
-    app.prefs.everything = true;
+    app.runs = (1..=5)
+        .map(|id| task(id, "main", RunState::Completed))
+        .collect::<Result<_, _>>()?;
+    assert!(header(&app)?.contains("activity"));
     app.prefs.everything = true;
     let all = header(&app)?;
     assert!(all.contains("memory") && all.contains("activity"));
