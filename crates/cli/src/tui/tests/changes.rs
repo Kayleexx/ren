@@ -311,3 +311,26 @@ fn bypass_set_in_another_window_is_labelled_here_too() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn an_answer_that_cannot_be_sent_leaves_the_question_open() -> TestResult {
+    let mut app = app()?;
+    asked(&mut app, None)?;
+    app.update(Msg::Diff(operation(), Ok(diff(0))));
+    screen(&app, 100, 30)?;
+    app.offline = true;
+    press(&mut app, KeyCode::Right);
+    assert_eq!(decided(&press(&mut app, KeyCode::Enter)), None);
+    assert!(screen(&app, 100, 30)?.contains("Allow once"));
+    control(&mut app, 'a');
+    for key in ['o', 'a', 'd'] {
+        assert_eq!(decided(&press(&mut app, KeyCode::Char(key))), None);
+    }
+    assert!(screen(&app, 100, 30)?.contains("daemon gone"));
+    app.offline = false;
+    assert_eq!(
+        decided(&press(&mut app, KeyCode::Char('o'))),
+        Some(Decision::AllowOnce)
+    );
+    Ok(())
+}

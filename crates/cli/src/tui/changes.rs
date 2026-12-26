@@ -32,7 +32,7 @@ impl App {
     }
 
     pub(super) fn answerable(&self, approval: &ApprovalView) -> bool {
-        approval.edit.is_none() || self.diff_of(approval.operation).is_some()
+        !self.offline && (approval.edit.is_none() || self.diff_of(approval.operation).is_some())
     }
 
     pub(super) fn diff_effects(&mut self) -> Vec<Effect> {

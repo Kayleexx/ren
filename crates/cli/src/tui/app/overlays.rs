@@ -370,7 +370,8 @@ impl App {
                     return vec![];
                 }
                 let shown = self.answerable(approval);
-                let Some(decision) = attention::answer(approval, key.code, shown) else {
+                let answer = attention::answer(approval, key.code, shown);
+                let Some(decision) = answer.filter(|_| !self.offline) else {
                     let skip = self.scrolled(skip, key.code).unwrap_or(skip);
                     self.overlay = Some(Overlay::Question(operation, skip));
                     return vec![];
