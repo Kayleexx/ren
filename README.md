@@ -11,13 +11,13 @@ Ren is written in Rust. It runs on Linux. It is early software: useful today, an
 - **Keeps working.** A small background program (`rend`) does the work. Close the window and it carries on. If it is killed, unfinished tasks pick up where they stopped, without repeating steps already recorded.
 - **Gives you several agents.** `main` is there from the start. Make more, each with its own job.
 - **Remembers.** Facts, methods and past tasks, each with where it came from. You can search, correct and forget them.
-- **Dreams when idle.** It looks back over finished tasks and suggests what to remember. It changes nothing without your OK.
+- **Learns only if you say so.** Turned on, it looks back over finished tasks and suggests what to remember. It is off at first and spends nothing until you turn it on.
 - **Finishes big jobs.** Give it a goal and a budget. It breaks the goal into requirements, uses helpers, and only says "done" when each one is backed by evidence.
 - **Asks before acting.** Permissions are set per agent and per tool.
 - **Redoes only what went stale.** If a file or note a task relied on changes before the answer is accepted, the affected steps run again.
 - **Tells you when a finished answer stops being true.** It notices by itself when a file or web page the answer relied on changes, without using a model. One key redoes it, or it can redo itself.
 - **Looks things up on the web** when you give it a link, or when you have told it which search service to use.
-- **Works with local or hosted models.** Ollama or LM Studio with no key, or Anthropic, OpenAI, Gemini, DeepSeek, OpenRouter, Groq, Mistral, or any OpenAI-compatible server.
+- **Works with models on your computer or online.** Ollama or LM Studio with no key, or Anthropic, OpenAI, Gemini, DeepSeek, OpenRouter, Groq, Mistral, or any OpenAI-compatible server.
 
 ### What it cannot do yet
 
@@ -44,7 +44,7 @@ ren
 
 The first screen asks where your agents should think: a local model, a provider (with a key, or a ChatGPT or Claude plan), or "explore first". Ren never installs a model server, and downloads a model only when you say yes.
 
-With a hosted model, your messages, the conversation and any file an agent reads are sent to that provider.
+With an online model, your messages, the conversation and any file an agent reads are sent to that provider.
 
 No model yet? Pick "explore first" to look around. Sending a message then shows an example prepared in advance, clearly marked as not live, and keeps your text until you choose a model.
 
@@ -54,7 +54,7 @@ The first start also starts `rend`, the background program, and says so. `ren sh
 
 Just run `ren` in your project folder. Everything below happens inside that screen.
 
-There are three places. Press `tab` to move between them.
+You start on **Home**. **Memory** and **Activity** show up at the top once there is something in them. To see them now, type `/memory` or `/activity`, or turn on **show all** in `/settings`. `tab` moves between them.
 
 | Place | What you see |
 |---|---|
@@ -62,7 +62,7 @@ There are three places. Press `tab` to move between them.
 | **Memory** | What is remembered, how it changed, and how facts connect |
 | **Activity** | Every task, its steps, its helpers and what it cost |
 
-Press `?` any time to see the keys. Press `ctrl+k` to find anything: actions, agents, tasks, notes, files. Type `/` in an empty message box to see every action. The mouse works too.
+Press `?` any time to see the keys. Press `ctrl+k` to find anything: actions, agents, tasks, notes, files. Type `/` in an empty message box to see the main actions, and keep typing to find any other. The mouse works too.
 
 ### Talk to an agent
 
@@ -86,7 +86,7 @@ If you send a message while a task is working, it waits its turn. To get an answ
 ### Give it a big job
 
 1. Type `/goal` and what you want.
-2. Pick a budget with `left` and `right`, then press `enter`.
+2. Read the card: it says how much the goal may use, and that it may edit files in the project without asking each time. Risky files are still asked about. Pick a size with `left` and `right`, then press `enter`.
 3. Watch it on the task page. It lists what must be true, who is helping, and how much budget is used.
 
 On the task page, `p` pauses or resumes, `r` doubles the budget, `e` changes the goal, `s` stops it and `y` confirms the result. Changing one part keeps the work done on the others.
@@ -95,7 +95,7 @@ It stops and asks you when it is finished, out of budget or time, waiting for pe
 
 ### Check that an answer still holds
 
-Finished goals are kept for you. Under any other finished answer, choose **Keep this checked**: press `→` then `enter` on the newest one, or click it. A task's page in **Activity** does the same with `k`.
+Finished goals are kept for you. Under any other finished answer that read a file, choose **Tell me if this changes**: press `→` then `enter` on the newest one, or click it. A task's page in **Activity** does the same with `k`.
 
 Ren watches what the answer read: files right away, web pages about once an hour. It says one of three things:
 
@@ -142,29 +142,32 @@ jobs:
 
 Ren tells you at the bottom of the screen. Press `ctrl+a` to answer.
 
-- `o` allows it once, `a` always allows it, `d` says no, `esc` decides later.
-- When an agent wants to change a file, you see the change first. `a` then means "for this task", not always.
+- Pick **Yes**, **Always yes** or **No** with `←` `→` and press `enter`, or click one. `esc` decides later.
+- When an agent wants to change a file, you see the change first. The choices are **Yes**, **Yes to all for this task** and **No**.
 - `/activity` lists what needs you, what is running and what finished. `l` puts something off.
 - `/permissions` shows and changes what each agent may do. On a folder outside the project, `a` goes back to asking you.
 
 Nothing is approved for you unless you choose it. In `/permissions`, **Edit files** has these settings for each agent:
 
-- **ask** (the default) shows you every change first.
-- **auto** edits without asking, but stops for risky changes: build files, settings, scripts, anything that looks like a secret, very large changes, or a task that has read web pages.
-- **off** means the agent never changes files.
+- **ask me** (the default) shows you every change first.
+- **without asking** edits right away, but stops for risky changes: build files, settings, scripts, anything that looks like a secret, very large changes, or a task that has read web pages.
+- **never** means the agent does not change files.
 - `b` turns on **BYPASS**, which asks about nothing. It shows a warning first and a red label the whole time. It ends when you close the window, switch agent or start a new conversation, and Ren never remembers it.
 
 Whatever you choose, Ren never edits files outside the project, inside `.git`, or that it recognises as holding passwords or keys. It cannot recognise every one. If a file changed after the agent read it, the change is refused and the agent must read it again.
 
-A finished or stopped task that changed files has an **Undo its changes** button (`z` when the task is open). Ren shows what will change and asks first. Files you changed afterwards are left alone, and Ren tells you which.
+A finished or stopped task that changed files has an **Undo its changes** button (`z` when the task is open). Ren shows what will change and asks first. Files you changed afterwards are left alone, and Ren tells you which. If a newer task changed the same file, it names that task so you can undo it first.
 
 ### Look at past work
 
 Open **Activity** (or press `ctrl+l` from a chat).
 
 - `/` searches your tasks.
-- `enter` opens one. `d` switches between summary, steps and problems. `c` lists everything the model was given, with long parts shortened.
+- `enter` opens one. `d` switches between the answer, the steps and technical details. `c` lists everything the model was given, with long parts shortened.
 - `u` carries on a task that failed or was stopped.
+- `x` deletes a finished task for good, after asking: what you asked, the answer, its steps and helpers, and notes that came only from it. It is also removed from the copies Ren saved before upgrades. Your project files stay as they are. An online model may keep its own copy.
+
+A task ends with one clear line: **Done**, **Undone**, **Stopped** or **It did not finish**, and which files changed.
 
 ### Memory
 
@@ -178,15 +181,15 @@ Open **Memory** with `tab`.
 - If a note came from a file and the file no longer says it, it shows **source changed** and is not used until the file says it again.
 - A new note that only changes a number ("the garage is 520 cm" after "the garage is 500 cm") takes the place of the old one. If you word it differently, both stay; forget the old one yourself.
 
-#### Learning and dreaming
+#### Automatic learning
 
-Ren can learn from each conversation, and *dream*: look back over several finished tasks at once. Dreaming happens after five new tasks or a finished goal, only when nothing else is running.
+Learning is **off** until you turn it on. Before anything is spent, Ren says which model it uses and who pays.
 
-- `l` switches the mode: **auto** (runs with a local model, spends nothing with a hosted one), **on** (hosted too), **manual** (only when you ask) and **off**.
-- `d` dreams now. `D` goes through all older tasks; press it again to stop.
-- Hosted models stop at 20,000 tokens a day. Change it with `ren memory learning --limit 50000`.
+- `l` turns it on or off. Turned on, Ren reads each finished task again and writes down facts worth keeping. When nothing else is running it also tidies up its notes.
+- `d` tidies up now. `D` goes through all older tasks; press it again to stop.
+- Online models stop at 20,000 tokens a day. Change it with `ren memory learning --limit 50000`.
 
-A note belongs to one agent unless you share it. Forgetting also removes it from the backups Ren made before upgrades. It stays in your task history and in backups you made yourself.
+A note belongs to one agent unless you share it. Forgetting also removes it from the backups Ren made before upgrades. The task it came from keeps its own text until you delete that task. Backups you made yourself are not touched.
 
 **Connections** draws how things relate. Press `a` and write a line like this:
 
@@ -221,7 +224,7 @@ ren continue <id>                             # watch a task, or carry on a fail
 ren goal <id> show                            # a goal's parts and budget
 ren check --keep <id>                         # keep a finished result checked (--off to stop)
 ren check                                     # exits 3 if a kept result broke, 1 if it cannot be read
-ren memory dream                              # suggest what to remember (--deep, --stop)
+ren memory dream                              # tidy up memory now (--deep, --stop)
 ren doctor                                    # check the installation; says which server gets your key
 ren shutdown                                  # stop the background program
 ```
@@ -231,10 +234,11 @@ ren shutdown                                  # stop the background program
 ## Privacy and safety
 
 - Agents read inside the folder you started in. The first time you use a folder, Ren asks before setting it up. A second clone or worktree counts as its own folder.
-- For a folder outside it, they ask you first, unless you typed its path in your message. **Allow once** covers the one file or folder shown, for that task. If it changes to something else while Ren waits, Ren asks again.
+- For a folder outside it, they ask you first, unless you typed its path in your message. **Yes** covers the one file or folder shown, for that task. If it changes to something else while Ren waits, Ren asks again.
 - Only web addresses you gave, search results and links on the same site are opened. Addresses on your own computer or private network are refused.
 - Hidden files such as `.env`, settings files named for secrets (`prod.env`, `secrets.yaml`), key files and links out of the folder are never read.
 - Ren looks for keys, tokens and passwords in the files agents read and shows the model `*` instead. It goes by how they are written, so **it will miss some**, such as a password that is an ordinary word in a sentence. Keep real secrets out of the folder if it matters. Values in the folder's `.env`, credential and key files are also masked wherever they are copied (three folders deep).
+- If you type something that looks like a key or password, Ren holds the message and asks before sending it. It cannot recognise every one.
 - With a local model and web search off, nothing leaves your machine except pages you ask it to open.
 
 ## Your data

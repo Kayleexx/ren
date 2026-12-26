@@ -512,7 +512,7 @@ pub(super) fn permission(
             }
             ApprovalKind::Permission | ApprovalKind::Outcome => "ctrl+a to answer",
         };
-        lines.extend(wrapped(&keys, theme.accent));
+        lines.extend(wrapped(keys, theme.accent));
         return (barred(theme, theme.attention, lines), Vec::new());
     }
     if edit.is_some() {
