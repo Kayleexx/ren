@@ -236,10 +236,17 @@ async fn claude_code_is_stopped_when_it_is_not_locked_or_not_on_the_agreed_sign_
     );
 
     let retry = |kind: &str, status: u16| json!({ "type": "system", "subtype": "api_retry", "error": kind, "error_status": status });
-    terminal(
-        &failure(plan(), &[init(), retry("rate_limit", 429)]).await?,
-        "usage limit",
-    );
+    let brief = failure(plan(), &[init(), retry("rate_limit", 429)]).await?;
+    assert!(brief.retryable(), "a short wait was called a used-up plan");
+    let used_up = [
+        init(),
+        json!({ "type": "assistant", "error": "rate_limit" }),
+        json!({ "type": "result", "is_error": true, "api_error_status": 429,
+                "result": "You've hit your session limit · resets 3pm" }),
+    ];
+    let limit = failure(plan(), &used_up).await?;
+    terminal(&limit, "your Claude plan has reached its usage limit");
+    terminal(&limit, "resets 3pm");
     assert!(
         failure(plan(), &[init(), retry("overloaded", 529)])
             .await?

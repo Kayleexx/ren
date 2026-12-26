@@ -661,8 +661,16 @@ fn claude_code_asks_before_using_a_paid_key_instead_of_the_plan() -> TestResult 
     press(&mut app, KeyCode::Enter);
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Enter);
+    type_text(&mut app, "plan");
+    let both = screen(&app, 80, 24)?;
+    assert!(
+        both.contains("ChatGPT plan") && both.contains("your Claude plan, through the app"),
+        "{both}"
+    );
+    for _ in 0..4 {
+        press(&mut app, KeyCode::Backspace);
+    }
     type_text(&mut app, "claude code");
-    assert!(screen(&app, 100, 36)?.contains("with its own sign-in"));
     let asked = press(&mut app, KeyCode::Enter);
     assert!(matches!(
         asked.as_slice(),

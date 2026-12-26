@@ -67,7 +67,7 @@ pub(super) const PROVIDERS: [Preset; 11] = [
         "Claude Code",
         "https://claude.ai/code",
         "",
-        "through the Claude Code app you installed, with its own sign-in",
+        "your Claude plan, through the app you installed",
     ),
     preset(
         "Anthropic",
@@ -128,7 +128,10 @@ pub(super) const PROVIDERS: [Preset; 11] = [
 pub(super) fn matching_providers(filter: &str) -> Vec<usize> {
     let filter = filter.to_lowercase();
     (0..PROVIDERS.len())
-        .filter(|i| PROVIDERS[*i].name.to_lowercase().contains(&filter))
+        .filter(|i| {
+            let Preset { name, note, .. } = &PROVIDERS[*i];
+            name.to_lowercase().contains(&filter) || note.to_lowercase().contains(&filter)
+        })
         .collect()
 }
 

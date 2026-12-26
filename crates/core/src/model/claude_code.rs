@@ -305,15 +305,19 @@ fn locked(start: &Value, request: &ModelRequest, kind: SignIn) -> Result<(), Mod
     Ok(())
 }
 
-fn limit() -> ModelError {
-    ModelError::Terminal(
-        "your Claude plan or key has reached its usage limit; Ren does not switch to anything \
-         else. Wait, or pick another model with /model"
-            .to_owned(),
-    )
+fn limit(kind: SignIn, said: &str) -> ModelError {
+    let used = ServerKind::ClaudeCode.paid_by(kind);
+    let said = match said.is_empty() {
+        true => String::new(),
+        false => format!(" Claude Code says: {}.", clipped(said)),
+    };
+    ModelError::Terminal(format!(
+        "{used} has reached its usage limit.{said} Ren does not switch to anything else. Wait, or \
+         pick another model with /model"
+    ))
 }
 
-fn failed(kind: &str, status: Option<u64>, text: &str, begun: bool) -> ModelError {
+fn failed(sign_in: SignIn, kind: &str, status: Option<u64>, text: &str, begun: bool) -> ModelError {
     let shown = clipped(text);
     match (kind, status) {
         ("authentication_failed" | "oauth_org_not_allowed", _) | (_, Some(401 | 403)) => {
@@ -328,7 +332,7 @@ fn failed(kind: &str, status: Option<u64>, text: &str, begun: bool) -> ModelErro
                     .to_owned()
             })
         }
-        ("rate_limit" | "billing_error", _) | (_, Some(402 | 429)) => limit(),
+        ("rate_limit" | "billing_error", _) | (_, Some(402 | 429)) => limit(sign_in, text),
         ("invalid_request" | "model_not_found", _) | (_, Some(400 | 404 | 413)) => {
             match text.to_lowercase().contains("too long") {
                 true => ModelError::ContextOverflow(shown),
@@ -370,14 +374,19 @@ async fn reply(
                 checked = true;
             }
             ("system", "api_retry") => {
-                let kind = event["error"].as_str().unwrap_or_default();
+                let reason = event["error"].as_str().unwrap_or_default();
                 let status = event["error_status"].as_u64();
-                return Err(failed(kind, status, "the service is busy", begun));
+                return Err(match (reason, status) {
+                    ("rate_limit", _) | (_, Some(429)) if !begun => {
+                        ModelError::transient("Claude is busy")
+                    }
+                    _ => failed(kind, reason, status, "the service is busy", begun),
+                });
             }
             ("rate_limit_event", _) => {
                 let info = &event["rate_limit_info"];
                 if info["status"] == "rejected" {
-                    return Err(limit());
+                    return Err(limit(kind, ""));
                 }
                 if kind == SignIn::Plan && info["isUsingOverage"] == true {
                     return Err(ModelError::Terminal(
@@ -409,7 +418,7 @@ async fn reply(
             ("result", _) => {
                 let status = event["api_error_status"].as_u64();
                 let text = event["result"].as_str().unwrap_or("no reason given");
-                return Err(failed(&blamed, status, text, begun));
+                return Err(failed(kind, &blamed, status, text, begun));
             }
             _ => {}
         }
