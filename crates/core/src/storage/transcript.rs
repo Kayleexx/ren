@@ -104,7 +104,12 @@ fn loaded(
     max_bytes: usize,
 ) -> Result<Vec<(Entry, usize)>, StorageError> {
     let mut statement = connection.prepare_cached(&format!(
-        "SELECT m.run_id, m.role, CASE WHEN r.outdated AND m.role = 'assistant' THEN
+        "SELECT m.run_id, m.role, CASE WHEN m.role = 'assistant' AND m.tool_calls_json IS NULL
+                        AND EXISTS (SELECT 1 FROM edits e WHERE e.run_id = r.id
+                            AND e.state = 'undone') THEN
+                    '[undone: the user undid the file changes made here; do not repeat them unless asked]'
+                    || char(10)
+                    WHEN r.outdated AND m.role = 'assistant' THEN
                     '[outdated: information behind this answer has changed]' || char(10)
                     ELSE '' END || coalesce(m.shown, m.content),
                 m.tool_calls_json, m.tool_call_id, m.invocation_id, m.seq, m.tokens, m.folded

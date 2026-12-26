@@ -265,6 +265,7 @@ fn done_undone_stopped_and_failed_read_differently() -> TestResult {
     ended(&mut app, run.clone(), &[]);
     let shown = screen(&app, 100, 30)?;
     assert!(shown.contains("Undone. 2 files are back"), "{shown}");
+    assert_eq!(crate::tui::tasks::state(&run), "undone");
     assert!(!shown.contains("Done.") && !shown.contains("Undo its"));
 
     run.undone = 0;
@@ -274,7 +275,9 @@ fn done_undone_stopped_and_failed_read_differently() -> TestResult {
 
     run.status = RunState::Completed;
     ended(&mut app, run.clone(), &[r#"read_file {"path":"a.txt"}"#]);
-    assert!(screen(&app, 100, 30)?.contains("Tell me if this changes"));
+    let shown = screen(&app, 100, 30)?;
+    assert!(shown.contains("Tell me if this changes"));
+    assert!(shown.contains("Done. No files changed"), "{shown}");
     run.kept = Some(protocol::Holding::Holds);
     ended(&mut app, run.clone(), &[r#"read_file {"path":"a.txt"}"#]);
     let shown = screen(&app, 100, 30)?;
@@ -290,10 +293,18 @@ fn done_undone_stopped_and_failed_read_differently() -> TestResult {
     }
     let shown = screen(&app, 100, 30)?;
     assert!(
-        shown.contains("Done, but no file was changed") && shown.contains("Can't tell if this"),
+        shown.contains("Done, but no file was changed") && shown.contains("Watching the files"),
         "{shown}"
     );
-    assert!(!shown.contains("Watching"), "{shown}");
+    assert!(!shown.contains("can't check"), "{shown}");
+    for message in &mut app.conversation {
+        message.failed[0].why = "the user denied this action".into();
+    }
+    let shown = screen(&app, 100, 30)?;
+    assert!(
+        shown.contains("Nothing changed: you said no") && !shown.contains("Done"),
+        "{shown}"
+    );
     Ok(())
 }
 

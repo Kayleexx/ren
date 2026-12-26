@@ -502,9 +502,10 @@ fn branch(
             (RunState::Queued, _) => "queued",
             (RunState::Running, _) => "working",
             (RunState::Waiting, _) => "waiting",
+            (RunState::Completed, _) if super::tasks::undone(child) => "undone",
             (RunState::Completed, _) => "done",
             (RunState::Failed, _) => "failed",
-            (RunState::Cancelled, _) => "cancelled",
+            (RunState::Cancelled, _) => "stopped",
         };
         let lead = format!("{}{elbow}", "  ".repeat(depth));
         let name = format!("@{} ", child.agent);

@@ -151,7 +151,7 @@ pub(crate) fn holding_word(holding: Holding) -> &'static str {
     match holding {
         Holding::Holds => "still true",
         Holding::Changed => "files changed since",
-        Holding::Unproven => "can't check this one",
+        Holding::Unproven => "nothing to compare",
         Holding::Broken => "no longer true",
     }
 }

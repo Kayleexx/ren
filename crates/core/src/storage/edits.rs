@@ -499,6 +499,20 @@ impl Database {
                     if done { "undone" } else { "written" }
                 ],
             )?;
+            if !done {
+                return Ok(());
+            }
+            let run: String = tx.query_row(
+                "SELECT run_id FROM edits WHERE operation_id = ?1",
+                [operation.to_string()],
+                |row| row.get(0),
+            )?;
+            super::recall::take_back(tx, &run)?;
+            if tx.execute("DELETE FROM kept WHERE run_id = ?1", [&run])? > 0 {
+                tx.event(protocol::EventKind::KeptChanged {
+                    run: super::parse_id(run)?,
+                })?;
+            }
             Ok(())
         })
     }

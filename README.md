@@ -105,7 +105,7 @@ Ren watches what the answer read: files right away, web pages about once an hour
 
 An ordinary answer is compared by the lines it quotes in `code` or "quotes", or by the values in it if it is JSON. No model is called, so noticing costs nothing. **Still true** is about the quoted lines only: it does not mean the answer was right in the first place, or that a statement without a quote was checked.
 
-When a kept answer changes, **Check again** appears under it. With an empty message box, `enter` starts it for the newest one; you confirm the budget before anything runs.
+When a kept answer changes, **Check again** appears under it. With an empty message box, `enter` starts it for the newest one; it puts the question back in the message box, and nothing is sent until you press `enter` again.
 
 On the task page of a result that is no longer true:
 

@@ -178,6 +178,10 @@ fn mark(
     }
 }
 
+pub(super) fn undo_mark(theme: &Theme) -> &'static str {
+    if theme.unicode { "↩" } else { "<" }
+}
+
 pub(super) fn helper_mark(
     app: &App,
     theme: &Theme,
@@ -186,6 +190,7 @@ pub(super) fn helper_mark(
 ) -> (&'static str, Style) {
     let g = theme.glyphs;
     match run.status {
+        RunState::Completed if super::tasks::undone(run) => (undo_mark(theme), theme.attention),
         RunState::Completed => (g.done, theme.accent),
         RunState::Failed => (g.failed, theme.error),
         RunState::Cancelled => (g.offline, theme.muted),

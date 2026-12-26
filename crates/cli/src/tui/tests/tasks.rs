@@ -514,15 +514,14 @@ fn each_answer_offers_to_be_kept_and_one_key_redoes_a_changed_one() -> TestResul
             unread: None,
         }]),
     ));
-    let Some(Overlay::Goal { goal, .. }) = &app.overlay else {
-        return Err("no redo".into());
-    };
+    assert!(app.overlay.is_none(), "one question is not a bigger job");
+    let goal = app.composer.to_owned();
     assert!(
         goal.starts_with("job 1") && goal.ends_with("the port is 80"),
         "{goal}"
     );
 
-    press(&mut app, KeyCode::Esc);
+    app.composer.clear();
     app.runs[1].kept = Some(protocol::Holding::Changed);
     app.update(Msg::Again(
         last,
@@ -546,9 +545,8 @@ fn each_answer_offers_to_be_kept_and_one_key_redoes_a_changed_one() -> TestResul
             unread: None,
         }]),
     ));
-    let Some(Overlay::Goal { goal, .. }) = &app.overlay else {
-        return Err("no redo".into());
-    };
+    assert!(app.overlay.is_none(), "one question is not a bigger job");
+    let goal = app.composer.to_owned();
     assert_eq!(goal, "job 1", "the question is asked once, with no claim");
     Ok(())
 }

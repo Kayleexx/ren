@@ -86,7 +86,10 @@ fn carried(
 
 fn earlier(tx: &Tx<'_>, execution: &Execution) -> Result<Vec<Earlier>, StorageError> {
     let mut statement = tx.prepare_cached(
-        "SELECT id, input, CASE WHEN outdated THEN
+        "SELECT id, input, CASE WHEN EXISTS (SELECT 1 FROM edits e WHERE e.run_id = runs.id
+                 AND e.state = 'undone') THEN
+             '[undone: the user undid the file changes made here]' || char(10)
+             WHEN outdated THEN
              '[outdated: information behind this report has changed]' || char(10) ELSE '' END
              || coalesce(result, '') FROM runs
          WHERE session_id = ?1 AND status = 'completed' AND withheld = 0 AND id != ?2

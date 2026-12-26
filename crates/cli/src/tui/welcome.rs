@@ -83,6 +83,9 @@ fn recent(app: &App, theme: &Theme, width: u16, limit: usize) -> Vec<Line<'stati
     let runs = app.runs.iter().filter(|r| r.parent.is_none());
     lines.extend(runs.take(limit).map(|run| {
         let (mark, style) = match run.status {
+            RunState::Completed if super::tasks::undone(run) => {
+                (super::sidebar::undo_mark(theme), theme.attention)
+            }
             RunState::Completed => (g.done, theme.accent),
             RunState::Failed | RunState::Cancelled => ("!", theme.attention),
             RunState::Queued | RunState::Running | RunState::Waiting => (g.online, theme.accent),

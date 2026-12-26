@@ -130,12 +130,14 @@ impl App {
             return self.need_model("Choose a model to redo this.");
         }
         self.overlay = None;
+        if !self.composer.is_empty() {
+            self.notice = Some("send or clear what you typed first".to_owned());
+            return vec![];
+        }
         let effects = self.select(agent);
-        self.overlay = Some(Overlay::Goal {
-            goal,
-            preset: 1,
-            review: false,
-        });
+        self.view = View::Work;
+        self.composer.set(goal);
+        self.notice = Some("press enter to ask this again".to_owned());
         effects
     }
 

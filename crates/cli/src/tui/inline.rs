@@ -153,7 +153,7 @@ impl App {
         if !matches!(view.holding, Holding::Changed | Holding::Broken) {
             self.notice = Some(match view.holding {
                 Holding::Holds => "still true; nothing to redo".to_owned(),
-                _ => "can't check this one: the answer quotes nothing Ren can compare".to_owned(),
+                _ => "the answer quotes nothing Ren can compare".to_owned(),
             });
             return Vec::new();
         }
@@ -671,7 +671,7 @@ pub(super) fn kept_rows(
         let eye = if theme.unicode { "◉" } else { "o" };
         let said = match holding {
             Holding::Unproven => {
-                "  Can't tell if this changes: the answer quotes nothing from a file".to_owned()
+                format!("  {eye} Watching the files it read")
             }
             _ => format!(
                 "  {eye} Watching {} {}",
@@ -716,10 +716,13 @@ pub(super) fn kept_rows(
     (lines, hits)
 }
 
-fn refused_edit(app: &App, run: RunId) -> bool {
+const DENIED: &str = "user denied";
+
+fn refused_edit(app: &App, run: RunId, why: &str) -> bool {
     let messages = app.conversation.iter().filter(|m| m.run == run);
     messages.into_iter().any(|m| {
-        let failed = m.failed.iter().filter_map(|call| m.tools.get(call.at));
+        let refused = m.failed.iter().filter(|call| call.why.contains(why));
+        let failed = refused.filter_map(|call| m.tools.get(call.at));
         failed
             .into_iter()
             .any(|tool| tool.starts_with("edit_file") || tool.starts_with("create_file"))
@@ -749,8 +752,8 @@ fn ended(app: &App, theme: &Theme, run: &RunView) -> Option<(String, Style)> {
         String::new()
     };
     Some(match run.status {
-        RunState::Completed if run.undone > 0 && run.changed == 0 => {
-            let mark = if theme.unicode { "↩" } else { "<" };
+        RunState::Completed if tasks::undone(run) => {
+            let mark = super::sidebar::undo_mark(theme);
             (format!("{mark} Undone. {back}"), theme.attention)
         }
         RunState::Completed => {
@@ -760,6 +763,7 @@ fn ended(app: &App, theme: &Theme, run: &RunView) -> Option<(String, Style)> {
                 }
                 _ => String::new(),
             };
+            let none = (run.changed + run.undone == 0).then_some(". No files changed");
             match run.unmet {
                 true => (
                     format!(
@@ -768,12 +772,16 @@ fn ended(app: &App, theme: &Theme, run: &RunView) -> Option<(String, Style)> {
                     ),
                     theme.attention,
                 ),
-                false if run.changed + run.undone == 0 && refused_edit(app, run.id) => (
+                false if run.changed + run.undone == 0 && refused_edit(app, run.id, DENIED) => (
+                    format!("{} Nothing changed: you said no", g.offline),
+                    theme.attention,
+                ),
+                false if run.changed + run.undone == 0 && refused_edit(app, run.id, "") => (
                     format!("{} Done, but no file was changed", g.alert),
                     theme.attention,
                 ),
                 false => (
-                    format!("{} Done{took}{changed}{undone}", g.done),
+                    format!("{} Done{took}{}{undone}", g.done, none.unwrap_or(&changed)),
                     theme.accent,
                 ),
             }

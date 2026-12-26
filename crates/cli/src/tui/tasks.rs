@@ -21,11 +21,17 @@ use ratatui::{
 };
 
 pub(super) fn state(run: &RunView) -> &'static str {
-    if run.unmet {
+    if undone(run) {
+        "undone"
+    } else if run.unmet {
         "ended, not all done"
     } else {
         label(run.status)
     }
+}
+
+pub(super) fn undone(run: &RunView) -> bool {
+    run.status == RunState::Completed && run.undone > 0 && run.changed == 0
 }
 
 pub(super) fn label(status: RunState) -> &'static str {
@@ -35,7 +41,7 @@ pub(super) fn label(status: RunState) -> &'static str {
         RunState::Waiting => "waiting",
         RunState::Completed => "done",
         RunState::Failed => "failed",
-        RunState::Cancelled => "cancelled",
+        RunState::Cancelled => "stopped",
     }
 }
 

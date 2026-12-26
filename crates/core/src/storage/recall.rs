@@ -612,6 +612,23 @@ fn archive_old_experiences(tx: &Tx<'_>, newest: &Note) -> Result<(), StorageErro
     Ok(())
 }
 
+pub(super) fn take_back(tx: &Tx<'_>, run: &str) -> Result<(), StorageError> {
+    let told = super::memory::ids(
+        tx,
+        "SELECT m.id FROM evidence e JOIN memories m ON m.id = e.memory_id
+         WHERE e.run_id = ?1 AND m.kind = 'experience' AND m.status = 'current'",
+        run,
+    )?;
+    for id in told {
+        if let Some((note, revision)) = load(tx, &id)? {
+            let mut undone = note.clone();
+            undone.status = MemoryStatus::Superseded;
+            save(tx, &id, Some((&note, revision)), &undone, None, None)?;
+        }
+    }
+    Ok(())
+}
+
 /// Records what was asked and answered, as part of accepting the answer. No model is involved.
 pub(super) fn experience(tx: &Tx<'_>, run: RunId, answer: &str) -> Result<(), StorageError> {
     let (input, skipped): (String, bool) = tx.query_row(

@@ -140,7 +140,7 @@ impl App {
         let model = self.model();
         let cost = if view.hosted {
             let limit = super::objective::grouped(view.daily_limit);
-            let who = model.map_or_else(|| "your provider".to_owned(), payer);
+            let who = model.map_or_else(|| "your account".to_owned(), payer);
             format!(
                 "It uses your online model and is paid by {who}: up to {limit} tokens a day for \
                  all learning. Your tasks and notes are sent to it again."
@@ -186,6 +186,6 @@ pub(super) fn payer(model: &ModelSettings) -> String {
             ..
         } => server.paid_by(*sign_in).to_owned(),
         _ if model.uses_plan() => "your ChatGPT plan".to_owned(),
-        _ => super::view::provider(model),
+        _ => format!("your {} account", super::view::provider(model)),
     }
 }

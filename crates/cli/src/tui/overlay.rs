@@ -37,7 +37,10 @@ const KEYS: [(&str, &str); 25] = [
     ("ctrl+a", "answer what an agent is asking"),
     ("t  p  s", "on an agent: tasks, permissions, stop"),
     ("y  n", "in Memory: accept or reject a suggestion"),
-    ("d  l", "in Memory: tidy up, automatic learning"),
+    (
+        "l  d",
+        "in Memory: automatic learning; tidy up once it is on",
+    ),
     ("esc", "close"),
     ("ctrl+l", "everything the shown task did"),
     ("x", "on a task page: delete it for good"),

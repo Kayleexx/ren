@@ -284,3 +284,44 @@ fn an_undone_task_says_so_and_a_changed_one_names_its_files() -> Outcome {
     assert_eq!((run.files.len(), run.changed, run.undone), (0, 0, 1));
     Ok(())
 }
+
+#[test]
+fn an_undo_is_told_to_the_agent_and_ends_what_was_remembered_and_watched() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    let execution = started(&mut db, workspace, 1)?;
+    let Gate::Run(operation) = ask(&mut db, &execution, "a.rs", true)? else {
+        return Err("asked".into());
+    };
+    db.start_edit(&execution, operation)?;
+    db.settle_edit(operation, Ok(()))?;
+    let invocation = begin(&mut db, &execution)?.ok_or("revoked")?;
+    db.complete(&execution, invocation, &answer("It is pink now.", vec![]))?;
+    db.set_kept(execution.run, true)?;
+
+    assert!(db.start_undo(operation)?);
+    db.settle_undo(operation, false)?;
+    assert!(db.run(execution.run)?.kept.is_some());
+    assert!(db.start_undo(operation)?);
+    db.settle_undo(operation, true)?;
+    assert_eq!(db.run(execution.run)?.kept, None);
+    assert_eq!(
+        count(
+            &db,
+            "SELECT count(*) FROM memories WHERE kind = 'experience' AND status = 'current'"
+        )?,
+        0
+    );
+
+    let next = started(&mut db, workspace, 2)?;
+    let told = db.transcript(&next, usize::MAX)?;
+    let said: Vec<&str> = told
+        .iter()
+        .map(|entry| entry.message.content.as_str())
+        .filter(|content| content.contains("It is pink now."))
+        .collect();
+    assert_eq!(said.len(), 1);
+    assert!(said[0].starts_with("[undone:"), "{said:?}");
+    let invocation = begin(&mut db, &next)?.ok_or("revoked")?;
+    db.complete(&next, invocation, &answer("Hello.", vec![]))?;
+    Ok(())
+}
