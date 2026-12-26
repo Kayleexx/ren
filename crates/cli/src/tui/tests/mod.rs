@@ -26,6 +26,7 @@ mod layout;
 mod memory;
 mod mouse;
 mod permissions;
+mod picker;
 mod plain;
 mod setup;
 mod switching;

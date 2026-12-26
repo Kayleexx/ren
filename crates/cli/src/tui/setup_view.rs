@@ -4,12 +4,12 @@ use super::{
     app::App,
     layout::{centered, inset, introduction, readable, split},
     setup::{
-        Cost, FIELDS, Item, PLACES, PROVIDERS, Setup, Step, matching_models, matching_providers,
-        names_a_variable, server_name,
+        FIELDS, Item, PLACES, PROVIDERS, Setup, Step, matching_providers, names_a_variable,
+        server_name,
     },
     theme::{Figure, Theme, ends, fit, window, wrap},
 };
-use protocol::{ModelSettings, Price, RemoteModel, ServerKind, SignIn};
+use protocol::{ModelSettings, ServerKind, SignIn};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout},
@@ -175,10 +175,12 @@ pub(super) fn gigabytes(bytes: u64) -> String {
 }
 
 /// A row of the model list as `(title, description)`.
-fn describe(item: &Item, sep: &str) -> (String, String) {
+fn describe(item: &Item, now: bool, sep: &str) -> (String, String) {
     match item {
         Item::Installed(choice) => {
-            let mark = if choice.recommended {
+            let mark = if now {
+                format!(" {sep} in use now")
+            } else if choice.recommended {
                 format!(" {sep} recommended")
             } else {
                 String::new()
@@ -403,7 +405,7 @@ fn step_lines(
                     group = found[i].group();
                     lines.push(Line::styled(group, theme.muted));
                 }
-                let (title, _) = describe(found[i], g.sep);
+                let (title, _) = describe(found[i], found[i].is(setup.current.as_ref()), g.sep);
                 lines.extend(theme.choice(i == *index, &title, "", width));
             }
             if found.is_empty() {
@@ -543,65 +545,7 @@ fn step_lines(
             let name = PROVIDERS[*provider].name;
             heading(&mut lines, &format!("asking {name} for its models"));
         }
-        Step::Hosted {
-            provider,
-            access,
-            list,
-            filter,
-            cost,
-            index,
-        } => {
-            let name = PROVIDERS[*provider].name;
-            heading(&mut lines, &format!("which {name} model?"));
-            lines.push(search_line(theme, filter));
-            let state = if let Some(now) = &list.sign_in {
-                format!(
-                    "{}. To change that, use {name} itself, then press f5.",
-                    now.label
-                )
-            } else if list.models.iter().any(|m| m.price == Price::Plan) {
-                "the models your plan offers".to_owned()
-            } else {
-                format!(
-                    "showing {} {} list from {} {} prices and limits as {name} reports them",
-                    cost.label(),
-                    g.sep,
-                    age(list.fetched_at),
-                    g.sep
-                )
-            };
-            lines.extend(text(&state, theme.muted, width));
-            let matches = matching_models(list, filter, *cost);
-            if matches.is_empty() {
-                let unpriced = list.models.iter().all(|m| m.price == Price::Unknown);
-                let why = if unpriced && *cost != Cost::All {
-                    "This provider's API does not publish prices. Press tab to see all."
-                } else {
-                    "no model matches"
-                };
-                lines.extend(text(why, theme.attention, width));
-            }
-            let shown = window(
-                *index,
-                matches.len(),
-                room.saturating_sub(lines.len() + 1) / 2,
-            );
-            let hidden = matches.len() - shown.len();
-            for i in shown {
-                let model = matches[i];
-                let name = model.name.as_deref().unwrap_or(&model.id);
-                lines.extend(theme.choice(
-                    i == *index,
-                    name,
-                    &facts(model, access.server, g.sep),
-                    width,
-                ));
-            }
-            if hidden > 0 {
-                let more = format!("{hidden} more {} {} to see", g.sep, g.arrows);
-                lines.push(Line::styled(more, theme.muted));
-            }
-        }
+        Step::Hosted { .. } => super::picker::draw(setup, theme, width, room, &mut lines),
         Step::Form { values, field } => {
             heading(&mut lines, "connect a model server");
             lines.push(Line::default());
@@ -765,46 +709,8 @@ fn runs_on(model: &ModelSettings) -> String {
     }
 }
 
-fn search_line(theme: &Theme, filter: &str) -> Line<'static> {
+pub(super) fn search_line(theme: &Theme, filter: &str) -> Line<'static> {
     Line::styled(format!("search  {filter}_"), theme.accent)
-}
-
-/// How long ago a list was fetched.
-fn age(fetched_at: u64) -> String {
-    let now = std::time::UNIX_EPOCH
-        .elapsed()
-        .map_or(0, |t| t.as_millis() as u64);
-    match now.saturating_sub(fetched_at) / 60_000 {
-        0 => "just now".to_owned(),
-        minutes @ 1..60 => format!("{minutes}m ago"),
-        minutes @ 60..1440 => format!("{}h ago", minutes / 60),
-        minutes => format!("{}d ago", minutes / 1440),
-    }
-}
-
-/// Price, context and tool support, saying so where the provider is silent.
-fn facts(model: &RemoteModel, server: ServerKind, sep: &str) -> String {
-    if model.price == Price::Plan {
-        return format!("part of {}", server.paid_by(SignIn::Plan));
-    }
-    let dollars = |micro: u64| micro as f64 / 1e6;
-    let price = match model.price {
-        Price::Free | Price::Plan => "free".to_owned(),
-        Price::Paid { input, output } => {
-            format!("${:.2}/${:.2} per M", dollars(input), dollars(output))
-        }
-        Price::Unknown => "price not published".to_owned(),
-    };
-    let context = model.context_tokens.map_or_else(
-        || "context ?".to_owned(),
-        |n| format!("{}k context", n / 1000),
-    );
-    let tools = match model.tools {
-        Some(true) => "tools",
-        Some(false) => "no tools",
-        None => "tools ?",
-    };
-    format!("{price} {sep} {context} {sep} {tools}")
 }
 
 /// What discovery actually found, as a quiet block under the choices.

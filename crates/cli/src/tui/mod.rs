@@ -28,6 +28,7 @@ mod objective;
 mod overlay;
 mod permissions;
 mod pet;
+mod picker;
 mod pixel;
 mod prefs;
 mod runs;

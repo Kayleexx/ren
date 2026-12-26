@@ -83,6 +83,18 @@ pub(crate) async fn serves(
     Ok(models.is_empty() || models.iter().any(|m| m.id == name || m.id == tagged))
 }
 
+const NOT_CHAT: [&str; 9] = [
+    "video",
+    "image",
+    "transcription",
+    "speech",
+    "evaluation",
+    "embedding",
+    "realtime",
+    "reranking",
+    "extraction",
+];
+
 fn listing(server: ServerKind) -> &'static str {
     if server == ServerKind::Anthropic {
         "models?limit=1000"
@@ -139,6 +151,11 @@ fn parse(body: &Value) -> Vec<RemoteModel> {
         .flatten()
         .filter(|entry| entry["capabilities"]["completion_chat"] != Value::Bool(false))
         .filter(|entry| {
+            entry["type"]
+                .as_str()
+                .is_none_or(|kind| !NOT_CHAT.contains(&kind))
+        })
+        .filter(|entry| {
             let outputs = entry["architecture"]["output_modalities"].as_array();
             outputs.is_none_or(|kinds| kinds.iter().any(|kind| kind == "text"))
         })
@@ -167,7 +184,11 @@ fn parse(body: &Value) -> Vec<RemoteModel> {
                 ),
                 tools: parameters
                     .map(|all| all.iter().any(|p| p == "tools"))
-                    .or_else(|| entry["capabilities"]["function_calling"].as_bool()),
+                    .or_else(|| entry["capabilities"]["function_calling"].as_bool())
+                    .or_else(|| {
+                        let tags = entry["tags"].as_array()?;
+                        tags.iter().any(|tag| tag == "tool-use").then_some(true)
+                    }),
                 price: price(&entry["pricing"]),
             })
         })
@@ -179,6 +200,12 @@ fn parse(body: &Value) -> Vec<RemoteModel> {
 
 /// Prices are dollars per token as text; negative means it varies by request.
 fn price(pricing: &Value) -> Price {
+    let gateway = pricing["prompt"].is_null() && pricing["input"].is_string();
+    let (prompt, completion) = if gateway {
+        ("input", "output")
+    } else {
+        ("prompt", "completion")
+    };
     let read = |field: &str| {
         pricing[field]
             .as_str()
@@ -188,11 +215,12 @@ fn price(pricing: &Value) -> Price {
     let extra = |field: &str| pricing[field].is_null() || read(field).is_some();
     let fees = ["request", "image", "web_search"]
         .iter()
-        .any(|field| read(field).unwrap_or(0.0) > 0.0);
+        .any(|field| read(field).unwrap_or(0.0) > 0.0)
+        && !gateway;
     if !extra("input_cache_write") || !extra("internal_reasoning") || fees {
         return Price::Unknown;
     }
-    match (read("prompt"), read("completion")) {
+    match (read(prompt), read(completion)) {
         (Some(input), Some(output)) if input == 0.0 && output == 0.0 => {
             let charged = [
                 "input_cache_write",
@@ -215,6 +243,33 @@ fn price(pricing: &Value) -> Price {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_gateway_list_keeps_chat_models_with_their_prices_and_abilities() {
+        let models = parse(&json!({ "data": [
+            { "id": "a/film", "type": "video", "context_window": 0,
+              "modalities": { "output": ["video"] } },
+            { "id": "a/vectors", "type": "embedding", "modalities": { "output": ["text"] } },
+            { "id": "b/chat", "type": "language", "context_window": 131_072,
+              "modalities": { "output": ["text"] }, "tags": ["tool-use"],
+              "supported_parameters": ["tools"],
+              "pricing": { "input": "0.0000001", "output": "0.0000005",
+                           "input_cache_write": "0.0000002", "web_search": "35" } },
+            { "id": "c/tagged", "type": "language", "tags": ["tool-use"], "pricing": {} },
+        ]}));
+        let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["b/chat", "c/tagged"]);
+        assert_eq!(models[0].tools, Some(true));
+        assert_eq!(models[1].tools, Some(true));
+        assert_eq!(
+            models[0].price,
+            Price::Paid {
+                input: 200_000,
+                output: 500_000
+            }
+        );
+        assert_eq!(models[1].price, Price::Unknown);
+    }
 
     #[test]
     fn only_published_facts_are_reported() {

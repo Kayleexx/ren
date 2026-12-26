@@ -1,12 +1,14 @@
 //! First-run setup: choose where inference happens, pick or download a model, verify, confirm.
 
-use super::app::Effect;
+use super::{
+    app::Effect,
+    picker::{Cost, Row, hosted_settings, models_of, rows},
+};
 use crate::settings::kind_of;
 use crossterm::event::KeyCode;
 use protocol::{
     AppSignIn, Discovery, Download, Endpoint, EnvVarName, Fit, HostedProvider, ModelList,
-    ModelName, ModelReport, ModelSettings, Price, PullProgress, RemoteModel, ServerKind, SignIn,
-    WorkspaceView,
+    ModelName, ModelReport, ModelSettings, PullProgress, ServerKind, SignIn, WorkspaceView,
 };
 use std::fmt;
 
@@ -145,57 +147,6 @@ impl fmt::Debug for Hidden {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Cost {
-    #[default]
-    All,
-    Free,
-    Paid,
-}
-
-impl Cost {
-    fn next(self) -> Self {
-        match self {
-            Self::All => Self::Free,
-            Self::Free => Self::Paid,
-            Self::Paid => Self::All,
-        }
-    }
-
-    pub(super) fn label(self) -> &'static str {
-        match self {
-            Self::All => "all",
-            Self::Free => "free",
-            Self::Paid => "paid",
-        }
-    }
-
-    /// Only a published price counts; unknown is neither free nor paid.
-    fn admits(self, price: Price) -> bool {
-        match self {
-            Self::All => true,
-            Self::Free => price == Price::Free,
-            Self::Paid => matches!(price, Price::Paid { .. }),
-        }
-    }
-}
-
-pub(super) fn matching_models<'a>(
-    list: &'a ModelList,
-    filter: &str,
-    cost: Cost,
-) -> Vec<&'a RemoteModel> {
-    let filter = filter.to_lowercase();
-    list.models
-        .iter()
-        .filter(|m| {
-            let named = m.name.as_deref().unwrap_or_default();
-            cost.admits(m.price)
-                && (m.id.to_lowercase().contains(&filter) || named.to_lowercase().contains(&filter))
-        })
-        .collect()
-}
-
 pub(super) const FIELDS: [&str; 3] = ["web address", "model", "your key is in"];
 const OLLAMA: &str = "http://127.0.0.1:11434/v1";
 
@@ -234,6 +185,15 @@ impl Item {
             Self::Download(d) => &d.name,
             Self::Custom => "another address",
         }
+    }
+
+    pub(super) fn is(&self, used: Option<&ModelSettings>) -> bool {
+        let Self::Installed(choice) = self else {
+            return false;
+        };
+        let settings = local_settings(choice.server, &choice.endpoint, &choice.model);
+        let used = used.map(ModelSettings::identity);
+        settings.is_ok_and(|settings| used == Some(settings.identity()))
     }
 
     pub(super) fn group(&self) -> &'static str {
@@ -310,6 +270,7 @@ pub(super) enum Step {
         list: ModelList,
         filter: String,
         cost: Cost,
+        all: bool,
         index: usize,
     },
     Form {
@@ -340,6 +301,8 @@ pub(super) struct Setup {
     /// What brought the user here, when they were doing something else.
     pub why: Option<&'static str>,
     pub search: Option<String>,
+    pub current: Option<ModelSettings>,
+    pub recent: Vec<ModelSettings>,
     pub details: bool,
 }
 
@@ -354,8 +317,35 @@ impl Setup {
             error: None,
             why: None,
             search: None,
+            current: None,
+            recent: Vec::new(),
             details: false,
         }
+    }
+
+    pub(super) fn change(current: Option<ModelSettings>, recent: Vec<ModelSettings>) -> Self {
+        Self {
+            current,
+            recent,
+            ..Self::new()
+        }
+    }
+
+    pub(super) fn ask_current(&mut self) -> Option<Effect> {
+        let provider = super::picker::provider_of(self.current.as_ref()?)?;
+        self.earlier = vec![
+            Step::Place { index: 1 },
+            Step::Providers {
+                filter: String::new(),
+                index: provider,
+            },
+        ];
+        self.step = Step::Connecting { provider };
+        Some(Effect::Connect {
+            provider,
+            key: Hidden::default(),
+            refresh: false,
+        })
     }
 
     pub(super) fn shown(&self) -> Vec<&Item> {
@@ -399,7 +389,8 @@ impl Setup {
         }
         items.extend(found.downloads.into_iter().map(Item::Download));
         items.push(Item::Custom);
-        items.sort_by_key(Item::rank);
+        let used = self.current.as_ref();
+        items.sort_by_key(|item| (!item.is(used), item.rank()));
         self.items = items;
         if let Step::Models { index } = &mut self.step {
             *index = (*index).min(self.items.len().saturating_sub(1));
@@ -584,7 +575,10 @@ impl Setup {
                 let local = *index == 0;
                 self.search = None;
                 self.forward(next);
-                if local && let Some(choice) = self.quickest().cloned() {
+                if local
+                    && self.current.is_none()
+                    && let Some(choice) = self.quickest().cloned()
+                {
                     return self.choose(Item::Installed(choice));
                 }
             }
@@ -720,10 +714,17 @@ impl Setup {
                 list,
                 filter,
                 cost,
+                all,
                 index,
             } => {
-                let matches = matching_models(list, filter, *cost);
-                if move_in(index, code, matches.len()) || search(filter, index, code) {
+                let typed = filter.clone();
+                let found = rows(
+                    (&self.current, &self.recent),
+                    access,
+                    list,
+                    (&typed, *cost, *all),
+                );
+                if move_in(index, code, found.len()) || search(filter, index, code) {
                     self.error = None;
                     return vec![];
                 }
@@ -754,12 +755,14 @@ impl Setup {
                             refresh: true,
                         }];
                     }
-                    KeyCode::Enter => {
-                        if let Some(model) = matches.get(*index) {
-                            let settings = hosted_settings(access, list, &model.id);
+                    KeyCode::Enter => match found.get(*index) {
+                        Some(Row::Rest(_)) => *all = true,
+                        Some(Row::Model { id, .. }) => {
+                            let settings = hosted_settings(access, list, id);
                             return self.verify(settings);
                         }
-                    }
+                        None => {}
+                    },
                     _ => {}
                 }
             }
@@ -894,41 +897,6 @@ fn search(filter: &mut String, index: &mut usize, code: KeyCode) -> bool {
     }
     *index = 0;
     true
-}
-
-fn models_of(provider: usize, access: HostedProvider, list: ModelList) -> Step {
-    Step::Hosted {
-        provider,
-        access,
-        list,
-        filter: String::new(),
-        cost: Cost::All,
-        index: 0,
-    }
-}
-
-fn hosted_settings(
-    access: &HostedProvider,
-    list: &ModelList,
-    model: &str,
-) -> Result<ModelSettings, &'static str> {
-    let mut settings = ModelSettings::openai(
-        ModelName::try_from(model.to_owned())?,
-        access.endpoint.clone(),
-        access.api_key_env.clone(),
-    );
-    if let ModelSettings::OpenaiCompatible {
-        server,
-        stored_key,
-        sign_in,
-        ..
-    } = &mut settings
-    {
-        *server = access.server;
-        *sign_in = list.sign_in.as_ref().map(|now| now.kind);
-        *stored_key = access.stored_key;
-    }
-    Ok(settings)
 }
 
 /// Handles list movement; true if the key was one.

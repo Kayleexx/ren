@@ -284,8 +284,12 @@ impl App {
             "memory" => self.show(View::Memory),
             "settings" => self.overlay = Some(Overlay::Settings { index: 0 }),
             "model" => {
-                self.onboard();
-                return vec![Effect::Discover { refresh: false }];
+                let current = self.workspace.as_ref().map(|w| w.model.clone());
+                let mut setup = Setup::change(current, self.prefs.models.clone());
+                let asked = setup.ask_current();
+                self.overlay = Some(Overlay::Setup(Box::new(setup)));
+                let look = Effect::Discover { refresh: false };
+                return asked.into_iter().chain([look]).collect();
             }
             "permissions" => {
                 let named = arguments.next().and_then(|name| {

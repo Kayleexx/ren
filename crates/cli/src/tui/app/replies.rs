@@ -82,6 +82,7 @@ impl App {
                 }
             }
             Msg::Resolved(Ok(workspace)) => {
+                crate::tui::picker::remember(&mut self.prefs.models, &workspace.model);
                 self.workspace = Some(workspace);
                 if std::mem::take(&mut self.exploring) {
                     self.conversation.clear();
@@ -90,7 +91,8 @@ impl App {
                 }
                 self.overlay = None;
                 self.quit = self.setup_only;
-                self.refresh().into_iter().chain(self.watch()).collect()
+                let saved = [Effect::SavePrefs].into_iter();
+                saved.chain(self.refresh()).chain(self.watch()).collect()
             }
             Msg::Resolved(Err(error)) => {
                 match &mut self.overlay {

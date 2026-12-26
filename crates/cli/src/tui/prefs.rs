@@ -56,6 +56,7 @@ pub(super) struct Prefs {
     pub name: String,
     pub explore: bool,
     pub everything: bool,
+    pub models: Vec<protocol::ModelSettings>,
 }
 
 impl Default for Prefs {
@@ -72,6 +73,7 @@ impl Default for Prefs {
             name: String::new(),
             explore: false,
             everything: false,
+            models: Vec::new(),
         }
     }
 }
