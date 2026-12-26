@@ -12,6 +12,9 @@ impl App {
 
     pub(in crate::tui) fn submit(&mut self) -> Vec<Effect> {
         let draft = self.composer.to_string();
+        if self.hold_key(&draft) {
+            return vec![];
+        }
         let helper = self.composer.helper.clone();
         match intent::read(&draft, self.composer.command, helper.as_ref(), &self.agents) {
             Intent::Nothing => vec![],

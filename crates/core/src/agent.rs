@@ -207,7 +207,7 @@ impl Runtime {
                 let mut changes = store.changes();
                 tokio::select! {
                     () = self.inner.shutdown.cancelled() => {
-                        return Err(refuse(ErrorKind::ShuttingDown, "the daemon is stopping"));
+                        return Err(refuse(ErrorKind::ShuttingDown, "Ren is stopping"));
                     }
                     changed = changes.wait_for(|cursor| *cursor > after) => match changed {
                         Ok(cursor) => Response::Changed(*cursor),

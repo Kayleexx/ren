@@ -48,7 +48,7 @@ fn renders_draft_memory_offline_and_sanitizes_output() -> TestResult {
         },
     ));
     let shown = screen(&app, 80, 24)?;
-    assert!(shown.contains("not yet accepted") && shown.contains("half an answer"));
+    assert!(shown.contains("not finished yet") && shown.contains("half an answer"));
     assert!(!shown.contains('\u{1b}'));
     let cancel = control(&mut app, 'c');
     assert!(matches!(
@@ -57,9 +57,9 @@ fn renders_draft_memory_offline_and_sanitizes_output() -> TestResult {
     ));
 
     app.offline = true;
-    assert!(screen(&app, 80, 24)?.contains("last known"));
+    assert!(screen(&app, 80, 24)?.contains("lost touch"));
     app.view = View::Memory;
-    assert!(screen(&app, 80, 24)?.contains("asking the daemon"));
+    assert!(screen(&app, 80, 24)?.contains("looking it up"));
     // Tiny terminals must not panic.
     app.onboard();
     screen(&app, 20, 6)?;
@@ -483,10 +483,7 @@ fn help_and_status_scroll_on_a_small_screen_and_say_there_is_more() -> TestResul
         }
         let end = screen(&app, 40, 14)?;
         assert!(!end.contains("more below"), "{end}");
-        assert!(
-            end.contains("cancel the shown") || end.contains("line 39") || end.contains("detach"),
-            "{end}"
-        );
+        assert!(end.contains("ctrl+d") || end.contains("line 39"), "{end}");
         press(&mut app, KeyCode::PageUp);
         assert!(app.overlay.is_some(), "scrolling closed it");
         press(&mut app, KeyCode::Char('x'));

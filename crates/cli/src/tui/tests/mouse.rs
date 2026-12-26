@@ -119,15 +119,15 @@ fn approval_buttons_answer_once_and_nothing_else_does() -> TestResult {
     let operation = protocol::OperationId::new(Uuid::from_u128(9));
     app.update(Msg::Click(Click::Answer(operation)));
     let theme = draw_targets(&app)?;
-    let allow = click_on(&theme, &Click::Key(KeyCode::Char('o'))).ok_or("no allow button")?;
-    let deny = click_on(&theme, &Click::Key(KeyCode::Char('d'))).ok_or("no deny button")?;
+    let allow = click_on(&theme, &Click::Decide(operation, 0)).ok_or("no allow button")?;
+    let deny = click_on(&theme, &Click::Decide(operation, 2)).ok_or("no deny button")?;
     assert_eq!(allow.1, deny.1);
     assert!(allow.0 < deny.0);
 
     let empty = (allow.0, allow.1.saturating_sub(2));
     assert!(
         tap(&theme, empty).is_none()
-            || !matches!(tap(&theme, empty), Some(Msg::Click(Click::Key(_))))
+            || !matches!(tap(&theme, empty), Some(Msg::Click(Click::Decide(..))))
     );
 
     let Some(Msg::Click(click)) = tap(&theme, deny) else {

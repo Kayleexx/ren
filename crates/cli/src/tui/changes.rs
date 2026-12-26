@@ -15,7 +15,7 @@ use ratatui::{
 };
 
 pub(super) const UNDO: &str = "Undo its changes";
-pub(super) const ANSWERS: [&str; 3] = ["Allow once", "Allow for this task", "Deny"];
+pub(super) const ANSWERS: [&str; 3] = ["Yes", "Yes to all for this task", "No"];
 const TALL: u32 = 12;
 
 #[derive(Debug)]
@@ -131,13 +131,13 @@ impl App {
 
     pub(super) fn edit_mode(&self) -> &'static str {
         if self.bypassing() || self.bypassed_elsewhere() {
-            return "edits: bypass";
+            return "bypass: nothing is asked";
         }
         let agent = self.agents.iter().find(|a| a.name == self.selected);
         match agent.map_or(Permission::Ask, |agent| agent.edits) {
-            Permission::Allow => "edits: auto",
-            Permission::Ask => "edits: ask",
-            Permission::Deny => "edits: off",
+            Permission::Allow => "edits without asking",
+            Permission::Ask => "",
+            Permission::Deny => "may not edit",
         }
     }
 }
@@ -156,11 +156,12 @@ pub(super) fn asked(
 ) -> Vec<Line<'static>> {
     let does = if edit.creates { "create" } else { "edit" };
     let path = output::visible(&edit.path);
-    let title = format!(
-        "@{} wants to {does} {path}   {}",
-        approval.agent,
-        counts(theme, edit)
-    );
+    let size = match edit.added {
+        1 if edit.creates => "1 new line".to_owned(),
+        n if edit.creates => format!("{n} new lines"),
+        _ => counts(theme, edit),
+    };
+    let title = format!("@{} wants to {does} {path}   {size}", approval.agent);
     let mut lines = styled(&title, width, theme.attention);
     if let Some(risk) = &edit.risk {
         let auto = app
@@ -212,16 +213,16 @@ pub(super) fn diff(theme: &Theme, view: &DiffView, width: usize) -> Vec<Line<'st
 pub(super) fn about(chosen: Option<usize>, approval: &ApprovalView, edit: &EditView) -> String {
     let agent = &approval.agent;
     match chosen {
-        Some(0) => "Allow once: only this change.".to_owned(),
+        Some(0) => "Yes: only this change.".to_owned(),
         Some(1) => format!(
-            "Allow for this task: @{agent} may change more project files until this task ends. \
-             Risky changes still ask."
+            "Yes to all: @{agent} may change more files here until this task ends. Risky changes \
+             still ask."
         ),
-        Some(_) => "Deny: the file stays as it is and the agent is told no.".to_owned(),
+        Some(_) => "No: the file stays as it is.".to_owned(),
         None if edit.added + edit.removed > TALL => {
-            "left/right choose, then enter. scroll up to read the whole change.".to_owned()
+            "left/right, then enter. Scroll up to read the whole change.".to_owned()
         }
-        None => "left/right choose, then enter. Nothing changes until you choose.".to_owned(),
+        None => "left/right, then enter. Nothing changes until you choose.".to_owned(),
     }
 }
 
@@ -278,7 +279,12 @@ pub(super) fn undoing(rows: &Rows<'_>, asked: &Undoing) -> Vec<Line<'static>> {
     lines
 }
 
-fn either(rows: &Rows<'_>, no: &str, yes: &str, chosen: Option<bool>) -> [Line<'static>; 2] {
+pub(super) fn either(
+    rows: &Rows<'_>,
+    no: &str,
+    yes: &str,
+    chosen: Option<bool>,
+) -> [Line<'static>; 2] {
     let theme = rows.theme;
     let button = |name: &str, on: bool, style: Style| {
         if on {
@@ -295,7 +301,7 @@ fn either(rows: &Rows<'_>, no: &str, yes: &str, chosen: Option<bool>) -> [Line<'
             Span::raw("  "),
             button(yes, chosen == Some(true), theme.error),
         ]),
-        rows.muted("left/right choose, then enter    esc back"),
+        rows.muted("left/right, then enter    esc back"),
     ]
 }
 

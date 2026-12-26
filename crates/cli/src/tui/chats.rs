@@ -116,11 +116,7 @@ impl Chats {
         } else {
             Span::raw(fit(&self.query, width.saturating_sub(2), g.ellipsis))
         };
-        let shelf = if self.archived {
-            "ARCHIVED"
-        } else {
-            "CONVERSATIONS"
-        };
+        let shelf = if self.archived { "ARCHIVED" } else { "CHATS" };
         let mut lines = vec![
             Line::styled(shelf, theme.muted),
             Line::from(vec![
@@ -138,15 +134,15 @@ impl Chats {
             } else {
                 Style::new()
             };
-            lines.push(Line::styled(format!("{mark} + new conversation"), style));
+            lines.push(Line::styled(format!("{mark} + new chat"), style));
         }
         let list = self.list.as_deref().unwrap_or_default();
         if list.is_empty() {
             let none = match &self.list {
                 None => "loading",
-                Some(_) if !self.query.is_empty() => "no conversation matches",
+                Some(_) if !self.query.is_empty() => "no chat matches",
                 Some(_) if self.archived => "nothing is archived",
-                Some(_) => "no earlier conversations",
+                Some(_) => "no earlier chats",
             };
             lines.push(Line::styled(none, theme.muted));
         }
@@ -159,10 +155,10 @@ impl Chats {
             let mark = if chosen { g.pointer } else { " " };
             let open = if session.current { g.online } else { " " };
             let tail = format!(
-                "@{} {} {} task(s) {} {} ago",
+                "@{} {} {} {} {} ago",
                 session.agent,
                 g.sep,
-                session.tasks,
+                super::kit::many(session.tasks, "task"),
                 g.sep,
                 ago(elapsed(session.updated_at))
             );

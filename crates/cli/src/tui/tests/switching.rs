@@ -6,7 +6,7 @@ fn the_lounge_shows_every_agent_and_opens_the_chosen_one() -> TestResult {
     app.runs = vec![task(1, "sora", RunState::Completed)?];
     app.home = true;
     let shown = screen(&app, 120, 36)?;
-    for expected in ["good to see you again.", "sora", "see findings", "talk"] {
+    for expected in ["good to see you again.", "sora", "read the answer", "talk"] {
         assert!(shown.contains(expected), "{expected}\n{shown}");
     }
     for width in [1, 24, 60, 250] {

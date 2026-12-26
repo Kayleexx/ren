@@ -301,6 +301,10 @@ impl App {
                 ));
                 Some(vec![])
             }
+            memory::Key::Spend(ask) => {
+                let view = self.memory.loaded.as_ref().map(|l| l.learning.clone())?;
+                Some(self.ask_to_spend(ask, &view))
+            }
             memory::Key::Ask(ask) => {
                 self.notice = None;
                 Some(vec![Effect::Memory(ask)])
@@ -337,8 +341,19 @@ impl App {
     }
 
     pub(super) fn cycle(&mut self, steps: usize) {
-        let views = [View::Work, View::Memory, View::Runs];
+        let views: Vec<View> = crate::tui::view::tabs(self, self.view)
+            .into_iter()
+            .map(|(view, _)| view)
+            .collect();
+        if views.len() == 1 {
+            self.notice = Some(
+                "memory and activity appear here once you need them; /settings shows them now"
+                    .to_owned(),
+            );
+            return;
+        }
         let current = views.iter().position(|v| *v == self.view).unwrap_or(0);
+        let steps = if steps == 1 { 1 } else { views.len() - 1 };
         self.show(views[(current + steps) % views.len()]);
         self.notice = None;
     }
@@ -353,7 +368,7 @@ impl App {
         if self.composer.is_empty() {
             self.notice = Some(match active {
                 Some(_) => "nothing is running; /cancel ends the stopped goal".to_owned(),
-                None => "ctrl+d detaches".to_owned(),
+                None => "nothing is running; ctrl+d leaves".to_owned(),
             });
         }
         self.composer.clear();

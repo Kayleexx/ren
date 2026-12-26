@@ -296,8 +296,8 @@ fn a_report_offers_to_talk_to_the_helper_or_have_it_summed_up() -> TestResult {
         "reported back",
         "outdated",
         "Talk to sora",
-        "Inspect",
-        "Follow in activity",
+        "See what it did",
+        "Open in activity",
     ] {
         assert!(shown.contains(expected), "{expected}\n{shown}");
     }

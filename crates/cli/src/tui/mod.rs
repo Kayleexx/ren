@@ -37,6 +37,7 @@ mod sidebar;
 mod small;
 mod steps;
 mod suggest;
+mod sure;
 mod tasks;
 mod team;
 #[cfg(test)]
@@ -456,14 +457,17 @@ fn perform(
                     match expect_reply!(client.call(Request::Status).await, Status) {
                         Ok(s) => (
                             format!(
-                                "daemon          running, pid {}, {} ({})",
+                                "in background   running, process {}, {} ({})",
                                 s.pid, s.daemon_version, s.revision
                             ),
                             size(Some(s.pid)),
                         ),
-                        Err(error) => (format!("daemon          {error}"), "unknown".to_owned()),
+                        Err(error) => (format!("in background   {error}"), "unknown".to_owned()),
                     };
-                let used = format!("memory use      screen {}, daemon {served}", size(None));
+                let used = format!(
+                    "memory use      this window {}, in background {served}",
+                    size(None)
+                );
                 Msg::Status([vec![daemon, model, used], doctor::system_lines()].concat())
             }
             Effect::Search { query, scope } => {
@@ -514,6 +518,10 @@ fn perform(
                 let ended = client.bypass(workspace, agent).await;
                 Msg::BypassEnded(id, ended)
             }
+            Effect::Delete(run) => Msg::Deleted(
+                run,
+                expect_reply!(client.call(Request::DeleteTask { run }).await, Forgotten),
+            ),
             Effect::Context(run, call) => Msg::Context(expect_reply!(
                 client.call(Request::Context { run, call }).await,
                 Context

@@ -10,13 +10,7 @@ use ratatui::{
 };
 
 const GROUPS: [&str; 7] = [
-    "all",
-    "actions",
-    "agents",
-    "conversations",
-    "tasks",
-    "memory",
-    "files",
+    "all", "actions", "agents", "chats", "tasks", "memory", "files",
 ];
 pub(super) const AGENTS: usize = 2;
 const PER_GROUP: usize = 5;
@@ -172,7 +166,7 @@ impl Finder {
                         g.sep,
                         s.excerpt.as_deref().unwrap_or_default()
                     ),
-                    format!("conversation @{}", s.agent),
+                    format!("chat @{}", s.agent),
                     false,
                 ),
                 Item::Task(r) => (

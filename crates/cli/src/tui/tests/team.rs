@@ -147,7 +147,7 @@ fn the_agent_list_is_bounded_with_thousands_of_agents_and_complete_with_one() ->
     beside_a_conversation(&mut app)?;
     let alone = screen(&app, 140, 36)?;
     assert!(
-        alone.contains("AGENTS") && !alone.contains("more in Team"),
+        alone.contains("AGENTS") && !alone.contains("more in /team"),
         "{alone}"
     );
 
@@ -156,7 +156,7 @@ fn the_agent_list_is_bounded_with_thousands_of_agents_and_complete_with_one() ->
         .collect::<Result<_, _>>()?;
     app.agents.push(agent("main")?);
     let shown = screen(&app, 140, 36)?;
-    assert!(shown.contains("more in Team"), "{shown}");
+    assert!(shown.contains("more in /team"), "{shown}");
     assert!(shown.lines().filter(|l| l.contains(" a1")).count() <= 12);
 
     let start = std::time::Instant::now();
@@ -212,7 +212,7 @@ fn the_usage_gauge_asks_only_while_shown_and_never_twice_at_once() -> TestResult
         shown.contains("RUNTIME") && shown.contains("2 MB"),
         "{shown}"
     );
-    assert!(shown.contains("daemon"), "{shown}");
+    assert!(shown.contains("background"), "{shown}");
 
     app.show(View::Team);
     assert!(app.sample_usage().is_none());

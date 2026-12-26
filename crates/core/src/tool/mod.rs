@@ -9,7 +9,7 @@ pub(crate) use files::hidden;
 pub(crate) use files::{
     Allowed, CHANGED, MAX_REFERENCES, MISSING, Place, Standing, full, outside, place_of, temporary,
 };
-pub use files::{Change, Reference, Sandbox, Staged, references};
+pub use files::{Change, Reference, Sandbox, Staged, holds_key, references};
 
 use crate::model::{ToolCall, ToolSpec};
 use protocol::Permission;

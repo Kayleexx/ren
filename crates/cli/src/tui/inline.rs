@@ -1,15 +1,17 @@
 use super::{
-    app::{App, Click, Effect},
+    app::{App, Click, Effect, Overlay},
     attention::{readable, under},
     changes::{self, ANSWERS, UNDO},
     permissions::explained,
-    runs, tasks,
+    runs,
+    sure::deletable,
+    tasks,
     theme::{Theme, wrap},
 };
-use crate::output::holding_word;
+use crate::output::{holding_word, visible};
 use protocol::{
     ApprovalKind, ApprovalView, Decision, Holding, KeptView, OperationId, ReportView, Request,
-    Role, RunId, state::RunState,
+    Role, RunId, RunView, state::RunState,
 };
 use ratatui::{
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
@@ -25,6 +27,19 @@ pub(super) enum Asked {
     Report(RunId),
     Busy(RunId),
     Keep(RunId),
+}
+
+const MORE: &str = "More";
+const WATCH: &str = "Tell me if this changes";
+pub(super) const HOW: &str = "left/right, then enter";
+
+pub(super) fn answers(approval: &ApprovalView) -> Vec<String> {
+    let names = match approval.kind {
+        ApprovalKind::Permission if approval.edit.is_some() => ANSWERS.as_slice(),
+        ApprovalKind::Permission => &["Yes", "Always yes", "No"],
+        ApprovalKind::Outcome => &["It happened", "It did not"],
+    };
+    names.iter().map(|name| (*name).to_owned()).collect()
 }
 
 pub(super) const BUSY: &str = "busy or rate limited";
@@ -49,13 +64,7 @@ impl App {
             if !self.answerable(approval) {
                 return None;
             }
-            let names: &[&str] = match approval.kind {
-                ApprovalKind::Permission if approval.edit.is_some() => &ANSWERS,
-                ApprovalKind::Permission => &["Allow once", "Always allow", "Deny"],
-                ApprovalKind::Outcome => &["It happened", "It did not"],
-            };
-            let names = names.iter().map(|n| (*n).to_owned()).collect();
-            return Some((Asked::Approval(approval.operation), names));
+            return Some((Asked::Approval(approval.operation), answers(approval)));
         }
         if let Some((run, failed)) = self.busy_here() {
             let names: &[&str] = if failed {
@@ -78,8 +87,8 @@ impl App {
                 format!("Continue with {owner}"),
                 format!("Ask {owner} to sum it up"),
                 format!("Talk to {}", report.helper),
-                "Inspect".to_owned(),
-                "Follow in activity".to_owned(),
+                "See what it did".to_owned(),
+                "Open in activity".to_owned(),
             ],
         ))
     }
@@ -90,22 +99,37 @@ impl App {
             return None;
         }
         let button = match run.kept {
-            None => Some("Keep this checked"),
+            None => self.read_files(run.id).then_some(WATCH),
             Some(Holding::Changed | Holding::Broken) => Some("Check again"),
             Some(Holding::Holds | Holding::Unproven) => None,
         };
         Some((run.kept, button))
     }
 
+    fn read_files(&self, run: RunId) -> bool {
+        self.conversation.iter().filter(|m| m.run == run).any(|m| {
+            m.role == Role::User && m.content.contains('@')
+                || m.tools.iter().any(|call| {
+                    ["read_file", "search_files", "list_files"]
+                        .iter()
+                        .any(|tool| call.starts_with(tool))
+                })
+        })
+    }
+
     fn after_names(&self, run: RunId) -> Vec<String> {
         let kept = self.kept_offer(run).and_then(|(_, button)| button);
         let undo = self.undoable(run).then_some(UNDO);
-        kept.into_iter().chain(undo).map(str::to_owned).collect()
+        let known = self.runs.iter().find(|r| r.id == run);
+        let more = known.is_some_and(deletable).then_some(MORE);
+        let names = kept.into_iter().chain(undo).chain(more);
+        names.map(str::to_owned).collect()
     }
 
     pub(super) fn after_task(&mut self, run: RunId, at: usize) -> Vec<Effect> {
         match self.after_names(run).get(at) {
             Some(name) if name == UNDO => self.ask_undo(run),
+            Some(name) if name == MORE => self.open(run, false),
             Some(_) => self.keep_or_redo(run),
             None => Vec::new(),
         }
@@ -129,7 +153,7 @@ impl App {
         if !matches!(view.holding, Holding::Changed | Holding::Broken) {
             self.notice = Some(match view.holding {
                 Holding::Holds => "still true; nothing to redo".to_owned(),
-                _ => "can't verify; this answer quotes nothing Ren can compare".to_owned(),
+                _ => "can't check this one: the answer quotes nothing Ren can compare".to_owned(),
             });
             return Vec::new();
         }
@@ -249,7 +273,11 @@ impl App {
                 self.focus = Some((asked, next));
             }
             KeyCode::Left => {
-                self.focus = Some((asked, held.map_or(0, |at| at.saturating_sub(1))));
+                let first = match asked {
+                    Asked::Approval(_) => names.len() - 1,
+                    _ => 0,
+                };
+                self.focus = Some((asked, held.map_or(first, |at| at.saturating_sub(1))));
             }
             KeyCode::Esc if self.focus.is_some() => self.focus = None,
             KeyCode::Enter => {
@@ -268,6 +296,12 @@ impl App {
     }
 
     pub(super) fn inline_click(&mut self, asked: Asked, at: usize) -> Vec<Effect> {
+        if let Some(Overlay::Question(operation, _)) = self.overlay
+            && asked == Asked::Approval(operation)
+        {
+            self.overlay = None;
+            return self.decide(operation, at);
+        }
         if !self.composer.is_empty() || self.composer.helper.is_some() {
             return Vec::new();
         }
@@ -283,6 +317,37 @@ impl App {
             }
             _ => Vec::new(),
         }
+    }
+
+    pub(super) fn chosen(&self, operation: OperationId) -> Option<usize> {
+        let asked = Asked::Approval(operation);
+        let held = self.focus.filter(|(held, _)| *held == asked);
+        held.map(|(_, at)| at)
+    }
+
+    pub(super) fn page_answer(
+        &mut self,
+        operation: OperationId,
+        code: KeyCode,
+    ) -> Option<Vec<Effect>> {
+        let approval = self.attention.approval(operation)?;
+        if !self.answerable(approval) {
+            return None;
+        }
+        let last = answers(approval).len() - 1;
+        let held = self.chosen(operation);
+        let next = match code {
+            KeyCode::Right => held.map_or(0, |at| (at + 1).min(last)),
+            KeyCode::Left => held.map_or(last, |at| at.saturating_sub(1)),
+            KeyCode::Enter => {
+                let at = held?;
+                self.focus = None;
+                return Some(self.decide(operation, at));
+            }
+            _ => return None,
+        };
+        self.focus = Some((Asked::Approval(operation), next));
+        Some(Vec::new())
     }
 
     fn decide(&mut self, operation: OperationId, at: usize) -> Vec<Effect> {
@@ -338,7 +403,7 @@ impl App {
     }
 }
 
-fn buttons(
+pub(super) fn buttons(
     theme: &Theme,
     names: &[String],
     chosen: Option<usize>,
@@ -445,10 +510,9 @@ pub(super) fn permission(
                 lines.extend(wrapped(keys, theme.accent));
                 return (barred(theme, theme.attention, lines), Vec::new());
             }
-            ApprovalKind::Permission => "o allow once, a always, d deny",
-            ApprovalKind::Outcome => "y it happened, n it did not",
+            ApprovalKind::Permission | ApprovalKind::Outcome => "ctrl+a to answer",
         };
-        lines.extend(wrapped(&format!("ctrl+a to answer: {keys}"), theme.accent));
+        lines.extend(wrapped(&keys, theme.accent));
         return (barred(theme, theme.attention, lines), Vec::new());
     }
     if edit.is_some() {
@@ -462,12 +526,7 @@ pub(super) fn permission(
     }
     let asked = Asked::Approval(approval.operation);
     let chosen = app.focused(asked);
-    let names: &[&str] = match approval.kind {
-        ApprovalKind::Permission if edit.is_some() => &ANSWERS,
-        ApprovalKind::Permission => &["Allow once", "Always allow", "Deny"],
-        ApprovalKind::Outcome => &["It happened", "It did not"],
-    };
-    let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+    let names = answers(approval);
     let first = lines.len();
     let (rows, hits) = buttons(theme, &names, chosen, inner, |n| {
         Click::Decide(approval.operation, n)
@@ -477,38 +536,46 @@ pub(super) fn permission(
         .into_iter()
         .map(|(line, x, width, click)| (first + line, x + 4, width, click))
         .collect();
+    let about = about(approval, chosen, app.composer.is_empty());
+    lines.extend(wrapped(&about, theme.muted));
+    (barred(theme, theme.attention, lines), hits)
+}
+
+pub(super) fn about(approval: &ApprovalView, chosen: Option<usize>, free: bool) -> String {
+    let agent = &approval.agent;
+    let edit = approval
+        .edit
+        .as_ref()
+        .filter(|_| approval.kind == ApprovalKind::Permission);
     let always = if approval.tool == "delegate" {
-        format!("@{agent} may ask any agent without asking again. Undo in permissions.")
+        format!("@{agent} may ask any agent without asking you again. Change it in permissions.")
     } else if let Some(folder) = &approval.folder {
         format!("@{agent} may read everything in {folder}, until you change it in permissions.")
     } else {
-        format!(
-            "every later such call by @{agent} in this workspace, until you change it in permissions."
-        )
+        format!("@{agent} may do this here without asking you, until you change it in permissions.")
     };
-    let about = match (approval.kind, chosen) {
-        (_, chosen) if let Some(edit) = edit.filter(|_| app.composer.is_empty()) => {
+    match (approval.kind, chosen) {
+        (_, chosen) if let Some(edit) = edit.filter(|_| free) => {
             changes::about(chosen, approval, edit)
         }
         (ApprovalKind::Permission, Some(0)) if approval.target.is_some() => {
             match approval.tool.as_str() {
-                "read_file" => "Allow once: this file only, for this task.",
-                "list_files" => "Allow once: the names in this folder, for this task.",
-                _ => "Allow once: searching here, for this task.",
+                "read_file" => "Yes: this file only, for this task.",
+                "list_files" => "Yes: the names in this folder, for this task.",
+                _ => "Yes: searching here, for this task.",
             }
             .to_owned()
         }
-        (ApprovalKind::Permission, Some(0)) => "Allow once: this request only.".to_owned(),
-        (ApprovalKind::Permission, Some(1)) => format!("Always allow: {always}"),
-        (ApprovalKind::Permission, Some(_)) => "Deny: the agent is told no.".to_owned(),
+        (ApprovalKind::Permission, Some(0)) => "Yes: this one time.".to_owned(),
+        (ApprovalKind::Permission, Some(1)) => format!("Always yes: {always}"),
+        (ApprovalKind::Permission, Some(_)) => "No: it carries on without this.".to_owned(),
         (ApprovalKind::Outcome, Some(_)) => "enter records your answer".to_owned(),
-        (_, None) if app.composer.is_empty() => {
-            "left/right choose, then enter. Nothing happens until you choose.".to_owned()
+        (ApprovalKind::Permission, None) if free => format!("{HOW}. Always yes: {always}"),
+        (_, None) if free => {
+            format!("{HOW}. Nothing happens until you choose.")
         }
         (_, None) => "send or clear your message to answer here, or press ctrl+a".to_owned(),
-    };
-    lines.extend(wrapped(&about, theme.muted));
-    (barred(theme, theme.attention, lines), hits)
+    }
 }
 
 pub(super) fn report_actions(
@@ -567,7 +634,7 @@ pub(super) fn busy_actions(
         (false, Some(0)) => "Keep trying: ren waits and carries on where it left off.",
         (_, Some(1)) => "Switch model: puts your message back to send with another model.",
         (_, Some(_)) => "Stop: ends this task.",
-        (_, None) => "left/right choose, then enter.",
+        (_, None) => "left/right, then enter.",
     };
     lines.extend(
         wrap(about, inner)
@@ -584,21 +651,19 @@ pub(super) fn kept_rows(
     width: usize,
 ) -> (Vec<Line<'static>>, Vec<Hit>) {
     let (kept, button) = app.kept_offer(run).unwrap_or_default();
+    let known = app.runs.iter().find(|r| r.id == run && r.parent.is_none());
     let mut lines = Vec::new();
-    if let Some(files) = app
-        .runs
-        .iter()
-        .find(|r| r.id == run && r.parent.is_none())
-        .map(|r| r.changed)
-        .filter(|files| *files > 0)
-    {
-        let plural = if files == 1 { "" } else { "s" };
-        let said = format!("  changed {files} file{plural}");
-        lines.push(Line::styled(said, theme.muted));
+    if let Some((text, style)) = known.and_then(|run| ended(app, theme, run)) {
+        lines.extend(
+            wrap(&text, width.saturating_sub(2))
+                .into_iter()
+                .map(|line| Line::styled(format!("  {line}"), style)),
+        );
     }
     if let Some(holding) = kept {
+        let eye = if theme.unicode { "◉" } else { "o" };
         let said = format!(
-            "  kept checked {} {}",
+            "  {eye} Watching {} {}",
             theme.glyphs.sep,
             holding_word(holding)
         );
@@ -607,6 +672,11 @@ pub(super) fn kept_rows(
             None => theme.muted,
         };
         lines.push(Line::styled(said, style));
+    }
+    let last = app.conversation.last().is_some_and(|m| m.run == run);
+    let stale = kept.is_some() && button.is_some();
+    if !last && !stale && !app.undoable(run) {
+        return (lines, Vec::new());
     }
     let names = app.after_names(run);
     if names.is_empty() {
@@ -624,11 +694,74 @@ pub(super) fn kept_rows(
     }
     let first = lines.len();
     lines.extend(rows);
+    if chosen.is_none() && last && app.composer.is_empty() {
+        lines.push(Line::styled(format!("  {HOW}"), theme.muted));
+    }
     let hits = hits
         .into_iter()
         .map(|(line, x, width, click)| (first + line, x + 2, width, click))
         .collect();
     (lines, hits)
+}
+
+fn ended(app: &App, theme: &Theme, run: &RunView) -> Option<(String, Style)> {
+    let g = theme.glyphs;
+    let changed = match run.files.as_slice() {
+        [] => String::new(),
+        files => {
+            let names: Vec<String> = files.iter().map(|path| visible(path)).collect();
+            let more = match run.changed as usize {
+                n if n > names.len() => format!(" and {} more", n - names.len()),
+                _ => String::new(),
+            };
+            format!(". Changed {}{more}", names.join(", "))
+        }
+    };
+    let back = match run.undone {
+        1 => "1 file is back as it was".to_owned(),
+        n => format!("{n} files are back as they were"),
+    };
+    let undone = if run.undone > 0 {
+        format!(". {back}")
+    } else {
+        String::new()
+    };
+    Some(match run.status {
+        RunState::Completed if run.undone > 0 && run.changed == 0 => {
+            let mark = if theme.unicode { "↶" } else { "<" };
+            (format!("{mark} Undone. {back}"), theme.attention)
+        }
+        RunState::Completed => {
+            let took = match app.finished {
+                Some((done, took, _)) if done == run.id => {
+                    format!(" in {}", super::view::duration(took.as_secs()))
+                }
+                _ => String::new(),
+            };
+            match run.unmet {
+                true => (
+                    format!(
+                        "{} Ended, but some parts are not done{changed}{undone}",
+                        g.alert
+                    ),
+                    theme.attention,
+                ),
+                false => (
+                    format!("{} Done{took}{changed}{undone}", g.done),
+                    theme.accent,
+                ),
+            }
+        }
+        RunState::Cancelled => (
+            format!("{} Stopped{changed}{undone}", g.alert),
+            theme.attention,
+        ),
+        RunState::Failed if run.changed + run.undone > 0 => (
+            format!("{} It did not finish{changed}{undone}", g.failed),
+            theme.attention,
+        ),
+        RunState::Failed | RunState::Queued | RunState::Running | RunState::Waiting => return None,
+    })
 }
 
 pub(super) fn report_header(app: &App, theme: &Theme, report: &ReportView) -> Vec<Line<'static>> {

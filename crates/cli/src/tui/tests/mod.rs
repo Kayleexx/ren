@@ -26,6 +26,7 @@ mod layout;
 mod memory;
 mod mouse;
 mod permissions;
+mod plain;
 mod setup;
 mod switching;
 mod tasks;
@@ -58,6 +59,7 @@ fn app() -> Result<App, &'static str> {
         is_default: true,
     });
     app.agents = vec![agent("main")?, agent("sora")?];
+    app.prefs.everything = true;
     Ok(app)
 }
 

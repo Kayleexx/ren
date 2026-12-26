@@ -155,11 +155,17 @@ fn joined(theme: &Theme, area: Rect, joints: &[u16], joint: &'static str) -> Lin
     Line::from(spans.collect::<Vec<_>>())
 }
 
-const TABS: [(View, &str); 3] = [
-    (View::Work, "home"),
-    (View::Memory, "memory"),
-    (View::Runs, "activity"),
-];
+pub(super) fn tabs(app: &App, shown: View) -> Vec<(View, &'static str)> {
+    [
+        (View::Work, "home"),
+        (View::Memory, "memory"),
+        (View::Runs, "activity"),
+    ]
+    .into_iter()
+    .filter(|(view, _)| *view == shown || app.shows(*view))
+    .collect()
+}
+
 const BRAND: usize = 7;
 
 fn tab_gap(width: u16) -> usize {
@@ -171,7 +177,7 @@ fn draw_header(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect, show
     let brand = if area.width >= 40 { "ren.   " } else { "" };
     let mut left = vec![Span::styled(brand, theme.accent)];
     let mut at = area.x + brand.len() as u16;
-    for (view, name) in TABS {
+    for (view, name) in tabs(app, shown) {
         let style = if view == shown {
             theme.accent
         } else {
@@ -197,7 +203,7 @@ fn draw_header(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect, show
             model if model.is_local() => (g.online, "local", theme.accent),
             model if let Some(app) = model.app() => (g.online, app, theme.accent),
             model if model.uses_plan() => (g.online, "ChatGPT plan", theme.accent),
-            ModelSettings::OpenaiCompatible { .. } => (g.online, "cloud", theme.attention),
+            ModelSettings::OpenaiCompatible { .. } => (g.online, "online", theme.attention),
         },
     };
     let status = vec![
@@ -264,7 +270,7 @@ fn draw_underline(
     let brand = if area.width >= 40 { BRAND } else { 0 };
     let place = |wanted: View| {
         let mut x = brand;
-        for (view, name) in TABS {
+        for (view, name) in tabs(app, shown) {
             if view == wanted {
                 return (x, name.len());
             }
@@ -294,7 +300,7 @@ fn notice(app: &App, theme: &Theme, width: u16) -> Option<Line<'static>> {
     let (text, style) = if app.offline {
         let sep = theme.glyphs.sep;
         let text = format!(
-            "daemon gone, last known state {sep} reconnects by itself {sep} ctrl+r starts it"
+            "lost touch with Ren in the background {sep} it reconnects by itself {sep} ctrl+r starts it"
         );
         (text, theme.error)
     } else if app.sending {
@@ -316,7 +322,7 @@ fn notice(app: &App, theme: &Theme, width: u16) -> Option<Line<'static>> {
     Some(Line::styled(text, style))
 }
 
-fn provider(model: &ModelSettings) -> String {
+pub(super) fn provider(model: &ModelSettings) -> String {
     match model {
         ModelSettings::Mock { .. } => "mock".to_owned(),
         _ if let Some(app) = model.app() => app.to_owned(),
@@ -346,7 +352,10 @@ fn footer_line(app: &App, theme: &Theme, width: u16) -> (Line<'static>, u16, Str
     let left = match &app.workspace {
         // Team shows the model in the agent's profile.
         Some(_) if count > 0 && app.view == View::Team => format!("{count} agent{plural}"),
-        Some(_) if app.view == View::Runs => format!("latest {} tasks", app.runs.len()),
+        Some(_) if app.view == View::Runs => match app.runs.len() {
+            1 => "1 task".to_owned(),
+            n => format!("latest {n} tasks"),
+        },
         Some(w) if count > 0 => {
             let busy = app.busy();
             let busy = if busy > 0 {
@@ -354,7 +363,17 @@ fn footer_line(app: &App, theme: &Theme, width: u16) -> (Line<'static>, u16, Str
             } else {
                 String::new()
             };
-            format!("{count} agent{plural}{busy} {sep} {}", provider(&w.model))
+            let model = app.model().unwrap_or(&w.model);
+            let pays = match (app.payer_changed(), model.app()) {
+                (Some(_), Some(name)) => name.to_owned(),
+                (None, Some(name)) => format!("{name}, {}", super::sure::payer(model)),
+                _ => provider(model),
+            };
+            if app.agents.len() == 1 && app.busy() == 0 {
+                pays
+            } else {
+                format!("{count} agent{plural}{busy} {sep} {pays}")
+            }
         }
         None if app.exploring && !app.conversation.is_empty() => {
             format!("example, not live {sep} /model sets one up")
@@ -367,45 +386,45 @@ fn footer_line(app: &App, theme: &Theme, width: u16) -> (Line<'static>, u16, Str
             let Some(Overlay::Question(operation, _)) = &app.overlay else {
                 return (Line::default(), 0, String::new());
             };
-            let edit = app.attention.approval(*operation);
-            if edit.is_some_and(|a| a.edit.is_some()) {
-                format!(
-                    "o allow once {sep} a allow for this task {sep} d deny {sep} up/down scroll {sep} esc later"
-                )
-            } else {
-                format!("o allow once {sep} a always {sep} d deny {sep} esc later")
+            match app.attention.approval(*operation) {
+                Some(_) => format!(
+                    "left/right choose {sep} enter answer {sep} up/down scroll {sep} esc later"
+                ),
+                None => "esc back".to_owned(),
             }
         }
         _ if app.overlay.is_some() => {
-            format!("esc back {sep} ctrl+k actions {sep} ctrl+d detach")
+            format!("esc back {sep} ctrl+k actions {sep} ctrl+d leave")
         }
         View::Work if app.lounging() => format!(
-            "left/right choose {sep} down journal {sep} enter open {sep} / actions {sep} ? help"
+            "left/right choose {sep} down what happened {sep} enter open {sep} / actions {sep} ? help"
         ),
         View::Work if app.steps.focus.is_some() => {
             format!("up/down move {sep} enter open {sep} a all {sep} esc leave")
         }
         View::Work if app.conversation.is_empty() && app.runs.is_empty() => {
-            format!("down picks a starter {sep} ? help {sep} ctrl+d detach")
+            format!("down picks an example {sep} / actions {sep} ? help {sep} ctrl+d leave")
         }
         View::Work if app.active_run().is_some_and(|run| !app.held(run.id)) => {
-            format!("ctrl+c stop {sep} ctrl+k everything {sep} ctrl+d detach")
+            format!("ctrl+c stop {sep} ctrl+k find anything {sep} ctrl+d leave, work goes on")
         }
         View::Work => {
-            format!("/ actions {sep} ctrl+k everything {sep} ? help {sep} ctrl+d detach")
+            format!("/ actions {sep} ctrl+k find anything {sep} ? help {sep} ctrl+d leave")
         }
         View::Memory => format!("{} {sep} ? help", app.memory.keys(sep)),
         View::Team => format!("{} {sep} ? help", team_keys(app, sep)),
-        View::Runs => format!(
-            "up/down task {sep} enter open {sep} c context {sep} s stop {sep} / search {sep} ? help"
-        ),
+        View::Runs => {
+            format!("up/down task {sep} enter open {sep} s stop {sep} / search {sep} ? help")
+        }
     };
     let mouse = format!(
         "mouse {} {sep} f2",
         if app.prefs.mouse { "on" } else { "off" }
     );
     let roomy = |text: &String| text.chars().count() + keys.chars().count() < usize::from(width);
-    let with_mouse = if left.is_empty() {
+    let with_mouse = if app.prefs.mouse {
+        left.clone()
+    } else if left.is_empty() {
         mouse
     } else {
         format!("{left} {sep} {mouse}")
@@ -485,7 +504,7 @@ pub(super) fn team_keys(app: &App, sep: &str) -> String {
     match app.agents.get(app.team_index) {
         Some(agent) if app.current_run(&agent.name).is_some() => {
             format!(
-                "enter inspect {sep} s stop {sep} t tasks {sep} m memory {sep} p permissions {sep} e edit"
+                "enter see its task {sep} s stop {sep} t tasks {sep} m memory {sep} p permissions {sep} e edit"
             )
         }
         Some(_) => {
@@ -551,6 +570,9 @@ pub(super) fn remark(app: &App) -> Option<&str> {
             "still thinking out there."
         }
     });
+    if let Some(waits) = app.waits() {
+        return Some(waits);
+    }
     let hint = app.pet.unmet().then_some("ctrl+g says hi");
     app.pet.says().or(slow).or(hint)
 }

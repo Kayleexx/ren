@@ -108,9 +108,11 @@ const EDITS: &str = "edit_files";
 
 fn word(tool: &str, choice: Permission) -> &'static str {
     match choice {
-        Permission::Allow if tool == EDITS => "auto",
-        Permission::Deny if tool == EDITS => "off",
-        choice => choice.as_str(),
+        Permission::Allow if tool == EDITS => "without asking",
+        Permission::Deny if tool == EDITS => "never",
+        Permission::Allow => "yes",
+        Permission::Ask => "ask me",
+        Permission::Deny => "no",
     }
 }
 
@@ -144,10 +146,10 @@ pub(super) fn explained(tool: &str) -> (&str, &'static str) {
         "search_files" => ("Search files", "Find text inside this project's files."),
         EDITS | "edit_file" | "create_file" => ("Edit files", "Create and change project files."),
         "calculate" => ("Calculate", "Arithmetic only; touches no files."),
-        "sha256" => ("Hash text", "Fingerprint a text; touches no files."),
+        "sha256" => ("Fingerprint text", "Works on text only; touches no files."),
         "delegate" => (
             "Ask other agents",
-            "Hand part of a task to another agent in this workspace.",
+            "Hand part of a task to another agent here.",
         ),
         "web_search" => (
             "Search the web",
@@ -193,7 +195,7 @@ pub(super) fn lines(
         width,
     )];
     let Some(rules) = &page.rules else {
-        lines.push(Line::styled("asking the daemon", theme.muted));
+        lines.push(Line::styled("looking it up", theme.muted));
         return lines;
     };
     // Descriptions for every row when there is room, otherwise only for the chosen one.
@@ -254,7 +256,7 @@ pub(super) fn lines(
     // A short screen keeps the rules in view and only the warning that matters.
     let notes = if roomy {
         format!(
-            "For @{} in this workspace, running tasks included. Deny ends a running task that \
+            "For @{} here, running tasks included. Deny ends a running task that \
              already used the tool. Agents cannot delete files or run commands.\n\
              {} choose {} left/right change",
             page.agent, g.arrows, g.sep

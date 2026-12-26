@@ -124,7 +124,7 @@ fn history(app: &App, theme: &Theme, width: usize) -> Vec<Line<'static>> {
     if finished.is_empty() {
         return Vec::new();
     }
-    let mut lines = vec![kit::heading(theme, "HISTORY", "ctrl+l", width)];
+    let mut lines = vec![kit::heading(theme, "TASKS", "ctrl+l", width)];
     for run in finished {
         let (symbol, style) = helper_mark(app, theme, run, 0);
         let when = ago(elapsed(run.created_at))
@@ -356,7 +356,7 @@ fn agents(
         }
     }
     if shown < ranked.len() {
-        let more = format!("  {} {} more in Team", g.ellipsis, ranked.len() - shown);
+        let more = format!("  {} {} more in /team", g.ellipsis, ranked.len() - shown);
         out.push(Line::styled(more, theme.muted));
     }
     out.push(Line::default());
@@ -403,7 +403,7 @@ fn context(app: &App, theme: &Theme, width: usize) -> Vec<Line<'static>> {
         inspector::kilo(used),
         inspector::kilo(view.budget)
     );
-    let mut lines = vec![kit::heading(theme, "CONTEXT", &aside, width)];
+    let mut lines = vec![kit::heading(theme, "WHAT IT WAS GIVEN", &aside, width)];
     lines.push(inspector::bar(theme, view, width));
     let styles = inspector::styles(theme);
     let mut legend = Vec::new();

@@ -88,6 +88,7 @@ pub(super) struct App {
     searching: String,
     search_running: bool,
     hurried: bool,
+    pub cleared: Option<String>,
     back: Option<Box<Finder>>,
     under: Option<Box<TaskPage>>,
     lens_wanted: bool,
@@ -144,7 +145,7 @@ pub(super) struct App {
 }
 
 /// Rows of the settings panel that can be changed or opened.
-pub(super) const SETTINGS: usize = 12;
+pub(super) const SETTINGS: usize = 13;
 
 // Counted from the task's start: runs carry no finish time.
 const DONE_FOR: u64 = 600;
@@ -218,6 +219,7 @@ impl App {
             searching: String::new(),
             search_running: false,
             hurried: false,
+            cleared: None,
             back: None,
             under: None,
             lens_wanted: false,
@@ -320,7 +322,7 @@ impl App {
         Some(Effect::Watch(self.cursor))
     }
 
-    fn refresh(&mut self) -> Option<Effect> {
+    pub(super) fn refresh(&mut self) -> Option<Effect> {
         if self.refreshing || self.workspace.is_none() {
             self.stale |= self.refreshing;
             return None;

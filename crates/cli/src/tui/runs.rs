@@ -56,7 +56,7 @@ pub(super) fn draw(app: &App, theme: &Theme, frame: &mut Frame<'_>, body: Rect) 
             } else if found.is_empty() {
                 "No task matches."
             } else {
-                "Reading the record."
+                "Looking it up."
             };
             frame.render_widget(Paragraph::new(Line::styled(text, theme.muted)), main);
         }
@@ -232,8 +232,8 @@ fn row(app: &App, theme: &Theme, run: &RunView, chosen: bool, width: usize) -> L
         .replace("just now", "now");
     let nested = if run.parent.is_some() { "  " } else { "" };
     let tag = match (run.outdated, run.repaired) {
-        (true, _) => "out of date  ",
-        (false, true) => "repaired  ",
+        (true, _) => "may be old  ",
+        (false, true) => "redone  ",
         (false, false) => "",
     };
     let tail = tag.len() + who.chars().count() + when.chars().count() + 2;

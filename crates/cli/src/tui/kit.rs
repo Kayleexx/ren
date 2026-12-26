@@ -24,6 +24,11 @@ pub(super) fn heading(theme: &Theme, name: &str, aside: &str, width: usize) -> L
     ])
 }
 
+pub(super) fn many<N: std::fmt::Display + PartialEq + From<u8>>(count: N, word: &str) -> String {
+    let plural = if count == N::from(1) { "" } else { "s" };
+    format!("{count} {word}{plural}")
+}
+
 pub(super) fn bar_glyph(theme: &Theme) -> &'static str {
     if theme.unicode { "▌" } else { "|" }
 }

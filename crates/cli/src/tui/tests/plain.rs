@@ -1,0 +1,276 @@
+use super::*;
+use protocol::{ModelName, SignIn};
+
+fn ended(app: &mut App, run: protocol::RunView, tools: &[&str]) {
+    app.conversation = vec![MessageView {
+        run: run.id,
+        run_status: run.status,
+        role: Role::Assistant,
+        content: "All set.".into(),
+        report: None,
+        tools: tools.iter().map(|tool| (*tool).to_owned()).collect(),
+        failed: Vec::new(),
+        unfinished: Vec::new(),
+    }];
+    app.runs = vec![run];
+}
+
+fn claude(sign_in: SignIn) -> Result<ModelSettings, &'static str> {
+    let endpoint = Endpoint::try_from("https://api.anthropic.com/v1".to_owned())?;
+    let name = ModelName::try_from("sonnet".to_owned())?;
+    let mut model = ModelSettings::openai(name, endpoint, None);
+    if let ModelSettings::OpenaiCompatible {
+        server,
+        sign_in: agreed,
+        ..
+    } = &mut model
+    {
+        *server = ServerKind::ClaudeCode;
+        *agreed = Some(sign_in);
+    }
+    Ok(model)
+}
+
+#[test]
+fn a_goal_says_what_it_may_change_and_approving_it_is_enough() -> TestResult {
+    let mut app = app()?;
+    type_text(&mut app, "/goal build a page");
+    press(&mut app, KeyCode::Enter);
+    let shown = screen(&app, 100, 30)?;
+    assert!(shown.contains("without asking"), "{shown}");
+    assert!(shown.contains("risky"), "{shown}");
+    let sent = press(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(submitted(&sent), Some(Request::Submit { objective: Some(budget), .. }) if budget.edits),
+        "{sent:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_footer_names_who_really_pays() -> TestResult {
+    let mut app = app()?;
+    let Some(workspace) = &mut app.workspace else {
+        return Err("no workspace".into());
+    };
+    workspace.model = claude(SignIn::Plan)?;
+    let shown = screen(&app, 120, 30)?;
+    assert!(shown.contains("your Claude plan"), "{shown}");
+
+    let mut refused = task(1, "main", RunState::Failed)?;
+    refused.error = Some(
+        "Claude Code now uses an API key, not your Claude plan as you agreed; nothing was sent. \
+         Open /model and choose it again if that is what you want"
+            .into(),
+    );
+    app.runs = vec![refused];
+    let shown = screen(&app, 120, 30)?;
+    assert!(shown.contains("Claude Code now uses an API key"), "{shown}");
+    assert!(!shown.contains("your Claude plan"), "{shown}");
+
+    if let Some(workspace) = &mut app.workspace {
+        workspace.model = claude(SignIn::ApiKey)?;
+    }
+    let shown = screen(&app, 120, 30)?;
+    assert!(!shown.contains("now uses"), "{shown}");
+    assert!(shown.contains("an API key"), "{shown}");
+    Ok(())
+}
+
+#[test]
+fn deleting_a_task_asks_first_and_says_what_goes() -> TestResult {
+    let mut app = app()?;
+    app.runs = vec![task(1, "main", RunState::Completed)?];
+    app.update(Msg::Opened(Ok(report(app.runs[0].clone()))));
+    let run = app.runs[0].id;
+    app.open(run, false);
+    app.update(Msg::Opened(Ok(report(app.runs[0].clone()))));
+    assert!(screen(&app, 140, 30)?.contains("x delete"));
+    assert!(press(&mut app, KeyCode::Char('x')).is_empty());
+    let shown = screen(&app, 100, 30)?;
+    for text in ["Delete this task", "saved copies", "stay as they are"] {
+        assert!(shown.contains(text), "{text}: {shown}");
+    }
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Right);
+    let sent = press(&mut app, KeyCode::Enter);
+    assert!(format!("{sent:?}").contains("Delete"), "{sent:?}");
+
+    let mut working = task(2, "main", RunState::Running)?;
+    working.input = "still going".into();
+    app.runs = vec![working.clone()];
+    app.open(working.id, false);
+    app.update(Msg::Opened(Ok(report(working))));
+    assert!(!screen(&app, 140, 30)?.contains("x delete"));
+    Ok(())
+}
+
+#[test]
+fn a_typed_key_is_held_back_until_the_user_says_so() -> TestResult {
+    let mut app = app()?;
+    let typed = format!("use sk-{} please", "a1B2c3D4e5F6g7H8i9J0k1L2");
+    app.composer.set(typed.clone());
+    assert!(submitted(&press(&mut app, KeyCode::Enter)).is_none());
+    assert!(screen(&app, 100, 30)?.contains("looks like a key or password"));
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.composer.to_string(), typed);
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Right);
+    let sent = press(&mut app, KeyCode::Enter);
+    assert_eq!(sent_text(&sent), Some(typed));
+    let mut app = self::app()?;
+    app.composer.set("explain the api key setting".to_owned());
+    assert!(submitted(&press(&mut app, KeyCode::Enter)).is_some());
+    Ok(())
+}
+
+fn sent_text(effects: &[Effect]) -> Option<String> {
+    sent(submitted(effects)).map(|(_, _, text)| text.to_owned())
+}
+
+#[test]
+fn learning_and_tidying_memory_ask_before_they_use_the_model() -> TestResult {
+    let mut app = app()?;
+    app.show(View::Memory);
+    remembered(&mut app, MemoryStatus::Current)?;
+    if let Some(loaded) = &mut app.memory.loaded {
+        loaded.learning.hosted = true;
+        loaded.learning.daily_limit = 50_000;
+    }
+    assert!(change(&press(&mut app, KeyCode::Char('d'))).is_none());
+    let shown = screen(&app, 100, 30)?;
+    assert!(shown.contains("uses your online model"), "{shown}");
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Right);
+    let asked = press(&mut app, KeyCode::Enter);
+    assert!(matches!(change(&asked), Some(Request::Dream { .. })));
+
+    let off = press(&mut app, KeyCode::Char('l'));
+    assert!(matches!(
+        change(&off),
+        Some(Request::Learning {
+            set: Some(protocol::LearningMode::Off),
+            ..
+        })
+    ));
+    if let Some(loaded) = &mut app.memory.loaded {
+        loaded.learning.mode = protocol::LearningMode::Off;
+    }
+    assert!(change(&press(&mut app, KeyCode::Char('l'))).is_none());
+    let shown = screen(&app, 100, 30)?;
+    assert!(shown.contains("50k tokens a day"), "{shown}");
+    press(&mut app, KeyCode::Esc);
+    assert!(app.overlay.is_none() && app.view == View::Memory);
+    Ok(())
+}
+
+#[test]
+fn the_cat_says_when_it_waits_for_the_user() -> TestResult {
+    let mut app = app()?;
+    ended(&mut app, task(1, "main", RunState::Waiting)?, &[]);
+    asked(&mut app)?;
+    let shown = screen(&app, 100, 40)?;
+    assert!(shown.contains("waiting for your answer"), "{shown}");
+    assert!(!shown.contains("still thinking") && !shown.contains("gpu"));
+    Ok(())
+}
+
+#[test]
+fn both_approval_cards_use_the_same_words_and_keys() -> TestResult {
+    let mut app = app()?;
+    ended(&mut app, task(1, "main", RunState::Waiting)?, &[]);
+    asked(&mut app)?;
+    let here = screen(&app, 100, 40)?;
+    control(&mut app, 'a');
+    let page = screen(&app, 100, 40)?;
+    for shown in [&here, &page] {
+        for text in ["Yes", "Always yes", "No", "left/right, then enter"] {
+            assert!(shown.contains(text), "{text}: {shown}");
+        }
+    }
+    press(&mut app, KeyCode::Left);
+    let sent = press(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [Effect::Send(Request::Decide {
+                decision: protocol::Decision::Deny,
+                ..
+            })]
+        ),
+        "{sent:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn memory_activity_and_goals_stay_away_until_they_matter() -> TestResult {
+    let mut app = app()?;
+    app.prefs.everything = false;
+    let header = |app: &App| -> Result<String, Box<dyn std::error::Error>> {
+        Ok(screen(app, 100, 30)?.lines().take(3).collect())
+    };
+    let first = header(&app)?;
+    assert!(!first.contains("memory") && !first.contains("activity"));
+    press(&mut app, KeyCode::Char('/'));
+    let menu = screen(&app, 100, 40)?;
+    assert!(
+        !menu.contains("/goal") && !menu.contains("/context"),
+        "{menu}"
+    );
+    type_text(&mut app, "goal");
+    assert!(screen(&app, 100, 40)?.contains("/goal"));
+    app.composer.clear();
+    press(&mut app, KeyCode::Tab);
+    assert!(app.view == View::Work);
+    assert!(screen(&app, 100, 30)?.contains("settings"));
+
+    asked(&mut app)?;
+    assert!(header(&app)?.contains("activity"));
+    app.attention.activity = None;
+    app.prefs.everything = true;
+    app.prefs.everything = true;
+    let all = header(&app)?;
+    assert!(all.contains("memory") && all.contains("activity"));
+    Ok(())
+}
+
+#[test]
+fn done_undone_stopped_and_failed_read_differently() -> TestResult {
+    let mut app = app()?;
+    let mut run = task(1, "main", RunState::Completed)?;
+    run.changed = 2;
+    run.files = vec!["index.html".into(), "style.css".into()];
+    ended(&mut app, run.clone(), &[]);
+    let shown = screen(&app, 100, 30)?;
+    assert!(
+        shown.contains("Done. Changed index.html, style.css"),
+        "{shown}"
+    );
+    assert!(shown.contains("Undo its changes") && shown.contains("More"));
+    assert!(!shown.contains("Tell me if this changes"), "{shown}");
+
+    run.changed = 0;
+    run.files.clear();
+    run.undone = 2;
+    ended(&mut app, run.clone(), &[]);
+    let shown = screen(&app, 100, 30)?;
+    assert!(shown.contains("Undone. 2 files are back"), "{shown}");
+    assert!(!shown.contains("Done.") && !shown.contains("Undo its"));
+
+    run.undone = 0;
+    run.status = RunState::Cancelled;
+    ended(&mut app, run.clone(), &[]);
+    assert!(screen(&app, 100, 30)?.contains("Stopped"));
+
+    run.status = RunState::Completed;
+    ended(&mut app, run.clone(), &[r#"read_file {"path":"a.txt"}"#]);
+    assert!(screen(&app, 100, 30)?.contains("Tell me if this changes"));
+    run.kept = Some(protocol::Holding::Holds);
+    ended(&mut app, run, &[r#"read_file {"path":"a.txt"}"#]);
+    let shown = screen(&app, 100, 30)?;
+    assert!(shown.contains("Watching"), "{shown}");
+    Ok(())
+}

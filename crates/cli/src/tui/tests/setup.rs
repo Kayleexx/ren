@@ -15,7 +15,7 @@ fn onboarding_is_its_own_screen_with_one_step_per_choice() -> TestResult {
         assert!(first.contains(expected), "{expected}\n{first}");
     }
     assert!(first.contains("may be too large"));
-    assert!(!first.contains("Custom endpoint"), "{first}");
+    assert!(!first.contains("Another address"), "{first}");
     // Nothing of the workspace shows behind it.
     assert!(!first.contains("memory") && !first.contains("read-only"));
 
@@ -125,7 +125,7 @@ fn settings_change_appearance_and_play_never_reaches_the_daemon() -> TestResult 
         "theme",
         "mascot",
         "animations",
-        "MODELS AND PROVIDERS",
+        "WHO DOES THE THINKING",
         "privacy",
     ] {
         assert!(shown.contains(expected), "{expected}\n{shown}");
@@ -214,7 +214,7 @@ fn providers_are_searchable_and_the_key_is_never_shown_or_kept() -> TestResult {
         "OpenRouter",
         "Groq",
         "Mistral",
-        "Custom endpoint",
+        "Another address",
     ] {
         assert!(all.contains(name), "{name}\n{all}");
     }
@@ -353,11 +353,8 @@ fn a_local_model_that_cannot_keep_up_is_pointed_out_but_never_replaced() -> Test
 #[test]
 fn the_last_setup_screen_says_what_memory_will_cost() -> TestResult {
     for (endpoint, expected) in [
-        ("http://127.0.0.1:9999/v1", "at no charge"),
-        (
-            "https://models.example.com/v1",
-            "until you turn learning on",
-        ),
+        ("http://127.0.0.1:9999/v1", "learning by itself is off"),
+        ("https://models.example.com/v1", "learning by itself is off"),
     ] {
         let mut app = App::new(Start::Work(None), "/work".into());
         app.onboard();
@@ -428,7 +425,7 @@ fn a_failed_check_says_why_on_the_step_it_returns_to() -> TestResult {
     app.update(Msg::Probed(Err(ClientError::Timeout)));
     let shown = screen(&app, 100, 30)?;
     assert!(
-        shown.contains(&ClientError::Timeout.to_string()) && shown.contains("endpoint"),
+        shown.contains(&ClientError::Timeout.to_string()) && shown.contains("web address"),
         "{shown}"
     );
     Ok(())

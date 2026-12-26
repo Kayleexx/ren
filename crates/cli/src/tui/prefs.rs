@@ -55,6 +55,7 @@ pub(super) struct Prefs {
     pub quiet: bool,
     pub name: String,
     pub explore: bool,
+    pub everything: bool,
 }
 
 impl Default for Prefs {
@@ -70,6 +71,7 @@ impl Default for Prefs {
             quiet: false,
             name: String::new(),
             explore: false,
+            everything: false,
         }
     }
 }

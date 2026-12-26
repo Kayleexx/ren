@@ -78,7 +78,8 @@ fn erase(
     for run in runs {
         transaction.execute("UPDATE runs SET withheld = 1 WHERE id = ?1", [run])?;
     }
-    transaction.commit()
+    transaction.commit()?;
+    connection.execute_batch("VACUUM")
 }
 
 impl Database {
@@ -97,6 +98,7 @@ impl Database {
         self.connection
             .pragma_update(None, "secure_delete", false)?;
         let changed = changed?;
+        self.connection.execute_batch("VACUUM")?;
         self.connection
             .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
         self.erase_forgotten_from_copies()?;

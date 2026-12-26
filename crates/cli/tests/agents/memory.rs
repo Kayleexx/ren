@@ -361,11 +361,14 @@ fn memory_survives_a_killed_daemon_and_is_managed_from_the_command_line() -> Tes
     use_endpoint(&ren, &endpoint)?;
     ren.ok(&["memory", "add", "--rule", "Always answer briefly"])?;
 
+    let before = ren.ok(&["memory", "learning"])?;
+    assert!(before.starts_with("learning off"), "{before}");
+    ren.ok(&["memory", "learning", "on"])?;
     ren.ok(&["our staging host is called marlin"])?;
     let first = requests.recv_timeout(DEADLINE)?;
     let system = first["messages"][0]["content"].as_str().ok_or("system")?;
     assert!(system.contains("Always answer briefly"), "{system}");
-    // A local model learns by itself afterwards, with no tools.
+    // Once switched on, it learns by itself afterwards, with no tools.
     let extraction = requests.recv_timeout(DEADLINE)?;
     assert!(extraction["tools"].is_null(), "{extraction}");
 
@@ -403,10 +406,7 @@ fn memory_survives_a_killed_daemon_and_is_managed_from_the_command_line() -> Tes
     ren.ok(&["memory", "forget", short, "--yes"])?;
     let left = ren.ok(&["memory", "search", "tuna marlin", "--history"])?;
     assert!(!left.contains("staging host is"), "{left}");
-    assert!(
-        ren.ok(&["memory", "learning"])?
-            .starts_with("learning auto")
-    );
+    assert!(ren.ok(&["memory", "learning"])?.starts_with("learning on"));
     assert!(
         ren.ok(&["memory", "learning", "off"])?
             .starts_with("learning off")

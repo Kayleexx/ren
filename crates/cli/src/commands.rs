@@ -118,9 +118,9 @@ async fn run(cli: Cli) -> Result<u8, ClientError> {
             output::json("unfinished", &stopped);
         } else {
             match stopped {
-                None => println!("the daemon is not running"),
-                Some(0) => println!("daemon stopped"),
-                Some(n) => println!("daemon stopped; {n} unfinished task(s) resume next time"),
+                None => println!("Ren is not running in the background"),
+                Some(0) => println!("Ren stopped"),
+                Some(n) => println!("Ren stopped; {n} unfinished task(s) resume next time"),
             }
         }
         return Ok(0);

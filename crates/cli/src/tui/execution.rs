@@ -53,7 +53,7 @@ fn totals(theme: &Theme, repair: &RepairView, width: usize) -> Vec<Line<'static>
             theme.accent,
         ),
         (
-            "model work discarded",
+            "work thrown away",
             repair.dropped_calls,
             repair.dropped_tokens,
             theme.muted,
@@ -61,7 +61,7 @@ fn totals(theme: &Theme, repair: &RepairView, width: usize) -> Vec<Line<'static>
     ]
     .into_iter()
     .flat_map(|(name, calls, tokens, style)| {
-        let numbers = format!("{calls} call(s), {tokens} tokens");
+        let numbers = format!("{}, {tokens} tokens", super::kit::many(calls, "step"));
         if cells < 8 {
             let text = format!("{name}: {numbers}");
             return wrap(&text, width)
@@ -287,13 +287,15 @@ pub(super) fn tree(
     let spent = report.spent;
     if spent.model_calls > 0 {
         let mut text = format!(
-            "{} model call(s), {} tokens",
-            spent.model_calls, spent.tokens
+            "{}, {} tokens",
+            super::kit::many(spent.model_calls, "step"),
+            spent.tokens
         );
         if spent.wasted_calls > 0 {
             text.push_str(&format!(
-                "; {} call(s), {} tokens did not end up in the result",
-                spent.wasted_calls, spent.wasted_tokens
+                "; {}, {} tokens did not end up in the answer",
+                super::kit::many(spent.wasted_calls, "step"),
+                spent.wasted_tokens
             ));
         }
         if let Some(note) = spent.unreported() {

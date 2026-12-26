@@ -165,7 +165,7 @@ impl Usage {
             Span::raw(megabytes(tui.rss_kb)),
         ];
         if let Some(daemon) = self.daemon {
-            memory.push(Span::styled("   daemon ", theme.muted));
+            memory.push(Span::styled("   background ", theme.muted));
             memory.push(Span::raw(megabytes(daemon.rss_kb)));
         }
         lines.push(Line::from(memory));

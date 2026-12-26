@@ -334,6 +334,11 @@ impl App {
                 self.failed(&error);
                 self.refresh().into_iter().collect()
             }
+            Msg::Deleted(run, Ok(notes)) => self.deleted(run, notes),
+            Msg::Deleted(_, Err(error)) => {
+                self.failed(&error);
+                self.refresh().into_iter().collect()
+            }
             Msg::BypassEnded(id, result) => {
                 if self.bypass.take_if(|(held, _)| *held == id).is_some() {
                     self.notice = Some(match result {

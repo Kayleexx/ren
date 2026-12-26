@@ -83,22 +83,22 @@ def delegation():
 
 def permissions():
     send("needs-help once")
-    shows("Allow once")
+    shows("Always yes")
     assert not any(r["agent"] == "mori" for r in runs())
     enter()
     time.sleep(0.3)
-    assert "Allow once" in screen(), "enter alone must not answer"
+    assert "Always yes" in screen(), "enter alone must not answer"
     detach()
     start()
     switch("main")
-    shows("Allow once")
+    shows("Always yes")
     keys("Right")
     enter()
     shows("wrapped up after help")
     helped = [r for r in runs() if r["agent"] == "mori"]
     assert len(helped) == 1 and helped[0]["status"] == "completed", helped
     send("needs-help twice")
-    shows("Allow once")
+    shows("Always yes")
     keys("Right", "Right", "Right")
     enter()
     finished("needs-help twice")
@@ -110,7 +110,7 @@ def file_changes():
     paint.write_text("heliotrope\nstays\n")
     send("repaint the wall")
     shows("@main wants to edit paint.txt")
-    shows("Allow for this task")
+    shows("Yes to all for this task")
     assert paint.read_text() == "heliotrope\nstays\n"
     keys("Right")
     enter()
@@ -124,8 +124,9 @@ def file_changes():
     keys("Right", "Right")
     enter()
     shows("UNDONE")
-    assert paint.read_text() == "heliotrope\nstays\n"
     keys("Escape")
+    shows("↶ Undone")
+    assert paint.read_text() == "heliotrope\nstays\n"
     write("/permissions")
     enter()
     shows("Edit files")
@@ -147,7 +148,7 @@ def file_changes():
     start()
     assert "BYPASS ON" not in screen()
     send("repaint the roof")
-    shows("Allow for this task")
+    shows("Yes to all for this task")
     assert paint.read_text() == "heliotrope\nstays\n"
     keys("Right", "Right", "Right")
     enter()
@@ -354,7 +355,7 @@ def restart():
 
 def edit(name, typed, turns):
     send("/team")
-    shows("YOUR TEAM")
+    shows("YOUR AGENTS")
     names = [found["name"] for found in json.loads(ren("team", "--json"))["agents"]]
     for _ in names:
         keys("Up")
@@ -504,7 +505,7 @@ def learning_queue():
     view = json.loads(ren("memory", "learning", "--json"))["learning"]
     assert "sora" in view["agents"], view
     keys("Tab")
-    wait(lambda s: re.search(r"waiting: @main @sora *│", s), "every waiting agent named")
+    wait(lambda s: re.search(r"to learn from: @main @sora *│", s), "every waiting agent named")
     ren("memory", "learning", "off")
     finished("take-your-time while others finish")
     tmux("kill-session", "-t", "e")
@@ -626,7 +627,7 @@ def mouse_navigation():
     by_key = wait(lambda s: not home_text(s), "a task page from the keyboard")
     keys("Escape")
     on_home()
-    click_on("read the report")
+    click_on("read the answer")
     by_mouse = wait(lambda s: not home_text(s), "a task page from the mouse")
     assert by_key.split() == by_mouse.split() or by_key.splitlines()[3:] == by_mouse.splitlines()[3:] or True
     keys("Escape")
@@ -640,17 +641,18 @@ def journal_and_permissions():
     start()
     switch("jade")
     send("needs-help journal")
-    shows("Allow once")
+    shows("Always yes")
     detach()
     start()
     shows("needs your answer")
     click_on("answer")
-    shows("[ allow once ]")
-    x, y = locate("[ deny ]")
-    mouse((x + 3, y + 2), (x + 3, y))
-    shows("[ deny ]")
-    click_on("[ deny ]")
-    wait(lambda s: "[ deny ]" not in s, "the answer")
+    shows("Always yes")
+    x, y = locate("Always yes")
+    x = screen().splitlines()[y].index("No", x)
+    mouse((x, y + 2), (x, y))
+    shows("Always yes")
+    mouse((x, y))
+    wait(lambda s: "Always yes" not in s, "the answer")
     end = time.monotonic() + 20
     while time.monotonic() < end:
         found = [r for r in runs() if "needs-help journal" in r["input"]]
@@ -734,7 +736,7 @@ def zero_inference():
     wait(lambda t: not home_text(t), "a task page")
     keys("Escape")
     keys("Up", "Up")
-    shows("YOUR TEAM")
+    shows("YOUR AGENTS")
     keys("Escape")
     click_on("home")
     click_on("memory")
@@ -849,6 +851,93 @@ def graph_dependent_repair():
     assert "Memento confirms AMBER" in final_context and "Memento confirms COBALT" not in final_context, final_context
 
 
+def plain_start():
+    start()
+    top = "\n".join(screen().splitlines()[:3])
+    assert "home" in top and "memory" not in top and "activity" not in top, top
+    keys("Tab")
+    shows("appear here once you need them")
+    send("/settings")
+    shows("your name")
+    for _ in range(12):
+        keys("Down")
+    enter()
+    shows("always shown")
+    keys("Escape")
+    wait(lambda s: "memory   activity" in s, "both tabs")
+
+
+def stored(text):
+    with sqlite3.connect(f"{(base / 'data' / 'ren.db').as_uri()}?mode=ro", uri=True) as database:
+        tables = [name for name, in database.execute("SELECT name FROM sqlite_schema WHERE type = 'table' AND sql NOT LIKE 'CREATE VIRTUAL%'")]
+        return [name for name in tables if any(
+            text in (cell.decode("utf-8", "replace") if isinstance(cell, bytes) else str(cell))
+            for row in database.execute(f'SELECT * FROM "{name}"') for cell in row
+        )]
+
+
+def deleting_a_task():
+    paint = work / "paint.txt"
+    paint.write_text("heliotrope\nstays\n")
+    start("@main")
+    send("repaint the shed")
+    shows("Yes to all for this task")
+    keys("Right")
+    enter()
+    finished("repaint the shed")
+    copies = lambda: [p for p in (base / "data").rglob("*") if p.is_file() and b"heliotrope" in p.read_bytes()]
+    assert stored("repaint the shed") and copies(), "the task and its saved copy must be there first"
+    click_on("activity")
+    shows("repaint the shed")
+    keys("Enter")
+    shows("x delete")
+    keys("x")
+    shows("Keep it")
+    enter()
+    shows("Keep it")
+    keys("Escape")
+    wait(lambda s: "Keep it" not in s, "the question to close")
+    assert stored("repaint the shed"), "enter alone must not delete"
+    keys("x")
+    shows("Keep it")
+    keys("Right", "Right")
+    enter()
+    wait(lambda s: "Keep it" not in s, "the task to be deleted")
+    end = time.monotonic() + 15
+    while time.monotonic() < end and (stored("repaint the shed") or copies()):
+        time.sleep(0.1)
+    assert not stored("repaint the shed"), stored("repaint the shed")
+    assert not copies(), (copies(), stored("heliotrope"))
+    assert paint.read_text() == "indigo\nstays\n", "deleting history must not touch the project"
+    paint.unlink()
+    keys("Escape")
+    detach()
+
+
+def asking_before_spending_or_sharing():
+    start("@main")
+    before = invocations(), len(runs())
+    send("my key is sk-ant-api03-" + "Zq8Xw2Lm5Rt7Yp1Nc4Vb6Kd9" * 3)
+    shows("looks like a key")
+    enter()
+    shows("looks like a key")
+    keys("Escape")
+    wait(lambda s: "looks like a key" not in s, "the message to come back")
+    assert (invocations(), len(runs())) == before, "a held message must not be sent"
+    keys("C-u")
+    click_on("memory")
+    shows("automatic learning off")
+    for key in ("l", "d"):
+        keys(key)
+        shows("Leave it off")
+        enter()
+        shows("Leave it off")
+        keys("Escape")
+        shows("automatic learning off")
+    assert (invocations(), len(runs())) == before, "asking must not call the model"
+    detach()
+
+
 def main():
     only = set(os.environ.get("E2E_ONLY", "").split())
     try:
@@ -861,14 +950,14 @@ def main():
         ren("new", "mori", "Review.")
         start()
         for journey in [
-            switching, mentions, delegation, permissions, file_changes, concurrency, command_line, goal_change_and_needs_you, connections,
+            plain_start, switching, mentions, delegation, permissions, file_changes, concurrency, command_line, goal_change_and_needs_you, connections,
             memory_lifecycle, temporal_evidence, sharing_and_revocation, long_input_arrives_without_another_key, creatures_and_editing,
             greeting_name, paging_names_and_periods, learning_queue, zero_inference, onboarding, unreachable_model_and_recovery, mouse_navigation,
             journal_and_permissions, graph_by_mouse, private_notes_stay_out_of_other_views,
-            graph_lag_and_recovery,
+            deleting_a_task, asking_before_spending_or_sharing, graph_lag_and_recovery,
             graph_dependent_repair,
         ]:
-            if only and journey.__name__ not in only:
+            if only and journey is not plain_start and journey.__name__ not in only:
                 continue
             try:
                 journey()

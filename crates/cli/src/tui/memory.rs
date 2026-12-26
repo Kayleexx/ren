@@ -91,9 +91,9 @@ pub(super) struct MemoryPage {
 
 pub(super) const KINDS: [(&str, Option<MemoryKind>); 4] = [
     ("all", None),
-    ("knowledge", Some(MemoryKind::Fact)),
+    ("facts", Some(MemoryKind::Fact)),
     ("methods", Some(MemoryKind::Method)),
-    ("experiences", Some(MemoryKind::Experience)),
+    ("past chats", Some(MemoryKind::Experience)),
 ];
 
 pub(super) enum Key {
@@ -101,6 +101,7 @@ pub(super) enum Key {
     Ignored,
     Done,
     Ask(Box<Ask>),
+    Spend(Box<Ask>),
     Open(RunId),
     Names(AgentName, String),
     Compose(String),
@@ -292,6 +293,11 @@ impl MemoryPage {
         (Some(detail.memory.id) == self.open).then_some(&detail.memory)
     }
 
+    fn learning_off(&self) -> bool {
+        let loaded = self.loaded.as_ref();
+        loaded.is_some_and(|l| l.learning.mode == LearningMode::Off)
+    }
+
     pub(super) fn paste(&mut self, text: &str) {
         if let Some((purpose, typed)) = &mut self.typing {
             if matches!(purpose, Purpose::Add | Purpose::Correct) {
@@ -406,6 +412,9 @@ impl MemoryPage {
                 self.typing = Some((Purpose::Add, String::new()));
                 return Key::Done;
             }
+            KeyCode::Char('d' | 'D') if self.learning_off() => {
+                return self.key(KeyCode::Char('l'), workspace, agent);
+            }
             KeyCode::Char(key @ ('d' | 'D')) => {
                 let Some(loaded) = &self.loaded else {
                     return Key::Done;
@@ -413,25 +422,32 @@ impl MemoryPage {
                 let request = Request::Dream {
                     workspace,
                     deep: key == 'D' && !loaded.learning.dreaming,
-                    stop: key == 'D' && loaded.learning.dreaming,
+                    stop: loaded.learning.dreaming,
                 };
-                return Key::Ask(self.ask(Some(request)));
+                let stopping = loaded.learning.dreaming;
+                let ask = self.ask(Some(request));
+                return if stopping {
+                    Key::Ask(ask)
+                } else {
+                    Key::Spend(ask)
+                };
             }
             KeyCode::Char('l') => {
                 let Some(loaded) = &self.loaded else {
                     return Key::Done;
                 };
+                let off = loaded.learning.mode == LearningMode::Off;
                 let request = Request::Learning {
                     workspace,
-                    set: Some(match loaded.learning.mode {
-                        LearningMode::Auto => LearningMode::On,
-                        LearningMode::On => LearningMode::Manual,
-                        LearningMode::Manual => LearningMode::Off,
-                        LearningMode::Off => LearningMode::Auto,
+                    set: Some(if off {
+                        LearningMode::On
+                    } else {
+                        LearningMode::Off
                     }),
                     limit: None,
                 };
-                return Key::Ask(self.ask(Some(request)));
+                let ask = self.ask(Some(request));
+                return if off { Key::Spend(ask) } else { Key::Ask(ask) };
             }
             KeyCode::Esc if !self.query.is_empty() || self.kind != 0 || self.owner.is_some() => {
                 self.query.clear();
@@ -755,7 +771,7 @@ pub(super) fn who(author: Author) -> &'static str {
     match author {
         Author::User => "you",
         Author::Agent => "the agent",
-        Author::Learned => "background learning",
+        Author::Learned => "automatic learning",
     }
 }
 

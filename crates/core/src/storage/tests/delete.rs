@@ -106,3 +106,68 @@ fn deleting_keeps_the_notes_the_user_wrote_and_later_answers_still_work() -> Out
     done(&mut db, workspace, "anything else", 3)?;
     Ok(())
 }
+
+#[test]
+fn deleting_and_forgetting_leave_nothing_behind_in_the_file() -> Outcome {
+    let (_temp, lock, mut db, workspace) = configured()?;
+    let path = lock.directory().database_path();
+    let secret = done(&mut db, workspace, "saffron", 1)?;
+    let shuffle = |db: &Database| -> Outcome {
+        for text in ["saffron ".repeat(3000), "saffron".to_owned()] {
+            db.connection.execute(
+                "UPDATE runs SET input = ?2 WHERE id = ?1",
+                rusqlite::params![secret.run.to_string(), text],
+            )?;
+        }
+        Ok(())
+    };
+    shuffle(&db)?;
+    crate::storage::keep_copy(&db.connection, &path, 1)?;
+    let copy = copies(&path).pop().ok_or("no copy")?;
+
+    db.delete_task(secret.run)?;
+    for file in [&path, &copy] {
+        assert!(!holds(file, "saffron")?, "{}", file.display());
+    }
+    Ok(())
+}
+
+#[test]
+fn deleting_a_task_keeps_the_order_numbers_of_everything_else() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = configured()?;
+    let first = done(&mut db, workspace, "first", 1)?;
+    for (at, text) in ["second", "third", "fourth"].into_iter().enumerate() {
+        done(&mut db, workspace, text, at as u128 + 2)?;
+    }
+    let numbers = |db: &Database| -> Outcome<Vec<(String, i64, String)>> {
+        let tables = "SELECT t.name, c.name FROM sqlite_schema t JOIN pragma_table_info(t.name) c
+             WHERE t.type = 'table' AND t.sql LIKE '%PRIMARY KEY%' AND t.sql NOT LIKE '%WITHOUT ROWID%'
+                 AND t.name NOT LIKE 'memory_text%' AND c.pk = 1
+                 AND (SELECT count(*) FROM pragma_table_info(t.name) WHERE pk > 0) = 1";
+        let mut statement = db.connection.prepare(tables)?;
+        let tables = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<Vec<(String, String)>, _>>()?;
+        let mut all = Vec::new();
+        for (table, key) in tables {
+            let query = format!("SELECT rowid, CAST({key} AS TEXT) FROM {table}");
+            let mut statement = db.connection.prepare(&query)?;
+            let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            for row in rows {
+                let (number, id) = row?;
+                all.push((table.clone(), number, id));
+            }
+        }
+        Ok(all)
+    };
+    let before = numbers(&db)?;
+    db.delete_task(first.run)?;
+    let after = numbers(&db)?;
+    let runs = |all: &[(String, i64, String)]| all.iter().filter(|r| r.0 == "runs").count();
+    assert_eq!((runs(&before), runs(&after)), (4, 3));
+    for row in after {
+        let old = before.iter().find(|b| (&b.0, &b.2) == (&row.0, &row.2));
+        assert!(old.is_none_or(|old| old.1 == row.1), "{row:?} was {old:?}");
+    }
+    Ok(())
+}

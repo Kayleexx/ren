@@ -97,6 +97,7 @@ pub(super) enum Act {
     Redo(String),
     Auto(RunId, bool),
     Undo(RunId),
+    Delete,
 }
 
 impl TaskPage {
@@ -171,6 +172,7 @@ impl TaskPage {
             }
             KeyCode::Char('s') if unfinished(run.status) => self.confirming = true,
             KeyCode::Char('z') if undoable(&self.report) => return Act::Undo(run.id),
+            KeyCode::Char('x') if super::sure::deletable(run) => return Act::Delete,
             KeyCode::Char('u') if resumable(run) => return Act::Continue(run.id),
             KeyCode::Char('k' | 'K') if keepable(run) => return Act::Keep(run.id),
             KeyCode::Char('r') if keepable(run) && !broke(self.kept.as_deref()).is_empty() => {
@@ -339,12 +341,12 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
     head.push(Span::styled(format!("@{}", run.agent), theme.accent));
     let mut about = vec![format!("started {}", ago(elapsed(run.created_at)))];
     if report.spent.model_calls > 0 {
-        about.push(format!("{} model call(s)", report.spent.model_calls));
+        about.push(super::kit::many(report.spent.model_calls, "step"));
     }
     match report.repairs.len() {
         0 => {}
-        1 => about.push("repaired once".to_owned()),
-        n => about.push(format!("repaired {n} times")),
+        1 => about.push("redone once".to_owned()),
+        n => about.push(format!("redone {n} times")),
     }
     if run.parent.is_some() {
         about.push("helping another task".to_owned());
@@ -391,7 +393,7 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
     match page.detail {
         Detail::Summary => {
             if let Some((text, false)) = super::inspector::validity(report) {
-                lines.extend(plain(&format!("context: {text}"), theme.attention));
+                lines.extend(plain(&format!("checked: {text}"), theme.attention));
                 lines.push(Line::default());
             }
             match (&run.result, &run.error, &run.waiting) {
@@ -414,7 +416,7 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
             }
             if !report.children.is_empty() || !report.repairs.is_empty() {
                 lines.push(Line::default());
-                lines.push(Line::styled("EXECUTION", theme.muted));
+                lines.push(Line::styled("HOW IT WENT", theme.muted));
                 lines.extend(execution::tree(app, theme, report, width));
             }
         }
@@ -427,7 +429,7 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
             }
             lines.push(Line::styled("WHAT IT DID", theme.muted));
             if tools.is_empty() {
-                lines.push(Line::styled("no tools used", theme.muted));
+                lines.push(Line::styled("no steps besides thinking", theme.muted));
             }
             for step in &tools {
                 let how = Told::of(&step.status);
@@ -536,7 +538,10 @@ fn lens_head(view: &ContextView, theme: &Theme, width: usize) -> Vec<Line<'stati
     let shortened = view.blocks.iter().filter(|b| b.kind == "summary").count();
     if shortened > 0 {
         lines.push(Line::styled(
-            format!("{shortened} earlier part(s) were shortened to fit; the originals are kept"),
+            format!(
+                "{} shortened to fit; the originals are kept",
+                super::kit::many(shortened, "earlier part")
+            ),
             theme.attention,
         ));
     }
@@ -547,15 +552,18 @@ fn lens_head(view: &ContextView, theme: &Theme, width: usize) -> Vec<Line<'stati
         .count();
     if moved > 0 {
         lines.push(Line::styled(
-            format!("{moved} note(s) changed or were withdrawn since this was sent"),
+            format!(
+                "{} changed or withdrawn since this was sent",
+                super::kit::many(moved, "note")
+            ),
             theme.attention,
         ));
     }
     if view.redone > 0 {
         lines.push(Line::styled(
             format!(
-                "repaired {} time(s) because information changed",
-                view.redone
+                "redone {} because information changed",
+                super::kit::many(view.redone, "time")
             ),
             theme.attention,
         ));
@@ -635,7 +643,7 @@ fn keys(page: &TaskPage, sep: &str) -> String {
         return format!("left/right call {sep} up/down scroll {sep} esc back");
     }
     let run = &page.report.run;
-    let mut keys = vec!["c context".to_owned()];
+    let mut keys = vec!["c what it was given".to_owned()];
     if let Some(kept) = &page.kept {
         let auto = if kept.auto {
             "a stop redoing"
@@ -652,9 +660,9 @@ fn keys(page: &TaskPage, sep: &str) -> String {
     }
     keys.push(
         match page.detail {
-            Detail::Summary => "d details",
-            Detail::Steps => "d diagnostics",
-            Detail::Diagnostics => "d summary",
+            Detail::Summary => "d steps",
+            Detail::Steps => "d technical details",
+            Detail::Diagnostics => "d answer",
         }
         .to_owned(),
     );
@@ -673,7 +681,11 @@ fn keys(page: &TaskPage, sep: &str) -> String {
         if unfinished(run.status) {
             keys.push("e change the goal".to_owned());
         }
-        for (key, label) in [('p', "pause"), ('r', "double budget"), ('y', "confirm")] {
+        for (key, label) in [
+            ('p', "pause"),
+            ('r', "allow twice as much"),
+            ('y', "confirm"),
+        ] {
             if super::objective::steer(objective, run, key).is_some() {
                 let label = if key == 'p' && objective.stop.is_some() {
                     "resume"
@@ -691,7 +703,10 @@ fn keys(page: &TaskPage, sep: &str) -> String {
         keys.push("u continue".to_owned());
     }
     if keepable(run) {
-        keys.push("k recheck".to_owned());
+        keys.push("k check again".to_owned());
+    }
+    if super::sure::deletable(run) {
+        keys.push("x delete".to_owned());
     }
     keys.join(&format!(" {sep} "))
 }
@@ -836,7 +851,7 @@ fn sections(theme: &Theme, page: &TaskPage) -> Line<'static> {
         (None, Detail::Steps) => 1,
         (None, Detail::Diagnostics) => 2,
     };
-    let spans = ["summary", "steps", "diagnostics", "context"]
+    let spans = ["answer", "steps", "technical details", "what it was given"]
         .into_iter()
         .enumerate()
         .flat_map(|(index, name)| {

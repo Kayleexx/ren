@@ -18,7 +18,10 @@ fn memory_changes_name_the_revision_on_screen_and_forgetting_needs_enter() -> Te
     }
     for width in [80, 100, 160] {
         let drawn = screen(&app, width, 30)?;
-        assert!(drawn.contains("waiting: @main @sora"), "{width}: {drawn}");
+        assert!(
+            drawn.contains("to learn from: @main @sora"),
+            "{width}: {drawn}"
+        );
     }
     if let Some(loaded) = &mut app.memory.loaded {
         loaded.learning.hosted = true;
@@ -27,7 +30,7 @@ fn memory_changes_name_the_revision_on_screen_and_forgetting_needs_enter() -> Te
     for width in [80, 100, 160] {
         let drawn = screen(&app, width, 30)?;
         assert!(
-            drawn.contains("auto skips hosted models"),
+            drawn.contains("not with an online model"),
             "{width}: {drawn}"
         );
     }

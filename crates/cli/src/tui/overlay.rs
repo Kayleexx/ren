@@ -1,10 +1,10 @@
 //! Pages that take over the workspace body, and menus that sit above the composer.
 
 use super::{
-    app::{App, Field, Overlay, unfinished},
+    app::{App, Click, Field, Overlay, unfinished},
     attention,
     avatar::Mood,
-    changes, creatures,
+    changes, creatures, inline,
     layout::{introduction, readable, split},
     permissions,
     theme::{Figure, Theme, fit, window, wrap},
@@ -17,7 +17,7 @@ use ratatui::{
     widgets::{Clear, Paragraph},
 };
 
-const KEYS: [(&str, &str); 24] = [
+const KEYS: [(&str, &str); 25] = [
     ("enter", "send or open"),
     ("alt+enter", "new line (also ctrl+j)"),
     ("@", "mention an agent or attach a file (path#10-40)"),
@@ -28,20 +28,21 @@ const KEYS: [(&str, &str); 24] = [
     ("ctrl+e", "write in $EDITOR"),
     ("ctrl+t", "open or collapse the sidebar"),
     ("\\@  \\/", "send a literal @ or /"),
-    ("tab", "next view"),
+    ("tab", "home, memory, activity"),
     ("pgup pgdn", "scroll"),
-    ("ctrl+o", "pick a tool step and open it"),
+    ("ctrl+o", "pick a step and see its details"),
     ("ctrl+y", "copy an answer or code block"),
     ("ctrl+r", "answers rendered or as written"),
     ("ctrl+g", "say hi to ren, or click it"),
     ("ctrl+a", "answer what an agent is asking"),
-    ("t  p  s", "in Team: tasks, permissions, stop"),
+    ("t  p  s", "on an agent: tasks, permissions, stop"),
     ("y  n", "in Memory: accept or reject a suggestion"),
-    ("d  l", "in Memory: dream now, switch learning"),
+    ("d  l", "in Memory: tidy up, automatic learning"),
     ("esc", "close"),
-    ("ctrl+l", "runs: what the shown task did"),
-    ("ctrl+c", "cancel the shown task"),
-    ("ctrl+d", "detach; work keeps running"),
+    ("ctrl+l", "everything the shown task did"),
+    ("x", "on a task page: delete it for good"),
+    ("ctrl+c", "stop the shown task"),
+    ("ctrl+d", "leave; work keeps running"),
 ];
 
 /// Whether this is a short list that leaves the workspace visible behind it.
@@ -158,7 +159,7 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
             "How ren looks and where it thinks.",
         )),
         Overlay::ConfirmShutdown => Some(("going to sleep?", "Your work is saved.")),
-        Overlay::Goal { .. } => Some(("a bigger job.", "Approve it once; ren keeps going.")),
+        Overlay::Goal { .. } => Some(("a bigger job.", "Say yes once; it keeps going.")),
         _ => None,
     };
     let columns = beside.and_then(|words| split(area).map(|parts| (words, parts)));
@@ -170,6 +171,7 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
         None => area,
     };
     let mut spots: Vec<(u16, u16, ratatui::crossterm::event::KeyCode)> = Vec::new();
+    let mut answers: Vec<inline::Hit> = Vec::new();
     let rows = Rows {
         theme,
         width: usize::from(content.width),
@@ -183,7 +185,7 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
         | Overlay::Copy { .. }
         | Overlay::History { .. }
         | Overlay::Task(_) => return,
-        Overlay::Chats(chats) => ("find previous work", chats.lines(theme, rows.width, room)),
+        Overlay::Chats(chats) => ("chats", chats.lines(theme, rows.width, room)),
         Overlay::Help(_) => (
             "keys",
             KEYS.iter()
@@ -243,7 +245,7 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
                 ("running tasks keep their old purpose", "enter save")
             } else {
                 (
-                    "workspace model, own conversation, asks before it changes files",
+                    "same model as this folder, its own chat, asks before it changes files",
                     "enter create",
                 )
             };
@@ -263,7 +265,7 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
                 |w| w.model.describe(),
             );
             let settings = [
-                ("MODELS AND PROVIDERS", "model", model),
+                ("WHO DOES THE THINKING", "model", model),
                 (
                     "PERMISSIONS",
                     "permissions",
@@ -272,7 +274,7 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
                 (
                     "MEMORY AND LEARNING",
                     "memory",
-                    "notes and background learning".to_owned(),
+                    "notes and automatic learning".to_owned(),
                 ),
                 ("APPEARANCE", "theme", prefs.theme.label().to_owned()),
                 ("APPEARANCE", "mascot", on(prefs.mascot).to_owned()),
@@ -292,7 +294,11 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
                     "mouse",
                     format!("{} (click ren)", on(prefs.mouse)),
                 ),
-                ("RUNTIME", "status", "daemon and resources".to_owned()),
+                (
+                    "BEHIND THE SCENES",
+                    "status",
+                    "is everything running well".to_owned(),
+                ),
                 (
                     "YOU",
                     "your name",
@@ -311,11 +317,30 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
                         "all".to_owned()
                     },
                 ),
+                (
+                    "EXTRAS",
+                    "show all",
+                    if prefs.everything {
+                        "memory, activity and every action are always shown".to_owned()
+                    } else {
+                        "off: memory, activity and goals appear once you need them".to_owned()
+                    },
+                ),
             ];
             let mut lines = Vec::new();
             let mut group = "";
+            let own = app.agents.iter().filter(|a| a.model.is_some()).count();
+            let headed = |shown: std::ops::Range<usize>| {
+                let rows = shown.len();
+                let mut names: Vec<&str> = settings[shown].iter().map(|s| s.0).collect();
+                names.dedup();
+                rows + names.len()
+            };
             let visible = if room >= 14 {
-                room - 9
+                (1..=settings.len())
+                    .rev()
+                    .find(|n| headed(window(*index, settings.len(), *n)) + own + 4 <= room)
+                    .unwrap_or(1)
             } else {
                 room.saturating_sub(1).max(1)
             };
@@ -329,12 +354,12 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
             }
             lines.push(Line::default());
             if let Some(workspace) = &app.workspace {
-                let folder = format!("workspace    {}", theme.path(&workspace.root));
+                let folder = format!("this folder  {}", theme.path(&workspace.root));
                 lines.push(rows.muted(&folder));
                 let privacy = if workspace.model.is_local() {
-                    "privacy      prompts and notes stay on this machine"
+                    "privacy      what you write stays on this computer"
                 } else {
-                    "privacy      prompts, notes and files go to the provider"
+                    "privacy      what you write, and the notes and files it needs, go to the model's provider"
                 };
                 lines.push(rows.muted(privacy));
                 for agent in &app.agents {
@@ -378,25 +403,31 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
             let working = app.runs.iter().filter(|r| unfinished(r.status)).count();
             let mut lines = rows.prose(
                 &format!(
-                    "Stop the background daemon?\n\nUnfinished tasks in this workspace: {working}\
-                     \nUnfinished work pauses and resumes the next time you open ren."
+                    "Stop Ren completely?\n\nUnfinished tasks in this folder: {working}\
+                     \nThey pause now and go on the next time you open ren."
                 ),
                 Style::new(),
             );
             lines.push(Line::default());
             lines.push(rows.muted("enter stop    esc back"));
-            ("shutdown", lines)
+            ("stop ren", lines)
         }
         Overlay::Bypass(chosen) => ("bypass", changes::warning(&rows, app, *chosen)),
         Overlay::Undo(asked) => ("undo", changes::undoing(&rows, asked)),
         Overlay::Undone(view) => ("undo", changes::undone(&rows, view)),
+        Overlay::Sure(sure) => ("are you sure?", super::sure::draw(&rows, sure)),
         Overlay::Question(operation, skip) => {
             let mut lines = attention::question(app, theme, rows.width, *operation);
             if let Some(approval) = app.attention.approval(*operation) {
-                let shown = room.saturating_sub(4).max(1);
+                let chosen = app.chosen(*operation);
+                let about = match app.answerable(approval) {
+                    true => rows.prose(&inline::about(approval, chosen, true), theme.muted),
+                    false => Vec::new(),
+                };
+                let shown = room.saturating_sub(about.len() + 4).max(1);
                 let furthest = lines.len().saturating_sub(shown);
                 app.furthest.set(furthest);
-                if approval.edit.is_some() && furthest > 0 {
+                if furthest > 0 {
                     lines.drain(..(*skip).min(furthest));
                     let more = lines.len() > shown;
                     lines.truncate(shown);
@@ -404,10 +435,16 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
                         lines.push(rows.muted("more below: arrows or pgdn"));
                     }
                 }
-                let (row, found) = attention::buttons(theme, approval, app.answerable(approval));
                 lines.push(Line::default());
-                lines.push(row);
-                spots = found;
+                if app.answerable(approval) {
+                    lines.extend(about);
+                    let names = inline::answers(approval);
+                    let (row, found) = inline::buttons(theme, &names, chosen, usize::MAX, |n| {
+                        Click::Decide(*operation, n)
+                    });
+                    lines.extend(row);
+                    answers = found;
+                }
             }
             ("a question", lines)
         }
@@ -464,6 +501,10 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
     );
     frame.render_widget(Paragraph::new(page), placed);
     if button_row < placed.height {
+        for (_, offset, width, click) in answers {
+            let spot = Rect::new(placed.x + offset, placed.y + button_row, width, 1);
+            theme.target(spot.intersection(placed), click);
+        }
         for (offset, width, code) in spots {
             let spot = Rect::new(placed.x + offset, placed.y + button_row, width, 1);
             theme.target(spot.intersection(placed), super::app::Click::Key(code));

@@ -80,7 +80,7 @@ fn summary(app: &App, theme: &Theme, width: u16) -> Line<'static> {
         }
     }
     let idle = app.agents.len() - working - needy;
-    let mut left = vec![Span::styled("YOUR TEAM", theme.muted)];
+    let mut left = vec![Span::styled("YOUR AGENTS", theme.muted)];
     if working > 0 {
         let text = format!("   {} {working} working", app.spin(theme, 0));
         left.push(Span::styled(text, theme.accent));
@@ -281,9 +281,9 @@ fn draw_agent(
             model_name(settings)
         };
         let place = if settings.is_local() {
-            "runs on this machine"
+            "runs on this computer"
         } else {
-            "hosted"
+            "online"
         };
         for (row, part) in wrap(&model, beside.saturating_sub(6))
             .into_iter()
@@ -426,7 +426,7 @@ fn access(app: &App, theme: &Theme, agent: &AgentView, width: usize) -> Vec<Line
         .filter(|(shown, _)| *shown == agent.name)
         .and_then(|(_, rules)| rules.as_ref());
     let Some(rules) = rules else {
-        lines.push(Line::styled("asking the daemon", theme.muted));
+        lines.push(Line::styled("looking it up", theme.muted));
         lines.push(Line::default());
         return lines;
     };
@@ -443,7 +443,7 @@ fn access(app: &App, theme: &Theme, agent: &AgentView, width: usize) -> Vec<Line
         let (mark, note, style) = match rule.permission {
             Permission::Allow => (g.done, "", theme.accent),
             Permission::Ask => (g.alert, " (asks first)", theme.attention),
-            Permission::Deny => (g.failed, " (denied)", theme.error),
+            Permission::Deny => (g.failed, " (no)", theme.error),
         };
         let cell = format!("{mark} {name}{note}");
         let size = Span::raw(cell.as_str()).width().div_ceil(21) * 21;
@@ -471,7 +471,7 @@ fn remembers(app: &App, theme: &Theme, agent: &AgentView) -> Vec<Line<'static>> 
     let spans = [
         (MemoryKind::Fact, "fact"),
         (MemoryKind::Method, "method"),
-        (MemoryKind::Experience, "experience"),
+        (MemoryKind::Experience, "past chat"),
     ]
     .into_iter()
     .zip(counts)

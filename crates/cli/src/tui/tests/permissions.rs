@@ -6,7 +6,7 @@ fn shutdown_needs_an_explicit_confirmation() -> TestResult {
     press(&mut app, KeyCode::Char('/'));
     type_text(&mut app, "shutdown");
     assert!(press(&mut app, KeyCode::Enter).is_empty());
-    assert!(screen(&app, 80, 24)?.contains("Stop the background daemon?"));
+    assert!(screen(&app, 80, 24)?.contains("Stop Ren completely?"));
     assert!(app.update(Msg::Paste("\n".into())).is_empty());
     press(&mut app, KeyCode::Esc);
     assert!(app.overlay.is_none() && !app.quit);
@@ -159,7 +159,7 @@ fn permissions_change_only_by_a_deliberate_arrow_and_show_what_the_daemon_says()
     app.update(Msg::Permissions(AgentName::main(), Ok(rules)));
     let shown = screen(&app, 100, 30)?;
     assert!(
-        shown.contains("Ask other agents") && shown.contains("[ask]"),
+        shown.contains("Ask other agents") && shown.contains("[ask me]"),
         "{shown}"
     );
     assert!(
@@ -180,7 +180,7 @@ fn permissions_change_only_by_a_deliberate_arrow_and_show_what_the_daemon_says()
             if tool == "delegate"
     ));
     // Nothing is shown as changed until the daemon answers.
-    assert!(screen(&app, 100, 30)?.contains("[ask]"));
+    assert!(screen(&app, 100, 30)?.contains("[ask me]"));
 
     // The first row picks the agent.
     press(&mut app, KeyCode::Up);
@@ -234,7 +234,7 @@ fn enter_alone_never_answers_a_permission_question() -> TestResult {
             kind: protocol::ApprovalKind::Permission,
         }],
     }));
-    assert!(screen(&app, 100, 30)?.contains("Allow once"));
+    assert!(screen(&app, 100, 30)?.contains("Always yes"));
     assert!(press(&mut app, KeyCode::Enter).is_empty());
     type_text(&mut app, "hi");
     press(&mut app, KeyCode::Right);

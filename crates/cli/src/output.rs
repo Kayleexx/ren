@@ -150,7 +150,8 @@ pub(crate) fn context_summary(view: &ContextView) -> String {
 pub(crate) fn holding_word(holding: Holding) -> &'static str {
     match holding {
         Holding::Holds => "still true",
-        Holding::Unproven | Holding::Changed => "can't verify",
+        Holding::Changed => "files changed since",
+        Holding::Unproven => "can't check this one",
         Holding::Broken => "no longer true",
     }
 }

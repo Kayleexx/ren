@@ -195,9 +195,9 @@ impl Attention {
                 Some(format!("@{agent} needs your answer {sep} ctrl+a"))
             }
             [(agent, Needed::Decide(_))] => Some(format!("@{agent}'s goal stopped {sep} ctrl+a")),
-            [(agent, Needed::Broke(_))] => Some(format!(
-                "@{agent}'s kept result is no longer true {sep} ctrl+a"
-            )),
+            [(agent, Needed::Broke(_))] => {
+                Some(format!("@{agent}'s answer is no longer true {sep} ctrl+a"))
+            }
             several => Some(format!("{} things need you {sep} /activity", several.len())),
         }
     }
@@ -243,35 +243,6 @@ pub(super) fn answer(approval: &ApprovalView, code: KeyCode, shown: bool) -> Opt
     }
 }
 
-pub(super) fn buttons(
-    theme: &Theme,
-    approval: &ApprovalView,
-    shown: bool,
-) -> (Line<'static>, Vec<(u16, u16, KeyCode)>) {
-    let labels: &[(&str, char)] = match approval.kind {
-        ApprovalKind::Permission if !shown => &[("deny", 'd')],
-        ApprovalKind::Permission if approval.edit.is_some() => &[
-            ("allow once", 'o'),
-            ("allow for this task", 'a'),
-            ("deny", 'd'),
-        ],
-        ApprovalKind::Permission => &[("allow once", 'o'), ("always allow", 'a'), ("deny", 'd')],
-        ApprovalKind::Outcome => &[("it happened", 'y'), ("it did not", 'n')],
-    };
-    let mut spans = Vec::new();
-    let mut spots = Vec::new();
-    let mut at = 0u16;
-    for (label, key) in labels {
-        let text = format!("[ {label} ]");
-        let width = text.chars().count() as u16;
-        spots.push((at, width, KeyCode::Char(*key)));
-        spans.push(Span::styled(text, theme.attention));
-        spans.push(Span::raw("  "));
-        at += width + 2;
-    }
-    (Line::from(spans), spots)
-}
-
 pub(super) fn question(
     app: &App,
     theme: &Theme,
@@ -297,39 +268,22 @@ pub(super) fn question(
         }
         return lines;
     }
-    let (what, keys) = match approval.kind {
+    let what = match approval.kind {
         ApprovalKind::Permission => {
             let (name, about) = explained(&approval.tool);
-            let (about, later) = match &approval.folder {
-                Some(folder) => (
-                    "This is outside this project.",
-                    format!("this agent may read everything in {folder}"),
-                ),
-                None => (
-                    about,
-                    "every later call by this agent in this workspace".to_owned(),
-                ),
+            let about = match &approval.folder {
+                Some(_) => "This is outside this project.",
+                None => about,
             };
-            (
-                format!(
-                    "@{} wants to: {}\n{about}",
-                    approval.agent,
-                    name.to_lowercase()
-                ),
-                format!(
-                    "press o  allow once: only this call\npress a  always allow: {later}, until you \
-                     change it in permissions\npress d  deny\nEnter does not answer. esc decides \
-                     later."
-                ),
+            format!(
+                "@{} wants to: {}\n{about}",
+                approval.agent,
+                name.to_lowercase()
             )
         }
-        ApprovalKind::Outcome => (
-            format!(
-                "This action may already have happened: @{} {}\nCheck before answering.",
-                approval.agent, approval.tool
-            ),
-            "press y  it happened\npress n  it did not\nEnter does not answer. esc decides later."
-                .to_owned(),
+        ApprovalKind::Outcome => format!(
+            "This action may already have happened: @{} {}\nCheck before answering.",
+            approval.agent, approval.tool
         ),
     };
     let task = app
@@ -337,23 +291,17 @@ pub(super) fn question(
         .iter()
         .find(|r| r.id == approval.run)
         .map_or_else(String::new, |r| format!("\nfor: {}", r.input));
-    let mut lines: Vec<Line<'static>> = wrap(&keys, width)
+    let mut lines: Vec<Line<'static>> = wrap(&format!("{what}{task}"), width)
         .into_iter()
         .map(|l| Line::styled(l, theme.attention))
         .collect();
-    lines.push(Line::default());
-    lines.extend(
-        wrap(&format!("{what}{task}"), width)
-            .into_iter()
-            .map(Line::from),
-    );
     lines.push(Line::default());
     // Shown whole: nobody should approve arguments they cannot read.
     lines.extend(
         readable(&approval.arguments)
             .iter()
             .flat_map(|l| wrap(l, width))
-            .map(|l| Line::styled(l, theme.attention)),
+            .map(Line::from),
     );
     lines
 }
@@ -388,7 +336,7 @@ fn described(kind: ActivityKind) -> &'static str {
     match kind {
         ActivityKind::Completed => "finished",
         ActivityKind::Failed => "failed",
-        ActivityKind::Recovered => "recovered after an interruption",
+        ActivityKind::Recovered => "went on after an interruption",
         ActivityKind::Repaired => "redid part of it after something changed",
         ActivityKind::Waiting => "needs you",
     }
@@ -436,7 +384,7 @@ fn listed(app: &App) -> Vec<(String, Needed)> {
 
 pub(super) const fn briefly(stop: ObjectiveStop) -> &'static str {
     match stop {
-        ObjectiveStop::Budget => "is out of budget",
+        ObjectiveStop::Budget => "reached its limit",
         ObjectiveStop::Deadline => "passed its deadline",
         ObjectiveStop::Stalled => "stopped progressing",
         ObjectiveStop::Unavailable => "cannot reach its model",

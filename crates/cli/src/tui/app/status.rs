@@ -1,5 +1,7 @@
 use super::*;
 
+const SEVERAL: usize = 3;
+
 impl App {
     pub(in crate::tui) fn pet_facts(&self) -> Facts {
         let setup = match &self.overlay {
@@ -13,12 +15,61 @@ impl App {
         });
         Facts {
             lost: self.offline || setup.is_some_and(|s| s.error.is_some()),
-            working: active.is_some(),
+            working: active.is_some() && self.waits().is_none(),
             listening: setup.is_some()
                 || !self.composer.is_empty()
                 || !self.attention.approvals().is_empty(),
-            slow: silent,
+            slow: silent && self.waits().is_none(),
         }
+    }
+
+    pub(in crate::tui) fn waits(&self) -> Option<&'static str> {
+        if self.pending_here().is_some() {
+            return Some("i'm waiting for your answer.");
+        }
+        (self.attention.needs() > 0).then_some("something is waiting for you: ctrl+a")
+    }
+
+    pub(in crate::tui) fn shows(&self, view: View) -> bool {
+        let used = |tool: &str| {
+            let mut calls = self.conversation.iter().flat_map(|m| &m.tools);
+            calls.any(|call| call.starts_with(tool))
+        };
+        self.prefs.everything
+            || self.view == view
+            || match view {
+                View::Work | View::Team => true,
+                View::Memory => {
+                    self.attention.proposals() > 0 || used("remember") || used("recall_memory")
+                }
+                View::Runs => {
+                    let own = self.runs.iter().filter(|run| run.parent.is_none()).count();
+                    own >= SEVERAL || own < self.runs.len() || self.attention.needs() > 0
+                }
+            }
+    }
+
+    pub(in crate::tui) fn payer_changed(&self) -> Option<&str> {
+        let ModelSettings::OpenaiCompatible {
+            server,
+            sign_in: Some(agreed),
+            ..
+        } = self.model()?
+        else {
+            return None;
+        };
+        let latest = self
+            .runs
+            .iter()
+            .find(|run| run.agent == self.selected && run.parent.is_none())?;
+        let (said, before) = latest
+            .error
+            .as_deref()
+            .filter(|_| latest.status == RunState::Failed)?
+            .split_once(", not ")?;
+        let same = before.starts_with(&format!("{} as you agreed", server.paid_by(*agreed)));
+        let from = said.find(server.app()?)?;
+        same.then(|| &said[from..])
     }
 
     pub(in crate::tui) fn model_of(&self, agent: &AgentName) -> Option<&ModelSettings> {

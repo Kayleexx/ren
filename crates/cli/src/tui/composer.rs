@@ -2,6 +2,7 @@ use protocol::AgentName;
 use std::ops::{Deref, Range};
 use unicode_segmentation::UnicodeSegmentation;
 
+const CUT: usize = 200;
 const REMEMBERED: usize = 50;
 
 #[derive(Debug, Default)]
@@ -182,6 +183,13 @@ impl Composer {
         if self.sent.len() > REMEMBERED {
             self.sent.remove(0);
         }
+    }
+
+    pub(super) fn forget(&mut self, sent: &str) {
+        self.recalled = None;
+        let cut = sent.chars().count() >= CUT;
+        self.sent
+            .retain(|kept| kept != sent && !(cut && kept.starts_with(sent)));
     }
 
     pub(super) fn recall(&mut self, older: bool) {

@@ -911,6 +911,10 @@ impl Sandbox {
     }
 }
 
+pub fn holds_key(text: &str) -> bool {
+    hidden(text) != text
+}
+
 pub(crate) fn hidden(text: &str) -> String {
     let mut bytes = text.as_bytes().to_vec();
     mask::mask(&mut bytes, None);

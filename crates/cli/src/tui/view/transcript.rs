@@ -151,7 +151,8 @@ pub(super) fn conversation(
                     .unwrap_or("task failed");
                 push(&mut lines, reason, "  ! ", theme.error);
             }
-            RunState::Cancelled => push(&mut lines, "cancelled", "  ! ", theme.attention),
+            RunState::Cancelled if run.is_some() => {}
+            RunState::Cancelled => push(&mut lines, "stopped", "  ! ", theme.attention),
             RunState::Queued => {
                 let ahead = if waiting.is_none() {
                     format!(
@@ -166,7 +167,11 @@ pub(super) fn conversation(
             }
             RunState::Running | RunState::Waiting => {
                 if let Some(earlier) = live.map(|l| l.earlier).filter(|n| *n > 0) {
-                    let said = format!("{} {earlier} earlier step(s)", g.ellipsis);
+                    let said = format!(
+                        "{} {}",
+                        g.ellipsis,
+                        crate::tui::kit::many(earlier, "earlier step")
+                    );
                     push(&mut lines, &said, "  ", theme.muted);
                 }
                 let mut stored: Vec<&str> = app
@@ -197,7 +202,12 @@ pub(super) fn conversation(
                     push(&mut lines, &activity, "  ", theme.muted);
                 }
                 if let Some(draft) = live.map(|l| &l.draft).filter(|d| !d.is_empty()) {
-                    push(&mut lines, "draft, not yet accepted", "  ", theme.attention);
+                    push(
+                        &mut lines,
+                        "writing, not finished yet",
+                        "  ",
+                        theme.attention,
+                    );
                     transcript.text(&mut lines);
                     let inner = width.saturating_sub(2);
                     transcript.parts(markdown::render(theme, draft, inner, app.raw));
@@ -214,15 +224,6 @@ pub(super) fn conversation(
                 let changed = run.is_some_and(|run| run.changed > 0);
                 if let Some(told) = output::false_claim(&message.content, changed) {
                     push(&mut lines, told, "  ! ", theme.attention);
-                }
-                if let Some((run, took, at)) = app.finished
-                    && run == message.run
-                {
-                    // Bright for a moment, then it settles.
-                    let fresh = app.pet.now.saturating_duration_since(at).as_secs() < 2;
-                    let style = if fresh { theme.accent } else { theme.muted };
-                    let done = format!("done {} {}", g.sep, duration(took.as_secs()));
-                    push(&mut lines, &done, &format!("  {} ", g.done), style);
                 }
             }
         }

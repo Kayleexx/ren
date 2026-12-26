@@ -29,17 +29,17 @@ const START_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ClientError {
-    #[error("the daemon is not running")]
+    #[error("Ren is not running in the background")]
     NotRunning,
-    #[error("cannot talk to the daemon: {0}")]
+    #[error("cannot reach Ren in the background: {0}")]
     Io(#[from] io::Error),
-    #[error("the daemon did not answer in time")]
+    #[error("Ren in the background did not answer in time")]
     Timeout,
     #[error("{0}; after an upgrade run `ren shutdown` and retry, unfinished work resumes")]
     Protocol(#[from] ProtocolError),
     #[error("{}", .0.message)]
     Refused(ErrorBody),
-    #[error("the daemon sent an unexpected response")]
+    #[error("Ren in the background sent an unexpected answer")]
     Unexpected,
     #[error("rend did not start{reason}; see {log}")]
     Start { log: PathBuf, reason: String },
@@ -109,11 +109,11 @@ impl Client {
                 Running::Current => return Ok(()),
                 Running::Stale => {
                     self.shutdown().await?;
-                    eprintln!("restarting the daemon left by an older build of ren");
+                    eprintln!("restarting Ren in the background, left by an older build of ren");
                 }
                 Running::Busy => {
                     eprintln!(
-                        "the daemon is an older build with {} unfinished tasks; `ren shutdown` replaces it",
+                        "Ren in the background is an older build with {} unfinished tasks; `ren shutdown` replaces it",
                         status.unfinished
                     );
                     return Ok(());
@@ -129,7 +129,7 @@ impl Client {
             {
                 self.shutdown().await?;
                 // stderr, so machine output on stdout stays clean.
-                eprintln!("restarting the daemon left by an older version of ren");
+                eprintln!("restarting Ren in the background, left by an older version of ren");
             }
             Err(error) => return Err(error),
         }
@@ -313,7 +313,7 @@ impl Connection {
         if frame.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
-                "the daemon closed the connection; saved work is kept",
+                "Ren in the background closed the connection; saved work is kept",
             )
             .into());
         }

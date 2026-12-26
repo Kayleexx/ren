@@ -59,7 +59,7 @@ pub(super) async fn copy(text: &str, terminal: &mut impl Write) -> String {
     let lines = text.lines().count();
     for (program, arguments) in tools(|name| std::env::var_os(name).is_some()) {
         if pipe(program, arguments, &text).await {
-            return format!("copied {lines} line(s) with {program}");
+            return format!("copied {}", super::kit::many(lines, "line"));
         }
     }
     let sequence = format!("\x1b]52;c;{}\x07", base64(text.as_bytes()));
@@ -67,7 +67,10 @@ pub(super) async fn copy(text: &str, terminal: &mut impl Write) -> String {
         .write_all(sequence.as_bytes())
         .and_then(|()| terminal.flush())
     {
-        Ok(()) => format!("sent {lines} line(s) to the terminal's clipboard"),
+        Ok(()) => format!(
+            "sent {} to the terminal's clipboard",
+            super::kit::many(lines, "line")
+        ),
         Err(error) => format!("could not copy: {error}"),
     }
 }

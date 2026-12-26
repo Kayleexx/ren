@@ -291,7 +291,10 @@ pub(super) fn lines(
         },
         (Some(stop), _) => (stop.explain().to_owned(), theme.attention),
         _ if objective.active_helpers() > 0 => (
-            format!("working with {} helper(s)", objective.active_helpers()),
+            format!(
+                "working with {}",
+                super::kit::many(objective.active_helpers(), "helper")
+            ),
             theme.muted,
         ),
         _ => ("working".to_owned(), theme.muted),
@@ -384,8 +387,9 @@ pub(super) fn lines(
     }
     if spent.unreported_calls > 0 {
         used.push_str(&format!(
-            " {} {} call(s) estimated",
-            g.sep, spent.unreported_calls
+            " {} {} estimated",
+            g.sep,
+            super::kit::many(spent.unreported_calls, "step")
         ));
     }
     if objective.models.len() > 1 {
@@ -425,6 +429,22 @@ pub(super) fn lines(
     lines
 }
 
+fn changes_files(app: &App) -> String {
+    let agent = app.agents.iter().find(|a| a.name == app.selected);
+    match agent.map(|agent| agent.edits) {
+        Some(protocol::Permission::Deny) => format!(
+            "@{} may not change files: you turned that off in permissions.",
+            app.selected
+        ),
+        _ => format!(
+            "If you start this, @{} can make and change files in this project without asking \
+             again. It still stops and asks for risky files, such as settings and scripts, and \
+             after 20 files. You can undo it all afterwards.",
+            app.selected
+        ),
+    }
+}
+
 pub(super) fn card(
     app: &App,
     rows: &Rows<'_>,
@@ -434,6 +454,8 @@ pub(super) fn card(
     room: usize,
 ) -> Vec<Line<'static>> {
     let mut lines = rows.prose(goal, Style::new());
+    lines.push(Line::default());
+    lines.extend(rows.prose(&changes_files(app), rows.theme.attention));
     lines.push(Line::default());
     let Some(model) = app.model() else {
         return lines;
@@ -456,10 +478,13 @@ pub(super) fn card(
         .calls
         .map_or("no limit".to_owned(), |c| c.to_string());
     for line in [
-        format!("up to {} tokens", grouped(budget.tokens)),
-        format!("up to {calls} model calls"),
+        format!("up to {calls} steps"),
+        format!(
+            "up to {} tokens, the unit online models charge by",
+            grouped(budget.tokens)
+        ),
         if budget.grows {
-            "up to 4× more while it keeps finishing parts".to_owned()
+            "up to 4 times more while it keeps finishing parts".to_owned()
         } else {
             "these limits stay as they are".to_owned()
         },
@@ -477,13 +502,13 @@ pub(super) fn card(
     let cost = if model.is_local() {
         "Runs on this computer."
     } else {
-        "The limit is in tokens; the task page shows the most it can cost when the provider lists prices."
+        "The task page shows the most it can cost when your provider lists prices."
     };
     let explained = lines.len();
     lines.extend(rows.prose(
         &format!(
             "@{} plans the work, asks helpers when it helps, and keeps going until it is done, \
-             runs out of budget or needs you. Pause, raise or stop it from the task page. {cost}",
+             reaches a limit or needs you. Pause or stop it any time from the task page. {cost}",
             app.selected
         ),
         rows.theme.muted,
@@ -503,7 +528,9 @@ pub(super) fn card(
         }
     }
     lines.push(Line::default());
-    lines.push(rows.muted("enter start    left/right budget    tab review"));
+    lines.push(
+        rows.muted("enter start    left/right size    tab check by another agent    esc back"),
+    );
     if lines.len() > room {
         lines.drain(explained);
         lines.retain(|line| line.width() > 0);
@@ -514,7 +541,7 @@ pub(super) fn card(
     lines
 }
 
-fn grouped(n: u64) -> String {
+pub(super) fn grouped(n: u64) -> String {
     match n {
         n if n >= 1_000_000 => format!("{:.1}M", n as f64 / 1e6),
         n if n >= 1_000 => format!("{}k", n / 1_000),

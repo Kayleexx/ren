@@ -223,7 +223,10 @@ fn shutdown_pauses_unfinished_work_and_it_resumes() -> TestResult {
     let (endpoint, requests) = fake_model(vec![None, Some(json!({"content": "resumed"}))])?;
     let ren = Ren::new()?;
     // Stopping nothing neither fails nor starts a daemon.
-    assert_eq!(ren.ok(&["shutdown"])?, "the daemon is not running\n");
+    assert_eq!(
+        ren.ok(&["shutdown"])?,
+        "Ren is not running in the background\n"
+    );
     assert!(ren.pid()?.is_none());
     use_endpoint(&ren, &endpoint)?;
     let mut client = ren

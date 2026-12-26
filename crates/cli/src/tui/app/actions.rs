@@ -4,35 +4,36 @@ use super::*;
 pub(super) const CANCELLING: &str = "cancelling…";
 
 pub(in crate::tui) const ACTIONS: [(&str, &str); 23] = [
-    (
-        "goal",
-        "long work: approve a budget once and ren keeps going",
-    ),
-    ("home", "the lounge: all your agents"),
-    ("new", "create an agent: new <name> <purpose>"),
+    ("model", "choose who does the thinking"),
+    ("sessions", "start a new chat or find an old one"),
+    ("new", "make another agent: new <name> <purpose>"),
+    ("goal", "a bigger job: say yes once and it keeps going"),
+    ("home", "all your agents"),
     ("ask", "give another agent part of your task"),
     ("now", "answer a message before the current task goes on"),
-    ("switch", "switch agent"),
-    ("sessions", "new and previous conversations"),
-    ("context", "what the latest task was given"),
-    ("sidebar", "open or collapse the list of agents"),
+    ("switch", "talk to another agent"),
+    ("context", "what the model was given for the latest task"),
+    ("sidebar", "show or hide the list of agents"),
     ("editor", "write your message in your editor"),
     ("cancel", "stop the running task"),
-    ("team", "open Team"),
-    ("memory", "open Memory"),
-    ("settings", "theme, mascot, keys, provider and privacy"),
-    ("model", "change the model for this workspace"),
+    ("team", "your agents and what each may do"),
+    ("memory", "what Ren remembers"),
+    ("settings", "looks, keys, model and privacy"),
     ("permissions", "what each agent may do"),
     (
         "activity",
         "what needs you, what is running and what finished",
     ),
-    ("status", "daemon, model, memory use and this machine"),
+    ("status", "is everything running well"),
     ("help", "keys and commands"),
     ("copy", "copy an answer or a code block"),
     ("raw", "show answers as written or rendered"),
     ("detach", "leave; work keeps running"),
-    ("shutdown", "stop the background daemon and leave"),
+    ("shutdown", "stop Ren completely, work included"),
+];
+
+const FIRST: [&str; 9] = [
+    "model", "sessions", "new", "cancel", "settings", "help", "copy", "detach", "activity",
 ];
 
 /// The key that does the same as an action.
@@ -61,6 +62,7 @@ pub(super) fn aliases(action: &str) -> &'static str {
         "sidebar" => "agents team list helpers tree rail",
         "editor" => "long prompt compose vim",
         "cancel" => "stop interrupt abort",
+        "shutdown" => "daemon background quit",
         "memory" => "notes knowledge remember correct forget",
         "model" => "provider change llm",
         "permissions" => "allow deny access rules",
@@ -68,7 +70,7 @@ pub(super) fn aliases(action: &str) -> &'static str {
             "inbox notifications news history runs resume previous work inspect approvals permission"
         }
         "settings" => "quiet motion animations gauge theme mouse keys",
-        "status" => "doctor runtime health usage cpu memory ram",
+        "status" => "doctor daemon runtime health usage cpu memory ram",
         "detach" => "quit exit leave",
         _ => "",
     }
@@ -89,7 +91,12 @@ pub(super) fn matching_actions(input: &str) -> Vec<(&'static str, &'static str)>
 impl App {
     pub(in crate::tui) fn actions(&self, input: &str) -> Vec<(&'static str, &'static str)> {
         let mut actions = matching_actions(input);
-        actions.retain(|(name, _)| self.refusal(name).is_none());
+        let few = input.is_empty() && !self.prefs.everything;
+        actions.retain(|(name, _)| {
+            self.refusal(name).is_none()
+                && (!few || FIRST.contains(name))
+                && (!few || *name != "activity" || self.shows(View::Runs))
+        });
         actions
     }
 

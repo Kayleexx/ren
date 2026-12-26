@@ -402,8 +402,8 @@ fn the_task_list_says_which_work_was_redone_or_has_gone_stale() -> TestResult {
     ];
     app.show(View::Runs);
     let shown = screen(&app, 120, 30)?;
-    assert!(shown.contains("repaired  @main"), "{shown}");
-    assert!(shown.contains("out of date  @main"), "{shown}");
+    assert!(shown.contains("redone  @main"), "{shown}");
+    assert!(shown.contains("may be old  @main"), "{shown}");
     Ok(())
 }
 
@@ -460,8 +460,15 @@ fn each_answer_offers_to_be_kept_and_one_key_redoes_a_changed_one() -> TestResul
         task(0, "main", RunState::Completed)?,
         task(1, "main", RunState::Completed)?,
     ];
+    for turn in &mut app.conversation {
+        turn.tools = vec![r#"read_file {"path":"a.txt"}"#.into()];
+    }
     let shown = screen(&app, 80, 24)?;
-    assert_eq!(shown.matches("Keep this checked").count(), 2, "{shown}");
+    assert_eq!(
+        shown.matches("Tell me if this changes").count(),
+        1,
+        "{shown}"
+    );
     let last = RunId::new(Uuid::from_u128(1));
     assert!(
         press(&mut app, KeyCode::Enter).is_empty(),
@@ -473,7 +480,7 @@ fn each_answer_offers_to_be_kept_and_one_key_redoes_a_changed_one() -> TestResul
 
     app.runs[1].kept = Some(protocol::Holding::Holds);
     let shown = screen(&app, 80, 24)?;
-    assert!(shown.contains("kept checked") && shown.contains("still true"));
+    assert!(shown.contains("Watching") && shown.contains("still true"));
     assert!(press(&mut app, KeyCode::Enter).is_empty());
 
     app.runs[1].kept = Some(protocol::Holding::Broken);

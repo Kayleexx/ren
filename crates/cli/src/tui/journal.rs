@@ -141,7 +141,7 @@ pub(super) fn entries(app: &App) -> Vec<Entry> {
                 } else {
                     format!("finished {task}{parent}")
                 },
-                "read the report",
+                "read the answer",
             ),
             RunState::Failed => (
                 Mark::Stopped,

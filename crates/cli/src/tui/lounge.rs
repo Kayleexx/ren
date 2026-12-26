@@ -74,7 +74,7 @@ fn action(app: &App, agent: &AgentView) -> &'static str {
         .iter()
         .any(|a| a.agent == agent.name)
     {
-        "respond"
+        "answer"
     } else if app.current_run(&agent.name).is_some() {
         "watch"
     } else if app
@@ -83,7 +83,7 @@ fn action(app: &App, agent: &AgentView) -> &'static str {
         .find(|r| r.agent == agent.name)
         .is_some_and(|r| r.status == RunState::Completed)
     {
-        "see findings"
+        "read the answer"
     } else {
         "talk"
     }
@@ -233,7 +233,7 @@ pub(super) fn draw(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) 
         Paragraph::new(Line::styled(heading, theme.muted)),
         Rect::new(x, y, width, 1),
     );
-    let team = format!("manage agents {} up", theme.glyphs.sep);
+    let team = format!("all agents {} up", theme.glyphs.sep);
     let team_width = team.chars().count() as u16;
     if width > team_width + 12 {
         let spot = Rect::new(x + width - team_width, y, team_width, 1);

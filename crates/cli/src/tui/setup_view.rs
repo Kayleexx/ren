@@ -38,7 +38,7 @@ pub(super) fn draw(app: &App, setup: &Setup, theme: &Theme, frame: &mut Frame<'_
     let title = if matches!(setup.step, Step::Folder { .. }) {
         "new folder"
     } else if app.workspace.is_none() {
-        "first launch"
+        "welcome"
     } else {
         "model setup"
     };
@@ -218,7 +218,7 @@ fn describe(item: &Item, sep: &str) -> (String, String) {
             )
         }
         Item::Custom => (
-            "Custom endpoint".to_owned(),
+            "Another address".to_owned(),
             "another server on this machine or network".to_owned(),
         ),
         Item::Remote(choice) => (
@@ -424,10 +424,6 @@ fn step_lines(
         Step::Providers { filter, index } => {
             heading(&mut lines, "which provider?");
             lines.push(search_line(theme, filter));
-            lines.push(Line::styled(
-                "None is verified with a real key yet.",
-                theme.muted,
-            ));
             let matches = matching_providers(filter);
             if matches.is_empty() {
                 lines.push(Line::styled("no provider matches", theme.muted));
@@ -698,30 +694,30 @@ fn step_lines(
             };
             let (provider, privacy, memory) = if report.settings.is_local() {
                 (
-                    "a server on this machine".to_owned(),
-                    "Prompts stay on this machine.",
-                    "learns and dreams when idle, at no charge",
+                    "this computer".to_owned(),
+                    "What you write stays on this computer.",
+                    "remembers finished tasks; learning by itself is off",
                 )
             } else if report.settings.uses_plan() {
                 (
                     "your ChatGPT plan, within its limits".to_owned(),
-                    "Prompts, history and files your agents read are sent to OpenAI.",
-                    "no extra model calls until you turn learning on",
+                    "What you write and the files your agents read are sent to OpenAI.",
+                    "remembers finished tasks; learning by itself is off",
                 )
             } else {
                 (
                     runs_on(&report.settings),
-                    "Prompts, history and files your agents read leave this machine.",
-                    "no extra model calls until you turn learning on",
+                    "What you write and the files your agents read are sent there.",
+                    "remembers finished tasks; learning by itself is off",
                 )
             };
             let rows = [
                 ("model", model.clone()),
                 ("runs on", provider),
-                ("workspace", theme.path(&app.directory)),
+                ("folder", theme.path(&app.directory)),
                 (
                     "agents may",
-                    "read the workspace, and ask before changing a file".to_owned(),
+                    "read this folder, and ask before changing a file".to_owned(),
                 ),
                 ("privacy", privacy.to_owned()),
                 ("memory", memory.to_owned()),
@@ -764,7 +760,7 @@ fn runs_on(model: &ModelSettings) -> String {
             };
             format!("{app}, on {}: {cost}", server.paid_by(*kind))
         }
-        _ => "a hosted server, which may charge you".to_owned(),
+        _ => "an online model, which may charge you".to_owned(),
     }
 }
 

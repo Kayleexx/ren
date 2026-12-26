@@ -14,7 +14,7 @@ use std::fmt;
 pub(super) const PLACES: [(&str, &str); 3] = [
     (
         "Use a local model",
-        "Runs on this machine. No API key needed.",
+        "Runs on this computer. No API key needed.",
     ),
     (
         "Connect a provider",
@@ -109,7 +109,7 @@ pub(super) const PROVIDERS: [Preset; 11] = [
         "Groq",
         "https://api.groq.com/openai/v1",
         "GROQ_API_KEY",
-        "hosted open models",
+        "open models, online",
     ),
     preset(
         "Mistral",
@@ -118,7 +118,7 @@ pub(super) const PROVIDERS: [Preset; 11] = [
         "Mistral models",
     ),
     preset(
-        "Custom endpoint",
+        "Another address",
         "",
         "",
         "your own OpenAI-compatible server",
@@ -196,7 +196,7 @@ pub(super) fn matching_models<'a>(
         .collect()
 }
 
-pub(super) const FIELDS: [&str; 3] = ["endpoint", "model", "key variable"];
+pub(super) const FIELDS: [&str; 3] = ["web address", "model", "your key is in"];
 const OLLAMA: &str = "http://127.0.0.1:11434/v1";
 
 #[derive(Clone, Debug)]
@@ -232,7 +232,7 @@ impl Item {
         match self {
             Self::Installed(c) | Self::Remote(c) => &c.model,
             Self::Download(d) => &d.name,
-            Self::Custom => "custom endpoint",
+            Self::Custom => "another address",
         }
     }
 
@@ -840,7 +840,7 @@ impl Setup {
             Item::Custom => self.forward(custom_form()),
             Item::Remote(_) => {
                 self.error = Some(
-                    "That model runs in a cloud, not here. Use Custom endpoint if you want it."
+                    "That model runs in a cloud, not here. Use Another address if you want it."
                         .to_owned(),
                 );
             }

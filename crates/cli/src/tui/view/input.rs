@@ -34,10 +34,10 @@ fn attached(app: &App, theme: &Theme, room: usize) -> Vec<Line<'static>> {
                 Some(problem) => (format!("@{}: {problem}", file.path), theme.attention),
                 None => (
                     format!(
-                        "attaches {}{range} {} {} line(s), {:.1} KB",
+                        "attaches {}{range} {} {}, {:.1} KB",
                         file.path,
                         g.sep,
-                        file.lines,
+                        crate::tui::kit::many(file.lines, "line"),
                         file.bytes as f64 / 1024.0
                     ),
                     theme.muted,
@@ -182,17 +182,28 @@ pub(super) fn draw_composer(
         } else {
             format!("alt+enter new line {sep} ctrl+e editor {sep} ctrl+p previous")
         };
+        let changed = app.payer_changed();
         let about = match &app.workspace {
+            _ if let Some(changed) = changed => {
+                format!("{changed} {sep} nothing was sent {sep} /model")
+            }
             Some(w) if area.width >= 72 => {
                 let model = app.model().unwrap_or(&w.model);
-                let place = if model.is_local() { "local" } else { "hosted" };
-                format!(
-                    "{} {sep} {place} {sep} {}",
-                    model_name(model),
-                    app.edit_mode()
-                )
+                let edits = match app.edit_mode() {
+                    "" => String::new(),
+                    mode => format!(" {sep} {mode}"),
+                };
+                let place = match model.is_local() {
+                    true => format!(" {sep} on this computer"),
+                    false => String::new(),
+                };
+                format!("{}{place}{edits}", model_name(model))
             }
             _ => app.edit_mode().to_owned(),
+        };
+        let tone = match changed {
+            Some(_) => theme.attention,
+            None => theme.muted,
         };
         let room = usize::from(area.width).saturating_sub(about.chars().count() + 14);
         let row = ends(
@@ -201,7 +212,7 @@ pub(super) fn draw_composer(
                 Span::styled(fit(&keys, room, g.ellipsis), theme.muted),
             ],
             vec![
-                Span::styled(format!("{about}  "), theme.muted),
+                Span::styled(format!("{about}  "), tone),
                 Span::styled(format!("enter {} ", g.enter), theme.accent),
             ],
             area.width,

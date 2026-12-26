@@ -82,8 +82,8 @@ fn headline(content: &str, width: usize, ellipsis: &str) -> String {
 
 fn named(kind: MemoryKind) -> &'static str {
     match kind {
-        MemoryKind::Experience => "experience",
-        MemoryKind::Fact => "knowledge",
+        MemoryKind::Experience => "past chat",
+        MemoryKind::Fact => "fact",
         MemoryKind::Method => "method",
     }
 }
@@ -139,7 +139,7 @@ fn introduction(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
         lines.push(Line::default());
     }
     lines.push(Line::styled("Nothing remembered yet.", theme.strong));
-    let about = "Finished tasks are saved as experiences. Facts and methods appear as you work.";
+    let about = "Finished tasks are remembered here. Add facts yourself, or press l to let Ren pick them out.";
     lines.extend(
         wrap(about, width)
             .into_iter()
@@ -206,6 +206,14 @@ fn filters(theme: &Theme, page: &MemoryPage, width: usize) -> Line<'static> {
     Line::from(spans)
 }
 
+fn learns(mode: protocol::LearningMode) -> &'static str {
+    match mode {
+        protocol::LearningMode::Off => "off",
+        protocol::LearningMode::On | protocol::LearningMode::Auto => "on",
+        protocol::LearningMode::Manual => "only when you press d",
+    }
+}
+
 fn summary(theme: &Theme, page: &MemoryPage, width: usize) -> Option<Line<'static>> {
     let g = theme.glyphs;
     let loaded = page.loaded.as_ref()?;
@@ -218,12 +226,12 @@ fn summary(theme: &Theme, page: &MemoryPage, width: usize) -> Option<Line<'stati
     let learning = view.mode != protocol::LearningMode::Off;
     let parts = [
         (proposals > 0).then(|| format!("{} {proposals} to review", g.alert)),
-        (learning && view.review_first).then(|| "dream y n".to_owned()),
-        (learning && view.dreaming).then(|| "dreaming D stops".to_owned()),
+        (learning && view.review_first).then(|| "y n to review".to_owned()),
+        (learning && view.dreaming).then(|| "tidying up, D stops".to_owned()),
         view.last_error
             .as_deref()
             .map(|problem| format!("problem: {}", fit(problem, width / 2, g.ellipsis))),
-        Some(format!("learning {}", view.mode.as_str())),
+        Some(format!("automatic learning {}", learns(view.mode))),
     ];
     let style = if proposals > 0 || view.last_error.is_some() {
         theme.attention
@@ -298,30 +306,30 @@ fn list(theme: &Theme, page: &MemoryPage, frame: &mut Frame<'_>, area: Rect) {
     let mode_row = foot.len();
     foot.push(Line::from(modes));
     if let Some(view) = page.loaded.as_ref().map(|l| &l.learning) {
-        let text = format!("  learning {} {} l switches", view.mode.as_str(), g.sep);
+        let text = format!("  automatic learning {} {} l", learns(view.mode), g.sep);
         foot.push(Line::styled(fit(&text, width, g.ellipsis), theme.muted));
         let cost = match (view.hosted, view.mode) {
             (_, protocol::LearningMode::Off) => None,
             (false, _) => None,
-            (true, protocol::LearningMode::Auto) => Some("  auto skips hosted models".to_owned()),
+            (true, protocol::LearningMode::Auto) => Some("  not with an online model".to_owned()),
             (true, _) => Some(format!(
-                "  tokens today {}/{}",
+                "  used today {} of {} tokens",
                 view.used_today, view.daily_limit
             )),
         };
         if view.mode != protocol::LearningMode::Off {
             let (keys, told) = if view.review_first {
-                ("y n", "  review to dream more".to_owned())
+                ("y n", "  review these first".to_owned())
             } else if view.dreaming {
-                ("D stops", "  deep dreaming".to_owned())
+                ("D stops", "  tidying up".to_owned())
             } else {
                 let told = match view.last_dream {
                     Some(at) => {
-                        format!("  dreamed {}", since(at))
+                        format!("  tidied up {}", since(at))
                     }
-                    None => "  not dreamed yet".to_owned(),
+                    None => "  not tidied up yet".to_owned(),
                 };
-                ("d dreams", told)
+                ("d tidies up", told)
             };
             let text = format!("{told} {} {keys}", g.sep);
             foot.push(Line::styled(fit(&text, width, g.ellipsis), theme.muted));
@@ -333,9 +341,9 @@ fn list(theme: &Theme, page: &MemoryPage, frame: &mut Frame<'_>, area: Rect) {
             0 => None,
             _ if !view.agents.is_empty() => {
                 let names: Vec<_> = view.agents.iter().map(|a| format!("@{a}")).collect();
-                Some(format!("  waiting: {}", names.join(" ")))
+                Some(format!("  to learn from: {}", names.join(" ")))
             }
-            n => Some(format!("  waiting: {n}")),
+            n => Some(format!("  to learn from: {n}")),
         };
         if let Some(text) = waiting {
             foot.push(Line::styled(fit(&text, width, g.ellipsis), theme.muted));
@@ -408,7 +416,7 @@ fn rows(theme: &Theme, page: &MemoryPage, width: usize, room: usize) -> Vec<Line
             .collect::<Vec<_>>()
     };
     let Some(loaded) = &page.loaded else {
-        return quiet("asking the daemon");
+        return quiet("looking it up");
     };
     let entry = |chosen: bool, glyph: Span<'static>, text: &str, about: Vec<Span<'static>>| {
         let title = if chosen { theme.accent } else { theme.strong };
@@ -479,7 +487,7 @@ fn rows(theme: &Theme, page: &MemoryPage, width: usize, room: usize) -> Vec<Line
         return lines;
     }
     if loaded.changes.is_empty() {
-        return quiet("No knowledge has been added or changed yet.");
+        return quiet("Nothing was added or changed yet.");
     }
     for at in window(page.index, loaded.changes.len(), room) {
         let change = &loaded.changes[at];
@@ -529,7 +537,7 @@ fn detail(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
             Purpose::Correct => "correct",
             Purpose::Topics => "topics",
             Purpose::Search => "search",
-            Purpose::Entity => "find entity",
+            Purpose::Entity => "find a name",
             Purpose::Time => "When was it true? yesterday, 3 days ago, 2026-12-24 · ↑↓",
         };
         lines.push(Line::styled(label, theme.accent));
@@ -697,7 +705,7 @@ fn detail(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) {
             }
             Some(detail) => lines.extend(note(page, theme, detail, width)),
             None if wanted.is_some() || page.loaded.is_none() => {
-                lines.push(Line::styled("asking the daemon", theme.muted));
+                lines.push(Line::styled("looking it up", theme.muted));
             }
             None => {}
         }

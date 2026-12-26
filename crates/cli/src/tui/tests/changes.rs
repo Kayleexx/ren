@@ -84,7 +84,7 @@ fn a_change_can_be_allowed_only_once_it_is_on_screen() -> TestResult {
     );
     let shown = screen(&app, 100, 30)?;
     assert!(shown.contains("@main wants to edit src/config.rs   +1"));
-    assert!(!shown.contains("Allow once"), "{shown}");
+    assert!(!shown.contains("Yes to all for this task"), "{shown}");
     press(&mut app, KeyCode::Right);
     assert_eq!(decided(&press(&mut app, KeyCode::Enter)), None);
     control(&mut app, 'a');
@@ -98,7 +98,7 @@ fn a_change_can_be_allowed_only_once_it_is_on_screen() -> TestResult {
     for text in ["11   fn timeout", "12 -     30", "12 +     60", "13   }"] {
         assert!(shown.contains(text), "{text}: {shown}");
     }
-    assert!(shown.contains("Allow once") && shown.contains("Allow for this task"));
+    assert!(shown.contains("Yes ") && shown.contains("Yes to all for this task"));
     assert_eq!(decided(&press(&mut app, KeyCode::Enter)), None);
     press(&mut app, KeyCode::Right);
     press(&mut app, KeyCode::Right);
@@ -118,14 +118,14 @@ fn a_long_change_scrolls_above_its_buttons_and_auto_says_why_it_stopped() -> Tes
     control(&mut app, 'a');
     let shown = screen(&app, 80, 24)?;
     assert!(shown.contains("Auto stopped to ask: it is a build file"));
-    assert!(shown.contains("[ allow once ]") && shown.contains("more below"));
+    assert!(shown.contains("Yes to all for this task") && shown.contains("more below"));
     assert!(!shown.contains("line 59"));
     for _ in 0..12 {
         press(&mut app, KeyCode::PageDown);
         screen(&app, 80, 24)?;
     }
     let shown = screen(&app, 80, 24)?;
-    assert!(shown.contains("line 59") && shown.contains("[ allow once ]"));
+    assert!(shown.contains("line 59") && shown.contains("Yes to all for this task"));
     assert_eq!(
         decided(&press(&mut app, KeyCode::Char('d'))),
         Some(Decision::Deny)
@@ -141,14 +141,14 @@ fn a_change_is_never_allowed_while_its_buttons_are_out_of_sight() -> TestResult 
     screen(&app, 80, 24)?;
     press(&mut app, KeyCode::PageUp);
     press(&mut app, KeyCode::PageUp);
-    assert!(!screen(&app, 80, 24)?.contains("Allow once"));
+    assert!(!screen(&app, 80, 24)?.contains("Yes to all for this task"));
     press(&mut app, KeyCode::Right);
-    assert!(screen(&app, 80, 24)?.contains("Allow once"));
+    assert!(screen(&app, 80, 24)?.contains("Yes to all for this task"));
     press(&mut app, KeyCode::PageUp);
     press(&mut app, KeyCode::PageUp);
-    assert!(!screen(&app, 80, 24)?.contains("Allow once"));
+    assert!(!screen(&app, 80, 24)?.contains("Yes to all for this task"));
     assert_eq!(decided(&press(&mut app, KeyCode::Enter)), None);
-    assert!(screen(&app, 80, 24)?.contains("Allow once"));
+    assert!(screen(&app, 80, 24)?.contains("Yes to all for this task"));
     assert_eq!(
         decided(&press(&mut app, KeyCode::Enter)),
         Some(Decision::AllowOnce)
@@ -173,11 +173,11 @@ fn bypass_takes_a_warning_and_a_choice_and_stays_labelled_until_it_ends() -> Tes
     let mut app = app()?;
     at_edit_row(&mut app);
     let shown = screen(&app, 100, 30)?;
-    assert!(shown.contains(" auto [ask] off "), "{shown}");
+    assert!(shown.contains(" without asking [ask me] never "), "{shown}");
     assert!(press(&mut app, KeyCode::Char('b')).is_empty());
     let shown = screen(&app, 80, 24)?;
     assert!(shown.contains("Turn on BYPASS for @main?"), "{shown}");
-    assert!(shown.contains("left/right choose, then enter"), "{shown}");
+    assert!(shown.contains("left/right, then enter"), "{shown}");
     assert!(press(&mut app, KeyCode::Enter).is_empty());
     app.update(Msg::Paste("\n".into()));
     press(&mut app, KeyCode::Right);
@@ -221,11 +221,11 @@ fn a_finished_task_offers_undo_and_says_what_was_left_alone() -> TestResult {
     let mut app = app()?;
     let mut run = task(0, "main", RunState::Completed)?;
     run.changed = 2;
+    run.files = vec!["a.rs".into(), "b.rs".into()];
     app.runs = vec![run.clone()];
     answered(&mut app, &["raised it"]);
     let shown = screen(&app, 100, 30)?;
-    assert!(shown.contains("changed 2 files") && shown.contains("Undo its changes"));
-    press(&mut app, KeyCode::Right);
+    assert!(shown.contains("Done. Changed a.rs, b.rs") && shown.contains("Undo its changes"));
     press(&mut app, KeyCode::Right);
     assert!(press(&mut app, KeyCode::Enter).is_empty(), "undone unasked");
     let shown = screen(&app, 80, 24)?;
@@ -233,7 +233,6 @@ fn a_finished_task_offers_undo_and_says_what_was_left_alone() -> TestResult {
     press(&mut app, KeyCode::Left);
     assert!(press(&mut app, KeyCode::Enter).is_empty());
     assert!(app.overlay.is_none(), "saying no did not go back");
-    press(&mut app, KeyCode::Right);
     press(&mut app, KeyCode::Right);
     press(&mut app, KeyCode::Enter);
     press(&mut app, KeyCode::Left);
@@ -321,12 +320,12 @@ fn an_answer_that_cannot_be_sent_leaves_the_question_open() -> TestResult {
     app.offline = true;
     press(&mut app, KeyCode::Right);
     assert_eq!(decided(&press(&mut app, KeyCode::Enter)), None);
-    assert!(screen(&app, 100, 30)?.contains("Allow once"));
+    assert!(screen(&app, 100, 30)?.contains("Yes to all for this task"));
     control(&mut app, 'a');
     for key in ['o', 'a', 'd'] {
         assert_eq!(decided(&press(&mut app, KeyCode::Char(key))), None);
     }
-    assert!(screen(&app, 100, 30)?.contains("daemon gone"));
+    assert!(screen(&app, 100, 30)?.contains("lost touch"));
     app.offline = false;
     assert_eq!(
         decided(&press(&mut app, KeyCode::Char('o'))),

@@ -124,13 +124,7 @@ pub(super) fn connections(
     sheet.lines.push(kit::section(theme, "GIVEN TO"));
     sheet.given_to(detail, Some(app));
     sheet.gap();
-    sheet.say(
-        &format!(
-            "g opens the latest of those tasks {} being given a note does not prove it was used",
-            g.sep
-        ),
-        theme.muted,
-    );
+    sheet.say("g opens the latest of those tasks", theme.muted);
     sheet.lines
 }
 
@@ -222,7 +216,7 @@ pub(super) fn note(
         "make private"
     };
     sheet.gap();
-    let actions = format!("e correct   f forget   p {sharing}   u urgency   t topics");
+    let actions = format!("e correct   f forget   p {sharing}   u how important   t topics");
     if Span::raw(actions.as_str()).width() <= width {
         sheet.say(&actions, theme.muted);
     } else {
@@ -293,6 +287,6 @@ pub(super) fn note(
     }
     sheet.section("GIVEN TO (g opens the latest)");
     sheet.given_to(detail, None);
-    sheet.say("being given a note does not prove it was used", theme.muted);
+
     sheet.lines
 }

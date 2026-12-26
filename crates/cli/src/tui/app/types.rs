@@ -45,6 +45,7 @@ pub(in crate::tui) enum Overlay {
     Bypass(Option<bool>),
     Undo(crate::tui::changes::Undoing),
     Undone(Box<UndoView>),
+    Sure(Box<crate::tui::sure::Sure>),
     /// Latest tasks of every agent, narrowed by what is typed.
     History {
         query: String,
@@ -281,6 +282,7 @@ pub(in crate::tui) enum Msg {
     Permissions(AgentName, Result<Vec<PermissionView>, ClientError>),
     Diff(OperationId, Result<Box<DiffView>, ClientError>),
     Undone(Result<UndoView, ClientError>),
+    Deleted(RunId, Result<u32, ClientError>),
     BypassEnded(RequestId, Result<(), ClientError>),
     Stopped(Result<(), ClientError>),
 }
@@ -346,6 +348,7 @@ pub(in crate::tui) enum Effect {
     },
     Diff(OperationId),
     Undo(RunId),
+    Delete(RunId),
     Bypass(RequestId, AgentName),
     EndBypass,
     Shutdown,

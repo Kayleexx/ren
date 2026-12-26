@@ -159,6 +159,10 @@ impl App {
                     }
                     tasks::Act::Continue(run) => vec![Effect::Send(Request::Continue { run })],
                     tasks::Act::Undo(run) => self.ask_undo(run),
+                    tasks::Act::Delete => match self.overlay.take() {
+                        Some(Overlay::Task(page)) => self.ask_delete(page),
+                        _ => vec![],
+                    },
                     tasks::Act::Keep(run) => self
                         .workspace
                         .as_ref()
@@ -178,11 +182,12 @@ impl App {
                 Some(page) => self.open(page.report.run.id, false),
                 None => vec![],
             },
-            Overlay::Undo(_) if cancel => {
+            Overlay::Undo(_) | Overlay::Sure(_) if cancel => {
                 self.uncover();
                 vec![]
             }
             Overlay::Undo(asked) => self.answer_undo(asked, key.code),
+            Overlay::Sure(sure) => self.answer_sure(*sure, key.code),
             Overlay::Bypass(_) if cancel => self.permissions(self.selected.clone()),
             ref other if cancel && !matches!(other, Overlay::Chats(_) | Overlay::Goal { .. }) => {
                 vec![]
@@ -246,6 +251,7 @@ impl App {
                         };
                         let mut budget = protocol::Preset::ALL[preset].budget(&model);
                         budget.review = review;
+                        budget.edits = true;
                         return self.send(self.selected.clone(), None, &goal, Some(budget));
                     }
                     _ => {}
@@ -370,8 +376,17 @@ impl App {
                     return vec![];
                 }
                 let shown = self.answerable(approval);
-                let answer = attention::answer(approval, key.code, shown);
-                let Some(decision) = answer.filter(|_| !self.offline) else {
+                let letter = attention::answer(approval, key.code, shown);
+                if letter.is_none()
+                    && !self.offline
+                    && let Some(effects) = self.page_answer(operation, key.code)
+                {
+                    if effects.is_empty() {
+                        self.overlay = Some(Overlay::Question(operation, skip));
+                    }
+                    return effects;
+                }
+                let Some(decision) = letter.filter(|_| !self.offline) else {
                     let skip = self.scrolled(skip, key.code).unwrap_or(skip);
                     self.overlay = Some(Overlay::Question(operation, skip));
                     return vec![];
@@ -513,6 +528,7 @@ impl App {
             }
             8 => self.prefs.mouse = !self.prefs.mouse,
             11 => self.prefs.quiet = !self.prefs.quiet,
+            12 => self.prefs.everything = !self.prefs.everything,
             9 => return self.act("status", ""),
             10 => {
                 self.overlay = Some(Overlay::YourName(self.prefs.name.clone()));
