@@ -428,6 +428,12 @@ impl Database {
                     }
                     ("allowed", None)
                 }
+                (ApprovalKind::Permission, Decision::Deny) if edits => {
+                    edits::refuse_for_task(tx, operation)?;
+                    let told = "error: the user denied this action, so this task may not change \
+                                any more files; answer without changing files";
+                    ("denied", Some((false, told)))
+                }
                 (ApprovalKind::Permission, Decision::Deny) => (
                     "denied",
                     Some((false, "error: the user denied this action")),

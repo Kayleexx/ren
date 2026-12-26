@@ -289,8 +289,10 @@ pub(super) fn lines(
 }
 
 fn said(why: &str) -> &str {
-    if why == "the user denied this action" {
+    if why.starts_with("the user denied this action") {
         "you said no"
+    } else if why.starts_with("the user said no to a change") {
+        "not until you ask, because you said no"
     } else {
         why
     }

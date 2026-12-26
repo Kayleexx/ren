@@ -30,6 +30,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0023_edits.sql"),
     include_str!("migrations/0024_delete.sql"),
     include_str!("migrations/0025_unfinished_replies.sql"),
+    include_str!("migrations/0026_refused_changes.sql"),
 ];
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
 

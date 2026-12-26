@@ -2,6 +2,8 @@ use super::*;
 use protocol::{ApprovalView, DiffView, UndoView};
 use std::os::unix::fs::PermissionsExt;
 
+mod denied;
+
 const NOTE: &str = "heliotrope\nstays\n";
 
 fn step(id: &str, name: &str, arguments: serde_json::Value) -> serde_json::Value {

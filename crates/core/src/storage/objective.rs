@@ -677,7 +677,10 @@ impl Database {
                 ObjectiveAction::Revise { .. }
                 | ObjectiveAction::Add { .. }
                 | ObjectiveAction::Reword { .. }
-                | ObjectiveAction::Remove { .. } => edits::edit(tx, root, action)?,
+                | ObjectiveAction::Remove { .. } => {
+                    edits::edit(tx, root, action)?;
+                    super::edits::asked_again(tx, root)?;
+                }
             }
             if !finished {
                 for parked in parked(tx, root)? {

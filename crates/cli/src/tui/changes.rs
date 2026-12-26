@@ -223,7 +223,10 @@ pub(super) fn about(chosen: Option<usize>, approval: &ApprovalView, edit: &EditV
             "Yes to all: @{agent} may change more files here until this task ends. Risky changes \
              still ask."
         ),
-        Some(_) => "No: the file stays as it is.".to_owned(),
+        Some(_) => {
+            "No: the file stays as it is, and this task changes no more files until you ask."
+                .to_owned()
+        }
         None if edit.added + edit.removed > TALL => {
             "left/right, then enter. Scroll up to read the whole change.".to_owned()
         }

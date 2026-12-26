@@ -153,17 +153,23 @@ pub(super) fn closed(
     connection: &Connection,
     run: RunId,
 ) -> Result<Option<&'static str>, StorageError> {
-    let (helper, redo): (bool, bool) = connection.query_row(
-        "SELECT r.parent_run IS NOT NULL OR s.delegated != 0,
-                EXISTS (SELECT 1 FROM auto_redos WHERE run_id = r.id)
+    let (helper, redo, refused): (bool, bool, bool) = connection.query_row(
+        "WITH RECURSIVE same (id) AS (SELECT ?1 UNION
+             SELECT r.continues FROM runs r JOIN same s ON r.id = s.id
+             WHERE r.continues IS NOT NULL)
+         SELECT r.parent_run IS NOT NULL OR s.delegated != 0,
+                EXISTS (SELECT 1 FROM auto_redos WHERE run_id = r.id),
+                EXISTS (SELECT 1 FROM edits e JOIN same ON same.id = e.run_id WHERE e.refused = 1)
          FROM runs r JOIN sessions s ON s.id = r.session_id WHERE r.id = ?1",
         [run.to_string()],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
     Ok(if redo {
         Some("a check that runs by itself only reads; it never changes files")
     } else if helper {
         Some("a helper only reads; say what to change in your answer instead")
+    } else if refused {
+        Some("the user said no to a change in this task; no file changes until the user asks again")
     } else {
         None
     })
@@ -203,9 +209,6 @@ pub(super) fn authorize(
 ) -> Result<Authorization, StorageError> {
     let run = execution.run;
     let permission = permission_of(tx, agent, Tool::EditFiles.name())?;
-    if permission == Permission::Deny || closed(tx, run)?.is_some() {
-        return Ok(Authorization::Denied);
-    }
     let id = operation.to_string();
     let (risk, for_task, continued): (Option<String>, bool, bool) = tx.query_row(
         "SELECT e.risk, EXISTS (SELECT 1 FROM edits t WHERE t.run_id = ?2 AND t.for_task = 1)
@@ -224,6 +227,9 @@ pub(super) fn authorize(
         )
         .optional()?
         .unwrap_or(false);
+    if permission == Permission::Deny || (!approved && closed(tx, run)?.is_some()) {
+        return Ok(Authorization::Denied);
+    }
     let mut may = approved || (bypass && !continued);
     if !may {
         let risk = match risk {
@@ -252,6 +258,25 @@ pub(super) fn allow_for_task(tx: &Tx<'_>, operation: OperationId) -> Result<(), 
     tx.execute(
         "UPDATE edits SET for_task = 1 WHERE operation_id = ?1",
         [operation.to_string()],
+    )?;
+    Ok(())
+}
+
+pub(super) fn refuse_for_task(tx: &Tx<'_>, operation: OperationId) -> Result<(), StorageError> {
+    tx.execute(
+        "UPDATE edits SET refused = 1 WHERE operation_id = ?1",
+        [operation.to_string()],
+    )?;
+    Ok(())
+}
+
+pub(super) fn asked_again(tx: &Tx<'_>, run: RunId) -> Result<(), StorageError> {
+    tx.execute(
+        "UPDATE edits SET refused = 0 WHERE refused = 1 AND run_id IN
+             (WITH RECURSIVE same (id) AS (SELECT ?1 UNION
+                  SELECT r.continues FROM runs r JOIN same s ON r.id = s.id
+                  WHERE r.continues IS NOT NULL) SELECT id FROM same)",
+        [run.to_string()],
     )?;
     Ok(())
 }
