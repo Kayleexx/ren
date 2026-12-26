@@ -1,7 +1,9 @@
 //! Provider-neutral model types and the providers.
 
 mod anthropic;
+mod app;
 pub(crate) mod catalog;
+mod claude_code;
 pub mod local;
 mod mock;
 mod openai;
@@ -10,6 +12,8 @@ mod responses;
 mod transport;
 
 pub use anthropic::AnthropicModel;
+pub(crate) use app::{clear as clear_app_folders, list as list_app};
+pub use claude_code::ClaudeCodeModel;
 pub use mock::{MockModel, MockScriptError};
 pub use openai::OpenAiModel;
 pub use protocol::Role;
@@ -183,13 +187,14 @@ pub enum Provider {
     OpenAi(OpenAiModel),
     Anthropic(AnthropicModel),
     ChatGpt(ChatGptModel),
+    ClaudeCode(ClaudeCodeModel),
 }
 
 impl Provider {
     pub(crate) fn appends(&self) -> bool {
         match self {
             Self::OpenAi(model) => model.appends(),
-            Self::Mock(_) | Self::Anthropic(_) | Self::ChatGpt(_) => true,
+            Self::Mock(_) | Self::Anthropic(_) | Self::ChatGpt(_) | Self::ClaudeCode(_) => true,
         }
     }
 }
@@ -205,6 +210,7 @@ impl ModelProvider for Provider {
             Self::OpenAi(model) => model.generate(request, draft).await,
             Self::Anthropic(model) => model.generate(request, draft).await,
             Self::ChatGpt(model) => model.generate(request, draft).await,
+            Self::ClaudeCode(model) => model.generate(request, draft).await,
         }
     }
 }
@@ -223,6 +229,9 @@ pub async fn check(settings: &ModelSettings) -> Result<(), String> {
     };
     if settings.uses_plan() {
         return Err("a ChatGPT plan is checked by the running daemon".to_owned());
+    }
+    if let Some(app) = settings.app() {
+        return Err(format!("{app} is checked by the running daemon"));
     }
     let provider = HostedProvider {
         endpoint: endpoint.clone(),

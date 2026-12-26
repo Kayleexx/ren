@@ -4,8 +4,9 @@ use super::app::Effect;
 use crate::settings::kind_of;
 use crossterm::event::KeyCode;
 use protocol::{
-    Discovery, Download, Endpoint, EnvVarName, Fit, HostedProvider, ModelList, ModelName,
-    ModelReport, ModelSettings, Price, PullProgress, RemoteModel, ServerKind, WorkspaceView,
+    AppSignIn, Discovery, Download, Endpoint, EnvVarName, Fit, HostedProvider, ModelList,
+    ModelName, ModelReport, ModelSettings, Price, PullProgress, RemoteModel, ServerKind, SignIn,
+    WorkspaceView,
 };
 use std::fmt;
 
@@ -17,7 +18,7 @@ pub(super) const PLACES: [(&str, &str); 3] = [
     ),
     (
         "Connect a provider",
-        "Your ChatGPT plan, Anthropic, OpenAI, Gemini and others.",
+        "A ChatGPT or Claude plan, Anthropic, OpenAI, Gemini and others.",
     ),
     (
         "Explore first",
@@ -31,6 +32,12 @@ pub(super) struct Preset {
     pub endpoint: &'static str,
     pub variable: &'static str,
     pub note: &'static str,
+}
+
+impl Preset {
+    pub(super) fn app(&self) -> Option<ServerKind> {
+        Some(ServerKind::ClaudeCode).filter(|server| server.app() == Some(self.name))
+    }
 }
 
 const fn preset(
@@ -49,12 +56,18 @@ const fn preset(
 
 pub(super) const PLAN: &str = "ChatGPT plan";
 
-pub(super) const PROVIDERS: [Preset; 9] = [
+pub(super) const PROVIDERS: [Preset; 10] = [
     preset(
         PLAN,
         "https://api.openai.com/v1",
         "",
         "sign in and use your ChatGPT subscription, no API key",
+    ),
+    preset(
+        "Claude Code",
+        "https://claude.ai/code",
+        "",
+        "through the Claude Code app you installed, with its own sign-in",
     ),
     preset(
         "Anthropic",
@@ -242,6 +255,7 @@ pub(super) fn server_name(server: ServerKind) -> &'static str {
     match server {
         ServerKind::Ollama => "Ollama",
         ServerKind::LmStudio => "LM Studio",
+        ServerKind::ClaudeCode => server.app().unwrap_or_default(),
         ServerKind::Anthropic | ServerKind::Generic | ServerKind::Chatgpt => "Local server",
     }
 }
@@ -273,6 +287,13 @@ pub(super) enum Step {
         provider: usize,
         waiting: bool,
         address: Option<String>,
+    },
+    Paid {
+        provider: usize,
+        access: HostedProvider,
+        list: ModelList,
+        index: usize,
+        how: bool,
     },
     Hosted {
         provider: usize,
@@ -397,13 +418,17 @@ impl Setup {
             ..
         } = self.step
         {
-            self.step = Step::Hosted {
-                provider,
-                access,
-                list,
-                filter: String::new(),
-                cost: Cost::All,
-                index: 0,
+            let paid = |now: &AppSignIn| now.kind != SignIn::Plan;
+            self.step = if list.sign_in.as_ref().is_some_and(paid) {
+                Step::Paid {
+                    provider,
+                    access,
+                    list,
+                    index: 0,
+                    how: false,
+                }
+            } else {
+                models_of(provider, access, list)
             };
         }
     }
@@ -596,6 +621,14 @@ impl Setup {
                 if code == KeyCode::Enter
                     && let Some(&provider) = matches.get(*index)
                 {
+                    if PROVIDERS[provider].app().is_some() {
+                        self.forward(Step::Connecting { provider });
+                        return vec![Effect::Connect {
+                            provider,
+                            key: Hidden::default(),
+                            refresh: true,
+                        }];
+                    }
                     let next = if PROVIDERS[provider].endpoint.is_empty() {
                         custom_form()
                     } else if PROVIDERS[provider].name == PLAN {
@@ -646,6 +679,32 @@ impl Setup {
                 }
                 _ => {}
             },
+            Step::Paid {
+                provider,
+                access,
+                list,
+                index,
+                how,
+            } => {
+                if (!*how && move_in(index, code, 2)) || code != KeyCode::Enter {
+                    return vec![];
+                }
+                let provider = *provider;
+                if *how {
+                    self.step = Step::Connecting { provider };
+                    return vec![Effect::Connect {
+                        provider,
+                        key: Hidden::default(),
+                        refresh: true,
+                    }];
+                }
+                if *index == 0 {
+                    *how = true;
+                } else {
+                    let next = models_of(provider, access.clone(), list.clone());
+                    self.forward(next);
+                }
+            }
             Step::Hosted {
                 provider,
                 access,
@@ -688,7 +747,7 @@ impl Setup {
                     }
                     KeyCode::Enter => {
                         if let Some(model) = matches.get(*index) {
-                            let settings = hosted_settings(access, &model.id);
+                            let settings = hosted_settings(access, list, &model.id);
                             return self.verify(settings);
                         }
                     }
@@ -828,17 +887,36 @@ fn search(filter: &mut String, index: &mut usize, code: KeyCode) -> bool {
     true
 }
 
-fn hosted_settings(access: &HostedProvider, model: &str) -> Result<ModelSettings, &'static str> {
+fn models_of(provider: usize, access: HostedProvider, list: ModelList) -> Step {
+    Step::Hosted {
+        provider,
+        access,
+        list,
+        filter: String::new(),
+        cost: Cost::All,
+        index: 0,
+    }
+}
+
+fn hosted_settings(
+    access: &HostedProvider,
+    list: &ModelList,
+    model: &str,
+) -> Result<ModelSettings, &'static str> {
     let mut settings = ModelSettings::openai(
         ModelName::try_from(model.to_owned())?,
         access.endpoint.clone(),
         access.api_key_env.clone(),
     );
     if let ModelSettings::OpenaiCompatible {
-        server, stored_key, ..
+        server,
+        stored_key,
+        sign_in,
+        ..
     } = &mut settings
     {
         *server = access.server;
+        *sign_in = list.sign_in.as_ref().map(|now| now.kind);
         *stored_key = access.stored_key;
     }
     Ok(settings)

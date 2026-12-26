@@ -72,6 +72,7 @@ fn the_team_profile_shows_model_access_and_only_its_own_actions() -> TestResult 
             server: ServerKind::Ollama,
             keep_alive_secs: None,
             max_concurrent: None,
+            sign_in: None,
         };
     }
     let short = screen(&app, 120, 40)?;

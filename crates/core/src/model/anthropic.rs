@@ -180,11 +180,11 @@ enum Block {
 
 /// Assembles a response from events. It is complete only once `message_stop` arrives.
 #[derive(Default)]
-struct Stream {
-    content: String,
+pub(super) struct Stream {
+    pub(super) content: String,
     blocks: BTreeMap<u64, Block>,
     stop: Option<String>,
-    done: bool,
+    pub(super) done: bool,
     usage: Usage,
     model: Option<String>,
 }
@@ -200,6 +200,14 @@ impl Stream {
         };
         let event: Value = serde_json::from_str(data.trim())
             .map_err(|_| ModelError::transient("the model server sent an unreadable event"))?;
+        self.event(&event, draft)
+    }
+
+    pub(super) fn event(
+        &mut self,
+        event: &Value,
+        draft: &(dyn Fn(&str) + Send + Sync),
+    ) -> Result<(), ModelError> {
         let index = event["index"].as_u64().unwrap_or_default();
         match event["type"].as_str().unwrap_or_default() {
             "message_start" => {
@@ -281,7 +289,7 @@ impl Stream {
         Ok(())
     }
 
-    fn finish(self) -> Result<ModelResponse, ModelError> {
+    pub(super) fn finish(self) -> Result<ModelResponse, ModelError> {
         let interrupted =
             || ModelError::Interrupted("the response stream was interrupted".to_owned());
         let stop = self.stop.filter(|_| self.done).ok_or_else(interrupted)?;

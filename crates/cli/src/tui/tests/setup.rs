@@ -268,6 +268,7 @@ fn providers_are_searchable_and_the_key_is_never_shown_or_kept() -> TestResult {
             model("c/unknown", Price::Unknown),
         ],
         fetched_at: 0,
+        sign_in: None,
     };
     app.update(Msg::Listed(Ok((access, list))));
     let models = screen(&app, 100, 36)?;
@@ -314,6 +315,7 @@ fn a_local_model_that_cannot_keep_up_is_pointed_out_but_never_replaced() -> Test
         server: ServerKind::Ollama,
         keep_alive_secs: None,
         max_concurrent: None,
+        sign_in: None,
     };
     if let Some(workspace) = &mut app.workspace {
         workspace.model = local.clone();
@@ -488,6 +490,7 @@ fn a_chatgpt_plan_is_joined_by_signing_in_and_named_on_every_screen() -> TestRes
             price: Price::Plan,
         }],
         fetched_at: 0,
+        sign_in: None,
     };
     app.update(Msg::Listed(Ok((access, list))));
     let models = screen(&app, 100, 36)?;
@@ -647,5 +650,93 @@ fn a_key_typed_where_a_variable_name_goes_is_never_shown_or_used() -> TestResult
             [Effect::Probe(_)]
         ));
     }
+    Ok(())
+}
+
+#[test]
+fn claude_code_asks_before_using_a_paid_key_instead_of_the_plan() -> TestResult {
+    let mut app = app()?;
+    press(&mut app, KeyCode::Char('/'));
+    type_text(&mut app, "model");
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    type_text(&mut app, "claude code");
+    assert!(screen(&app, 100, 36)?.contains("with its own sign-in"));
+    let asked = press(&mut app, KeyCode::Enter);
+    assert!(matches!(
+        asked.as_slice(),
+        [Effect::Connect { key, .. }] if key.0.is_empty()
+    ));
+    let access = HostedProvider {
+        endpoint: Endpoint::try_from("https://claude.ai/code".to_owned())?,
+        server: ServerKind::ClaudeCode,
+        api_key_env: None,
+        stored_key: false,
+    };
+    let signed = |kind, label: &str| ModelList {
+        models: vec![RemoteModel {
+            id: "sonnet".into(),
+            name: None,
+            context_tokens: None,
+            max_output_tokens: None,
+            tools: Some(true),
+            price: Price::Unknown,
+        }],
+        fetched_at: 0,
+        sign_in: Some(protocol::AppSignIn {
+            kind,
+            label: label.into(),
+        }),
+    };
+    let key = signed(
+        protocol::SignIn::ApiKey,
+        "Claude Code is using an API key from ANTHROPIC_API_KEY",
+    );
+    app.update(Msg::Listed(Ok((access.clone(), key.clone()))));
+    let choice = screen(&app, 100, 36)?;
+    for said in [
+        "would not use your Claude plan",
+        "ANTHROPIC_API_KEY",
+        "Use my Claude plan instead",
+        "Use an API key anyway",
+    ] {
+        assert!(choice.contains(said), "{said}\n{choice}");
+    }
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
+    assert!(screen(&app, 100, 36)?.contains("claude auth login"));
+    assert!(matches!(
+        press(&mut app, KeyCode::Enter).as_slice(),
+        [Effect::Connect { .. }]
+    ));
+    app.update(Msg::Listed(Ok((access.clone(), key))));
+    press(&mut app, KeyCode::Down);
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
+    let chosen = press(&mut app, KeyCode::Enter);
+    let [Effect::Probe(model)] = chosen.as_slice() else {
+        return Err(format!("{chosen:?}").into());
+    };
+    assert!(model.validate().is_ok() && !model.is_local() && !model.uses_plan());
+    assert_eq!(
+        model.describe(),
+        "sonnet through Claude Code, on an API key"
+    );
+    app.update(Msg::Probed(Ok(protocol::ModelReport {
+        settings: model.clone(),
+        findings: vec![],
+    })));
+    let ready = screen(&app, 100, 36)?;
+    assert!(
+        ready.contains("an API key: you may pay for every reply")
+            && ready.contains("ask before changing a file"),
+        "{ready}"
+    );
+
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::F(5));
+    let plan = signed(protocol::SignIn::Plan, "Claude Code is on the pro plan");
+    app.update(Msg::Listed(Ok((access, plan))));
+    let models = screen(&app, 100, 36)?;
+    assert!(models.contains("which Claude Code model?"), "{models}");
     Ok(())
 }

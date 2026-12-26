@@ -54,6 +54,7 @@ pub(crate) async fn list(
     let list = ModelList {
         models: parse(&get(client, provider, key, path).await?),
         fetched_at: UNIX_EPOCH.elapsed().map_or(0, |t| t.as_millis() as u64),
+        sign_in: None,
     };
     if plan {
         return Ok(list);

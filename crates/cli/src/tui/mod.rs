@@ -673,7 +673,10 @@ async fn connect(
     };
     let endpoint = Endpoint::try_from(preset.endpoint.to_owned()).map_err(|e| invalid(e.into()))?;
     let typed = !key.0.trim().is_empty();
-    let stored = if typed {
+    let app = preset.app();
+    let stored = if app.is_some() {
+        false
+    } else if typed {
         let secret = Secret::new(key.0.trim().to_owned());
         credential::store(credential::PROGRAM, &endpoint, &secret)
             .await
@@ -686,12 +689,12 @@ async fn connect(
             Ok(Some(_))
         )
     };
-    let variable = (!stored)
+    let variable = (!stored && app.is_none())
         .then(|| EnvVarName::try_from(preset.variable.to_owned()))
         .transpose()
         .map_err(|e| invalid(e.into()))?;
     let access = HostedProvider {
-        server: crate::settings::kind_of(preset.endpoint),
+        server: app.unwrap_or_else(|| crate::settings::kind_of(preset.endpoint)),
         endpoint,
         api_key_env: variable,
         stored_key: stored,

@@ -1,6 +1,6 @@
 //! What local inference discovery and verification report.
 
-use crate::{Endpoint, EnvVarName, ModelSettings, ServerKind};
+use crate::{Endpoint, EnvVarName, ModelSettings, ServerKind, SignIn};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,4 +120,12 @@ pub struct ModelList {
     pub models: Vec<RemoteModel>,
     /// When the provider was last asked, in Unix milliseconds.
     pub fetched_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in: Option<AppSignIn>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppSignIn {
+    pub kind: SignIn,
+    pub label: String,
 }

@@ -13,7 +13,7 @@ use std::time::Duration;
 /// No model is given more than this, however much it reports.
 const CONTEXT_CEILING: u32 = 128_000;
 /// What a hosted model gets unless more is configured: every token of history is billed.
-const HOSTED_CONTEXT: u32 = 32_768;
+pub(super) const HOSTED_CONTEXT: u32 = 32_768;
 const REASONING_OUTPUT: u32 = 16_000;
 
 const DISCOVERY_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -170,7 +170,8 @@ pub async fn discover(client: &Client) -> Vec<LocalServer> {
             ServerKind::LmStudio
             | ServerKind::Generic
             | ServerKind::Anthropic
-            | ServerKind::Chatgpt => lm_studio_models(client, &endpoint).await,
+            | ServerKind::Chatgpt
+            | ServerKind::ClaudeCode => lm_studio_models(client, &endpoint).await,
         };
         // An unreachable port just means that server is not running.
         if let Ok(mut models) = listed {
@@ -301,6 +302,9 @@ pub async fn verify(
     key: Option<Secret>,
     data_dir: &std::path::Path,
 ) -> Result<ModelReport, ModelError> {
+    if settings.app().is_some() {
+        return super::app::verify(settings, data_dir).await;
+    }
     let mut settings = settings.clone();
     let ModelSettings::OpenaiCompatible {
         name,

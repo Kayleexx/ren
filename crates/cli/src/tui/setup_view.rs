@@ -9,7 +9,7 @@ use super::{
     },
     theme::{Figure, Theme, ends, fit, window, wrap},
 };
-use protocol::{ModelSettings, Price, RemoteModel, ServerKind};
+use protocol::{ModelSettings, Price, RemoteModel, ServerKind, SignIn};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout},
@@ -118,6 +118,11 @@ fn footer(setup: &Setup, theme: &Theme, width: u16, first: bool) -> Line<'static
         Step::Hosted { access, .. } if access.server == ServerKind::Chatgpt => (
             format!("type to search {sep} f5 refresh {sep} f8 sign out"),
             "enter choose",
+        ),
+        Step::Paid { how: true, .. } => ("esc back".to_owned(), "enter check again"),
+        Step::Paid { .. } => (
+            format!("{} select {sep} esc back", g.arrows),
+            "enter continue",
         ),
         Step::Plan { waiting: true, .. } => {
             (format!("c copy the sign-in link {sep} esc cancel"), "")
@@ -501,22 +506,67 @@ fn step_lines(
                 ));
             }
         }
+        Step::Paid {
+            access,
+            list,
+            index,
+            how,
+            ..
+        } => {
+            let now = list.sign_in.as_ref();
+            let paid_by = now.map_or("another paid service", |now| {
+                access.server.paid_by(now.kind)
+            });
+            heading(&mut lines, "this would not use your Claude plan");
+            lines.push(Line::default());
+            if let Some(now) = now {
+                lines.extend(text(&format!("{}.", now.label), theme.attention, width));
+                lines.push(Line::default());
+            }
+            if *how {
+                for step in [
+                    "Ren never changes how Claude Code signs in. To use your plan:",
+                    "1. Quit Ren and run `ren shutdown`.",
+                    "2. If ANTHROPIC_API_KEY is set, run `unset ANTHROPIC_API_KEY`.",
+                    "3. Run `claude auth login` and sign in with your Claude account.",
+                    "4. Start `ren` again from the same terminal.",
+                ] {
+                    lines.extend(text(step, Style::new(), width));
+                }
+            } else {
+                let paid = format!("Use {paid_by} anyway");
+                for (i, (title, about)) in [
+                    ("Use my Claude plan instead", "Shows how. Nothing is sent."),
+                    (paid.as_str(), "You may pay for every reply."),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    lines.extend(theme.choice(i == *index, title, about, width));
+                }
+            }
+        }
         Step::Connecting { provider } => {
             let name = PROVIDERS[*provider].name;
             heading(&mut lines, &format!("asking {name} for its models"));
         }
         Step::Hosted {
             provider,
+            access,
             list,
             filter,
             cost,
             index,
-            ..
         } => {
             let name = PROVIDERS[*provider].name;
             heading(&mut lines, &format!("which {name} model?"));
             lines.push(search_line(theme, filter));
-            let state = if list.models.iter().any(|m| m.price == Price::Plan) {
+            let state = if let Some(now) = &list.sign_in {
+                format!(
+                    "{}. To change that, use {name} itself, then press f5.",
+                    now.label
+                )
+            } else if list.models.iter().any(|m| m.price == Price::Plan) {
                 "the models your plan offers".to_owned()
             } else {
                 format!(
@@ -547,7 +597,12 @@ fn step_lines(
             for i in shown {
                 let model = matches[i];
                 let name = model.name.as_deref().unwrap_or(&model.id);
-                lines.extend(theme.choice(i == *index, name, &facts(model, g.sep), width));
+                lines.extend(theme.choice(
+                    i == *index,
+                    name,
+                    &facts(model, access.server, g.sep),
+                    width,
+                ));
             }
             if hidden > 0 {
                 let more = format!("{hidden} more {} {} to see", g.sep, g.arrows);
@@ -636,28 +691,31 @@ fn step_lines(
             };
             let (provider, privacy, memory) = if report.settings.is_local() {
                 (
-                    "a server on this machine",
+                    "a server on this machine".to_owned(),
                     "Prompts stay on this machine.",
                     "learns and dreams when idle, at no charge",
                 )
             } else if report.settings.uses_plan() {
                 (
-                    "your ChatGPT plan, within its limits",
+                    "your ChatGPT plan, within its limits".to_owned(),
                     "Prompts, history and files your agents read are sent to OpenAI.",
                     "no extra model calls until you turn learning on",
                 )
             } else {
                 (
-                    "a hosted server, which may charge you",
+                    runs_on(&report.settings),
                     "Prompts, history and files your agents read leave this machine.",
                     "no extra model calls until you turn learning on",
                 )
             };
             let rows = [
                 ("model", model.clone()),
-                ("runs on", provider.to_owned()),
+                ("runs on", provider),
                 ("workspace", theme.path(&app.directory)),
-                ("agents may", "read the workspace, not change it".to_owned()),
+                (
+                    "agents may",
+                    "read the workspace, and ask before changing a file".to_owned(),
+                ),
                 ("privacy", privacy.to_owned()),
                 ("memory", memory.to_owned()),
             ];
@@ -686,6 +744,23 @@ fn step_lines(
     lines
 }
 
+fn runs_on(model: &ModelSettings) -> String {
+    match model {
+        ModelSettings::OpenaiCompatible {
+            server,
+            sign_in: Some(kind),
+            ..
+        } if let Some(app) = server.app() => {
+            let cost = match kind {
+                SignIn::Plan => "replies count towards its limits, shared with your other use",
+                SignIn::ApiKey | SignIn::Other => "you may pay for every reply",
+            };
+            format!("{app}, on {}: {cost}", server.paid_by(*kind))
+        }
+        _ => "a hosted server, which may charge you".to_owned(),
+    }
+}
+
 fn search_line(theme: &Theme, filter: &str) -> Line<'static> {
     Line::styled(format!("search  {filter}_"), theme.accent)
 }
@@ -704,9 +779,9 @@ fn age(fetched_at: u64) -> String {
 }
 
 /// Price, context and tool support, saying so where the provider is silent.
-fn facts(model: &RemoteModel, sep: &str) -> String {
+fn facts(model: &RemoteModel, server: ServerKind, sep: &str) -> String {
     if model.price == Price::Plan {
-        return "part of your ChatGPT plan".to_owned();
+        return format!("part of {}", server.paid_by(SignIn::Plan));
     }
     let dollars = |micro: u64| micro as f64 / 1e6;
     let price = match model.price {

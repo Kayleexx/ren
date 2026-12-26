@@ -35,8 +35,8 @@ pub use id::{
 pub use input::{AgentName, MAX_PURPOSE_CHARS, MAX_TASK_BYTES, Purpose, TaskText};
 pub use kept::{Holding, KeptItem, KeptView};
 pub use local::{
-    Discovery, Download, Fit, HostedProvider, LocalModel, LocalServer, ModelList, ModelReport,
-    PlanView, Price, PullProgress, RemoteModel,
+    AppSignIn, Discovery, Download, Fit, HostedProvider, LocalModel, LocalServer, ModelList,
+    ModelReport, PlanView, Price, PullProgress, RemoteModel,
 };
 pub use memory::{
     Author, ConnectionClaim, ConnectionEvidence, ConnectionQuery, ConnectionsView, EntitiesView,
@@ -44,7 +44,7 @@ pub use memory::{
     MAX_TOPIC_CHARS, MAX_TOPICS, MemoryChange, MemoryDetail, MemoryDraft, MemoryEdit, MemoryKind,
     MemoryStatus, MemoryView, RevisionView, Urgency, UseView, topic,
 };
-pub use model::{Endpoint, EnvVarName, ModelName, ModelSettings, ServerKind};
+pub use model::{Endpoint, EnvVarName, ModelName, ModelSettings, ServerKind, SignIn};
 pub use objective::{
     Budget, HelperView, ModelSpend, ObjectiveAction, ObjectiveStop, ObjectiveView, Preset,
     RequirementState, RequirementView, Spent, Support,

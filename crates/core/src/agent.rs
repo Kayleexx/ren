@@ -10,7 +10,7 @@ use crate::{
     gate::ServerGates,
     harness::{Bypass, Held},
     live::Hub,
-    model::{MockModel, catalog, local, remote},
+    model::{MockModel, catalog, clear_app_folders, list_app, local, remote},
     resource::{self, Governor, Sample},
     scheduler::Registry,
     secret::Secret,
@@ -365,6 +365,7 @@ impl Runtime {
     ) -> Result<Self, StartError> {
         let shutdown = CancellationToken::new();
         let client = local::client()?;
+        clear_app_folders(&data_dir);
         let plan = Arc::new(ChatGpt::new(client.clone()).map_err(StartError::Plan)?);
         let runtime = Self {
             inner: Arc::new(Inner {
@@ -465,6 +466,13 @@ impl Runtime {
                 }
                 let offers = local::offers(&self.inner.client, &self.inner.data_dir).await;
                 Response::Discovered(offers)
+            }
+            Request::Models { provider, .. } if provider.server.app().is_some() => {
+                Response::Models(
+                    list_app(provider.server, &self.inner.data_dir)
+                        .await
+                        .map_err(|e| refuse(ErrorKind::ModelUnavailable, e.to_string()))?,
+                )
             }
             Request::Models { provider, refresh } => {
                 let unavailable = |e: String| refuse(ErrorKind::ModelUnavailable, e);
@@ -1237,6 +1245,10 @@ impl Runtime {
     fn price(&self, model: &protocol::ModelSettings) -> protocol::Price {
         match model {
             _ if model.uses_plan() => protocol::Price::Plan,
+            protocol::ModelSettings::OpenaiCompatible {
+                sign_in: Some(protocol::SignIn::Plan),
+                ..
+            } => protocol::Price::Plan,
             protocol::ModelSettings::OpenaiCompatible { endpoint, name, .. }
                 if !model.is_local() =>
             {
