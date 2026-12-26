@@ -785,7 +785,9 @@ impl Place {
     }
 
     fn remove(&self, name: &str) -> Result<(), String> {
-        unlinkat(&self.parent, name, AtFlags::empty()).map_err(refused)
+        unlinkat(&self.parent, name, AtFlags::empty())
+            .and_then(|()| fsync(&self.parent))
+            .map_err(refused)
     }
 
     fn fill(&self, name: &str, bytes: &[u8], like: Option<&Found>) -> Result<(), String> {
