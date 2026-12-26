@@ -368,7 +368,6 @@ fn memory_survives_a_killed_daemon_and_is_managed_from_the_command_line() -> Tes
     let first = requests.recv_timeout(DEADLINE)?;
     let system = first["messages"][0]["content"].as_str().ok_or("system")?;
     assert!(system.contains("Always answer briefly"), "{system}");
-    // Once switched on, it learns by itself afterwards, with no tools.
     let extraction = requests.recv_timeout(DEADLINE)?;
     assert!(extraction["tools"].is_null(), "{extraction}");
 

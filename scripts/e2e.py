@@ -420,6 +420,8 @@ def creatures_and_editing():
     ren("run", "kite", "gamma-question after the change")
     assert "Reports failures." in context_of("gamma-question after the change")
     switch("kite")
+    shows("answer-gamma")
+    keys("PageUp")
     shows("answer-alpha")
     restart()
     assert identity(agent("kite")) == identity(changed)

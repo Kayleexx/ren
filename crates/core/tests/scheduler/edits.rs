@@ -532,10 +532,8 @@ async fn a_goal_that_changes_what_it_read_finishes_and_its_result_holds() -> Tes
         .ok_or("a result that changed files redoes alone")?;
     assert!(auto.to_string().contains("changed files"), "{auto}");
     work.undo(run).await?;
-    let Response::Kept(views) = work.client.call(check()).await? else {
-        return Err("no answer".into());
-    };
-    assert_ne!(views[0].holding, Holding::Holds, "{views:?}");
+    let report = work.client.finished(run).await?;
+    assert_eq!(report.run.kept, None, "undone work is no longer watched");
     Ok(())
 }
 
