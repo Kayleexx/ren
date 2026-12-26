@@ -10,18 +10,14 @@ use protocol::{
 use std::fmt;
 
 /// The ways to start, as `(title, description)`.
-pub(super) const PLACES: [(&str, &str); 4] = [
+pub(super) const PLACES: [(&str, &str); 3] = [
     (
         "Use a local model",
         "Runs on this machine. No API key needed.",
     ),
     (
         "Connect a provider",
-        "Anthropic, OpenAI, Gemini and others, some with free models.",
-    ),
-    (
-        "Sign in with ChatGPT",
-        "Use your ChatGPT plan. No API key needed.",
+        "Your ChatGPT plan, Anthropic, OpenAI, Gemini and others.",
     ),
     (
         "Explore first",
@@ -548,10 +544,6 @@ impl Setup {
                     1 => Step::Providers {
                         filter: String::new(),
                         index: 0,
-                    },
-                    2 => match PROVIDERS.iter().position(|preset| preset.name == PLAN) {
-                        Some(provider) => plan_step(provider),
-                        None => return vec![],
                     },
                     _ => return vec![Effect::Later],
                 };

@@ -102,7 +102,7 @@ fn downloads_ask_first_can_be_cancelled_and_never_offer_what_cannot_run() -> Tes
     for _ in 0..3 {
         press(&mut app, KeyCode::Esc);
     }
-    for _ in 0..3 {
+    for _ in 0..2 {
         press(&mut app, KeyCode::Down);
     }
     assert!(matches!(
@@ -449,9 +449,11 @@ fn a_chatgpt_plan_is_joined_by_signing_in_and_named_on_every_screen() -> TestRes
     )));
     type_text(&mut app, "model");
     press(&mut app, KeyCode::Enter);
-    assert!(screen(&app, 100, 36)?.contains("Sign in with ChatGPT"));
+    assert!(!screen(&app, 100, 36)?.contains("Sign in with ChatGPT"));
     press(&mut app, KeyCode::Down);
-    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    assert!(screen(&app, 100, 36)?.contains("sign in and use your ChatGPT subscription"));
+    type_text(&mut app, "chatgpt");
     press(&mut app, KeyCode::Enter);
     let offer = screen(&app, 100, 36)?;
     assert!(offer.contains("never switches to a paid key"), "{offer}");

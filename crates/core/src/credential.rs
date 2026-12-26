@@ -16,6 +16,11 @@ pub enum CredentialError {
         "no keyring: install libsecret's `secret-tool`, or set the key in an environment variable"
     )]
     Missing,
+    #[error(
+        "no keyring is running, so nothing can be saved. Start yours, then try again: run \
+         `ksecretd &` for KDE, or `gnome-keyring-daemon --start` for GNOME"
+    )]
+    Stopped,
     #[error("the keyring did not answer: {0}")]
     Keyring(String),
 }
@@ -64,6 +69,14 @@ async fn finish(
         .map_err(failed)
 }
 
+fn refused(said: String) -> CredentialError {
+    if said.contains("not activatable") || said.contains("not provided by any .service files") {
+        CredentialError::Stopped
+    } else {
+        CredentialError::Keyring(said)
+    }
+}
+
 fn complaint(stderr: &[u8]) -> String {
     String::from_utf8_lossy(stderr)
         .chars()
@@ -82,7 +95,7 @@ pub async fn store(
     if output.status.success() {
         Ok(())
     } else {
-        Err(CredentialError::Keyring(complaint(&output.stderr)))
+        Err(refused(complaint(&output.stderr)))
     }
 }
 
@@ -96,7 +109,7 @@ pub async fn lookup(program: &str, endpoint: &Endpoint) -> Result<Option<Secret>
     // A missing item is a silent failure; anything said is a broken keyring.
     match complaint(&output.stderr) {
         said if said.is_empty() => Ok(None),
-        said => Err(CredentialError::Keyring(said)),
+        said => Err(refused(said)),
     }
 }
 
@@ -138,6 +151,30 @@ esac
             lookup("/nonexistent/secret-tool", &one).await,
             Err(CredentialError::Missing)
         ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_desktop_with_no_keyring_running_is_told_how_to_start_one() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let program = dir.path().join("keyring");
+        let one = Endpoint::try_from("https://one.example/v1".to_owned())?;
+        for said in [
+            "The name is not activatable",
+            "The name org.freedesktop.secrets was not provided by any .service files",
+        ] {
+            fs::write(
+                &program,
+                format!("#!/bin/sh\ncat > /dev/null\necho 'secret-tool: {said}' >&2\nexit 1\n"),
+            )?;
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o700))?;
+            let program = program.to_str().ok_or("path")?;
+            let looked = lookup(program, &one).await.err().ok_or("found")?;
+            let stored = store(program, &one, &Secret::new("sk-private".into())).await;
+            for error in [looked, stored.err().ok_or("stored")?] {
+                assert!(error.to_string().contains("ksecretd"), "{error}");
+            }
+        }
         Ok(())
     }
 }

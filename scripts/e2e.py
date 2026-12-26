@@ -941,10 +941,10 @@ def first_launch():
 def onboarding():
     with Fresh():
         first = first_launch()
-        for choice in ("Use a local model", "Connect a provider", "Sign in with ChatGPT", "Explore first"):
+        for choice in ("Use a local model", "Connect a provider", "Explore first"):
             assert choice in first, first
         assert "ren team" not in first
-        keys("Down", "Down", "Down")
+        keys("Down", "Down")
         enter()
         shows("no model yet")
         assert composer(screen())[0], "Main must be ready to talk without a model"
