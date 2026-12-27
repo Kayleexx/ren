@@ -257,7 +257,7 @@ async fn a_note_you_corrected_is_not_learned_again_when_an_older_request_finishe
 #[tokio::test]
 async fn a_note_learned_from_a_file_is_marked_as_soon_as_the_file_changes() -> TestResult {
     let script = json!([
-        { "seen": "proposed for review", "reply": reply("noted") },
+        { "seen": "tell them it waits for their yes", "reply": reply("noted") },
         { "seen": "Induction hob: 749", "reply": calls("remember",
             json!({ "kind": "fact", "content": "Induction hob price: 749 euro", "topics": [] })) },
         { "reply": calls("read_file", json!({ "path": "prices.md" })) }
@@ -267,7 +267,8 @@ async fn a_note_learned_from_a_file_is_marked_as_soon_as_the_file_changes() -> T
     std::fs::write(&prices, "Prices\nInduction hob: 749 euro\n")?;
     let client = fixture.start().await?;
     let run = client.submit("main", "note the hob price").await?;
-    client.finished(run).await?;
+    let report = client.finished(run).await?;
+    assert_eq!(report.run.result.as_deref(), Some("noted"), "{report:?}");
     let workspace = client.workspace;
     let list = || Request::Memories {
         workspace,

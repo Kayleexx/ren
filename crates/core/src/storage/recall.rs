@@ -554,7 +554,8 @@ impl Database {
                             (
                                 true,
                                 if review {
-                                    "proposed for review"
+                                    "proposed for review, not saved yet: it is not in the user's own words; \
+                                     tell them it waits for their yes in /memory"
                                 } else {
                                     "remembered"
                                 }

@@ -196,7 +196,7 @@ impl Tool {
                 json!(["query"]),
             ),
             Self::Remember => (
-                "Keep a lasting fact or method. No secrets or guesses.",
+                "Keep a fact in the user's words. No secrets or guesses.",
                 json!({ "content": { "type": "string" },
                         "kind": { "type": "string", "enum": ["fact", "method"] },
                         "topics": { "type": "array", "items": { "type": "string" } } }),
