@@ -8,12 +8,13 @@ Ren is written in Rust. It runs on Linux. It is early software: useful today, an
 
 ## What Ren does
 
-- **Keeps working.** A small background program (`rend`) does the work. Close the window and it carries on. If it is killed, unfinished tasks pick up where they stopped, without repeating steps already recorded.
+- **Keeps working.** A small background program (`rend`) does the work. Close the window and it carries on. If that program is killed, open Ren again (or press `ctrl+r`) and unfinished tasks carry on, without repeating steps already recorded.
 - **Gives you several agents.** `main` is there from the start. Make more, each with its own job.
 - **Remembers.** Facts, methods and past tasks, each with where it came from. You can search, correct and forget them.
 - **Learns only if you say so.** Turned on, it looks back over finished tasks and suggests what to remember. It is off at first and spends nothing until you turn it on.
-- **Finishes big jobs.** Give it a goal and a budget. It breaks the goal into requirements, uses helpers, and only says "done" when each one is backed by evidence.
+- **Finishes big jobs.** Give it a goal and a budget. It breaks the goal into parts, uses helpers, and says which parts have something to show for them and which were not checked.
 - **Asks before acting.** Permissions are set per agent and per tool.
+- **Runs your tests on its changes,** if you give it a test command. It is off until you do.
 - **Redoes only what went stale.** If a file or note a task relied on changes before the answer is accepted, the affected steps run again.
 - **Tells you when a finished answer stops being true.** It notices by itself when a file or web page the answer relied on changes, without using a model. One key redoes it, or it can redo itself.
 - **Looks things up on the web** when you give it a link, or when you have told it which search service to use.
@@ -21,7 +22,7 @@ Ren is written in Rust. It runs on Linux. It is early software: useful today, an
 
 ### What it cannot do yet
 
-Agents can read your project and web pages, and create or edit files in your project after you agree. They **cannot** delete or rename files, run commands, log in to sites or fill in forms. There is no HTTP API or SDK yet.
+Agents can read your project and web pages, and create or edit files in your project after you agree. They **cannot** delete or rename files, run commands, log in to sites or fill in forms. The one command Ren runs for a task is the test command you chose yourself. There is no HTTP API or SDK yet.
 
 ## Install
 
@@ -92,6 +93,36 @@ If you send a message while a task is working, it waits its turn. To get an answ
 On the task page, `alt+p` pauses or resumes, `alt+r` doubles the budget, `alt+e` changes the goal, `alt+s` stops it and `alt+y` confirms the result. Changing one part keeps the work done on the others.
 
 It stops and asks you when it is finished, out of budget or time, waiting for permission, or no longer making progress. With a model on this computer, the limits can rise up to four times while parts keep getting finished. A budget counts words read and written, not money. The card shows an estimate of the most it can cost only when your provider publishes the price.
+
+### Check its changes with your tests
+
+Open `/settings`, choose **test check** and type the one command that tests this project, such as `python3 -m unittest` or `cargo test`. It is off until you do, and only you can change it.
+
+From then on, a task that changes files works like this:
+
+1. Before the first change, Ren runs your command once, so tests that were already failing are not blamed on the agent.
+2. When the agent says it has finished, Ren runs it again.
+3. If something newly fails, Ren sends the real output back to the agent, at most two times (once if only old failures remain).
+
+The task then ends with one of these:
+
+- **Finished**, your command **passed**, with how many tests ran. It says nothing about what your tests do not cover.
+- **Not working yet**: the command still fails.
+- **Finished, not checked**: the command could not run, ran no tests, ran fewer tests than before, or the task changed the tests themselves. Ren names the changed tests so you can read them.
+
+You also see which files changed, and **Undo its changes**.
+
+The command runs in a closed box made with [bubblewrap](https://github.com/containers/bubblewrap):
+
+- No network, and no home folder.
+- It sees your project, but whatever it writes is thrown away afterwards.
+- It can use programs installed for the whole computer, and Rust from your home folder. Tools installed only in your home folder in other ways, such as with `nvm` or `pyenv`, are not there, and the result is **not checked**. Anything your tests download must already be on disk.
+- Files that look like they hold passwords or keys, such as `.env`, read as empty.
+- It stops after 10 minutes, after writing about 4 GB, and is limited to 512 processes. A 4 GB memory limit applies only when systemd can set one for your user; otherwise there is none.
+
+It needs **bubblewrap 0.11 or newer** and a system that lets ordinary users make sandboxes. Ubuntu 24.04 and Debian 12 ship an older version, and Ubuntu 24.04 also blocks such sandboxes by default. When the box cannot be made, Ren does not run your command at all and says **not checked**.
+
+A pass means your command succeeded, not that the change is right. The code under test is the agent's, so code written to fake a result could fool it. Read the change.
 
 ### Check that an answer still holds
 
@@ -167,7 +198,7 @@ Open **Activity** (or press `ctrl+l` from a chat).
 - `alt+u` carries on a task that failed or was stopped.
 - `alt+x` deletes a finished task for good, after asking: what you asked, the answer, its steps and helpers, and notes that came only from it. Ren then makes a new backup without it and removes the older ones. If that fails, Ren tells you and tries again later. Your project files stay as they are. An online model may keep its own copy.
 
-A task ends with one clear line: **Done**, **Undone**, **Stopped** or **It did not finish**, and which files changed.
+A task ends with one clear line, such as **Answered**, **Finished, not checked**, **Not working yet**, **Stuck**, **Nothing changed**, **Stopped** or **Undone**, with which files changed. Without a test command, Ren does not check that a change works.
 
 ### Memory
 
@@ -264,6 +295,7 @@ Once an hour, if something changed, Ren also saves a backup there. It checks eac
 - File search skips what `.gitignore` excludes, covers up to 200,000 files and stops after 8 seconds.
 - Memory search matches words, not meaning.
 - Ren does not check facts. Answers are only as good as the model.
+- The test check runs one command per project. It cannot install anything.
 - A note in your own words is not proven true, and a reworded copy of a rejected note can be suggested again.
 - Files read by searching are not rechecked for notes, only files read directly.
 - A rule is an instruction the model can ignore. Use permissions for anything that must not happen.

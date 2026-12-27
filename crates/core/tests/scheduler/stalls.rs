@@ -376,7 +376,7 @@ async fn a_failed_check_says_what_was_wrong_and_a_correction_is_accepted() -> Te
 #[tokio::test]
 async fn an_objective_cannot_finish_on_evidence_whose_permission_was_withdrawn() -> TestResult {
     let script = json!([
-        { "contains": "r1 [done, evidenced]", "reply": calls("delegate", json!({ "agent": "main", "task": "x" })) },
+        { "contains": "r1 [done, evidenced]", "reply": calls("delegate", json!({ "agent": "sora", "task": "x" })) },
         { "contains": "r1 [pending", "seen": "heliotrope", "reply": call("p2", "progress",
             json!({ "updates": [{ "id": "r1", "state": "done", "evidence": ["c1"] }] })) },
         { "contains": "r1 [pending", "reply": call("c1", "read_file", json!({ "path": "note.txt" })) },
@@ -386,6 +386,7 @@ async fn an_objective_cannot_finish_on_evidence_whose_permission_was_withdrawn()
     ]);
     let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
     let client = fixture.start().await?;
+    client.agent("sora").await?;
     client.permit("main", "delegate", Permission::Ask).await?;
     let run = client.start("main", "find it", Some(budget())).await?;
     let support = |r: &RunReport| {
@@ -438,7 +439,7 @@ async fn a_helper_report_stops_counting_when_its_helper_loses_the_permission_beh
         { "contains": "r1 [done, evidenced]", "seen": "denied", "reply": reply("wrongly accepted") },
         { "contains": "look inside", "reply": call("h1", "read_file", json!({ "path": "note.txt" })) },
         { "role": "tool", "contains": "heliotrope", "reply": reply("inside: heliotrope") },
-        { "contains": "r1 [done, evidenced]", "reply": calls("delegate", json!({ "agent": "main", "task": "x" })) },
+        { "contains": "r1 [done, evidenced]", "reply": calls("delegate", json!({ "agent": "sora", "task": "x" })) },
         { "contains": "r1 [pending", "seen": "inside: heliotrope", "reply": call("p2", "progress",
             json!({ "updates": [{ "id": "r1", "state": "done", "evidence": ["h1", "d1"] }] })) },
         { "contains": "Helpers still working", "reply": reply("waiting") },

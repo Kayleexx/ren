@@ -282,7 +282,12 @@ impl Harness<'_> {
         let gates = self
             .read(execution, move |db, e| {
                 let on = bypass.is_on(e.session);
-                requests.iter_mut().for_each(|request| request.bypass = on);
+                for request in &mut requests {
+                    request.bypass = on;
+                    if request.refusal.is_none() && request.tool == Some(Tool::Delegate.name()) {
+                        request.refusal = db.unaskable(e, &request.call)?;
+                    }
+                }
                 db.admit(e, invocation, requests, MAX_REPEATS)
             })
             .await?;

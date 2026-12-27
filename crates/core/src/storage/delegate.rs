@@ -8,7 +8,10 @@ use super::{
     parse_id,
     policy::permission_of,
 };
-use crate::tool::{Delegation, Tool};
+use crate::{
+    model::ToolCall,
+    tool::{self, Delegation, Tool},
+};
 use protocol::{
     AgentId, AgentName, ErrorKind, EventKind, MessageId, ModelSettings, OperationId, Permission,
     RequestId, RunId, SessionId, TaskId, TaskText, WorkspaceId,
@@ -19,6 +22,20 @@ use rusqlite::{OptionalExtension, params};
 /// A user's task may delegate, and what it delegates may delegate once more.
 pub const MAX_DEPTH: u32 = 2;
 pub const MAX_CHILDREN: u32 = 4;
+
+fn nobody(wanted: &str, allowed: &[AgentName]) -> String {
+    let names: Vec<&str> = allowed.iter().take(8).map(AgentName::as_str).collect();
+    let instead = if names.is_empty() {
+        "nobody can be asked here".to_owned()
+    } else {
+        format!("you can ask: {}", names.join(", "))
+    };
+    let wanted: String = wanted.chars().take(64).collect();
+    format!(
+        "there is no agent you can ask named `{wanted}`; {instead}. Do the work with your own \
+         tools if none fits"
+    )
+}
 
 impl Database {
     /// Other agents this run could hand work to: none that is already waiting on it, which
@@ -52,6 +69,20 @@ impl Database {
             .collect()
     }
 
+    pub fn unaskable(
+        &self,
+        execution: &Execution,
+        call: &ToolCall,
+    ) -> Result<Option<String>, StorageError> {
+        let wanted = match tool::delegation(call) {
+            Ok(wanted) => wanted,
+            Err(error) => return Ok(Some(error)),
+        };
+        let allowed = self.delegates(execution)?;
+        let known = |name: &AgentName| name.as_str().eq_ignore_ascii_case(&wanted.agent);
+        Ok((!allowed.iter().any(known)).then(|| nobody(&wanted.agent, &allowed)))
+    }
+
     /// Queues the child once, however often the same operation is retried. The inner error is a
     /// refusal the model is told about.
     pub fn delegate(
@@ -63,13 +94,11 @@ impl Database {
         let (agent, task) = (request.agent.as_str(), request.task.as_str());
         let allowed = self.delegates(execution)?;
         let Some(agent) = allowed
-            .into_iter()
+            .iter()
             .find(|name| name.as_str().eq_ignore_ascii_case(agent))
+            .cloned()
         else {
-            return Ok(Err(format!(
-                "cannot delegate to `{agent}`: it is unknown, already waiting on this task, \
-                 or delegation is nested too deeply"
-            )));
+            return Ok(Err(nobody(agent, &allowed)));
         };
         let Ok(task) = TaskText::try_from(task.to_owned()) else {
             return Ok(Err("the delegated task is empty or too long".to_owned()));
