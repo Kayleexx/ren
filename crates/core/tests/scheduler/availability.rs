@@ -397,3 +397,25 @@ async fn a_queued_message_can_be_moved_ahead_and_is_told_about_the_paused_work()
     client.finished(long).await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn an_agent_that_does_not_exist_is_turned_down_without_asking_the_user() -> TestResult {
+    let script = json!([
+        { "role": "tool", "contains": "there is no agent you can ask named `shell`",
+          "reply": reply("did it myself") },
+        { "role": "tool", "contains": "sora", "reply": reply("asked anyway") },
+        { "role": "user", "reply": calls("delegate", json!({ "agent": "shell", "task": "ls" })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    client.agent("sora").await?;
+    let run = client.submit("main", "list the files").await?;
+    let report = client
+        .until(run, |r| {
+            r.run.status == RunState::Completed || !r.approvals.is_empty()
+        })
+        .await?;
+    assert!(report.approvals.is_empty(), "{report:?}");
+    assert_eq!(report.run.result.as_deref(), Some("did it myself"));
+    Ok(())
+}
