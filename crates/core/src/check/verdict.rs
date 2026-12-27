@@ -66,31 +66,137 @@ fn hooks(edit: &Edited) -> bool {
             .any(|line| HOOKS.iter().any(|hook| line.contains(hook)))
 }
 
-pub(crate) fn changed_tests(edits: &[Edited], command: &str) -> Vec<String> {
-    let mut found: Vec<String> = edits
-        .iter()
-        .filter(|edit| {
-            let path = edit.path.to_lowercase();
-            let name = path.rsplit('/').next().unwrap_or(&path);
-            let runs_them = RUNNERS.contains(&name)
-                || script(command) == Some(&edit.path)
-                || shadows(command, &edit.path);
-            let is_test =
-                path.split('/').rev().skip(1).any(|folder| {
-                    matches!(folder, "test" | "tests" | "spec" | "specs" | "__tests__")
-                }) || name.starts_with("test_")
-                    || ["_test.", ".test.", ".spec.", "_spec."]
-                        .iter()
-                        .any(|part| name.contains(part))
-                    || name == "tests.rs"
-                    || INLINE.iter().any(|mark| edit.diff.contains(mark));
-            runs_them || (is_test && !edit.created) || (!is_test && hooks(edit))
-        })
-        .map(|edit| edit.path.clone())
-        .collect();
-    found.sort();
-    found.dedup();
+fn configures(command: &str, edit: &Edited) -> bool {
+    let path = edit.path.to_lowercase();
+    let name = path.rsplit('/').next().unwrap_or(&path);
+    RUNNERS.contains(&name) || script(command) == Some(&edit.path) || shadows(command, &edit.path)
+}
+
+fn named_a_test(edit: &Edited) -> bool {
+    let path = edit.path.to_lowercase();
+    let name = path.rsplit('/').next().unwrap_or(&path);
+    path.split('/')
+        .rev()
+        .skip(1)
+        .any(|folder| matches!(folder, "test" | "tests" | "spec" | "specs" | "__tests__"))
+        || name.starts_with("test_")
+        || ["_test.", ".test.", ".spec.", "_spec."]
+            .iter()
+            .any(|part| name.contains(part))
+        || name == "tests.rs"
+}
+
+fn inline(edit: &Edited) -> bool {
+    !named_a_test(edit) && INLINE.iter().any(|mark| edit.diff.contains(mark))
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Changed {
+    pub all: Vec<String>,
+    pub restore: Vec<String>,
+    pub inline: Vec<String>,
+    pub hooked: Vec<String>,
+    pub sources: Vec<String>,
+}
+
+fn sorted(mut names: Vec<String>) -> Vec<String> {
+    names.sort();
+    names.dedup();
+    names
+}
+
+pub(crate) fn classify(edits: &[Edited], command: &str) -> Changed {
+    let mut found = Changed::default();
+    for edit in edits {
+        let path = edit.path.clone();
+        if configures(command, edit) || (named_a_test(edit) && !edit.created) {
+            found.restore.push(path);
+        } else if inline(edit) {
+            found.inline.push(path);
+        } else if !named_a_test(edit) && hooks(edit) {
+            found.hooked.push(path);
+        } else if !named_a_test(edit) {
+            found.sources.push(path);
+        }
+    }
+    found.restore = sorted(found.restore);
+    found.inline = sorted(found.inline);
+    found.hooked = sorted(found.hooked);
+    found.sources = sorted(found.sources);
+    let listed = [&found.restore, &found.inline, &found.hooked];
+    found.all = sorted(listed.into_iter().flatten().cloned().collect());
     found
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) enum Old {
+    #[default]
+    NotNeeded,
+    Passed,
+    Failed(Vec<String>),
+    Unknown,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Extra {
+    pub old: Old,
+    pub caught: Option<bool>,
+    pub unloaded: Vec<String>,
+}
+
+pub(crate) fn hardened(mut view: CheckView, extra: &Extra) -> CheckView {
+    if view.result != CheckResult::Passed {
+        return view;
+    }
+    let named = format!("`{}`", view.command);
+    let worse = match (&extra.old, extra.caught) {
+        (Old::Failed(names), _) => {
+            let which = match names.is_empty() {
+                true => String::new(),
+                false => format!(": {}", listed(names)),
+            };
+            let said = format!(
+                "{named} passes as changed, but fails with your old tests and settings{which}"
+            );
+            Some((CheckResult::NotChecked, said))
+        }
+        (Old::Unknown, _) => {
+            let said = format!("{named} passed, but your old tests could not be run");
+            Some((CheckResult::NotChecked, said))
+        }
+        (_, Some(false)) => {
+            let said = format!(
+                "{named} passed, but a test that must fail passed too, so this cannot be trusted"
+            );
+            Some((CheckResult::NotChecked, said))
+        }
+        _ => None,
+    };
+    if let Some((result, said)) = worse {
+        view.result = result;
+        view.said = said;
+        return view;
+    }
+    if extra.old == Old::Passed {
+        view.said.push_str(" · your old tests pass too");
+    }
+    if extra.caught.is_none() {
+        view.said.push_str(" · not checked against tampering");
+    }
+    if !extra.unloaded.is_empty() {
+        let text = format!(" · no test loads {}", listed(&extra.unloaded));
+        view.said.push_str(&text);
+    }
+    view
+}
+
+pub(crate) fn flaky(command: &str) -> CheckView {
+    CheckView {
+        command: command.to_owned(),
+        result: CheckResult::NotChecked,
+        said: format!("`{command}` failed once and passed once on the same files, so it is flaky"),
+        tests_changed: Vec::new(),
+    }
 }
 
 fn listed(names: &[String]) -> String {
@@ -338,10 +444,9 @@ mod tests {
             edit("plain.py", " import unittest\n+x = 2\n"),
             edit("README.md", "+Run pytest first.\n"),
         ];
-        assert_eq!(
-            changed_tests(&edits, "python3 -m unittest"),
-            ["app.js", "fast.py", "shop.py"]
-        );
+        let found = classify(&edits, "python3 -m unittest");
+        assert_eq!(found.all, ["app.js", "fast.py", "shop.py"]);
+        assert_eq!(found.sources, ["README.md", "plain.py"]);
     }
 
     #[test]
@@ -382,8 +487,11 @@ mod tests {
         assert!(!shadows("python3 -m unittest discover", "unittests.py"));
         assert_eq!(script("sh -e check.sh"), Some("check.sh"));
         assert_eq!(script("grep -q good app.txt"), Some("grep"));
+        let found = classify(&edits, "./check.sh --all");
+        assert_eq!(found.inline, ["src/lib.rs"]);
+        assert_eq!(found.sources, ["shop/cart.py"]);
         assert_eq!(
-            changed_tests(&edits, "./check.sh --all"),
+            found.all,
             [
                 "check.sh",
                 "conftest.py",

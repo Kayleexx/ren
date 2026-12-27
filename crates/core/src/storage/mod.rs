@@ -35,6 +35,7 @@ mod policy;
 mod progress;
 mod recall;
 mod redo;
+pub(crate) use check::Due;
 pub use redo::Redo;
 mod repair;
 mod replies;

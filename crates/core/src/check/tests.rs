@@ -32,6 +32,7 @@ impl Fixture {
             project: &self.project,
             data_dir: self.data.path(),
             home: Some(self.home.path()),
+            overrides: &[],
         };
         run(command, place, limits).await
     }
@@ -216,5 +217,26 @@ async fn a_file_saved_while_it_runs_throws_the_result_away() -> Outcome {
     let ran = fixture.run("sleep 2", quick()).await;
     saver.await??;
     assert!(ran.disturbed, "{ran:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn without_overlays_a_copy_is_used_and_the_project_stays_as_it_was() -> Outcome {
+    if !sandbox_works().await? {
+        return Ok(());
+    }
+    let fixture = Fixture::new()?;
+    fs::write(fixture.project.join("api_token.txt"), "token-secret")?;
+    for copy in [false, true] {
+        let limits = Limits { copy, ..quick() };
+        let command = "cat app.txt .env api_token.txt; echo changed > app.txt";
+        let ran = fixture.run(command, limits).await;
+        assert_eq!(ran.code, Some(0), "{copy}: {ran:?}");
+        assert!(ran.output.contains("original"), "{copy}: {}", ran.output);
+        assert!(!ran.output.contains("secret"), "{copy}: {}", ran.output);
+        let kept = fs::read_to_string(fixture.project.join("app.txt"))?;
+        assert_eq!(kept, "original");
+        assert_eq!(fixture.leftovers(), 0);
+    }
     Ok(())
 }

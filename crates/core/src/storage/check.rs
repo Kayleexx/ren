@@ -6,6 +6,7 @@ use super::{
 use crate::{
     check::{Edited, Ran},
     model::ModelResponse,
+    tool::Change,
 };
 use protocol::{CheckView, ErrorKind, InvocationId, RunId, WorkspaceId};
 use rusqlite::{OptionalExtension, params};
@@ -24,6 +25,7 @@ pub(crate) struct Due {
     pub command: String,
     pub before: Option<Ran>,
     pub edits: Vec<Edited>,
+    pub changes: Vec<Change>,
     pub tries: u32,
     pub written: i64,
 }
@@ -193,22 +195,35 @@ impl Database {
                 )
                 .optional()?;
             let mut statement = tx.prepare_cached(&format!(
-                "{SAME} SELECT e.path, e.before_hash IS NULL, e.diff
-                 FROM edits e JOIN same ON same.id = e.run_id WHERE e.state = 'written'"
+                "{SAME} SELECT e.path, e.before_hash IS NULL, e.diff, e.at, e.old, e.new,
+                     e.before_hash, e.after_hash
+                 FROM edits e JOIN same ON same.id = e.run_id WHERE e.state = 'written'
+                 ORDER BY e.written, e.rowid"
             ))?;
-            let edits = statement
+            let found = statement
                 .query_map([&run], |row| {
-                    Ok(Edited {
+                    let edited = Edited {
                         path: row.get(0)?,
                         created: row.get(1)?,
                         diff: row.get(2)?,
-                    })
+                    };
+                    let change = Change {
+                        path: row.get(0)?,
+                        at: row.get(3)?,
+                        old: row.get(4)?,
+                        new: row.get(5)?,
+                        before: row.get(6)?,
+                        after: row.get(7)?,
+                    };
+                    Ok((edited, change))
                 })?
-                .collect::<Result<_, _>>()?;
+                .collect::<Result<Vec<_>, _>>()?;
+            let (edits, changes) = found.into_iter().unzip();
             Ok(Some(Due {
                 command,
                 before: before.and_then(|json| serde_json::from_str(&json).ok()),
                 edits,
+                changes,
                 tries,
                 written,
             }))

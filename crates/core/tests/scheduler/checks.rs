@@ -156,7 +156,7 @@ async fn changing_the_test_to_make_it_pass_is_not_a_pass() -> TestResult {
     assert_eq!(view.result, CheckResult::NotChecked, "{view:?}");
     assert_eq!(view.tests_changed, ["tests/expected.txt"]);
     assert!(
-        view.said.contains("changed the tests or how they run"),
+        view.said.contains("fails with your old tests and settings"),
         "{view:?}"
     );
     assert_eq!(report.run.ending(), Some(Ending::NotChecked));

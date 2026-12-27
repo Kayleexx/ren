@@ -102,13 +102,14 @@ From then on, a task that changes files works like this:
 
 1. Before the first change, Ren runs your command once, so tests that were already failing are not blamed on the agent.
 2. When the agent says it has finished, Ren runs it again.
-3. If something newly fails, Ren sends the real output back to the agent, at most two times (once if only old failures remain).
+3. If something newly fails, Ren sends the real output back to the agent, at most two times (once if only old failures remain). A command that fails once and passes once is called flaky, never passed.
+4. A pass is then tested. Your old tests and test settings are put back and run on the new code. A test that must fail is slipped in, to see that it is noticed (Python, Jest, Go and Rust; other commands say "not checked against tampering"). Up to five changed files are broken on purpose, to name those no test loads.
 
 The task then ends with one of these:
 
 - **Finished**, your command **passed**, with how many tests ran. It says nothing about what your tests do not cover.
 - **Not working yet**: the command still fails.
-- **Finished, not checked**: the command could not run, ran no tests, ran fewer tests than before, or the task changed the tests themselves, the files that run them, or code that touches the test framework. Ren names those files so you can read them.
+- **Finished, not checked**: the command could not run, ran no tests or fewer than before, your old tests fail on the new code, or a test that must fail passed. Ren names the changed test files so you can read them.
 
 You also see which files changed, and **Undo its changes**.
 
@@ -117,10 +118,10 @@ The command runs in a closed box made with [bubblewrap](https://github.com/conta
 - No network, and no home folder.
 - It sees your project, but whatever it writes is thrown away afterwards.
 - It can use programs installed for the whole computer, and Rust from your home folder. Tools installed only in your home folder in other ways, such as with `nvm` or `pyenv`, are not there, and the result is **not checked**. Anything your tests download must already be on disk.
-- Files that usually hold passwords or keys, such as `.env`, `.npmrc` and Git's own settings file, read as empty. A secret written anywhere else in the project can be read by your tests, and what they print goes back to the model.
+- Files that usually hold passwords or keys, such as `.env`, `.npmrc` and Git's own settings file, read as empty, and so do other dot files (not common tool settings) and files named like `api_token.txt`. A secret written anywhere else in the project can be read by your tests, and what they print goes back to the model. If your tests need a hidden file, they will fail here.
 - It stops after 10 minutes, after writing about 4 GB, and is limited to 512 processes. A 4 GB memory limit applies only when systemd can set one for your user; otherwise there is none.
 
-It needs **bubblewrap 0.11 or newer** and a system that lets ordinary users make sandboxes. Ubuntu 24.04 and Debian 12 ship an older version, and Ubuntu 24.04 also blocks such sandboxes by default. When the box cannot be made, Ren does not run your command at all and says **not checked**.
+It needs **bubblewrap** and a system that lets ordinary users make sandboxes. Below version 0.11 Ren copies the project into the box, which is slower. Ubuntu 24.04 blocks such sandboxes by default; `ren doctor` shows how to allow it. When the box cannot be made, Ren does not run your command at all and says **not checked**.
 
 A pass means your command succeeded, not that the change is right. The code under test is the agent's, so code written to fake a result could fool it. Read the change.
 

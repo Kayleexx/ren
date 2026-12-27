@@ -237,7 +237,7 @@ impl Change {
         self.splice(was, &self.old, &self.new)
     }
 
-    fn undone(&self, now: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    pub(crate) fn undone(&self, now: &[u8]) -> Result<Option<Vec<u8>>, String> {
         let Some(before) = &self.before else {
             return Ok(None);
         };

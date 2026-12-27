@@ -1,10 +1,15 @@
+mod hide;
 mod parse;
+mod tamper;
 mod verdict;
 
 #[cfg(test)]
 mod tests;
 
-pub(crate) use verdict::{Edited, changed_tests, feedback, retries, verdict};
+pub(crate) use tamper::{PROBES, breaking, canaries, caught, framework};
+pub(crate) use verdict::{
+    Edited, Extra, Old, classify, feedback, flaky, hardened, retries, verdict,
+};
 
 use crate::{
     model::app::Group,
@@ -16,13 +21,14 @@ use std::{
     fs,
     hash::{DefaultHasher, Hash, Hasher},
     os::unix::fs::{DirBuilderExt, PermissionsExt},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::Stdio,
     time::Duration,
 };
 use tokio::{
     io::AsyncReadExt,
     process::Command,
+    sync::OnceCell,
     time::{self, Instant},
 };
 
@@ -44,6 +50,7 @@ pub(crate) struct Limits {
     pub time: Duration,
     pub processes: u32,
     pub written: u64,
+    pub copy: bool,
 }
 
 impl Default for Limits {
@@ -52,6 +59,7 @@ impl Default for Limits {
             time: Duration::from_secs(10 * 60),
             processes: 512,
             written: 4 * GIB,
+            copy: false,
         }
     }
 }
@@ -83,6 +91,7 @@ pub(crate) struct Place<'a> {
     pub project: &'a Path,
     pub data_dir: &'a Path,
     pub home: Option<&'a Path>,
+    pub overrides: &'a [(String, Vec<u8>)],
 }
 
 pub(crate) fn clear(data_dir: &Path) {
@@ -116,14 +125,40 @@ async fn attempt(command: &str, place: Place<'_>, limits: Limits) -> Result<Ran,
     }
     let scratch = Scratch::new(&data)?;
     let before = survey(&project).await?;
+    let copy = limits.copy || !overlays().await;
+    let shown = if copy {
+        let shown = scratch.0.join("copy");
+        duplicate(&project, &shown, limits.time).await?;
+        Some(shown)
+    } else {
+        None
+    };
+    let mut replaced = Vec::new();
+    for (place, (path, content)) in place.overrides.iter().enumerate() {
+        let path = Path::new(path);
+        if !path.components().all(|c| matches!(c, Component::Normal(_))) {
+            return Err("a file to check lies outside the project".to_owned());
+        }
+        let written = match &shown {
+            Some(shown) => shown.join(path),
+            None => {
+                let held = scratch.0.join(format!("replaced-{place}"));
+                replaced.push((held.clone(), project.join(path)));
+                held
+            }
+        };
+        fs::write(written, content).map_err(|_| "a file could not be set up".to_owned())?;
+    }
     let mut arguments = limiter().await;
     arguments.push(BWRAP.into());
-    arguments.extend(sandbox(
-        &project,
-        &scratch,
-        home.as_deref(),
-        &before.secrets,
-    ));
+    arguments.extend(sandbox(&Boxed {
+        project: &project,
+        copy: shown.as_deref(),
+        scratch: &scratch,
+        home: home.as_deref(),
+        secrets: &before.secrets,
+        replaced: &replaced,
+    }));
     let script = format!(
         "ulimit -u {} -c 0 -f {} || exit 125\nprintf '{}'\nexec /bin/sh -c \"$1\" 2>&1",
         limits.processes,
@@ -134,6 +169,39 @@ async fn attempt(command: &str, place: Place<'_>, limits: Limits) -> Result<Ran,
     let mut ran = drive(arguments, &scratch.0, limits).await?;
     ran.disturbed = survey(&project).await?.mark != before.mark;
     Ok(ran)
+}
+
+async fn overlays() -> bool {
+    static FOUND: OnceCell<bool> = OnceCell::const_new();
+    *FOUND
+        .get_or_init(|| async {
+            let said = Command::new(BWRAP).arg("--version").output().await;
+            said.is_ok_and(|said| {
+                let text = String::from_utf8_lossy(&said.stdout);
+                let version = text.split_whitespace().nth(1).unwrap_or_default();
+                let mut parts = version.split('.').map(|part| part.parse().unwrap_or(0));
+                let found: (u32, u32) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+                found >= (0, 11)
+            })
+        })
+        .await
+}
+
+async fn duplicate(project: &Path, into: &Path, time: Duration) -> Result<(), String> {
+    let failed = || "the project could not be copied into the sandbox".to_owned();
+    let copying = Command::new("/usr/bin/cp")
+        .args(["-a", "--reflink=auto", "--"])
+        .arg(project)
+        .arg(into)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .status();
+    match time::timeout(time, copying).await {
+        Ok(Ok(status)) if status.success() => Ok(()),
+        _ => Err(failed()),
+    }
 }
 
 async fn limiter() -> Vec<OsString> {
@@ -166,12 +234,24 @@ async fn limiter() -> Vec<OsString> {
     [SCOPE].iter().chain(&flags).map(OsString::from).collect()
 }
 
-fn sandbox(
-    project: &Path,
-    scratch: &Scratch,
-    home: Option<&Path>,
-    secrets: &[PathBuf],
-) -> Vec<OsString> {
+struct Boxed<'a> {
+    project: &'a Path,
+    copy: Option<&'a Path>,
+    scratch: &'a Scratch,
+    home: Option<&'a Path>,
+    secrets: &'a [PathBuf],
+    replaced: &'a [(PathBuf, PathBuf)],
+}
+
+fn sandbox(boxed: &Boxed<'_>) -> Vec<OsString> {
+    let Boxed {
+        project,
+        copy,
+        scratch,
+        home,
+        secrets,
+        replaced,
+    } = *boxed;
     let mut arguments: Vec<OsString> = Vec::new();
     let mut add = |parts: &[&std::ffi::OsStr]| {
         arguments.extend(parts.iter().map(|part| part.to_os_string()));
@@ -230,7 +310,9 @@ fn sandbox(
             add(&[set, "CARGO_HOME".as_ref(), cargo.as_os_str()]);
             add(&[set, "CARGO_NET_OFFLINE".as_ref(), "true".as_ref()]);
             for kept in [cargo.join("registry"), cargo.join("git")] {
-                if kept.is_dir() {
+                if kept.is_dir() && copy.is_some() {
+                    add(&["--ro-bind".as_ref(), kept.as_os_str(), kept.as_os_str()]);
+                } else if kept.is_dir() {
                     add(&["--overlay-src".as_ref(), kept.as_os_str()]);
                     add(&["--tmp-overlay".as_ref(), kept.as_os_str()]);
                 }
@@ -242,16 +324,23 @@ fn sandbox(
         }
     }
     add(&[set, "PATH".as_ref(), path.as_os_str()]);
-    add(&["--overlay-src".as_ref(), project.as_os_str()]);
-    add(&[
-        "--overlay".as_ref(),
-        scratch.0.join("upper").as_os_str(),
-        scratch.0.join("work").as_os_str(),
-        project.as_os_str(),
-    ]);
+    if let Some(copy) = copy {
+        add(&["--bind".as_ref(), copy.as_os_str(), project.as_os_str()]);
+    } else {
+        add(&["--overlay-src".as_ref(), project.as_os_str()]);
+        add(&[
+            "--overlay".as_ref(),
+            scratch.0.join("upper").as_os_str(),
+            scratch.0.join("work").as_os_str(),
+            project.as_os_str(),
+        ]);
+    }
     let empty = scratch.0.join("empty");
     for secret in secrets {
         add(&["--ro-bind".as_ref(), empty.as_os_str(), secret.as_os_str()]);
+    }
+    for (held, over) in replaced {
+        add(&["--ro-bind".as_ref(), held.as_os_str(), over.as_os_str()]);
     }
     add(&["--chdir".as_ref(), project.as_os_str()]);
     arguments
@@ -445,11 +534,11 @@ async fn survey(project: &Path) -> Result<Survey, String> {
 }
 
 fn walk(project: &Path) -> Result<Survey, String> {
-    let mut pending = vec![project.to_path_buf()];
+    let mut pending = vec![(project.to_path_buf(), false)];
     let mut secrets = Vec::new();
     let mut seen = Vec::new();
     let mut visited = 0;
-    while let Some(folder) = pending.pop() {
+    while let Some((folder, tucked)) = pending.pop() {
         let Ok(entries) = fs::read_dir(&folder) else {
             continue;
         };
@@ -470,11 +559,17 @@ fn walk(project: &Path) -> Result<Survey, String> {
                         secrets.push(config);
                     }
                 } else if !GENERATED.contains(&&*name) {
-                    pending.push(entry.path());
+                    let inside = tucked || (name.starts_with('.') && !hide::folder(&name));
+                    pending.push((entry.path(), inside));
                 }
                 continue;
             }
-            if found.is_file() && (holds_secrets(&name) || PRIVATE.contains(&&*name)) {
+            let kept_apart = folder.file_name().and_then(|n| n.to_str());
+            let private = holds_secrets(&name)
+                || PRIVATE.contains(&&*name)
+                || kept_apart.is_some_and(hide::folder)
+                || (!tucked && hide::file(&name));
+            if found.is_file() && private {
                 if secrets.len() >= MAX_MASKED {
                     return Err("the project has too many secret files to hide".to_owned());
                 }

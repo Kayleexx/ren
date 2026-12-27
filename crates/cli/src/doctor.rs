@@ -61,6 +61,7 @@ pub(crate) async fn run(data_dir: Option<PathBuf>, config: Option<PathBuf>) -> u
         ),
     }
 
+    println!("      {}", sandbox_line());
     for line in system_lines() {
         println!("      {line}");
     }
@@ -210,6 +211,22 @@ fn contacting(model: &ModelSettings) -> Option<String> {
         None => "no key".to_owned(),
     };
     Some(format!("contacting {} with {key}", endpoint.url()))
+}
+
+fn sandbox_line() -> String {
+    let tried = std::process::Command::new("/usr/bin/bwrap")
+        .args(["--unshare-all", "--ro-bind", "/", "/", "true"])
+        .output();
+    let restricted = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns";
+    let why = match tried {
+        Ok(tried) if tried.status.success() => return "test sandbox    ready".to_owned(),
+        Err(_) => "bubblewrap is not installed. Install the `bubblewrap` package.",
+        Ok(_) if std::fs::read_to_string(restricted).is_ok_and(|on| on.trim() == "1") => {
+            "Ubuntu's AppArmor blocks it. To allow it:\n      printf 'abi <abi/4.0>,\\ninclude <tunables/global>\\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\\n  userns,\\n}\\n' | sudo tee /etc/apparmor.d/bwrap && sudo systemctl reload apparmor"
+        }
+        Ok(_) => "this computer does not allow user namespaces.",
+    };
+    format!("test sandbox    not available, so tests are not run: {why}")
 }
 
 /// Read-only facts about this machine; Ren adapts to them by itself.
