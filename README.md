@@ -42,7 +42,7 @@ cd ~/some/project
 ren
 ```
 
-The first screen asks where your agents should think: a local model, a provider (with a key, or a ChatGPT or Claude plan), or "explore first". Ren never installs a model server, and downloads a model only when you say yes.
+The first screen asks where your agents should think: a local model, a provider (with a key, or, in beta, a ChatGPT or Claude plan), or "explore first". Ren never installs a model server, and downloads a model only when you say yes.
 
 With an online model, your messages, the conversation and any file an agent reads are sent to that provider.
 
@@ -62,7 +62,7 @@ You start on **Home**. **Memory** and **Activity** show up at the top once there
 | **Memory** | What is remembered, how it changed, and how facts connect |
 | **Activity** | Every task, its steps, its helpers and what it cost |
 
-Letters you type are always text, on every screen. Shortcuts use `alt` with a letter, such as `alt+s`; the bottom of each screen shows the ones that work there. (On a Mac, turn on "Use Option as Meta key" in your terminal, or click them.) Press `?` any time to see the keys. Press `ctrl+k` to find anything: actions, agents, tasks, notes, files. Type `/` in an empty message box to see the main actions, and keep typing to find any other. The mouse works too.
+Letters you type are always text, on every screen. Shortcuts use `alt` with a letter, such as `alt+s`; the bottom of each screen shows the ones that work there. (On a Mac, turn on "Use Option as Meta key" in your terminal, or click them.) Press `?` any time to see the keys. Press `ctrl+k` to find anything: actions, agents, tasks, notes, files. It also lists every `alt` shortcut that works on the screen you are on, so you never have to remember one. Type `/` in an empty message box to see the main actions, and keep typing to find any other. The mouse works too.
 
 ### Talk to an agent
 
@@ -165,7 +165,7 @@ Open **Activity** (or press `ctrl+l` from a chat).
 - `/` searches your tasks.
 - `enter` opens one. `alt+d` switches between the answer, the steps and technical details. `alt+c` lists everything the model was given, with long parts shortened.
 - `alt+u` carries on a task that failed or was stopped.
-- `alt+x` deletes a finished task for good, after asking: what you asked, the answer, its steps and helpers, and notes that came only from it. It is also removed from the copies Ren saved before upgrades. Your project files stay as they are. An online model may keep its own copy.
+- `alt+x` deletes a finished task for good, after asking: what you asked, the answer, its steps and helpers, and notes that came only from it. It is also removed from the copies and backups Ren saved. Your project files stay as they are. An online model may keep its own copy.
 
 A task ends with one clear line: **Done**, **Undone**, **Stopped** or **It did not finish**, and which files changed.
 
@@ -189,7 +189,7 @@ Learning is **off** until you turn it on. Before anything is spent, Ren says whi
 - `alt+d` tidies up now. `alt+shift+d` goes through all older tasks; press it again to stop.
 - Online models stop at about 15,000 words a day (20,000 "tokens", the unit providers charge by). Change it with `ren memory learning --limit 50000`, in tokens.
 
-A note belongs to one agent unless you share it. Forgetting also removes it from the backups Ren made before upgrades. The task it came from keeps its own text until you delete that task. Backups you made yourself are not touched.
+A note belongs to one agent unless you share it. Forgetting also removes it from the backups Ren made. The task it came from keeps its own text until you delete that task. Backups you made yourself are not touched.
 
 **Connections** draws how things relate. Press `alt+a` and write a line like this:
 
@@ -201,9 +201,9 @@ You can use `uses`, `depends_on`, `verifies_with`, `part_of`, `replaces`, `conne
 
 ### Models and settings
 
-- `/model` changes the model. The one you use now comes first, then the ones you used before, then those that can read files and act. **Show more** lists the rest. Type to search all of them, or type a model's exact name. Prices are shown only when the provider publishes them. A key you type is kept in your computer's password store (the desktop keyring; needs `secret-tool`). Ren never writes a key to its own files.
-- To use your ChatGPT subscription instead of a key, choose **Connect a provider**, then **ChatGPT plan**, on the first screen or later with `/model`. This needs a running desktop keyring. You sign in on OpenAI's own page. At your plan's limit Ren stops and says so; it never switches to a paid key. This is new and has only been tested with a stand-in server so far.
-- To use your Claude plan, install Claude Code, run `claude auth login`, then choose **Connect a provider** and **Claude Code**. Ren starts the app you installed and never sees its sign-in. If the app would use a paid API key instead of your plan, Ren says so and asks first. Only Ren's own tools can be used, so approvals and undo work as usual. It has not been tried with a real plan yet.
+- `/model` changes the model. The one you use now comes first, then the ones you used before, then those that can read files and act. **Show more** lists the rest. Type to search all of them, or type a model's exact name. Prices are shown only when the provider publishes them. If a goal needs a price Ren does not have yet, it looks it up by itself in the background. A key you type is kept in your computer's password store (the desktop keyring; needs `secret-tool`). Ren never writes a key to its own files.
+- **Beta:** to use your ChatGPT subscription instead of a key, choose **Connect a provider**, then **ChatGPT plan**, on the first screen or later with `/model`. This needs a running desktop keyring. You sign in on OpenAI's own page. At your plan's limit Ren stops and says so; it never switches to a paid key. It has only been tested with a stand-in server so far.
+- **Beta:** to use your Claude plan, install Claude Code, run `claude auth login`, then choose **Connect a provider** and **Claude Code**. Ren starts the app you installed and never sees its sign-in. If the app would use a paid API key instead of your plan, Ren says so and asks first. Only Ren's own tools can be used, so approvals and undo work as usual. It has not been tried with a real plan yet.
 - `/settings` changes the look, the cat, the keys and the mouse.
 - Web pages: paste a link and the agent can read it. To let it search too, run `ren settings --search <address of your SearXNG>`, or `--search tavily` with `TAVILY_API_KEY` set; `--search off` turns it off. Search words leave your computer. `/permissions` turns web access off per agent.
 - `/status` shows what is running and how much memory it uses; `alt+u` there hides or shows the live gauge. `/shutdown` stops the background program.
@@ -225,7 +225,7 @@ ren goal <id> show                            # a goal's parts and budget
 ren check --keep <id>                         # keep a finished result checked (--off to stop)
 ren check                                     # exits 3 if a kept result broke, 1 if it cannot be read
 ren memory dream                              # tidy up memory now (--deep, --stop)
-ren doctor                                    # check the installation; says which server gets your key
+ren doctor                                    # check the installation, your disk type and which server gets your key
 ren shutdown                                  # stop the background program
 ```
 
@@ -249,6 +249,12 @@ A new version may upgrade the database, and older versions will then refuse to o
 
 To go back, run `ren shutdown`, copy that file to `ren.db` inside a **new** private folder, and start the old version with `--data-dir` pointing there. Anything created after the upgrade stays only in the upgraded folder.
 
+Once a day, if something changed, Ren also saves a backup there and keeps the newest three. Each one is as big as your data. When Ren starts, it checks its data. If the file is damaged, `ren` says so and offers to bring back the newest good copy. Nothing is replaced until you say yes.
+
+- What happened after that copy was made is missing. Work that was unfinished in it is stopped, so nothing runs twice.
+- The damaged file is kept as `damaged-<number>.db`. It is erased the next time you delete a task or forget a note, because it may still hold that text.
+- The backups are on the same drive. If the drive itself fails, they go with it, so keep your own copy of the folder somewhere else.
+
 ## Limits
 
 - Linux only.
@@ -261,7 +267,8 @@ To go back, run `ren shutdown`, copy that file to `ren.db` inside a **new** priv
 - A note in your own words is not proven true, and a reworded copy of a rejected note can be suggested again.
 - Files read by searching are not rechecked for notes, only files read directly.
 - A rule is an instruction the model can ignore. Use permissions for anything that must not happen.
-- Crashes are covered. Power loss is untested.
+- Power cuts are tested only on **ext4** and **btrfs**, in a virtual machine, not on real drives. On any other kind of disk, `ren doctor` warns you.
+- Ren trusts the drive when it says something is saved. Some drives say so too early. If the power fails then, the last work, or an undo, can be lost or half done.
 
 ## Working on Ren
 
