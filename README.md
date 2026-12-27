@@ -63,7 +63,7 @@ Letters you type are always text. Shortcuts use `alt`, and the bottom of each sc
 
 Type `/goal` and what you want. A card shows the budget; pick a size and press `enter`. The task page shows what must be true, who is helping and how much is used. There you can pause (`alt+p`), double the budget (`alt+r`), change the goal (`alt+e`) or stop it (`alt+s`).
 
-**A goal started from that card writes its changes by itself** when it finishes with nothing on its list left undone, and its test check passes or none is set. Deletes, moves, risky files such as settings and scripts, and 20 or more files still wait for you. A goal started with `ren run --goal` leaves its changes for you to apply.
+**A goal started from that card writes its changes by itself** when it finishes with nothing on its list left undone, and its test check passes or none is set. Deletes, moves, risky files such as settings and scripts, and more than 20 files still wait for you. A goal started with `ren run --goal` leaves its changes for you to apply.
 
 It stops and asks you when it is done, out of budget or time, waiting for permission, or stuck. A budget counts words read and written, not money.
 
@@ -88,7 +88,7 @@ In `/permissions`, **Edit files** has three settings for each agent:
 - **without asking**: changes are written when the task ends. The whole task waits for you instead if it deletes or moves a file, makes a risky change (build files, settings, scripts, secrets, very large changes), has read web pages (in this task or in an earlier turn still in view), met a change of yours or of another agent, or had a helper fail with no passing test.
 - **never**: the agent changes no files.
 
-`alt+b` turns on **BYPASS**, which writes everything by itself. It warns first, shows a red label, and ends when you close the window, switch agent or start a new conversation.
+With **Edit files** chosen there, `alt+b` turns on **BYPASS**, which writes everything by itself. It warns first, shows a red label, and ends when you close the window, switch agent or start a new conversation.
 
 Ren never edits files outside the project, inside `.git`, or that it recognises as holding secrets. It cannot recognise every one.
 
@@ -159,7 +159,7 @@ ren shutdown                                  # stop the background program
 
 ## Privacy and safety
 
-- Agents read inside the folder you started in. For anything outside it they ask first, unless you typed its path.
+- Agents read inside the folder you started in. For anything outside it they ask first, unless you typed its path. Hidden folders, and folders that hold your home folder, are never opened.
 - A web address you typed or a search returned is opened. Any other address is asked about first. Addresses on your computer or private network are refused.
 - A search or address is not sent if it holds what looks like a secret, or a long piece copied from a file.
 - Hidden files, key files and files named for secrets are never read, and Ren masks keys and passwords it sees in other files and in what tests and commands print. It goes by how they look, so **it will miss some**. Keep real secrets out of the folder if it matters.
