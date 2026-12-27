@@ -189,7 +189,7 @@ pub(super) fn note(
         let keys = match page.held.filter(|(_, held, _)| *held == note.id) {
             Some((_, _, true)) => "accepted    alt+u undo    any other key saves it",
             Some((_, _, false)) => "rejected    alt+u undo    any other key saves it",
-            None => "y accept    n reject",
+            None => "alt+y accept    alt+n reject",
         };
         sheet.say(keys, theme.attention);
     }

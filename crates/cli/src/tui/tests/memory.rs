@@ -89,11 +89,11 @@ fn memory_search_and_review_stay_in_the_view() -> TestResult {
 
     remembered(&mut app, MemoryStatus::Proposed)?;
     press(&mut app, KeyCode::Enter);
-    assert!(screen(&app, 80, 30)?.contains("y accept"));
+    assert!(screen(&app, 80, 30)?.contains("alt+y accept"));
     assert!(change(&alt(&mut app, 'y')).is_none());
     assert!(screen(&app, 80, 30)?.contains("u undo"));
     assert!(change(&alt(&mut app, 'u')).is_none());
-    assert!(screen(&app, 80, 30)?.contains("y accept"), "undone");
+    assert!(screen(&app, 80, 30)?.contains("alt+y accept"), "undone");
     assert!(change(&alt(&mut app, 'n')).is_none());
     assert!(screen(&app, 80, 30)?.contains("rejected"));
     // Escape steps back out: the note, then the search, then the view.
