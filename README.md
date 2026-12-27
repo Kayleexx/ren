@@ -236,7 +236,7 @@ You can use `uses`, `depends_on`, `verifies_with`, `part_of`, `replaces`, `conne
 - **Beta:** to use your ChatGPT subscription instead of a key, choose **Connect a provider**, then **ChatGPT plan**, on the first screen or later with `/model`. This needs a running desktop keyring. You sign in on OpenAI's own page. At your plan's limit Ren stops and says so; it never switches to a paid key. It has only been tested with a stand-in server so far.
 - **Beta:** to use your Claude plan, install Claude Code, run `claude auth login`, then choose **Connect a provider** and **Claude Code**. Ren starts the app you installed and never sees its sign-in. If the app would use a paid API key instead of your plan, Ren says so and asks first. Only Ren's own tools can be used, so approvals and undo work as usual. It has not been tried with a real plan yet.
 - `/settings` changes the look, the cat, the keys and the mouse.
-- Web pages: paste a link and the agent can read it. To let it search too, run `ren settings --search <address of your SearXNG>`, or `--search tavily` with `TAVILY_API_KEY` set; `--search off` turns it off. Search words leave your computer. `/permissions` turns web access off per agent.
+- Web pages: paste a link and the agent can read it. To let it search too, open `/settings`, choose **web search**, and type `tavily` (with `TAVILY_API_KEY` set) or your SearXNG address. Agents then search by themselves, and every search is listed under the task. Search words leave your computer. `/permissions` turns web access off per agent.
 - `/status` shows what is running and how much memory it uses; `alt+u` there hides or shows the live gauge. `/shutdown` stops the background program.
 
 To select text with the mouse, hold `shift`, or press `f2` to turn mouse capture off. `ctrl+y` copies an answer or a code block.
@@ -266,11 +266,12 @@ ren shutdown                                  # stop the background program
 
 - Agents read inside the folder you started in. The first time you use a folder, Ren asks before setting it up. A second clone or worktree counts as its own folder.
 - For a folder outside it, they ask you first, unless you typed its path in your message. **Yes** covers the one file or folder shown, for that task. If it changes to something else while Ren waits, Ren asks again.
-- Only web addresses you gave, search results and links on the same site are opened. Addresses on your own computer or private network are refused.
+- An address you typed or a search returned is opened. Any other address, including a link on a page, is asked about first: this one, this whole site for the task, or no. Addresses on your own computer or private network are refused.
+- A search or address is not sent if it holds something that looks like a key or password, or a long piece copied from a file the agent read. Short pieces, or text that is scrambled or encoded, can get through.
 - Hidden files such as `.env`, settings files named for secrets (`prod.env`, `secrets.yaml`), key files and links out of the folder are never read.
 - Ren looks for keys, tokens and passwords in the files agents read and shows the model `*` instead. It goes by how they are written, so **it will miss some**, such as a password that is an ordinary word in a sentence. Keep real secrets out of the folder if it matters. Values in the folder's `.env`, credential and key files are also masked wherever they are copied (three folders deep).
 - If you type something that looks like a key or password, Ren holds the message and asks before sending it. It cannot recognise every one.
-- With a local model and web search off, nothing leaves your machine except pages you ask it to open.
+- With a local model and web search off, nothing leaves your machine except pages you ask it to open or say yes to.
 
 ## Your data
 

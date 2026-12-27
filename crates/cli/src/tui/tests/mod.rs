@@ -65,6 +65,7 @@ fn app() -> Result<App, &'static str> {
         is_default: true,
         price: Price::Unknown,
         test: None,
+        search: None,
     });
     app.agents = vec![agent("main")?, agent("sora")?];
     app.prefs.everything = true;
@@ -178,6 +179,7 @@ fn task(n: u128, agent: &str, status: RunState) -> Result<protocol::RunView, &'s
         files: Vec::new(),
         undone: 0,
         ran: Vec::new(),
+        web: Vec::new(),
         repaired: false,
         unmet: false,
         outdated: false,

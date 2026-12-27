@@ -409,3 +409,34 @@ fn what_ran_is_said_in_full() -> Result<(), &'static str> {
     assert_eq!(run.ran_line(), "Ran: make test (2 times), make lint");
     Ok(())
 }
+
+#[test]
+fn a_tab_or_task_is_not_ticked_when_unchecked_or_out_of_date() -> TestResult {
+    let mut app = app()?;
+    let mut run = task(0, "main", RunState::Completed)?;
+    run.outdated = true;
+    app.runs = vec![run.clone()];
+    let theme = Theme::detect(app.prefs.theme, true, |_| None);
+    let mark = |app: &crate::tui::app::App, run: &protocol::RunView| {
+        crate::tui::sidebar::helper_mark(app, &theme, run, 0).0
+    };
+    assert_ne!(mark(&app, &run), theme.glyphs.done);
+    app.open(run.id, false);
+    app.update(Msg::Opened(Ok(report(run.clone()))));
+    let shown = screen(&app, 100, 30)?;
+    assert!(shown.contains("out of date?"), "{shown}");
+    run.outdated = false;
+    run.changed = 1;
+    run.check = Some(Box::new(protocol::CheckView {
+        command: "make test".into(),
+        result: protocol::CheckResult::NotChecked,
+        said: "no test was run".into(),
+        tests_changed: Vec::new(),
+    }));
+    let agent = app.agents[0].clone();
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    run.created_at = protocol::Timestamp(since.map_or(0, |d| d.as_millis() as i64));
+    app.runs = vec![run];
+    assert_ne!(app.mood(&agent), crate::tui::avatar::Mood::Done);
+    Ok(())
+}

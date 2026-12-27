@@ -253,7 +253,7 @@ fn a_finished_task_offers_undo_and_says_what_was_left_alone() -> TestResult {
     app.update(Msg::UndoSeen(
         run.id,
         Ok(protocol::UndoView {
-            undone: Vec::new(),
+            undone: vec!["a.rs".into()],
             left: vec![protocol::LeftView {
                 path: "b.rs".into(),
                 why: "you changed it".into(),
@@ -365,5 +365,33 @@ fn an_answer_that_cannot_be_sent_leaves_the_question_open() -> TestResult {
     assert!(screen(&app, 100, 30)?.contains("lost touch"));
     app.offline = false;
     assert_eq!(decided(&alt(&mut app, 'o')), Some(Decision::AllowOnce));
+    Ok(())
+}
+
+#[test]
+fn undo_offers_nothing_when_every_file_would_be_left_alone() -> TestResult {
+    let mut app = app()?;
+    let mut run = task(0, "main", RunState::Completed)?;
+    run.changed = 1;
+    run.files = vec!["a.rs".into()];
+    app.runs = vec![run.clone()];
+    answered(&mut app, &["raised it"]);
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Enter);
+    app.update(Msg::UndoSeen(
+        run.id,
+        Ok(protocol::UndoView {
+            undone: Vec::new(),
+            left: vec![protocol::LeftView {
+                path: "a.rs".into(),
+                why: "you changed it".into(),
+            }],
+        }),
+    ));
+    let shown = screen(&app, 80, 30)?;
+    assert!(shown.contains("Nothing to undo"), "{shown}");
+    assert!(!shown.contains("Undo them"), "{shown}");
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
+    assert!(app.overlay.is_none());
     Ok(())
 }

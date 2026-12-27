@@ -35,10 +35,11 @@ fn run(sandbox: &Sandbox, name: &str, arguments: serde_json::Value, limit: usize
 fn source(read: &Read) -> String {
     let arguments: serde_json::Value = serde_json::from_str(&read.arguments).unwrap_or_default();
     let text = |key| arguments.get(key).and_then(|value| value.as_str());
-    match (text("path").or(text("url")), text("query")) {
-        (Some(place), _) if place != "." => place.to_owned(),
-        (_, Some(query)) => format!("the search for “{query}”"),
-        (place, None) => place.unwrap_or(".").to_owned(),
+    let place = text("path").or(text("url"));
+    match (place.filter(|p| !p.is_empty() && *p != "."), text("query")) {
+        (Some(place), _) => place.to_owned(),
+        (None, Some(query)) => format!("the search for “{query}”"),
+        (None, None) => ".".to_owned(),
     }
 }
 

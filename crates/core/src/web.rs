@@ -443,11 +443,13 @@ fn results(answer: &str) -> Result<String, String> {
     })
 }
 
-pub(crate) fn offered_links(output: &str, page: bool) -> impl Iterator<Item = &str> {
-    output
-        .lines()
-        .take_while(move |line| !page || !line.is_empty())
-        .filter_map(|line| line.strip_prefix("url: "))
+pub(crate) fn offered_links(output: &str) -> impl Iterator<Item = &str> {
+    output.lines().filter_map(|line| line.strip_prefix("url: "))
+}
+
+pub(crate) fn site(address: &str) -> Option<String> {
+    let url = Url::parse(address).ok()?;
+    Some(url.origin().ascii_serialization())
 }
 
 pub(crate) fn typed_links(text: &str) -> impl Iterator<Item = String> + '_ {
@@ -613,8 +615,6 @@ mod tests {
             "{text}"
         );
         assert_eq!(links, ["https://docs.example.com/a/b.html"]);
-        let shown = format!("address: {base}\nurl: {}\n\n{text}", links[0]);
-        assert_eq!(offered_links(&shown, true).collect::<Vec<_>>(), [&links[0]]);
     }
 
     #[test]
@@ -626,7 +626,7 @@ mod tests {
         ] });
         let shown = results(&answer.to_string())?;
         assert_eq!(
-            offered_links(&shown, false).collect::<Vec<_>>(),
+            offered_links(&shown).collect::<Vec<_>>(),
             ["https://a.example/"]
         );
         assert!(results("not json").is_err());

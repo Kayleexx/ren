@@ -231,7 +231,9 @@ fn read(data: &Path) -> BTreeMap<String, i64> {
 pub(super) fn answer(approval: &ApprovalView, code: KeyCode, shown: bool) -> Option<Decision> {
     match (approval.kind, code) {
         (ApprovalKind::Permission, KeyCode::Char('o' | 'a')) if !shown => None,
-        (ApprovalKind::Permission, KeyCode::Char('a')) if approval.edit.is_some() => {
+        (ApprovalKind::Permission, KeyCode::Char('a'))
+            if approval.edit.is_some() || super::inline::opens(approval) =>
+        {
             Some(Decision::AllowTask)
         }
         (ApprovalKind::Permission, KeyCode::Char('o')) => Some(Decision::AllowOnce),

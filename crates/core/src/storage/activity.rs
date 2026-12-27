@@ -137,7 +137,8 @@ impl Database {
             let tool: String = row.get(3)?;
             let arguments: String = row.get(4)?;
             let target: Option<String> = row.get(6)?;
-            let folder = target.as_deref().map(|target| {
+            let file = target.as_deref().filter(|_| tool != "web_fetch");
+            let folder = file.map(|target| {
                 let path = std::path::Path::new(target);
                 match tool.as_str() {
                     "read_file" => path.parent().unwrap_or(path),

@@ -162,7 +162,17 @@ pub(super) fn authorize_in(
     }
     let mut ask = permission == Permission::Ask;
     let place = super::folders::wanted(tx, &operation.to_string())?;
-    let target = place.as_ref().map(|place| place.target.as_str());
+    let mut target = place.as_ref().map(|place| place.target.clone());
+    if tool == Tool::WebFetch.name()
+        && let Some((address, refused)) =
+            super::web::unknown(tx, execution.run, &operation.to_string())?
+    {
+        if refused {
+            return Ok(Authorization::Denied);
+        }
+        ask = true;
+        target = Some(address);
+    }
     if let Some(place) = &place {
         match super::folders::rule(tx, &agent, &place.folder)? {
             Some((_, Permission::Deny)) => return Ok(Authorization::Denied),
@@ -177,7 +187,7 @@ pub(super) fn authorize_in(
                         operation.to_string(),
                         execution.run.to_string(),
                         tx.now().0,
-                        target
+                        place.target
                     ],
                 )?;
                 let key = super::folders::key(&place.folder);
@@ -406,11 +416,31 @@ impl Database {
             if edits && kind == ApprovalKind::Outcome {
                 edits::explained_by_user(tx, operation, decision == Decision::Happened)?;
             }
+            let site = if tool == Tool::WebFetch.name() {
+                let address: Option<String> = tx.query_row(
+                    "SELECT target FROM approvals WHERE operation_id = ?1",
+                    [operation.to_string()],
+                    |row| row.get(0),
+                )?;
+                address.as_deref().and_then(crate::web::site)
+            } else {
+                None
+            };
             // The answer handed to the model, or none if the tool should now run.
             let (status, told) = match (kind, decision) {
                 (ApprovalKind::Permission, Decision::AllowOnce) => ("allowed", None),
                 (ApprovalKind::Permission, Decision::AllowTask) if edits => {
                     edits::allow_for_task(tx, operation)?;
+                    ("allowed", None)
+                }
+                (ApprovalKind::Permission, Decision::AllowTask | Decision::AllowAlways)
+                    if site.is_some() =>
+                {
+                    let site = site.unwrap_or_default();
+                    tx.execute(
+                        "UPDATE approvals SET target = ?2 WHERE operation_id = ?1",
+                        params![operation.to_string(), format!("{}{site}", super::web::SITE)],
+                    )?;
                     ("allowed", None)
                 }
                 (ApprovalKind::Permission, Decision::AllowAlways) if !edits => {
@@ -482,7 +512,8 @@ fn release(tx: &Tx<'_>, agent: AgentId, tool: &str) -> Result<(), StorageError> 
         "SELECT a.operation_id, a.run_id FROM approvals a
          JOIN tool_operations o ON o.id = a.operation_id
          JOIN runs r ON r.id = a.run_id JOIN sessions s ON s.id = r.session_id
-         WHERE a.status = 'pending' AND a.kind = 'permission' AND s.agent_id = ?1 AND o.tool = ?2",
+         WHERE a.status = 'pending' AND a.kind = 'permission' AND s.agent_id = ?1 AND o.tool = ?2
+             AND (o.tool <> 'web_fetch' OR a.target IS NULL)",
     )?;
     let waiting = statement
         .query_map(params![agent.to_string(), tool], |row| {

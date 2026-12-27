@@ -130,7 +130,7 @@ fn settings_change_appearance_and_play_never_reaches_the_daemon() -> TestResult 
     ] {
         assert!(shown.contains(expected), "{expected}\n{shown}");
     }
-    for _ in 0..4 {
+    for _ in 0..5 {
         press(&mut app, KeyCode::Down);
     }
     assert!(matches!(
@@ -334,6 +334,7 @@ fn a_local_model_that_cannot_keep_up_is_pointed_out_but_never_replaced() -> Test
         files: Vec::new(),
         undone: 0,
         ran: Vec::new(),
+        web: Vec::new(),
         repaired: false,
         unmet: false,
         unshown: false,
@@ -809,4 +810,48 @@ fn a_key_variable_under_another_name_is_offered_by_name_only() {
     );
     let usual = ["AI_GATEWAY_API_KEY", "VERCEL_AI_GATEWAY_API_KEY"];
     assert!(lookalikes(vercel, names(&usual).into_iter()).is_empty());
+}
+
+#[test]
+fn web_search_is_set_up_from_one_settings_row() {
+    let Ok(mut app) = super::app() else {
+        return;
+    };
+    app.overlay = Some(Overlay::Settings { index: 3 });
+    press(&mut app, KeyCode::Enter);
+    for c in "tavily".chars() {
+        press(&mut app, KeyCode::Char(c));
+    }
+    let effects = press(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(
+            effects.as_slice(),
+            [Effect::Send(Request::SetWebSearch { service: Some(s) })] if s == "tavily"
+        ),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn the_model_list_uses_the_key_variable_already_in_use() {
+    use crate::tui::setup::{PROVIDERS, Setup};
+    let vercel = PROVIDERS.iter().position(|p| p.name == "Vercel AI Gateway");
+    let preset = &PROVIDERS[vercel.unwrap_or_default()];
+    let (Ok(name), Ok(endpoint), Ok(variable)) = (
+        protocol::ModelName::try_from("small".to_owned()),
+        protocol::Endpoint::try_from(preset.endpoint.to_owned()),
+        protocol::EnvVarName::try_from("VERCEL_AI_GATEWAY_API_KEY".to_owned()),
+    ) else {
+        return;
+    };
+    let model = protocol::ModelSettings::openai(name, endpoint, Some(variable));
+    let mut setup = Setup::change(Some(model), Vec::new());
+    let effect = setup.ask_current();
+    assert!(
+        matches!(
+            &effect,
+            Some(Effect::Connect { variable: Some(v), .. }) if v == "VERCEL_AI_GATEWAY_API_KEY"
+        ),
+        "{effect:?}"
+    );
 }

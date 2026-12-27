@@ -130,12 +130,13 @@ impl Tool {
                                "description": "~/ or / path: user is asked" });
         let (description, properties, required) = match self {
             Self::WebSearch => (
-                "Search the web when the project and notes are not enough or the fact changes.",
+                "Search the web when project and notes fall short or facts change. No secrets or \
+                 file text.",
                 json!({ "query": { "type": "string" } }),
                 json!(["query"]),
             ),
             Self::WebFetch => (
-                "Read a page the user gave or a result linked.",
+                "Read a web page. An address nobody gave is asked about.",
                 json!({ "url": { "type": "string" },
                         "from": { "type": "integer", "description": "skip characters" } }),
                 json!(["url"]),

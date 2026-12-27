@@ -174,6 +174,17 @@ pub(crate) async fn question(
         output::line(&approval.arguments, 400)
     );
     Ok(match approval.kind {
+        ApprovalKind::Permission
+            if approval.tool == "web_fetch"
+                && let Some(address) = &approval.target =>
+        {
+            format!(
+                "@{} wants to open an address you did not give: {}\n  ren approve {id}   \
+                 (add --always for this whole site, this task)\n  ren deny {id}",
+                approval.agent,
+                output::line(address, 2000)
+            )
+        }
         ApprovalKind::Permission => format!(
             "asks permission: {what}\n  ren approve {id}   (add --always to stop asking)\n  \
              ren deny {id}"

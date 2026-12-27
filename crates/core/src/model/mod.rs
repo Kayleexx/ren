@@ -85,7 +85,8 @@ impl ToolCall {
 }
 
 pub(crate) fn described(name: &str, mut arguments: serde_json::Value) -> String {
-    if let Some(fields) = arguments.as_object_mut() {
+    let sent = matches!(name, "web_search" | "web_fetch");
+    if !sent && let Some(fields) = arguments.as_object_mut() {
         for value in fields.values_mut() {
             if let serde_json::Value::String(text) = value
                 && text.chars().count() > 60

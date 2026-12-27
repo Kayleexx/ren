@@ -303,6 +303,7 @@ dependencies = [
  "crossterm",
  "futures-util",
  "jiff",
+ "percent-encoding",
  "protocol",
  "pulldown-cmark",
  "ratatui",
@@ -2068,6 +2069,7 @@ version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
+ "percent-encoding",
  "protocol",
  "regex",
  "reqwest",

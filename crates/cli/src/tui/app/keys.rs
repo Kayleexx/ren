@@ -58,7 +58,9 @@ impl App {
     fn field(&mut self) -> Option<&mut String> {
         match &mut self.overlay {
             Some(Overlay::NewAgent(form)) => form.text(),
-            Some(Overlay::YourName(name) | Overlay::TestCommand(name)) => Some(name),
+            Some(Overlay::YourName(name) | Overlay::TestCommand(name) | Overlay::Search(name)) => {
+                Some(name)
+            }
             Some(Overlay::Chats(chats)) => chats.renaming.as_mut(),
             Some(_) => None,
             None if self.view == View::Memory => self.memory.typing.as_mut().map(|(_, text)| text),

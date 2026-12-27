@@ -256,7 +256,7 @@ async fn an_agent_searches_and_opens_only_addresses_it_was_given() -> TestResult
     let base = site()?;
     let script = json!([
         { "seen": "private network", "reply": reply("release heliotrope is 4.2") },
-        { "seen": "only addresses from", "reply": call("w4", "web_fetch",
+        { "seen": "denied this action", "reply": call("w4", "web_fetch",
             json!({ "url": format!("{base}/moved") })) },
         { "seen": "heliotrope 4.2", "reply": call("w3", "web_fetch",
             json!({ "url": "http://127.0.0.1:1/a?data=private" })) },
@@ -271,6 +271,22 @@ async fn an_agent_searches_and_opens_only_addresses_it_was_given() -> TestResult
     let run = client
         .start("main", "what is the newest release", None)
         .await?;
+    client
+        .until(run, |r| r.run.status == RunState::Waiting)
+        .await?;
+    let asked = client
+        .activity()
+        .await?
+        .approvals
+        .pop()
+        .ok_or("not asked")?;
+    let private = Some("http://127.0.0.1:1/a?data=private");
+    assert_eq!(asked.target.as_deref(), private, "{asked:?}");
+    let refuse = Request::Decide {
+        operation: asked.operation,
+        decision: Decision::Deny,
+    };
+    client.call(refuse).await?;
     let report = client.finished(run).await?;
     let shown = format!("{:?}", report.steps);
     assert_eq!(report.run.status, RunState::Completed, "{shown}");

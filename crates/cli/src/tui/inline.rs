@@ -9,6 +9,7 @@ use super::{
     theme::{Theme, wrap},
 };
 use crate::output::{holding_word, visible};
+use percent_encoding::percent_decode_str;
 use protocol::{
     ApprovalKind, ApprovalView, Decision, Ending, Holding, KeptView, OperationId, ReportView,
     Request, Role, RunId, RunView, state::RunState,
@@ -33,8 +34,13 @@ const MORE: &str = "More";
 const WATCH: &str = "Tell me if this changes";
 pub(super) const HOW: &str = "left/right, then enter";
 
+pub(super) fn opens(approval: &ApprovalView) -> bool {
+    approval.tool == "web_fetch" && approval.target.is_some()
+}
+
 pub(super) fn answers(approval: &ApprovalView) -> Vec<String> {
-    let names = match approval.kind {
+    let names: &[&str] = match approval.kind {
+        ApprovalKind::Permission if opens(approval) => &["Yes", "Yes for this site", "No"],
         ApprovalKind::Permission if approval.edit.is_some() => ANSWERS.as_slice(),
         ApprovalKind::Permission => &["Yes", "Always yes", "No"],
         ApprovalKind::Outcome => &["It happened", "It did not"],
@@ -370,7 +376,9 @@ impl App {
         };
         let decision = match (approval.kind, at) {
             (ApprovalKind::Permission, 0) => Decision::AllowOnce,
-            (ApprovalKind::Permission, 1) if approval.edit.is_some() => Decision::AllowTask,
+            (ApprovalKind::Permission, 1) if approval.edit.is_some() || opens(approval) => {
+                Decision::AllowTask
+            }
             (ApprovalKind::Permission, 1) => Decision::AllowAlways,
             (ApprovalKind::Permission, _) => Decision::Deny,
             (ApprovalKind::Outcome, 0) => Decision::Happened,
@@ -479,6 +487,10 @@ pub(super) fn permission(
     };
     let agent = &approval.agent;
     let title = match approval.kind {
+        ApprovalKind::Permission if opens(approval) => format!(
+            "{} @{agent} wants to open an address you did not give",
+            theme.glyphs.alert
+        ),
         ApprovalKind::Permission => match &approval.target {
             Some(target) => format!(
                 "{} @{agent} wants to {} outside this project: {target}",
@@ -512,6 +524,14 @@ pub(super) fn permission(
         for argument in readable(&approval.arguments) {
             lines.extend(wrapped(&argument, Style::new()));
         }
+    }
+    if opens(approval)
+        && let Some(address) = &approval.target
+        && address.contains('%')
+    {
+        let plain = percent_decode_str(address).decode_utf8_lossy();
+        let text = format!("which reads: {}", visible(&plain));
+        lines.extend(wrapped(&text, Style::new()));
     }
     if !here {
         let keys = match approval.kind {
@@ -573,6 +593,15 @@ pub(super) fn about(approval: &ApprovalView, chosen: Option<usize>, free: bool) 
     match (approval.kind, chosen) {
         (_, chosen) if let Some(edit) = edit.filter(|_| free) => {
             changes::about(chosen, approval, edit)
+        }
+        (ApprovalKind::Permission, Some(0)) if opens(approval) => {
+            "Yes: this address only.".to_owned()
+        }
+        (ApprovalKind::Permission, Some(1)) if opens(approval) => {
+            "Yes for this site: any page of it, for this task.".to_owned()
+        }
+        (ApprovalKind::Permission, None) if opens(approval) && free => {
+            format!("{HOW}. Nothing is sent until you choose.")
         }
         (ApprovalKind::Permission, Some(0)) if approval.target.is_some() => {
             match approval.tool.as_str() {

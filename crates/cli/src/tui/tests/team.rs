@@ -332,7 +332,7 @@ fn a_name_is_only_used_once_the_person_gives_one() -> TestResult {
     let mut app = app()?;
     assert!(screen(&app, 120, 36)?.contains("what are we working on?"));
     app.act("settings", "");
-    for _ in 0..11 {
+    for _ in 0..12 {
         press(&mut app, KeyCode::Down);
     }
     press(&mut app, KeyCode::Enter);
@@ -364,6 +364,7 @@ fn only_agents_that_are_really_busy_are_counted_as_working() -> TestResult {
         files: Vec::new(),
         undone: 0,
         ran: Vec::new(),
+        web: Vec::new(),
         repaired: false,
         unmet: false,
         unshown: false,

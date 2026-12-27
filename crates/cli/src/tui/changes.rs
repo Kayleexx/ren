@@ -28,6 +28,13 @@ pub(super) struct Undoing {
     seen: Option<UndoView>,
 }
 
+impl Undoing {
+    fn hopeless(&self) -> bool {
+        let seen = self.seen.as_ref();
+        seen.is_some_and(|seen| seen.undone.is_empty() && !seen.left.is_empty())
+    }
+}
+
 impl App {
     pub(super) fn diff_of(&self, operation: OperationId) -> Option<&DiffView> {
         self.diffs.get(&operation)?.as_deref()
@@ -99,6 +106,14 @@ impl App {
     }
 
     pub(super) fn answer_undo(&mut self, mut asked: Undoing, code: KeyCode) -> Vec<Effect> {
+        if asked.hopeless() {
+            if code == KeyCode::Enter {
+                self.uncover();
+            } else {
+                self.overlay = Some(Overlay::Undo(asked));
+            }
+            return vec![];
+        }
         if code != KeyCode::Enter || asked.chosen.is_none() {
             if code == KeyCode::Enter {
                 self.notice = Some(PICK.to_owned());
@@ -318,6 +333,11 @@ pub(super) fn undoing(rows: &Rows<'_>, asked: &Undoing) -> Vec<Line<'static>> {
             lines.extend(rows.prose(&text, theme.attention));
         }
         lines.push(Line::default());
+    }
+    if asked.hopeless() {
+        lines.extend(rows.prose("Nothing to undo.", Style::new()));
+        lines.push(rows.muted("enter or esc to go back"));
+        return lines;
     }
     if asked.seen.is_none() {
         lines.extend(rows.prose("Checking your files...", theme.muted));

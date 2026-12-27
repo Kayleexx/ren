@@ -191,6 +191,7 @@ pub(super) fn helper_mark(
     let g = theme.glyphs;
     match run.status {
         RunState::Completed if super::tasks::undone(run) => (undo_mark(theme), theme.attention),
+        RunState::Completed if run.outdated => (g.offline, theme.attention),
         RunState::Completed => match run.ending() {
             Some(protocol::Ending::Stuck | protocol::Ending::NotWorking) => {
                 (g.alert, theme.attention)

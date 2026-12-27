@@ -10,6 +10,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+percent-encoding = "2"
 aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"] }
 base64 = "0.23.1"
 protocol = { version = "0.1.0", path = "../protocol" }

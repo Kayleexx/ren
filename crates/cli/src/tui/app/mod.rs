@@ -149,7 +149,7 @@ pub(super) struct App {
 }
 
 /// Rows of the settings panel that can be changed or opened.
-pub(super) const SETTINGS: usize = 14;
+pub(super) const SETTINGS: usize = 15;
 
 // Counted from the task's start: runs carry no finish time.
 const DONE_FOR: u64 = 600;

@@ -61,6 +61,7 @@ pub(in crate::tui) enum Overlay {
     NewAgent(NewAgent),
     YourName(String),
     TestCommand(String),
+    Search(String),
     Setup(Box<Setup>),
     Goal {
         goal: String,

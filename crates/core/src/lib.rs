@@ -9,6 +9,7 @@ pub mod config;
 mod context;
 pub mod credential;
 mod gate;
+mod guard;
 mod harness;
 pub mod id;
 mod kept;

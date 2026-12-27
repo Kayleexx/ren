@@ -224,6 +224,19 @@ impl Setup {
         }
     }
 
+    fn variable_in_use(&self, provider: usize) -> Option<String> {
+        let mut models = self.current.iter().chain(&self.recent);
+        models.find_map(|model| match model {
+            ModelSettings::OpenaiCompatible {
+                api_key_env: Some(variable),
+                ..
+            } if super::picker::provider_of(model) == Some(provider) => {
+                Some(variable.as_str().to_owned())
+            }
+            _ => None,
+        })
+    }
+
     pub(super) fn ask_current(&mut self) -> Option<Effect> {
         let provider = super::picker::provider_of(self.current.as_ref()?)?;
         self.earlier = vec![
@@ -238,7 +251,7 @@ impl Setup {
             provider,
             key: Hidden::default(),
             refresh: false,
-            variable: None,
+            variable: self.variable_in_use(provider),
         })
     }
 
@@ -604,8 +617,9 @@ impl Setup {
                     let key = std::mem::take(key);
                     let refresh = !key.0.is_empty();
                     let variable = named
-                        .filter(|_| key.0.is_empty())
-                        .and_then(|at| missing_variables(provider).into_iter().nth(at));
+                        .and_then(|at| missing_variables(provider).into_iter().nth(at))
+                        .or_else(|| self.variable_in_use(provider))
+                        .filter(|_| key.0.is_empty());
                     self.forward(Step::Connecting { provider });
                     return vec![Effect::Connect {
                         provider,
@@ -633,7 +647,7 @@ impl Setup {
                         provider,
                         key: Hidden::default(),
                         refresh: true,
-                        variable: None,
+                        variable: self.variable_in_use(provider),
                     }];
                 }
                 if *index == 0 {

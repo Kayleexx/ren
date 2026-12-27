@@ -160,9 +160,11 @@ impl App {
             Some(run) if run.status == RunState::Failed => Mood::Failed,
             Some(run)
                 if run.status == RunState::Completed
-                    && !matches!(
+                    && !run.outdated
+                    && !crate::tui::tasks::undone(run)
+                    && matches!(
                         run.ending(),
-                        Some(protocol::Ending::Stuck | protocol::Ending::NotWorking)
+                        None | Some(protocol::Ending::Passed | protocol::Ending::NothingChanged)
                     )
                     && elapsed(run.created_at) < DONE_FOR =>
             {

@@ -5,6 +5,7 @@ use crate::{
     agent::lock,
     context::{self, Shape},
     gate::{Pass, ServerGate, pause},
+    guard::{self, NOT_SENT, Outgoing},
     live::Hub,
     model::{
         FinishReason, Message, ModelError, ModelProvider, ModelRequest, ModelResponse, Provider,
@@ -408,11 +409,37 @@ impl Harness<'_> {
     }
 
     async fn browse(&self, run: RunId, tool: Tool, call: &ToolCall) -> Result<Browse, RunError> {
-        let (service, browsed) = self
+        let (service, browsed, (read, typed)) = self
             .store
-            .call(move |db| Ok((db.web_search_service()?, db.browsed(run)?)))
+            .call(move |db| {
+                let service = db.web_search_service()?;
+                Ok((service, db.browsed(run)?, db.sent_context(run)?))
+            })
             .await?;
+        let search = tool == Tool::WebSearch;
+        let name = if search { "query" } else { "url" };
+        let text = call.arguments.get(name).and_then(|value| value.as_str());
+        let text = text.unwrap_or_default().to_owned();
+        let given = !search
+            && crate::web::same(&text).is_some_and(|address| browsed.given.contains(&address));
+        let mut keys: Vec<String> = self.key.iter().map(|k| k.expose().to_owned()).collect();
+        keys.extend(env_secrets());
+        let sandbox = self.files(run).await?;
+        let refused = tokio::task::spawn_blocking(move || {
+            let out = Outgoing {
+                text: &text,
+                search,
+                given,
+                keys: &keys,
+                read: &read,
+                typed: &typed,
+            };
+            guard::refusal(&out, |form| sandbox.hides(form))
+        })
+        .await
+        .map_err(|error| RunError::Failed(format!("tool crashed: {error}")))?;
         Ok(Browse {
+            refused,
             web: Arc::clone(&self.web),
             search: service.map(|service| crate::web::Search::parse(&service, tavily_key())),
             browsed,
@@ -763,7 +790,18 @@ struct Pending {
 const SEARCHES: usize = 8;
 const PAGES: usize = 20;
 
+fn env_secrets() -> impl Iterator<Item = String> {
+    std::env::vars_os().filter_map(|(name, value)| {
+        let name = name.to_str()?.to_ascii_uppercase();
+        let secret = ["KEY", "TOKEN", "SECRET", "PASSW"]
+            .iter()
+            .any(|mark| name.contains(mark));
+        value.into_string().ok().filter(|v| secret && v.len() >= 8)
+    })
+}
+
 struct Browse {
+    refused: Option<&'static str>,
     web: Arc<Web>,
     search: Option<Result<Search, &'static str>>,
     browsed: Browsed,
@@ -773,27 +811,28 @@ struct Browse {
 
 impl Browse {
     async fn run(self, limit: usize) -> Result<String, String> {
+        let not_sent = |why: &str| format!("{NOT_SENT}{why}");
+        if let Some(why) = self.refused {
+            return Err(not_sent(why));
+        }
         let text = |name: &str| self.arguments.get(name).and_then(|value| value.as_str());
         let search = self.search.as_ref().map(Result::as_ref).transpose();
-        let search = search.map_err(|why| (*why).to_owned())?;
+        let search = search.map_err(|why| not_sent(why))?;
         let limit = limit.min(PAGE_SHOWN);
         let output = if self.tool == Tool::WebSearch {
             if self.browsed.searches > SEARCHES {
-                return Err("this task has searched enough; use what it found".to_owned());
+                return Err(not_sent("this task has searched enough; use what it found"));
             }
-            let query = text("query").ok_or("`query` is required")?;
-            let search = search.ok_or("web search is not set up on this computer")?;
+            let query = text("query").ok_or_else(|| not_sent("`query` is required"))?;
+            let search = search.ok_or_else(|| not_sent("web search is not set up"))?;
             self.web.search(search, query).await?
         } else {
             if self.browsed.pages > PAGES {
-                return Err("this task has read enough pages".to_owned());
+                return Err(not_sent("this task has read enough pages"));
             }
-            let url = text("url").ok_or("`url` is required")?;
-            if !crate::web::same(url).is_some_and(|url| self.browsed.links.contains(&url)) {
-                return Err(
-                    "only addresses from the user, a search result or a page's own site are opened"
-                        .to_owned(),
-                );
+            let url = text("url").ok_or_else(|| not_sent("`url` is required"))?;
+            if !self.browsed.allows(url) {
+                return Err(not_sent("this address was not approved"));
             }
             let from = self.arguments.get("from").and_then(|from| from.as_u64());
             let from = from

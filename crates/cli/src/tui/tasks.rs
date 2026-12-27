@@ -367,6 +367,10 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
     lines.push(Line::default());
     if let Some(kept) = &page.kept {
         lines.extend(kept_section(theme, kept, width));
+    } else if run.outdated && keepable(run) {
+        let text = "out of date? something it read has changed since. alt+k checks it.";
+        lines.extend(plain(text, theme.attention));
+        lines.push(Line::default());
     }
     let settled = report.objective.as_ref().is_some_and(|objective| {
         run.status == RunState::Completed

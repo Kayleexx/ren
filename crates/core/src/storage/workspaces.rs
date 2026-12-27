@@ -81,7 +81,8 @@ impl Database {
             .connection
             .query_row(
                 "SELECT w.root, w.is_default, m.model_json,
-                     (SELECT command FROM test_commands WHERE workspace_id = w.id)
+                     (SELECT command FROM test_commands WHERE workspace_id = w.id),
+                     (SELECT service FROM web_search)
                  FROM workspaces w
                  JOIN workspace_models m ON m.workspace_id = w.id
                  WHERE w.id = ?1 ORDER BY m.version DESC LIMIT 1",
@@ -92,11 +93,12 @@ impl Database {
                         row.get::<_, bool>(1)?,
                         row.get::<_, String>(2)?,
                         row.get::<_, Option<String>>(3)?,
+                        row.get::<_, Option<String>>(4)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((root, is_default, model, test)) = found else {
+        let Some((root, is_default, model, test, search)) = found else {
             return Err(StorageError::rejected(
                 ErrorKind::NotSetUp,
                 "unknown workspace",
@@ -109,6 +111,7 @@ impl Database {
             is_default,
             price: protocol::Price::Unknown,
             test,
+            search,
         })
     }
 }

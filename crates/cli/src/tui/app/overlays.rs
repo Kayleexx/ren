@@ -52,6 +52,17 @@ impl App {
         })]
     }
 
+    fn save_search(&mut self, service: &str) -> Vec<Effect> {
+        self.overlay = Some(Overlay::Settings { index: 3 });
+        let Some(workspace) = &mut self.workspace else {
+            return vec![];
+        };
+        let service = service.trim();
+        let service = (!service.is_empty()).then(|| service.to_owned());
+        workspace.search.clone_from(&service);
+        vec![Effect::Send(Request::SetWebSearch { service })]
+    }
+
     /// Handles a key while an overlay is open; the overlay is restored unless it closes.
     pub(super) fn overlay_key(&mut self, overlay: Overlay, key: KeyEvent) -> Vec<Effect> {
         let cancel = key.code == KeyCode::Esc
@@ -241,7 +252,7 @@ impl App {
                     }
                     KeyCode::Enter => {
                         self.prefs.name = name.trim().to_owned();
-                        self.overlay = Some(Overlay::Settings { index: 11 });
+                        self.overlay = Some(Overlay::Settings { index: 12 });
                         return vec![Effect::SavePrefs];
                     }
                     _ => {}
@@ -263,6 +274,22 @@ impl App {
                     _ => {}
                 }
                 self.overlay = Some(Overlay::TestCommand(command));
+                vec![]
+            }
+            Overlay::Search(mut service) => {
+                match key.code {
+                    _ if cancel => {
+                        self.overlay = Some(Overlay::Settings { index: 3 });
+                        return vec![];
+                    }
+                    KeyCode::Char(c) if service.len() < TEST_COMMAND => service.push(c),
+                    KeyCode::Backspace => {
+                        service.pop();
+                    }
+                    KeyCode::Enter => return self.save_search(&service),
+                    _ => {}
+                }
+                self.overlay = Some(Overlay::Search(service));
                 vec![]
             }
             Overlay::Goal {
@@ -568,22 +595,29 @@ impl App {
                 return vec![];
             }
             3 => {
+                if let Some(workspace) = &self.workspace {
+                    let service = workspace.search.clone().unwrap_or_default();
+                    self.overlay = Some(Overlay::Search(service));
+                }
+                return vec![];
+            }
+            4 => {
                 self.overlay = None;
                 return self.act("memory", "");
             }
-            4 => self.prefs.theme = self.prefs.theme.next(),
-            5 => self.prefs.mascot = !self.prefs.mascot,
-            6 => self.set_motion(!self.prefs.motion),
-            7 => self.prefs.vim = !self.prefs.vim,
-            8 => {
+            5 => self.prefs.theme = self.prefs.theme.next(),
+            6 => self.prefs.mascot = !self.prefs.mascot,
+            7 => self.set_motion(!self.prefs.motion),
+            8 => self.prefs.vim = !self.prefs.vim,
+            9 => {
                 self.overlay = Some(Overlay::Help(0));
                 return vec![];
             }
-            9 => self.prefs.mouse = !self.prefs.mouse,
-            12 => self.prefs.quiet = !self.prefs.quiet,
-            13 => self.prefs.everything = !self.prefs.everything,
-            10 => return self.act("status", ""),
-            11 => {
+            10 => self.prefs.mouse = !self.prefs.mouse,
+            13 => self.prefs.quiet = !self.prefs.quiet,
+            14 => self.prefs.everything = !self.prefs.everything,
+            11 => return self.act("status", ""),
+            12 => {
                 self.overlay = Some(Overlay::YourName(self.prefs.name.clone()));
                 return vec![];
             }

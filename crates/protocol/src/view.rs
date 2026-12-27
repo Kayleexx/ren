@@ -28,6 +28,8 @@ pub struct WorkspaceView {
     pub price: crate::Price,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,6 +139,8 @@ pub struct RunView {
     pub undone: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ran: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub web: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,10 +183,15 @@ impl Ending {
 
 impl RunView {
     pub fn ran_line(&self) -> String {
-        match self.ran.as_slice() {
+        let mut line = match self.ran.as_slice() {
             [] => "Ran nothing".to_owned(),
             ran => format!("Ran: {}", ran.join(", ")),
+        };
+        for sent in &self.web {
+            line.push_str(" · ");
+            line.push_str(sent);
         }
+        line
     }
 
     pub const fn ending(&self) -> Option<Ending> {

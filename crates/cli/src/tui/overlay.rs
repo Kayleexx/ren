@@ -283,6 +283,14 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
                         .unwrap_or_else(|| "off".to_owned()),
                 ),
                 (
+                    "PERMISSIONS",
+                    "web search",
+                    app.workspace
+                        .as_ref()
+                        .and_then(|w| w.search.clone())
+                        .unwrap_or_else(|| "off".to_owned()),
+                ),
+                (
                     "MEMORY AND LEARNING",
                     "memory",
                     "notes and automatic learning".to_owned(),
@@ -420,6 +428,22 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
             lines.push(Line::default());
             lines.push(rows.muted("empty turns it off    enter save    esc back"));
             ("test check", lines)
+        }
+        Overlay::Search(service) => {
+            let mut lines = vec![rows.row(true, service), Line::default()];
+            lines.extend(rows.prose(
+                "Type `tavily` (it uses your TAVILY_API_KEY) or the address of a SearXNG \
+                 server, such as `http://127.0.0.1:8888`.",
+                theme.muted,
+            ));
+            lines.extend(rows.prose(
+                "Agents then search by themselves. You see every search. One that holds a key \
+                 or a long piece copied from your files is not sent.",
+                theme.muted,
+            ));
+            lines.push(Line::default());
+            lines.push(rows.muted("empty turns it off    enter save    esc back"));
+            ("web search", lines)
         }
         Overlay::Goal {
             goal,

@@ -191,6 +191,10 @@ impl Sandbox {
         }
     }
 
+    pub(crate) fn hides(&self, text: &str) -> bool {
+        mask::mask(&mut text.as_bytes().to_vec(), self.known())
+    }
+
     fn known(&self) -> Option<&Regex> {
         self.known
             .get_or_init(|| known::pattern(&self.hidden_texts()))

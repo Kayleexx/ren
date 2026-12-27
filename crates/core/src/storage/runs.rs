@@ -4,6 +4,7 @@ use super::{
     Database, StorageError, Tx, execution::pin_config, finish::finish, freshness::age_reports,
     parse_id,
 };
+use crate::guard;
 use protocol::{
     AgentId, AgentName, AgentView, ErrorKind, EventKind, FailedCall, MessageId, MessageView,
     ReportView, RequestId, Role, RunId, RunView, SessionId, TaskId, TaskText, Timestamp,
@@ -44,7 +45,16 @@ pub(super) const SELECT_RUN: &str =
         (SELECT view_json FROM task_checks c WHERE c.run_id = r.id AND c.view_json IS NOT NULL
             ORDER BY c.place DESC LIMIT 1),
         (SELECT json_group_array(command) FROM task_checks WHERE run_id = r.id
-            AND json_extract(ran_json, '$.unrun') IS NULL)
+            AND json_extract(ran_json, '$.unrun') IS NULL),
+        (WITH RECURSIVE under (id) AS (SELECT r.id
+             UNION ALL SELECT c.id FROM runs c JOIN under u ON c.parent_run = u.id)
+         SELECT json_group_array(json_array(o.rowid, o.tool,
+                    coalesce(json_extract(o.arguments_json, '$.query'),
+                             json_extract(o.arguments_json, '$.url'), ''),
+                    o.status, substr(o.outcome_json, 1, 40)))
+         FROM under JOIN tasks k ON k.run_id = under.id
+         JOIN tool_operations o ON o.task_id = k.id
+         WHERE o.tool IN ('web_search', 'web_fetch') AND o.outcome_json IS NOT NULL)
     FROM runs r CROSS JOIN sessions s ON s.id = r.session_id
     CROSS JOIN agents a ON a.id = s.agent_id";
 
@@ -444,6 +454,27 @@ pub(super) fn truncate(text: &mut String, limit: usize) {
     }
 }
 
+fn sent(mut calls: Vec<(i64, String, String, String, String)>) -> Vec<String> {
+    calls.sort_by_key(|call| call.0);
+    let kept = format!("\"error: {}", guard::NOT_SENT);
+    let shown = calls.into_iter().map(|(_, tool, text, status, outcome)| {
+        let search = tool == "web_search";
+        let what = if search { format!("\"{text}\"") } else { text };
+        if outcome.starts_with(&kept) || outcome.starts_with("\"error: the user denied") {
+            let verb = if search { "search" } else { "open" };
+            return format!("did not {verb} {what}");
+        }
+        let verb = if search { "searched" } else { "opened" };
+        let failed = if status == "succeeded" {
+            ""
+        } else {
+            " (failed)"
+        };
+        format!("{verb} {what}{failed}")
+    });
+    shown.collect()
+}
+
 fn counted(ran: Vec<String>) -> Vec<String> {
     let mut seen: Vec<(String, u32)> = Vec::new();
     for what in ran {
@@ -479,6 +510,7 @@ struct RawRun {
     undone: u32,
     check: Option<String>,
     ran: String,
+    web: String,
 }
 
 fn raw_run(row: &Row<'_>) -> rusqlite::Result<RawRun> {
@@ -501,6 +533,7 @@ fn raw_run(row: &Row<'_>) -> rusqlite::Result<RawRun> {
         undone: row.get(15)?,
         check: row.get(16)?,
         ran: row.get(17)?,
+        web: row.get(18)?,
     })
 }
 
@@ -516,6 +549,7 @@ impl RawRun {
             undone: self.undone,
             check: self.check.and_then(|json| serde_json::from_str(&json).ok()),
             ran: counted(serde_json::from_str(&self.ran)?),
+            web: sent(serde_json::from_str(&self.web)?),
             kept: self
                 .kept
                 .and_then(|word| serde_json::from_value(serde_json::Value::String(word)).ok()),

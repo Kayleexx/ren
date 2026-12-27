@@ -28,6 +28,7 @@ fn renders_draft_memory_offline_and_sanitizes_output() -> TestResult {
             files: Vec::new(),
             undone: 0,
             ran: Vec::new(),
+            web: Vec::new(),
             repaired: false,
             unmet: false,
             outdated: false,
@@ -130,7 +131,7 @@ fn menus_and_settings_stay_usable_on_a_tiny_terminal() -> TestResult {
     assert!(screen(&app, 30, 9)?.contains("new "));
     type_text(&mut app, "settings");
     press(&mut app, KeyCode::Enter);
-    for _ in 0..6 {
+    for _ in 0..7 {
         press(&mut app, KeyCode::Down);
     }
     let shown = screen(&app, 30, 9)?;
