@@ -267,3 +267,88 @@ async fn a_hosted_agent_is_never_left_to_redo_by_itself() -> TestResult {
     );
     Ok(())
 }
+
+fn price_list() -> TestResult<(String, std::sync::Arc<std::sync::atomic::AtomicUsize>)> {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let base = format!("http://0.0.0.0:{}/v1", listener.local_addr()?.port());
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = std::sync::Arc::clone(&asked);
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut request = String::new();
+            if BufReader::new(&stream).read_line(&mut request).is_err() {
+                continue;
+            }
+            let (status, body) = if request.starts_with("GET /v1/models") {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let pricing = json!({ "prompt": "0.000001", "completion": "0.000002" });
+                let models = json!({ "data": [{ "id": "priced", "pricing": pricing }] });
+                ("200 OK", models.to_string())
+            } else {
+                ("400 Bad Request", "{}".to_owned())
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    Ok((base, asked))
+}
+
+#[tokio::test]
+async fn a_goal_learns_its_models_price_by_itself_and_asks_only_once() -> TestResult {
+    let (endpoint, asked) = price_list()?;
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), json!([]))?;
+    let older = json!({ &endpoint: { "models": [], "fetched_at": 0 } });
+    std::fs::create_dir_all(fixture.data())?;
+    std::fs::write(fixture.data().join("models.json"), older.to_string())?;
+    let client = fixture.start().await?;
+    let model = ModelSettings::openai("priced".to_owned().try_into()?, endpoint.try_into()?, None);
+    client.agent("sora").await?;
+    let own = OwnModel {
+        settings: model,
+        takes_outside_work: false,
+    };
+    assert_eq!(
+        give(&client, "sora", Some(own)).await?.price,
+        protocol::Price::Unknown
+    );
+    client.submit("sora", "a plain task").await?;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let count = || asked.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(count(), 0, "a plain task needs no price");
+
+    let run = client.start("sora", "a goal", Some(budget())).await?;
+    let paid = |report: &RunReport| {
+        let models = report.objective.iter().flat_map(|goal| &goal.models);
+        models.map(|model| model.price).any(|price| {
+            price
+                == protocol::Price::Paid {
+                    input: 1_000_000,
+                    output: 2_000_000,
+                }
+        })
+    };
+    let report = client.until(run, paid).await?;
+    let goal = report.objective.ok_or("no goal")?;
+    assert!(goal.cost_ceiling().is_some_and(|(_, most)| most > 0.0));
+    assert_eq!(count(), 1);
+    let Response::Agents(agents) = client
+        .call(Request::ListAgents {
+            workspace: client.workspace,
+        })
+        .await?
+    else {
+        return Err("no agents".into());
+    };
+    assert!(
+        agents
+            .iter()
+            .any(|a| matches!(a.price, protocol::Price::Paid { .. }))
+    );
+    Ok(())
+}

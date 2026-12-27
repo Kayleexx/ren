@@ -285,6 +285,7 @@ pub(in crate::tui) enum Msg {
     Deleted(RunId, Result<u32, ClientError>),
     BypassEnded(RequestId, Result<(), ClientError>),
     Stopped(Result<(), ClientError>),
+    Priced(bool),
 }
 
 #[derive(Debug)]
@@ -300,6 +301,7 @@ pub(in crate::tui) enum Effect {
         change: Option<(SessionId, SessionChange)>,
     },
     Preview(String),
+    Prices(HostedProvider, String),
     Inspect(RunId),
     Edit(String),
     Refresh,

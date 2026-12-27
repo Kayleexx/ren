@@ -85,6 +85,16 @@ impl App {
         self.model_of(&self.selected)
     }
 
+    pub(in crate::tui) fn price(&self) -> protocol::Price {
+        let own = self
+            .agents
+            .iter()
+            .find(|agent| agent.name == self.selected && agent.model.is_some());
+        own.map(|agent| agent.price)
+            .or_else(|| self.workspace.as_ref().map(|w| w.price))
+            .unwrap_or_default()
+    }
+
     /// Why the local model looks unable to keep up with the shown task, from what was observed.
     pub(in crate::tui) fn struggling(&self) -> Option<&'static str> {
         let local = self.model().is_some_and(|model| {

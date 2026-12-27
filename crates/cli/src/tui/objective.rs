@@ -500,14 +500,9 @@ pub(super) fn card(
         lines.push(rows.row(false, &line));
     }
     lines.push(Line::default());
-    let own = app
-        .agents
-        .iter()
-        .any(|agent| agent.name == app.selected && agent.model.is_some());
-    let price = app.workspace.as_ref().filter(|_| !own).map(|w| w.price);
-    let cost = match price {
+    let cost = match app.price() {
         _ if model.is_local() => "Runs on this computer.".to_owned(),
-        Some(protocol::Price::Paid { input, output }) => format!(
+        protocol::Price::Paid { input, output } => format!(
             "Costs at most about ${:.2}, an estimate from the prices your provider lists.",
             budget.tokens as f64 * input.max(output) as f64 / 1e12
         ),

@@ -122,6 +122,28 @@ impl ModelSettings {
         }
     }
 
+    pub fn listed_by(&self) -> Option<(crate::HostedProvider, String)> {
+        match self {
+            Self::OpenaiCompatible {
+                endpoint,
+                server,
+                api_key_env,
+                stored_key,
+                name,
+                ..
+            } if !self.is_local() && !self.signs_in() => {
+                let provider = crate::HostedProvider {
+                    endpoint: endpoint.clone(),
+                    server: *server,
+                    api_key_env: api_key_env.clone(),
+                    stored_key: *stored_key,
+                };
+                Some((provider, name.as_str().to_owned()))
+            }
+            _ => None,
+        }
+    }
+
     pub fn is_local(&self) -> bool {
         match self {
             Self::Mock { .. } => true,

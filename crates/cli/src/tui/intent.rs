@@ -114,6 +114,7 @@ mod tests {
             agents.push(AgentView {
                 edits: protocol::Permission::Ask,
                 bypassed: false,
+                price: protocol::Price::Unknown,
                 model: None,
                 id: AgentId::new(Default::default()),
                 name: AgentName::try_from(name.to_owned())?,

@@ -42,6 +42,8 @@ pub struct AgentView {
     pub edits: Permission,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub bypassed: bool,
+    #[serde(default)]
+    pub price: crate::Price,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

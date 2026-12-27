@@ -29,7 +29,7 @@ use protocol::{
     WorkspaceId, state::RunState,
 };
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -79,6 +79,7 @@ pub(crate) struct Inner {
     pub(crate) plan: Arc<ChatGpt>,
     pub(crate) bypass: Arc<Bypass>,
     pub(crate) undoing: tokio::sync::Mutex<()>,
+    pub(crate) pricing: Mutex<HashMap<String, tokio::time::Instant>>,
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -142,6 +143,7 @@ impl Runtime {
                 silence: AtomicU64::new(SILENCE.as_millis() as u64),
                 bypass: Arc::default(),
                 undoing: tokio::sync::Mutex::default(),
+                pricing: Mutex::default(),
             }),
         };
         runtime.inner.reconcile_edits().await?;
@@ -240,30 +242,11 @@ impl Runtime {
                         .map_err(|e| refuse(ErrorKind::ModelUnavailable, e.to_string()))?,
                 )
             }
-            Request::Models { provider, refresh } => {
-                let unavailable = |e: String| refuse(ErrorKind::ModelUnavailable, e);
-                let key = if provider.server == ServerKind::Chatgpt {
-                    self.plan_token(&provider.endpoint).await
-                } else {
-                    key(
-                        &provider.endpoint,
-                        provider.api_key_env.as_ref(),
-                        provider.stored_key,
-                    )
+            Request::Models { provider, refresh } => Response::Models(
+                self.list_models(&provider, refresh)
                     .await
-                }
-                .map_err(unavailable)?;
-                let list = remote::list(
-                    &self.inner.client,
-                    &provider,
-                    key.as_ref(),
-                    &self.inner.data_dir,
-                    refresh,
-                )
-                .await
-                .map_err(|e| unavailable(e.to_string()))?;
-                Response::Models(list)
-            }
+                    .map_err(|e| refuse(ErrorKind::ModelUnavailable, e))?,
+            ),
             Request::Probe { model } => {
                 model
                     .validate()
@@ -378,6 +361,9 @@ impl Runtime {
                 let bypassed = self.inner.bypass.agents();
                 for agent in &mut agents {
                     agent.bypassed = bypassed.contains(&agent.id);
+                    if let Some(own) = &agent.model {
+                        agent.price = self.price(&own.settings);
+                    }
                 }
                 Response::Agents(agents)
             }
@@ -397,7 +383,8 @@ impl Runtime {
                 }
                 self.check_attachments(workspace, agent.clone(), text.as_str())
                     .await?;
-                let (run, agent) = store
+                let goal = objective.is_some();
+                let (run, agent, models) = store
                     .call(move |db| {
                         let (run, agent) = db.submit_with(
                             workspace,
@@ -410,10 +397,14 @@ impl Runtime {
                         if now {
                             db.hurry(run)?;
                         }
-                        Ok((run, agent))
+                        let models = goal.then(|| db.models_of(run));
+                        Ok((run, agent, models))
                     })
                     .await
                     .map_err(storage_error)?;
+                if let Some(models) = models.and_then(Result::ok) {
+                    self.priced(models);
+                }
                 self.inner.asked(agent);
                 Response::Accepted(run)
             }

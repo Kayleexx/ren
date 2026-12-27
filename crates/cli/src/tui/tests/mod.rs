@@ -41,6 +41,7 @@ fn agent(name: &str) -> Result<AgentView, &'static str> {
     Ok(AgentView {
         edits: protocol::Permission::Ask,
         bypassed: false,
+        price: protocol::Price::Unknown,
         model: None,
         id: AgentId::new(Uuid::nil()),
         name: AgentName::try_from(name.to_owned())?,

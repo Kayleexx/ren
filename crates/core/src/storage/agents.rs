@@ -236,6 +236,7 @@ impl Database {
             agents.push(AgentView {
                 edits: permission_of(&self.connection, &id, Tool::EditFiles.name())?,
                 bypassed: false,
+                price: protocol::Price::Unknown,
                 id: parse_id(id)?,
                 name,
                 purpose: row.get(2)?,

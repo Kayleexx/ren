@@ -437,6 +437,9 @@ fn perform(
                 Err(error) => Err(error),
             }),
             Effect::Pull(model) => Msg::Pulled(pull(&client, model, &messages).await),
+            Effect::Prices(provider, name) => {
+                Msg::Priced(prices(&client, provider, &name).await.is_ok())
+            }
             Effect::Probe(model) => Msg::Probed(expect_reply!(
                 client.call(Request::Probe { model }).await,
                 Probed
@@ -567,6 +570,22 @@ fn perform(
         let _ = messages.send(message).await;
     })
     .abort_handle()
+}
+
+async fn prices(
+    client: &Client,
+    provider: protocol::HostedProvider,
+    name: &str,
+) -> Result<(), ClientError> {
+    for refresh in [false, true] {
+        let provider = provider.clone();
+        let request = Request::Models { provider, refresh };
+        let known: protocol::ModelList = expect_reply!(client.call(request).await, Models)?;
+        if known.models.iter().any(|model| model.id == name) {
+            break;
+        }
+    }
+    Ok(())
 }
 
 async fn sample(client: &Client, known: Option<u32>, messages: mpsc::Sender<Msg>) {

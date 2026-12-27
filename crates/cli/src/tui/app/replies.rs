@@ -176,6 +176,11 @@ impl App {
                 }
                 self.refresh().into_iter().collect()
             }
+            Msg::Priced(known) => known
+                .then(|| self.refresh())
+                .flatten()
+                .into_iter()
+                .collect(),
             Msg::Update(run, update) => self.live_update(run, update),
             Msg::FollowEnded(run) => {
                 self.following.remove(&run);

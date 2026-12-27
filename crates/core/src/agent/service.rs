@@ -2,6 +2,7 @@ use super::*;
 use crate::tool::CHANGED_SINCE;
 
 const NAMED_CHARS: usize = 60;
+const PRICE_RETRY: Duration = Duration::from_secs(600);
 
 #[derive(Debug)]
 pub struct Bypassing {
@@ -286,14 +287,85 @@ impl Runtime {
     ) -> Vec<ModelSpend> {
         models
             .into_iter()
-            .map(|(model, tokens, calls)| ModelSpend {
-                price: self.price(&model),
-                hosted: !model.is_local(),
-                model: model.describe(),
-                tokens,
-                calls,
+            .map(|(model, tokens, calls)| {
+                let price = self.price(&model);
+                if price == protocol::Price::Unknown {
+                    self.look_up_price(&model);
+                }
+                ModelSpend {
+                    price,
+                    hosted: !model.is_local(),
+                    model: model.describe(),
+                    tokens,
+                    calls,
+                }
             })
             .collect()
+    }
+
+    fn look_up_price(&self, model: &protocol::ModelSettings) {
+        let Some((provider, name)) = model.listed_by() else {
+            return;
+        };
+        let now = tokio::time::Instant::now();
+        let place = provider.endpoint.url().to_string();
+        let mut asked = lock(&self.inner.pricing);
+        if asked
+            .get(&place)
+            .is_some_and(|at| at.elapsed() < PRICE_RETRY)
+        {
+            return;
+        }
+        asked.insert(place, now);
+        drop(asked);
+        let runtime = self.clone();
+        self.inner.tasks.spawn(async move {
+            let listed = tokio::select! {
+                () = runtime.inner.shutdown.cancelled() => return,
+                listed = runtime.find_price(&provider, &name) => listed,
+            };
+            if let Err(error) = listed {
+                tracing::info!(%error, "model prices are not known");
+            }
+        });
+    }
+
+    async fn find_price(
+        &self,
+        provider: &protocol::HostedProvider,
+        name: &str,
+    ) -> Result<(), String> {
+        let known = self.list_models(provider, false).await?;
+        if known.models.iter().all(|model| model.id != name) {
+            self.list_models(provider, true).await?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn list_models(
+        &self,
+        provider: &protocol::HostedProvider,
+        refresh: bool,
+    ) -> Result<protocol::ModelList, String> {
+        let key = if provider.server == ServerKind::Chatgpt {
+            self.plan_token(&provider.endpoint).await
+        } else {
+            key(
+                &provider.endpoint,
+                provider.api_key_env.as_ref(),
+                provider.stored_key,
+            )
+            .await
+        }?;
+        remote::list(
+            &self.inner.client,
+            provider,
+            key.as_ref(),
+            &self.inner.data_dir,
+            refresh,
+        )
+        .await
+        .map_err(|error| error.to_string())
     }
 
     /// Adds the live reason a run has not started, which storage does not keep.

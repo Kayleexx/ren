@@ -122,3 +122,32 @@ fn a_goal_shows_a_cost_only_when_the_price_is_known() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn opening_a_goal_looks_up_a_missing_price_once_and_says_nothing_if_it_fails() -> TestResult {
+    let asked = |effects: &[Effect]| {
+        let prices = |effect: &&Effect| matches!(effect, Effect::Prices(..));
+        effects.iter().filter(prices).count()
+    };
+    let mut app = app()?;
+    hosted(&mut app, Price::Unknown)?;
+    type_text(&mut app, "/goal ship it");
+    assert_eq!(asked(&press(&mut app, KeyCode::Enter)), 1);
+    assert!(matches!(app.overlay, Some(Overlay::Goal { .. })));
+    assert_eq!(asked(&press(&mut app, KeyCode::Right)), 0);
+    let failed = app.update(Msg::Priced(false));
+    assert!(failed.is_empty() && app.notice.is_none());
+    let learned = app.update(Msg::Priced(true));
+    assert!(learned.iter().any(|e| matches!(e, Effect::Refresh)));
+
+    for price in [Price::Free, Price::Plan] {
+        let mut app = super::app()?;
+        hosted(&mut app, price)?;
+        type_text(&mut app, "/goal ship it");
+        assert_eq!(asked(&press(&mut app, KeyCode::Enter)), 0, "{price:?}");
+    }
+    let mut local = super::app()?;
+    type_text(&mut local, "/goal ship it");
+    assert_eq!(asked(&press(&mut local, KeyCode::Enter)), 0);
+    Ok(())
+}
