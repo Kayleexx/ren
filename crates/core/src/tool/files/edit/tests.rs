@@ -355,3 +355,16 @@ fn automatic_edits_stop_at_files_that_can_do_harm() -> Outcome {
     assert!(staged.risk.is_some());
     Ok(())
 }
+
+#[test]
+fn a_python_cache_rewritten_by_a_command_is_not_a_change() -> Outcome {
+    let project = Project::new()?;
+    std::fs::create_dir_all(project.at("src/__pycache__"))?;
+    let cached = "src/__pycache__/a.cpython-314.pyc";
+    std::fs::write(project.at(cached), "old")?;
+    let took = project
+        .sandbox
+        .taken(cached, Some(b"new".to_vec()), false)?;
+    assert!(matches!(took, super::command::Took::Ignored), "{took:?}");
+    Ok(())
+}

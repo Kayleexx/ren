@@ -30,12 +30,13 @@ impl Sandbox {
         let mut parts = Path::new(path)
             .components()
             .filter_map(|part| part.as_os_str().to_str());
-        if self.is_ignored(Path::new(path)) {
+        let cache = Path::new(path)
+            .components()
+            .any(|part| part.as_os_str() == "__pycache__");
+        if cache || self.is_ignored(Path::new(path)) {
             return Ok(Took::Ignored);
         }
-        if parts.any(|part| GENERATED.contains(&part) || part == "__pycache__")
-            && self.disk(path).ok().flatten().is_none()
-        {
+        if parts.any(|part| GENERATED.contains(&part)) && self.disk(path).ok().flatten().is_none() {
             return Ok(Took::Ignored);
         }
         let (relative, shown) = self.target(path)?;
