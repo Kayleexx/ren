@@ -108,3 +108,19 @@ fn a_reader_that_stops_early_does_not_crash_ren() -> Result<(), Box<dyn std::err
     assert!(!said.contains("panicked"), "{said}");
     Ok(())
 }
+
+#[test]
+fn doctor_warns_when_the_disk_type_was_never_tested() -> TestResult {
+    let temporary = tempfile::tempdir_in("/dev/shm")?;
+    let data = temporary.path().join("not made yet/data");
+    let path = data.to_str().ok_or("non-UTF-8 temp path")?;
+    let output = ren(temporary.path(), &["doctor", "--data-dir", path])?;
+    let said = text(&output)?;
+    assert!(output.status.success(), "{said}");
+    assert!(
+        said.contains("warn  disk            Ren's saved data is on tmpfs"),
+        "{said}"
+    );
+    assert!(said.contains("only tested on ext4 and btrfs"), "{said}");
+    Ok(())
+}

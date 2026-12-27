@@ -7,9 +7,12 @@ use runtime::{
     model,
     paths::{self, DataDir},
     resource,
-    storage::{Database, Inspection, SCHEMA_VERSION},
+    storage::{Database, Inspection, SCHEMA_VERSION, backup},
 };
-use std::{env, fs, path::PathBuf};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+};
 
 struct Failure {
     category: ErrorCategory,
@@ -80,8 +83,28 @@ fn check_config(report: &mut Report, location: &ConfigPath) {
     }
 }
 
+fn untested(what: &str, path: &Path) {
+    let system = resource::file_system(path);
+    if system
+        .as_deref()
+        .is_some_and(|system| resource::TESTED_SYSTEMS.contains(&system))
+    {
+        return;
+    }
+    println!(
+        "warn  {:<16}{what} is on {}; saving through a power cut is only tested on {}",
+        "disk",
+        system.unwrap_or_else(|| "an unknown disk type".to_owned()),
+        resource::TESTED_SYSTEMS.join(" and ")
+    );
+}
+
 async fn check_data(report: &mut Report, directory: &DataDir) {
     let path = directory.path().display();
+    untested("Ren's saved data", directory.path());
+    if let Ok(here) = env::current_dir() {
+        untested("this project", &here);
+    }
     match directory.check() {
         Ok(true) => report.check("data directory", Ok(path.to_string())),
         Ok(false) => {
@@ -106,7 +129,18 @@ async fn check_data(report: &mut Report, directory: &DataDir) {
                 format!("schema {from}, rend will upgrade it to {SCHEMA_VERSION}")
             }
         })
-        .map_err(|error| failure(ErrorCategory::Storage)(&error));
+        .map_err(|error| {
+            let damage = error
+                .is_damage()
+                .then(|| backup::damage(&directory.database_path()));
+            match damage.flatten() {
+                Some(damage) => {
+                    let message = ClientError::Damaged(Box::new(damage)).to_string();
+                    failure(ErrorCategory::Storage)(&message)
+                }
+                None => failure(ErrorCategory::Storage)(&error),
+            }
+        });
     report.check("database", database);
     check_workspace_model(report, directory).await;
 

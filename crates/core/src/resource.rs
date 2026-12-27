@@ -168,6 +168,40 @@ pub fn disk_available(path: &Path) -> Option<u64> {
     Some(stat.f_bavail.saturating_mul(stat.f_frsize))
 }
 
+pub const TESTED_SYSTEMS: [&str; 2] = ["ext4", "btrfs"];
+
+pub fn file_system(path: &Path) -> Option<String> {
+    let real = path.ancestors().find_map(|near| near.canonicalize().ok())?;
+    let mounts = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
+    system_at(&mounts, &real)
+}
+
+fn system_at(mounts: &str, path: &Path) -> Option<String> {
+    mounts
+        .lines()
+        .filter_map(|line| {
+            let (place, about) = line.split_once(" - ")?;
+            let folder = place.split(' ').nth(4)?;
+            let folder = [
+                ("\\040", " "),
+                ("\\011", "\t"),
+                ("\\012", "\n"),
+                ("\\134", "\\"),
+            ]
+            .iter()
+            .fold(folder.to_owned(), |name, (code, c)| name.replace(code, c));
+            let depth = Path::new(&folder).components().count();
+            path.starts_with(&folder).then(|| {
+                (
+                    depth,
+                    about.split(' ').next().unwrap_or_default().to_owned(),
+                )
+            })
+        })
+        .max_by_key(|(depth, _)| *depth)
+        .map(|(_, system)| system)
+}
+
 pub(crate) fn disk_is_low(path: &Path) -> bool {
     disk_available(path).is_some_and(|free| free < MIN_DISK)
 }
@@ -459,6 +493,18 @@ mod tests {
     use tokio::time::{advance, timeout};
 
     const GIB: u64 = 1024 * MIB;
+
+    #[test]
+    fn the_disk_type_comes_from_the_nearest_mount() {
+        let mounts = "21 1 0:20 / / rw - ext4 /dev/a rw\n\
+                      22 21 0:21 / /home/my\\040work rw shared:1 - xfs /dev/b rw\n\
+                      23 21 0:22 / /home/my\\040work rw - btrfs /dev/c rw\n";
+        let at = |path| system_at(mounts, Path::new(path));
+        assert_eq!(at("/home/other").as_deref(), Some("ext4"));
+        assert_eq!(at("/home/my work/ren").as_deref(), Some("btrfs"));
+        assert_eq!(at("/home/my worker").as_deref(), Some("ext4"));
+        assert_eq!(system_at("", Path::new("/")), None);
+    }
 
     /// A governor whose readings the test controls. `None` is unknown memory.
     fn governor(cpus: usize, total: u64) -> (Arc<Governor>, Arc<Mutex<Option<u64>>>) {
