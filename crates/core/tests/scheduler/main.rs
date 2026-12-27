@@ -927,7 +927,7 @@ fn reading_then_failing() -> serde_json::Value {
         { "role": "user", "seen": "violet", "reply": reply("saw violet") },
         { "role": "user", "seen": "heliotrope", "reply": reply("saw heliotrope") },
         { "role": "user", "seen": "continue your unfinished task", "reply": reply("saw nothing") },
-        { "role": "user", "seen": "got no answer", "reply": reply("saw nothing") },
+        { "role": "user", "seen": "They are not tasks", "reply": reply("saw nothing") },
         { "role": "user", "contains": "read the note",
           "reply": calls("read_file", json!({ "path": "note.txt" })) },
         { "role": "tool", "reply": { "terminal_error": "boom" } },

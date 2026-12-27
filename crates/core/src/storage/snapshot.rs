@@ -166,9 +166,11 @@ fn unanswered(tx: &Tx<'_>, execution: &Execution) -> Result<Option<String>, Stor
     }
     said.reverse();
     Ok(Some(format!(
-        "The user sent these in this conversation and got no answer, because the turn was \
-         cancelled or failed. Rules in them still hold. Do not carry out the requests unless \
-         asked again:\n{}",
+        "Earlier in this conversation the user sent the messages below and got no answer, \
+         because each turn was cancelled or failed. They are not tasks. Do not do what they \
+         ask, not even in part, unless the request at the end asks for it again. Rules in \
+         them, such as what never to touch, still hold: if the request would break one, leave \
+         that thing alone and say so.\n<not-answered>\n{}\n</not-answered>",
         said.join("\n")
     )))
 }
