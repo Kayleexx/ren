@@ -486,7 +486,7 @@ fn repeats(tx: &Tx<'_>, execution: &Execution, call: &ToolCall) -> Result<u32, S
     )?)
 }
 
-fn settle_tool(
+pub(super) fn settle_tool(
     tx: &Tx<'_>,
     execution: &Execution,
     operation: OperationId,

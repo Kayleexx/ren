@@ -1,0 +1,56 @@
+use super::*;
+
+#[test]
+fn a_command_downloads_through_the_daemon_and_from_nowhere_else() -> TestResult {
+    if !Path::new("/usr/bin/bwrap").exists() && std::env::var_os("REN_SANDBOX_REQUIRED").is_none() {
+        return Ok(());
+    }
+    let registry = TcpListener::bind("127.0.0.1:0")?;
+    let address = registry.local_addr()?.to_string();
+    thread::spawn(move || {
+        for mut stream in registry.incoming().flatten() {
+            let _ = stream.read(&mut [0; 512]);
+            let _ = stream.write_all(b"package-bytes\n");
+        }
+    });
+    let line = format!(
+        "ask() {{ exec 3<>/dev/tcp/127.0.0.1/3128; \
+         printf 'CONNECT %s HTTP/1.1\\r\\n\\r\\nget\\n' \"$1\" >&3; timeout 5 cat <&3; }}; \
+         ask example.com:443; ask {address}; echo \"proxy=$HTTPS_PROXY\""
+    );
+    let asked = |id: &str, command: &str| {
+        json!({ "response": { "finish_reason": "tool_calls", "tool_calls": [{ "id": id,
+            "name": "run_command",
+            "arguments": { "command": command, "packages": true } }] } })
+    };
+    let done = |text: &str| json!({ "response": { "content": text, "finish_reason": "stop" } });
+    let ren = Ren::new()?;
+    let script = ren.temp.path().join("script.json");
+    fs::write(
+        &script,
+        json!([
+            { "role": "tool", "contains": "again", "seen": "403 Forbidden by Ren",
+              "reply": done("downloaded") },
+            { "role": "tool", "contains": "package-bytes", "reply": asked("c2", "echo again") },
+            { "role": "tool", "reply": done("did not download") },
+            { "role": "user", "reply": asked("c1", &line) }
+        ])
+        .to_string(),
+    )?;
+    let script = script.to_str().ok_or("path")?;
+    let started = ren
+        .command(&["settings", "--script", script, "--no-verify"])
+        .env("REN_TEST_REGISTRY", &address)
+        .output()?;
+    assert!(started.status.success(), "{started:?}");
+    let blocked = ren.run(&["--json", "run", "main", "get it"])?;
+    assert_eq!(blocked.status.code(), Some(3), "it did not ask first");
+    let questions: Value = serde_json::from_slice(&blocked.stdout)?;
+    let question = &questions["blocked"][0];
+    let operation = question["operation"].as_str().ok_or("no question")?;
+    let run = question["run"].as_str().ok_or("no run")?;
+    ren.ok(&["approve", operation, "--always"])?;
+    let finished = ren.ok(&["continue", run])?;
+    assert!(finished.contains("downloaded"), "{finished}");
+    Ok(())
+}

@@ -1,0 +1,158 @@
+use super::{Harness, RunError, output_limit};
+use crate::{
+    check::{self, Commanded, Limits, Place},
+    model::ToolCall,
+    storage::Execution,
+    tool::{Sandbox, Taken, Took},
+};
+use protocol::{OperationId, ToolStatus, Update};
+use std::path::PathBuf;
+
+const LISTED: usize = 10;
+const UNREACHED: [&str; 7] = [
+    "EAI_AGAIN",
+    "ENOTFOUND",
+    "Could not resolve",
+    "name resolution",
+    "NameResolutionError",
+    "Network is unreachable",
+    "failed to lookup address",
+];
+
+impl Harness<'_> {
+    pub(super) async fn command(
+        &self,
+        execution: &Execution,
+        operation: OperationId,
+        call: &ToolCall,
+    ) -> Result<(), RunError> {
+        self.baseline(execution).await?;
+        self.publish_tool(execution.run, &call.summary(), ToolStatus::Started);
+        let limit = output_limit(&execution.config);
+        let asked = call.arguments["packages"].as_bool() == Some(true);
+        let line = call.arguments["command"]
+            .as_str()
+            .unwrap_or_default()
+            .trim();
+        let done = if line.is_empty() {
+            Err("name the command to run".to_owned())
+        } else {
+            let home = std::env::var_os("HOME").map(PathBuf::from);
+            let drafted = self.sandbox.layer().all();
+            let place = Place {
+                project: &execution.config.root,
+                data_dir: self.sandbox.data_dir(),
+                home: home.as_deref(),
+                overrides: &drafted,
+            };
+            let reason = Some(format!("running {line}"));
+            self.hub.publish(execution.run, Update::Waiting { reason });
+            let forwarder = asked.then(std::env::current_exe).transpose();
+            match forwarder {
+                Ok(forwarder) => {
+                    check::command(line, place, Limits::default(), forwarder.as_deref()).await
+                }
+                Err(_) => Err("package downloads could not be set up".to_owned()),
+            }
+        };
+        self.hub
+            .publish(execution.run, Update::Waiting { reason: None });
+        let (succeeded, output, files) = match done {
+            Err(reason) => (false, format!("error: {reason}"), Vec::new()),
+            Ok(done) => {
+                let keeps = self
+                    .read(execution, |db, e| db.keeps_changes(e.run))
+                    .await?;
+                let sandbox = self.sandbox.clone();
+                let (succeeded, mut said, files) =
+                    tokio::task::spawn_blocking(move || reported(&sandbox, done, keeps, limit))
+                        .await
+                        .map_err(|error| RunError::Failed(error.to_string()))?;
+                if !succeeded && !asked && UNREACHED.iter().any(|sign| said.contains(sign)) {
+                    said.push_str(
+                        "\n[no network in the box; to download packages, run it again with \
+                         packages set to true]",
+                    );
+                }
+                (succeeded, said, files)
+            }
+        };
+        let output = self.clean(&output);
+        let call_id = call.id.clone();
+        let made = self
+            .read(execution, move |db, e| {
+                db.draft_command(e, operation, &call_id, succeeded, &output, &files)
+            })
+            .await?;
+        for (path, content) in made {
+            self.sandbox.layer().put(&path, content);
+        }
+        let status = if succeeded {
+            ToolStatus::Succeeded
+        } else {
+            ToolStatus::Failed
+        };
+        self.publish_tool(execution.run, &call.summary(), status);
+        Ok(())
+    }
+}
+
+fn reported(
+    sandbox: &Sandbox,
+    done: Commanded,
+    keeps: bool,
+    room: usize,
+) -> (bool, String, Vec<Taken>) {
+    let ran = done.ran;
+    if let Some(reason) = ran.unrun {
+        return (false, format!("error: {reason}"), Vec::new());
+    }
+    let mut files = Vec::new();
+    let mut left: Vec<String> = done
+        .left
+        .into_iter()
+        .map(|(path, why)| format!("{path} ({why})"))
+        .collect();
+    for made in done.made {
+        match sandbox.taken(&made.path, made.content, made.executable) {
+            Ok(Took::Kept(file)) => files.push(*file),
+            Ok(Took::Same | Took::Ignored) => {}
+            Err(reason) => left.push(format!("{} ({reason})", made.path)),
+        }
+    }
+    let mut said = match ran.code {
+        Some(0) => String::new(),
+        Some(code) => format!("exit status {code}\n"),
+        None => "stopped at a limit; nothing it changed was kept\n".to_owned(),
+    };
+    let output = ran.output.trim_end();
+    let mut from = output.len().saturating_sub(room.saturating_sub(1024));
+    while !output.is_char_boundary(from) {
+        from += 1;
+    }
+    if from > 0 {
+        said.push_str("[earlier output dropped]\n");
+    }
+    said.push_str(&output[from..]);
+    if !files.is_empty() && !keeps {
+        said.push_str("\n[file changes not kept: you may not edit files]");
+        files.clear();
+    }
+    if !files.is_empty() {
+        let changed: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+        said.push_str(&format!("\n[waiting for review: {}]", listed(&changed)));
+    }
+    if !left.is_empty() {
+        let left: Vec<&str> = left.iter().map(String::as_str).collect();
+        said.push_str(&format!("\n[not kept: {}]", listed(&left)));
+    }
+    (ran.code == Some(0), said, files)
+}
+
+fn listed(names: &[&str]) -> String {
+    let shown = names[..names.len().min(LISTED)].join(", ");
+    match names.len().saturating_sub(LISTED) {
+        0 => shown,
+        more => format!("{shown} and {more} more"),
+    }
+}

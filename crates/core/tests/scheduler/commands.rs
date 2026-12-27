@@ -1,0 +1,280 @@
+use super::*;
+use protocol::{DraftState, DraftView, FileChange};
+
+fn step(id: &str, name: &str, arguments: serde_json::Value) -> serde_json::Value {
+    json!({ "response": { "finish_reason": "tool_calls",
+        "tool_calls": [{ "id": id, "name": name, "arguments": arguments }] } })
+}
+
+fn command(id: &str, line: &str) -> serde_json::Value {
+    step(id, "run_command", json!({ "command": line }))
+}
+
+fn boxed() -> bool {
+    let there = std::path::Path::new("/usr/bin/bwrap").exists();
+    if !there && std::env::var_os("REN_SANDBOX_REQUIRED").is_none() {
+        eprintln!("skipped, no sandbox on this computer");
+        return false;
+    }
+    true
+}
+
+struct Project {
+    fixture: Fixture,
+    client: Client,
+}
+
+impl Project {
+    async fn new(script: serde_json::Value, files: &[(&str, &str)]) -> TestResult<Self> {
+        let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+        for (path, content) in files {
+            std::fs::write(fixture.temp.path().join("work").join(path), content)?;
+        }
+        let client = fixture.start().await?;
+        Ok(Self { fixture, client })
+    }
+
+    fn at(&self, path: &str) -> std::path::PathBuf {
+        self.fixture.temp.path().join("work").join(path)
+    }
+
+    fn text(&self, path: &str) -> TestResult<String> {
+        Ok(std::fs::read_to_string(self.at(path))?)
+    }
+
+    async fn done(&self) -> TestResult<RunReport> {
+        let run = self.client.submit("main", "work on it").await?;
+        self.client.finished(run).await
+    }
+
+    async fn draft(&self, run: RunId) -> TestResult<DraftView> {
+        match self.client.call(Request::Draft { run }).await? {
+            Response::Draft(view) => Ok(*view),
+            other => Err(format!("{other:?}").into()),
+        }
+    }
+
+    async fn files(&self, run: RunId) -> TestResult<Vec<(String, FileChange)>> {
+        let draft = self.draft(run).await?;
+        Ok(draft
+            .files
+            .into_iter()
+            .map(|file| (file.path, file.change))
+            .collect())
+    }
+}
+
+#[tokio::test]
+async fn what_a_command_changes_waits_for_review() -> TestResult {
+    if !boxed() {
+        return Ok(());
+    }
+    let line = "echo two >> app.txt && mkdir sub && echo made > sub/new.txt && mv old.txt moved.txt \
+                && rm dead.txt && echo ran";
+    let script = json!([
+        { "role": "tool", "contains": "ran", "reply": reply("done") },
+        { "role": "user", "reply": command("c1", line) }
+    ]);
+    let files = [
+        ("app.txt", "one\n"),
+        ("old.txt", "old\n"),
+        ("dead.txt", "x\n"),
+    ];
+    let project = Project::new(script, &files).await?;
+    let report = project.done().await?;
+    let run = report.run.id;
+    assert_eq!(report.run.result.as_deref(), Some("done"), "{report:?}");
+    assert_eq!(report.run.draft, Some(DraftState::Open), "{report:?}");
+    assert_eq!(report.run.ran, [line], "{report:?}");
+    assert_eq!(project.text("app.txt")?, "one\n");
+    assert!(project.at("old.txt").exists() && project.at("dead.txt").exists());
+    assert!(!project.at("sub").exists() && !project.at("moved.txt").exists());
+    let expected = [
+        ("app.txt", FileChange::Modified),
+        ("dead.txt", FileChange::Deleted),
+        ("moved.txt", FileChange::Added),
+        ("old.txt", FileChange::Deleted),
+        ("sub/new.txt", FileChange::Added),
+    ];
+    let expected: Vec<_> = expected
+        .map(|(path, change)| (path.to_owned(), change))
+        .into();
+    assert_eq!(project.files(run).await?, expected);
+    project
+        .client
+        .call(Request::Apply {
+            run,
+            keep_mine: false,
+        })
+        .await?;
+    assert_eq!(project.text("app.txt")?, "one\ntwo\n");
+    assert_eq!(project.text("sub/new.txt")?, "made\n");
+    assert_eq!(project.text("moved.txt")?, "old\n");
+    assert!(!project.at("old.txt").exists() && !project.at("dead.txt").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_command_sees_the_draft_and_nothing_private() -> TestResult {
+    if !boxed() {
+        return Ok(());
+    }
+    let line = "head -n1 app.txt; cat .env; echo x >> .env; echo y > .hidden; ln -s /etc/passwd link; \
+                echo z > note.tmp; test \"$(wc -l < /proc/net/route)\" -le 1 && echo NONET";
+    let change = json!({ "path": "app.txt", "old": "one", "new": "ONE" });
+    let script = json!([
+        { "role": "tool", "contains": "hunter2", "reply": reply("it read the secret") },
+        { "role": "tool", "contains": "NONET", "seen": "ONE\n", "reply": reply("boxed") },
+        { "role": "tool", "contains": "changed app.txt", "reply": command("c1", line) },
+        { "role": "tool", "contains": "one", "reply": step("e1", "edit_file", change) },
+        { "role": "user", "reply": step("r1", "read_file", json!({ "path": "app.txt" })) }
+    ]);
+    let files = [
+        ("app.txt", "one\n"),
+        (".env", "KEY=hunter2\n"),
+        (".gitignore", "*.tmp\n"),
+    ];
+    let project = Project::new(script, &files).await?;
+    let report = project.done().await?;
+    assert_eq!(report.run.result.as_deref(), Some("boxed"), "{report:?}");
+    assert_eq!(
+        project.files(report.run.id).await?,
+        [("app.txt".to_owned(), FileChange::Modified)]
+    );
+    assert_eq!(project.text(".env")?, "KEY=hunter2\n");
+    assert!(!project.at(".hidden").exists() && !project.at("link").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_stopped_command_leaves_nothing_behind() -> TestResult {
+    if !boxed() {
+        return Ok(());
+    }
+    let script = json!([
+        { "role": "user", "reply": command("c1", "echo partial > new.txt; sleep 600") }
+    ]);
+    let project = Project::new(script, &[]).await?;
+    let run = project.client.submit("main", "work on it").await?;
+    project
+        .client
+        .until(run, |r| {
+            r.steps.iter().any(|s| s.label.starts_with("run_command"))
+        })
+        .await?;
+    sleep(Duration::from_millis(500)).await;
+    project.client.call(Request::Cancel { run }).await?;
+    let report = project.client.finished(run).await?;
+    assert_eq!(report.run.draft, None, "{report:?}");
+    let stopped = "echo partial > new.txt; sleep 600 (stopped)";
+    assert_eq!(report.run.ran, [stopped], "{report:?}");
+    assert!(!project.at("new.txt").exists());
+    let boxes = project.fixture.temp.path().join("data/checks");
+    let deadline = Instant::now() + DEADLINE;
+    while std::fs::read_dir(&boxes).is_ok_and(|mut left| left.next().is_some()) {
+        assert!(Instant::now() < deadline, "the box was left behind");
+        sleep(Duration::from_millis(20)).await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_agent_that_may_not_edit_keeps_nothing_from_a_command() -> TestResult {
+    if !boxed() {
+        return Ok(());
+    }
+    let script = json!([
+        { "role": "tool", "contains": "not kept", "reply": reply("said so") },
+        { "role": "user", "reply": command("c1", "echo made > new.txt") }
+    ]);
+    let project = Project::new(script, &[]).await?;
+    project
+        .client
+        .permit("main", "edit_files", Permission::Deny)
+        .await?;
+    let report = project.done().await?;
+    assert_eq!(report.run.result.as_deref(), Some("said so"), "{report:?}");
+    assert_eq!(report.run.draft, None);
+    assert!(!project.at("new.txt").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn package_downloads_ask_first() -> TestResult {
+    let asked = step(
+        "c1",
+        "run_command",
+        json!({ "command": "echo made > new.txt", "packages": true }),
+    );
+    let script = json!([
+        { "role": "tool", "contains": "denied", "reply": reply("kept off") },
+        { "role": "user", "reply": asked }
+    ]);
+    let project = Project::new(script, &[]).await?;
+    let run = project.client.submit("main", "work on it").await?;
+    project
+        .client
+        .until(run, |r| r.run.status == RunState::Waiting)
+        .await?;
+    let question = project
+        .client
+        .activity()
+        .await?
+        .approvals
+        .pop()
+        .ok_or("not asked")?;
+    assert!(question.arguments.contains("new.txt"), "{question:?}");
+    project
+        .client
+        .call(Request::Decide {
+            operation: question.operation,
+            decision: protocol::Decision::Deny,
+        })
+        .await?;
+    let report = project.client.finished(run).await?;
+    assert_eq!(report.run.result.as_deref(), Some("kept off"), "{report:?}");
+    assert_eq!((report.run.draft, report.run.ran), (None, Vec::new()));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_command_is_marked_and_told_how_to_get_packages() -> TestResult {
+    if !boxed() {
+        return Ok(());
+    }
+    let line = "echo getaddrinfo EAI_AGAIN registry.npmjs.org; exit 1";
+    let script = json!([
+        { "role": "tool", "contains": "packages set to true", "reply": reply("told") },
+        { "role": "tool", "reply": reply("not told") },
+        { "role": "user", "reply": command("c1", line) }
+    ]);
+    let project = Project::new(script, &[]).await?;
+    let report = project.done().await?;
+    assert_eq!(report.run.result.as_deref(), Some("told"), "{report:?}");
+    assert_eq!(report.run.ran, [format!("{line} (failed)")]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_change_that_is_undone_again_leaves_nothing_to_review() -> TestResult {
+    if !boxed() {
+        return Ok(());
+    }
+    let script = json!([
+        { "role": "tool", "contains": "back", "reply": reply("done") },
+        { "role": "tool", "contains": "waiting", "reply":
+            command("c2", "echo one > app.txt; echo back") },
+        { "role": "user", "reply": command("c1", "echo two > app.txt") }
+    ]);
+    let project = Project::new(script, &[("app.txt", "one\n")]).await?;
+    let report = project.done().await?;
+    assert_eq!(report.run.result.as_deref(), Some("done"), "{report:?}");
+    assert_eq!(
+        (report.run.draft, report.run.changed),
+        (None, 0),
+        "{report:?}"
+    );
+    assert!(report.run.files.is_empty());
+    assert!(project.client.activity().await?.reviews.is_empty());
+    Ok(())
+}

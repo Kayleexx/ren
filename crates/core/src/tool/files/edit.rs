@@ -90,7 +90,10 @@ const INSTRUCTIONS: [&str; 5] = [
     "copilot-instructions.md",
 ];
 
+mod command;
 mod remove;
+
+pub(crate) use command::{Taken, Took};
 
 static WRITING: Mutex<()> = Mutex::new(());
 
@@ -133,7 +136,7 @@ pub(crate) fn temporary(operation: &str) -> String {
     format!(".ren-{operation}")
 }
 
-fn digest(bytes: &[u8]) -> String {
+pub(crate) fn digest(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .fold(String::with_capacity(64), |mut hex, byte| {

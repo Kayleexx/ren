@@ -54,8 +54,19 @@ pub(super) const SELECT_RUN: &str =
                 AND d.state IN ('applied', 'undone') AND f.step IS NULL AND f.was IS NOT f.put) END,
         (SELECT view_json FROM task_checks c WHERE c.run_id = r.id AND c.view_json IS NOT NULL
             ORDER BY c.place DESC LIMIT 1),
-        (SELECT json_group_array(command) FROM task_checks WHERE run_id = r.id
-            AND json_extract(ran_json, '$.unrun') IS NULL),
+        (SELECT json_group_array(what) FROM (
+            SELECT command AS what FROM task_checks WHERE run_id = r.id
+                AND json_extract(ran_json, '$.unrun') IS NULL
+            UNION ALL
+            SELECT substr(json_extract(o.arguments_json, '$.command'), 1, 400)
+                || CASE WHEN o.outcome_json IS NULL THEN ' (stopped)'
+                    WHEN o.status = 'failed' THEN ' (failed)' ELSE '' END
+            FROM tasks k JOIN tool_operations o ON o.task_id = k.id
+            WHERE k.run_id = r.id AND o.tool = 'run_command'
+                AND (substr(o.outcome_json, 1, 7) != '\"error:'
+                    OR o.outcome_json IS NULL AND o.status = 'failed' AND NOT EXISTS
+                        (SELECT 1 FROM approvals a WHERE a.operation_id = o.id
+                             AND a.status != 'allowed')))),
         (WITH RECURSIVE under (id) AS (SELECT r.id
              UNION ALL SELECT c.id FROM runs c JOIN under u ON c.parent_run = u.id)
          SELECT json_group_array(json_array(o.rowid, o.tool,

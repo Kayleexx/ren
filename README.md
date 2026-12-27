@@ -14,6 +14,7 @@ Ren is written in Rust. It runs on Linux. It is early software: useful today, an
 - **Learns only if you say so.** Turned on, it looks back over finished tasks and suggests what to remember. It is off at first and spends nothing until you turn it on.
 - **Finishes big jobs.** Give it a goal and a budget. It breaks the goal into parts, uses helpers, and says which parts have something to show for them and which were not checked.
 - **Asks before acting.** Permissions are set per agent and per tool.
+- **Runs commands in a locked box.** Builds and scripts run with no network, and what they change waits for your review.
 - **Runs your tests on its changes,** if you give it a test command. It is off until you do.
 - **Redoes only what went stale.** If a file or note a task relied on changes before the answer is accepted, the affected steps run again.
 - **Tells you when a finished answer stops being true.** It notices by itself when a file or web page the answer relied on changes, without using a model. One key redoes it, or it can redo itself.
@@ -22,7 +23,7 @@ Ren is written in Rust. It runs on Linux. It is early software: useful today, an
 
 ### What it cannot do yet
 
-Agents can read your project and web pages, and prepare changes to your project's files: edits, new files, moves and deletes. They **cannot** run commands, log in to sites or fill in forms. The one command Ren runs for a task is the test command you chose yourself. There is no HTTP API or SDK yet.
+Agents can read your project and web pages, and prepare changes to your project's files: edits, new files, moves and deletes. They can run commands, in a locked box. They **cannot** log in to sites or fill in forms. There is no HTTP API or SDK yet.
 
 ## Install
 
@@ -125,6 +126,12 @@ It needs **bubblewrap** and a system that lets ordinary users make sandboxes. Be
 
 A pass means your command succeeded, not that the change is right. The code under test is the agent's, so code written to fake a result could fool it. Read the change.
 
+### Commands
+
+Agents can run commands, such as a build or a code generator. Each one runs in the same closed box as your test command, on your project plus the task's changes so far. What it changes joins the review, so your files stay as they are. Each command starts fresh: files your project ignores, such as build output, are gone afterwards.
+
+There is no network unless the agent asks to download packages. Ren asks you first, and then only the Python (PyPI), JavaScript (npm) and Rust (crates.io) registries can be reached. **Run commands** and **Download packages** in `/permissions` change this. Commands need bubblewrap 0.11 or newer.
+
 ### Check that an answer still holds
 
 Finished goals are kept for you. Under any other finished answer that read a file, choose **Tell me if this changes**: press `→` then `enter` on the newest one, or click it. A task's page in **Activity** does the same with `alt+k`.
@@ -194,7 +201,7 @@ Nothing is chosen for you; `esc` decides later. If you changed the same file mea
 In `/permissions`, **Edit files** has these settings for each agent:
 
 - **ask me** (the default): you review everything.
-- **without asking**: changes are written when the task ends. Deletes, moves and risky changes (build files, settings, scripts, anything that looks like a secret, very large changes, or a task that has read web pages) still wait for you. So does a task during which you edited a file it was working on.
+- **without asking**: changes are written when the task ends. A task with a delete, a move or a risky change (build files, settings, scripts, anything that looks like a secret, very large changes, or a task that has read web pages) waits for you instead, all of it. So does a task during which you edited a file it was working on.
 - **never**: the agent does not change files.
 - `alt+b` turns on **BYPASS**, which writes everything by itself. It shows a warning first and a red label the whole time. It ends when you close the window, switch agent or start a new conversation, and Ren never remembers it.
 
@@ -313,6 +320,8 @@ Once an hour, if something changed, Ren also saves a backup there. It checks eac
 - Memory search matches words, not meaning.
 - Ren does not check facts. Answers are only as good as the model.
 - The test check runs one command per project. It cannot install anything.
+- A command's changes to files over 10 MB, or to more than 200 MB or 20,000 files at once, are not kept. A file it makes runnable is not made runnable in your project.
+- Package downloads are tested against a stand-in, not the real registries.
 - A test you rename counts as a new one, so it may be reported as newly failing.
 - A task you stop keeps what it had prepared. Look before you apply it.
 - A note in your own words is not proven true, and a reworded copy of a rejected note can be suggested again.

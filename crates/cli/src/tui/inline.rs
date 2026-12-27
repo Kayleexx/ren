@@ -881,7 +881,7 @@ fn outcome(app: &App, theme: &Theme, run: &RunView) -> Option<(String, Style)> {
                     format!(
                         "{} Finished{took}, not checked: {}{changed}{edited}{undone}",
                         g.offline,
-                        said.unwrap_or_else(|| "no test was run".to_owned())
+                        said.unwrap_or_else(|| "no test check is set".to_owned())
                     ),
                     theme.attention,
                 ),

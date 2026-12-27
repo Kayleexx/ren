@@ -1,11 +1,14 @@
+mod command;
 mod hide;
 mod parse;
+mod proxy;
 mod tamper;
 mod verdict;
 
 #[cfg(test)]
 mod tests;
 
+pub(crate) use command::{Commanded, command};
 pub(crate) use tamper::{PROBES, breaking, canaries, caught, framework};
 pub(crate) use verdict::{
     Edited, Extra, Old, classify, feedback, flaky, hardened, retries, verdict,
@@ -33,6 +36,9 @@ use tokio::{
 };
 
 const PRIVATE: [&str; 4] = [".npmrc", ".netrc", ".pypirc", ".git-credentials"];
+const FORWARD: &str = "/tmp/ren-box/rend";
+const SOCKET: &str = "/tmp/ren-box/proxy";
+const PORT: &str = "3128";
 const BWRAP: &str = "/usr/bin/bwrap";
 const BASH: &str = "/usr/bin/bash";
 const SCOPE: &str = "/usr/bin/systemd-run";
@@ -104,7 +110,13 @@ pub(crate) async fn run(command: &str, place: Place<'_>, limits: Limits) -> Ran 
         .unwrap_or_else(Ran::unrun)
 }
 
-async fn attempt(command: &str, place: Place<'_>, limits: Limits) -> Result<Ran, String> {
+struct Opened {
+    project: PathBuf,
+    data: PathBuf,
+    home: Option<PathBuf>,
+}
+
+fn opened(place: &Place<'_>) -> Result<Opened, String> {
     if !Path::new(BWRAP).exists() {
         return Err("bubblewrap is not installed".to_owned());
     }
@@ -123,6 +135,19 @@ async fn attempt(command: &str, place: Place<'_>, limits: Limits) -> Result<Ran,
     if data.starts_with(&project) || project.starts_with(&data) {
         return Err("Ren's own folder is inside the project".to_owned());
     }
+    Ok(Opened {
+        project,
+        data,
+        home,
+    })
+}
+
+async fn attempt(command: &str, place: Place<'_>, limits: Limits) -> Result<Ran, String> {
+    let Opened {
+        project,
+        data,
+        home,
+    } = opened(&place)?;
     let scratch = Scratch::new(&data)?;
     let before = survey(&project).await?;
     let removes = place.overrides.iter().any(|(_, content)| content.is_none());
@@ -160,29 +185,40 @@ async fn attempt(command: &str, place: Place<'_>, limits: Limits) -> Result<Ran,
         };
         set.map_err(|_| "a file could not be set up".to_owned())?;
     }
-    let mut arguments = limiter().await;
-    arguments.push(BWRAP.into());
-    arguments.extend(sandbox(&Boxed {
+    let boxed = Boxed {
         project: &project,
         copy: shown.as_deref(),
+        under: None,
+        downloads: None,
         scratch: &scratch,
         home: home.as_deref(),
         secrets: &before.secrets,
         replaced: &replaced,
-    }));
+    };
+    let mut ran = launch(command, &boxed, limits).await?;
+    ran.disturbed = survey(&project).await?.mark != before.mark;
+    Ok(ran)
+}
+
+async fn launch(command: &str, boxed: &Boxed<'_>, limits: Limits) -> Result<Ran, String> {
+    let mut arguments = limiter().await;
+    arguments.push(BWRAP.into());
+    arguments.extend(sandbox(boxed));
     let script = format!(
         "ulimit -u {} -c 0 -f {} || exit 125\nprintf '{}'\nexec /bin/sh -c \"$1\" 2>&1",
         limits.processes,
         limits.written / 1024,
         STARTED.replace('\n', "\\n"),
     );
-    arguments.extend(["--", BASH, "-c", &script, "bash", command].map(OsString::from));
-    let mut ran = drive(arguments, &scratch.0, limits).await?;
-    ran.disturbed = survey(&project).await?.mark != before.mark;
-    Ok(ran)
+    arguments.push("--".into());
+    if boxed.downloads.is_some() {
+        arguments.extend([FORWARD, "box-forward", SOCKET, PORT].map(OsString::from));
+    }
+    arguments.extend([BASH, "-c", &script, "bash", command].map(OsString::from));
+    drive(arguments, &boxed.scratch.0, limits).await
 }
 
-async fn overlays() -> bool {
+pub(crate) async fn overlays() -> bool {
     static FOUND: OnceCell<bool> = OnceCell::const_new();
     *FOUND
         .get_or_init(|| async {
@@ -194,6 +230,27 @@ async fn overlays() -> bool {
                 let found: (u32, u32) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
                 found >= (0, 11)
             })
+        })
+        .await
+}
+
+pub(crate) async fn boxes() -> bool {
+    static FOUND: OnceCell<bool> = OnceCell::const_new();
+    *FOUND
+        .get_or_init(|| async {
+            let tried = Command::new(BWRAP)
+                .args([
+                    "--unshare-all",
+                    "--unshare-user",
+                    "--ro-bind",
+                    "/",
+                    "/",
+                    "true",
+                ])
+                .stderr(Stdio::null())
+                .status()
+                .await;
+            overlays().await && tried.is_ok_and(|status| status.success())
         })
         .await
 }
@@ -248,6 +305,8 @@ async fn limiter() -> Vec<OsString> {
 struct Boxed<'a> {
     project: &'a Path,
     copy: Option<&'a Path>,
+    under: Option<&'a Path>,
+    downloads: Option<&'a Path>,
     scratch: &'a Scratch,
     home: Option<&'a Path>,
     secrets: &'a [PathBuf],
@@ -258,6 +317,8 @@ fn sandbox(boxed: &Boxed<'_>) -> Vec<OsString> {
     let Boxed {
         project,
         copy,
+        under,
+        downloads,
         scratch,
         home,
         secrets,
@@ -319,7 +380,9 @@ fn sandbox(boxed: &Boxed<'_>) -> Vec<OsString> {
             path.push(":");
             path.push(&programs);
             add(&[set, "CARGO_HOME".as_ref(), cargo.as_os_str()]);
-            add(&[set, "CARGO_NET_OFFLINE".as_ref(), "true".as_ref()]);
+            if downloads.is_none() {
+                add(&[set, "CARGO_NET_OFFLINE".as_ref(), "true".as_ref()]);
+            }
             for kept in [cargo.join("registry"), cargo.join("git")] {
                 if kept.is_dir() && copy.is_some() {
                     add(&["--ro-bind".as_ref(), kept.as_os_str(), kept.as_os_str()]);
@@ -339,6 +402,9 @@ fn sandbox(boxed: &Boxed<'_>) -> Vec<OsString> {
         add(&["--bind".as_ref(), copy.as_os_str(), project.as_os_str()]);
     } else {
         add(&["--overlay-src".as_ref(), project.as_os_str()]);
+        if let Some(under) = under {
+            add(&["--overlay-src".as_ref(), under.as_os_str()]);
+        }
         add(&[
             "--overlay".as_ref(),
             scratch.0.join("upper").as_os_str(),
@@ -352,6 +418,15 @@ fn sandbox(boxed: &Boxed<'_>) -> Vec<OsString> {
     }
     for (held, over) in replaced {
         add(&["--ro-bind".as_ref(), held.as_os_str(), over.as_os_str()]);
+    }
+    if let Some(forward) = downloads {
+        let ro = "--ro-bind".as_ref();
+        add(&[ro, forward.as_os_str(), FORWARD.as_ref()]);
+        add(&[ro, scratch.0.join("proxy").as_os_str(), SOCKET.as_ref()]);
+        let through = format!("http://127.0.0.1:{PORT}");
+        for name in ["HTTPS_PROXY", "https_proxy", "CARGO_HTTP_PROXY"] {
+            add(&[set, name.as_ref(), through.as_ref()]);
+        }
     }
     add(&["--chdir".as_ref(), project.as_os_str()]);
     arguments

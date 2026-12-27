@@ -178,7 +178,7 @@ pub(super) fn closed(
     })
 }
 
-fn grown_risky(
+pub(super) fn grown_risky(
     tx: &Tx<'_>,
     run: RunId,
     operation: OperationId,

@@ -32,6 +32,7 @@ mod availability;
 mod backups;
 mod cheats;
 mod checks;
+mod commands;
 mod continuity;
 mod drafts;
 mod edits;

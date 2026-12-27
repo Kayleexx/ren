@@ -377,7 +377,7 @@ async fn pin(url: &Url, own: Option<&Url>) -> Result<(String, SocketAddr), Strin
     Ok((host.to_owned(), *first))
 }
 
-fn public(address: IpAddr) -> bool {
+pub(crate) fn public(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(v4) => public_v4(v4),
         IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or_else(|| public_v6(v6), public_v4),

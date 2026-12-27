@@ -276,6 +276,7 @@ pub(super) fn told(label: &str, how: Told) -> String {
         "noted:" => ("note:", "noted:"),
         "noted" => ("note", "noted"),
         "stopped" => ("stop", "stopped"),
+        "run" => ("finish", "ran"),
         _ => return said,
     };
     match how {
@@ -296,6 +297,7 @@ pub(super) fn described(label: &str) -> String {
     };
     match tool {
         "read_file" => format!("read {}", of("path")),
+        "run_command" => format!("run {}", of("command")),
         "edit_file" => format!("edit {}", of("path")),
         "create_file" => format!("create {}", of("path")),
         "remove_file" if of("to") == "." => format!("delete {}", of("path")),

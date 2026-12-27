@@ -172,6 +172,7 @@ pub(super) fn groups(tools: &[String], how: impl Fn(usize) -> Told) -> Vec<Group
             ("recall_memory", n) => format!("{n} memory searches"),
             ("delegate", n) => format!("{n} delegated tasks"),
             ("web_search", n) => format!("{n} web searches"),
+            ("run_command", n) => format!("{n} commands run"),
             ("web_fetch", n) => format!("{n} web pages read"),
             (_, n) => format!("{n} {} calls", verb(call)),
         };

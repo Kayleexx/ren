@@ -238,3 +238,24 @@ fn the_date_is_told_in_calendar_terms() {
         assert_eq!(super::today(at), expected);
     }
 }
+
+#[test]
+fn an_agent_that_can_run_commands_is_not_told_it_cannot() {
+    let told = |tools: &[Tool]| {
+        let specs: Vec<_> = tools.iter().map(|tool| tool.spec()).collect();
+        instructions(&config(), &specs)
+    };
+    let reads = told(&[Tool::ReadFile]);
+    assert!(
+        reads.contains("no changes or commands or network"),
+        "{reads}"
+    );
+    let runs = told(&[Tool::ReadFile, Tool::RunCommand]);
+    assert!(
+        runs.contains("run_command") && !runs.contains("no changes or commands"),
+        "{runs}"
+    );
+    assert!(!runs.contains("or run something"), "{runs}");
+    let both = told(&[Tool::ReadFile, Tool::EditFile, Tool::RunCommand]);
+    assert!(!both.contains("say first that you can't"), "{both}");
+}

@@ -7,8 +7,8 @@ mod files;
 pub(crate) use files::{GENERATED, Overrides, hidden, holds_secrets};
 
 pub(crate) use files::{
-    Allowed, CHANGED, CHANGED_SINCE, MAX_REFERENCES, MISSING, Place, Standing, full, outside,
-    place_of, temporary,
+    Allowed, CHANGED, CHANGED_SINCE, MAX_REFERENCES, MISSING, Place, Standing, Taken, Took, digest,
+    full, outside, place_of, temporary,
 };
 pub use files::{Change, Reference, Sandbox, Staged, holds_key, references};
 
@@ -63,6 +63,8 @@ pub enum Tool {
     EditFile,
     CreateFile,
     RemoveFile,
+    RunCommand,
+    InstallPackages,
     EditFiles,
 }
 
@@ -97,6 +99,8 @@ impl Tool {
             Self::EditFile => "edit_file",
             Self::CreateFile => "create_file",
             Self::RemoveFile => "remove_file",
+            Self::RunCommand => "run_command",
+            Self::InstallPackages => "install_packages",
             Self::EditFiles => "edit_files",
         }
     }
@@ -109,7 +113,9 @@ impl Tool {
             | Self::RecallMemory
             | Self::SharedMemory
             | Self::WebSearch
-            | Self::WebFetch => Effect::ReadOnly,
+            | Self::WebFetch
+            | Self::RunCommand
+            | Self::InstallPackages => Effect::ReadOnly,
             Self::Calculate | Self::Sha256 => Effect::Pure,
             Self::Delegate | Self::Remember | Self::Progress | Self::StopHelper => Effect::Internal,
             Self::EditFile | Self::CreateFile | Self::RemoveFile | Self::EditFiles => {
@@ -126,6 +132,7 @@ impl Tool {
             | Self::EditFile
             | Self::CreateFile
             | Self::RemoveFile
+            | Self::InstallPackages
             | Self::EditFiles => Permission::Ask,
             Self::SharedMemory => Permission::Deny,
             _ => Permission::Allow,
@@ -195,7 +202,17 @@ impl Tool {
                         "topics": { "type": "array", "items": { "type": "string" } } }),
                 json!(["content"]),
             ),
-            Self::SharedMemory | Self::EditFiles => ("", json!({}), json!([])),
+            Self::SharedMemory | Self::InstallPackages | Self::EditFiles => {
+                ("", json!({}), json!([]))
+            }
+            Self::RunCommand => (
+                "Run a shell command in a copy of the project. Changes wait for the user; ignored \
+                 files do not last to the next command, so chain steps with &&. Hidden and secret \
+                 files look empty there.",
+                json!({ "command": { "type": "string" }, "packages": { "type": "boolean",
+                    "description": "download from package registries; asks the user" } }),
+                json!(["command"]),
+            ),
             Self::EditFile => (
                 "Replace text in a project file you have read.",
                 json!({ "path": path,
@@ -253,6 +270,8 @@ impl Tool {
 
     pub const EDIT: [Self; 3] = [Self::EditFile, Self::CreateFile, Self::RemoveFile];
 
+    pub const RUN: [Self; 1] = [Self::RunCommand];
+
     pub const fn edits(self) -> bool {
         matches!(self, Self::EditFile | Self::CreateFile | Self::RemoveFile)
     }
@@ -263,7 +282,8 @@ impl Tool {
             .chain(Self::OBJECTIVE)
             .chain(Self::WEB)
             .chain(Self::EDIT)
-            .chain([Self::EditFiles])
+            .chain(Self::RUN)
+            .chain([Self::InstallPackages, Self::EditFiles])
             .find(|tool| tool.name() == name)
     }
 }
@@ -453,6 +473,8 @@ pub fn execute(sandbox: &Sandbox, call: &ToolCall, limit: usize) -> Result<Strin
         | Tool::EditFile
         | Tool::CreateFile
         | Tool::RemoveFile
+        | Tool::RunCommand
+        | Tool::InstallPackages
         | Tool::EditFiles => {
             return Err(format!("`{}` is not run here", call.name));
         }

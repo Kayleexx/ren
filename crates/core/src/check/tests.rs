@@ -240,3 +240,64 @@ async fn without_overlays_a_copy_is_used_and_the_project_stays_as_it_was() -> Ou
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn a_command_is_boxed_the_same_way_and_starts_fast() -> Outcome {
+    if !sandbox_works().await? || !overlays().await {
+        return Ok(());
+    }
+    let fixture = Fixture::new()?;
+    let server = TcpListener::bind("127.0.0.1:0")?;
+    let port = server.local_addr()?.port();
+    let run = async |line: &str, limits: Limits| {
+        let place = Place {
+            project: &fixture.project,
+            data_dir: fixture.data.path(),
+            home: Some(fixture.home.path()),
+            overrides: &[],
+        };
+        command(line, place, limits, None).await
+    };
+    let mut fastest = Duration::MAX;
+    for _ in 0..3 {
+        let started = Instant::now();
+        assert!(run("true", quick()).await?.ran.passed());
+        fastest = fastest.min(started.elapsed());
+    }
+    eprintln!("a command starts and ends in {fastest:?}");
+    assert!(fastest < Duration::from_millis(500), "{fastest:?}");
+    let prying = format!(
+        "cat .env .git/config .npmrc ../private.txt; \
+         (exec 3<>/dev/tcp/127.0.0.1/{port}) && echo CONNECTED; echo end"
+    );
+    let pried = run(&prying, quick()).await?;
+    assert!(pried.ran.output.ends_with("end\n"), "{pried:?}");
+    let said = &pried.ran.output;
+    assert!(
+        !said.contains("-secret") && !said.lines().any(|line| line == "CONNECTED"),
+        "{said}"
+    );
+    assert!(pried.made.is_empty(), "{pried:?}");
+    let limits = Limits {
+        time: Duration::from_secs(4),
+        processes: 64,
+        written: 32 * 1024 * 1024,
+        ..Limits::default()
+    };
+    let bomb = run("echo x > half.txt; f() { f | f & }; f; sleep 60", limits).await?;
+    assert!(!bomb.ran.passed(), "{bomb:?}");
+    let hung = run("echo x > half.txt; sleep 60", limits).await?;
+    assert_eq!((hung.ran.code, hung.made.len()), (None, 0), "{hung:?}");
+    let full = run(
+        "for i in $(seq 1 40); do head -c 20000000 /dev/urandom > f$i; sync; sleep 0.2; done",
+        limits,
+    )
+    .await;
+    assert!(
+        full.as_ref().is_err_and(|why| why.contains("too much")),
+        "{full:?}"
+    );
+    assert!(!fixture.project.join("half.txt").exists());
+    assert_eq!(fixture.leftovers(), 0);
+    Ok(())
+}

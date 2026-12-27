@@ -108,6 +108,7 @@ pub(crate) struct Harness<'a> {
 }
 
 mod check;
+mod command;
 mod edits;
 mod model_call;
 mod objectives;
@@ -138,8 +139,10 @@ impl Harness<'_> {
             let tools = if self.use_tools {
                 let (tools, delegates) = self.read(execution, |db, e| db.offered(e)).await?;
                 let coordinates = tools.contains(&Tool::Progress);
+                let boxes = crate::check::boxes().await;
                 tools
                     .into_iter()
+                    .filter(|tool| boxes || *tool != Tool::RunCommand)
                     .map(|tool| spec(tool, &delegates, coordinates))
                     .collect()
             } else {
@@ -310,6 +313,11 @@ impl Harness<'_> {
             Some(Some(Tool::EditFile | Tool::CreateFile | Tool::RemoveFile)) => {
                 for (operation, call) in ready {
                     self.edit(execution, operation, &call).await?;
+                }
+            }
+            Some(Some(Tool::RunCommand)) => {
+                for (operation, call) in ready {
+                    self.command(execution, operation, &call).await?;
                 }
             }
             Some(Some(Tool::Delegate)) => {
@@ -868,6 +876,7 @@ fn independent(pending: &Pending) -> bool {
                     | Tool::EditFile
                     | Tool::CreateFile
                     | Tool::RemoveFile
+                    | Tool::RunCommand
             )
         )
 }

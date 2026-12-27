@@ -156,10 +156,18 @@ pub(super) fn authorize_in(
         return edits::authorize(tx, execution, operation, &agent);
     }
     let permission = permission_of(tx, &agent, tool)?;
-    if permission == Permission::Deny {
+    let closed = tool == Tool::RunCommand.name() && edits::closed(tx, execution.run)?.is_some();
+    if permission == Permission::Deny || closed {
         return Ok(Authorization::Denied);
     }
     let mut ask = permission == Permission::Ask;
+    if tool == Tool::RunCommand.name() && downloads(tx, operation)? {
+        match permission_of(tx, &agent, Tool::InstallPackages.name())? {
+            Permission::Deny => return Ok(Authorization::Denied),
+            Permission::Ask => ask = true,
+            Permission::Allow => {}
+        }
+    }
     let place = super::folders::wanted(tx, &operation.to_string())?;
     let mut target = place.as_ref().map(|place| place.target.clone());
     if tool == Tool::WebFetch.name()
@@ -274,10 +282,15 @@ impl Database {
                 tools.push(tool);
             }
         }
-        if permission_of(&self.connection, &agent, Tool::EditFiles.name())? != Permission::Deny
-            && edits::closed(&self.connection, execution.run)?.is_none()
-        {
-            tools.extend(Tool::EDIT);
+        if edits::closed(&self.connection, execution.run)?.is_none() {
+            if permission_of(&self.connection, &agent, Tool::RunCommand.name())? != Permission::Deny
+            {
+                tools.extend(Tool::RUN);
+            }
+            if permission_of(&self.connection, &agent, Tool::EditFiles.name())? != Permission::Deny
+            {
+                tools.extend(Tool::EDIT);
+            }
         }
         if self.connection.query_row(
             "SELECT EXISTS (SELECT 1 FROM objectives WHERE run_id = ?1)",
@@ -327,7 +340,8 @@ impl Database {
             .into_iter()
             .chain(Tool::WEB)
             .filter(|tool| searches || *tool != Tool::WebSearch)
-            .chain([Tool::EditFiles])
+            .chain(Tool::RUN)
+            .chain([Tool::InstallPackages, Tool::EditFiles])
             .map(|tool| {
                 Ok(PermissionView {
                     tool: tool.name().to_owned(),
@@ -448,8 +462,11 @@ impl Database {
                     )?;
                     let same = place.as_ref().map(|place| &place.target) == target.as_ref();
                     if same {
-                        let granted =
-                            place.map_or_else(|| tool.clone(), |p| super::folders::key(&p.folder));
+                        let asked = match downloads(tx, operation)? {
+                            true => Tool::InstallPackages.name().to_owned(),
+                            false => tool.clone(),
+                        };
+                        let granted = place.map_or(asked, |p| super::folders::key(&p.folder));
                         grant(tx, parse_id(agent)?, &granted, Permission::Allow)?;
                     }
                     ("allowed", None)
@@ -546,4 +563,13 @@ fn grant(
         release(tx, agent, tool)?;
     }
     notice::advance(tx, &grant_key(&agent.to_string(), tool))
+}
+
+fn downloads(tx: &Tx<'_>, operation: OperationId) -> Result<bool, StorageError> {
+    Ok(tx.query_row(
+        "SELECT json_extract(arguments_json, '$.packages') IS 1 FROM tool_operations
+         WHERE id = ?1",
+        [operation.to_string()],
+        |row| row.get(0),
+    )?)
 }

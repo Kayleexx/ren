@@ -126,7 +126,11 @@ impl Database {
 
     fn approvals(&self, filter: &str, value: &str) -> Result<Vec<ApprovalView>, StorageError> {
         let mut statement = self.connection.prepare(&format!(
-            "SELECT p.operation_id, p.run_id, a.name, o.tool, o.arguments_json, p.kind, p.target,
+            "SELECT p.operation_id, p.run_id, a.name,
+                    CASE WHEN o.tool = 'run_command'
+                             AND json_extract(o.arguments_json, '$.packages') IS 1
+                        THEN 'install_packages' ELSE o.tool END,
+                    o.arguments_json, p.kind, p.target,
                     e.path, e.added, e.removed, e.before_hash IS NULL AS creates, e.risk, e.state
              FROM approvals p JOIN tool_operations o ON o.id = p.operation_id
              LEFT JOIN edits e ON e.operation_id = o.id

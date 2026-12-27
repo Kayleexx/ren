@@ -239,7 +239,7 @@ fn a_finished_task_offers_undo_and_says_what_was_left_alone() -> TestResult {
     answered(&mut app, &["raised it"]);
     let shown = screen(&app, 100, 30)?;
     assert!(
-        shown.contains("Finished, not checked: no test was run. Changed a.rs, b.rs")
+        shown.contains("Finished, not checked: no test check is set. Changed a.rs, b.rs")
             && shown.contains("Undo its changes")
     );
     press(&mut app, KeyCode::Right);
@@ -406,6 +406,14 @@ fn a_move_or_delete_reads_like_the_other_finished_steps() {
     assert_eq!(told(moved, Told::Done), "moved a.md to b.md");
     assert_eq!(told(gone, Told::Done), "deleted a.md");
     assert_eq!(told(gone, Told::Failed), "could not delete a.md");
+}
+
+#[test]
+fn a_command_step_says_what_ran() {
+    use super::super::tasks::{Told, told};
+    let call = r#"run_command {"command":"cargo test"}"#;
+    assert_eq!(told(call, Told::Done), "ran cargo test");
+    assert_eq!(told(call, Told::Failed), "could not finish cargo test");
 }
 
 #[test]

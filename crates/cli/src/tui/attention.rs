@@ -341,6 +341,7 @@ pub(super) fn readable(arguments: &str) -> Vec<String> {
     match serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(arguments) {
         Ok(fields) => fields
             .iter()
+            .filter(|(name, _)| *name != "packages")
             .map(|(name, value)| match value.as_str() {
                 Some(text) => format!("{name}: {text}"),
                 None => format!("{name}: {value}"),

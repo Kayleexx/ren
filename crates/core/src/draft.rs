@@ -133,7 +133,7 @@ fn becomes(file: &Drafted, disk: Option<&[u8]>) -> Result<(Option<Vec<u8>>, bool
     }
 }
 
-fn diff(base: Option<&[u8]>, content: Option<&[u8]>) -> (String, u32, u32) {
+pub(crate) fn diff(base: Option<&[u8]>, content: Option<&[u8]>) -> (String, u32, u32) {
     let (base, content) = (base.unwrap_or_default(), content.unwrap_or_default());
     let (Ok(base), Ok(content)) = (std::str::from_utf8(base), std::str::from_utf8(content)) else {
         return ("(not text)\n".to_owned(), 0, 0);
@@ -159,7 +159,7 @@ fn diff(base: Option<&[u8]>, content: Option<&[u8]>) -> (String, u32, u32) {
             out.push(mark);
             out.push_str(text);
             if !text.ends_with('\n') {
-                out.push('\n');
+                out.push_str("\n\\ no newline at end of file\n");
             }
         }
     }
@@ -201,6 +201,10 @@ pub(crate) async fn settle(
     let Some((draft, files, applies)) = found else {
         return Ok(());
     };
+    if files.iter().all(|file| file.base == file.content) {
+        let id = draft.id.clone();
+        return store.call(move |db| db.drop_draft(&id)).await;
+    }
     let safe = bypass
         || files
             .iter()
@@ -302,6 +306,12 @@ mod tests {
             step: None,
             from: None,
         }
+    }
+
+    #[test]
+    fn a_missing_last_newline_is_shown() {
+        let (diff, ..) = diff(Some(b"main()"), Some(b"main()\n"));
+        assert_eq!(diff, "-main()\n\\ no newline at end of file\n+main()\n");
     }
 
     #[test]

@@ -140,9 +140,9 @@ fn editing(permission: Permission, bypass: Option<bool>, chosen: bool) -> &'stat
         }
         (Permission::Ask, ..) => "Changes wait until you apply them.",
         (Permission::Allow, Some(_), true) => {
-            "Applies by itself; deletes and risky files wait. alt+b: bypass"
+            "Applies by itself; a task with deletes or risks waits. alt+b: bypass"
         }
-        (Permission::Allow, ..) => "Applies by itself; deletes and risky files wait.",
+        (Permission::Allow, ..) => "Applies by itself; a task with deletes or risks waits.",
         (Permission::Deny, ..) => "Never changes files.",
     }
 }
@@ -181,6 +181,14 @@ pub(super) fn explained(tool: &str) -> (&str, &'static str) {
         "remember" => (
             "Take notes",
             "Keep facts and methods, private to this agent.",
+        ),
+        "run_command" => (
+            "Run commands",
+            "In a locked box with no network. Changes wait for your review.",
+        ),
+        "install_packages" => (
+            "Download packages",
+            "Commands may fetch from package registries, nowhere else.",
         ),
         "shared_memory" => (
             "Read shared notes",
@@ -275,7 +283,7 @@ pub(super) fn lines(
     let notes = if roomy {
         format!(
             "For @{} here, running tasks included. No ends a running task that \
-             already used the tool. Agents cannot run commands.\n\
+             already used the tool.\n\
              {} choose {} left/right change",
             page.agent, g.arrows, g.sep
         )

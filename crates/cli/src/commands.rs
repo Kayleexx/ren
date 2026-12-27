@@ -636,7 +636,7 @@ pub(crate) async fn follow(
                                     run.id
                                 );
                             } else if ending == Some(Ending::NotChecked) && run.check.is_none() {
-                                eprintln!("finished, not checked: no test was run");
+                                eprintln!("finished, not checked: no test check is set");
                             }
                         }
                         u8::from(run.unmet || run.unshown || ending == Some(Ending::NotWorking))

@@ -255,7 +255,8 @@ fn done_undone_stopped_and_failed_read_differently() -> TestResult {
     ended(&mut app, run.clone(), &[]);
     let shown = screen(&app, 100, 30)?;
     assert!(
-        shown.contains("Finished, not checked: no test was run. Changed index.html, style.css"),
+        shown
+            .contains("Finished, not checked: no test check is set. Changed index.html, style.css"),
         "{shown}"
     );
     assert!(shown.contains("Undo its changes") && shown.contains("More"));

@@ -12,7 +12,7 @@ mod mask;
 mod references;
 mod stream;
 
-pub(crate) use edit::{CHANGED, CHANGED_SINCE, Standing, temporary};
+pub(crate) use edit::{CHANGED, CHANGED_SINCE, Standing, Taken, Took, digest, temporary};
 pub use edit::{Change, Staged};
 pub(crate) use layer::{Layer, Overrides};
 use protocol::FileHit;

@@ -1,8 +1,11 @@
 use super::{
-    Database, Execution, RunConfig, StorageError, Tx, edits, execution::owned,
-    objective::PARTS_LEFT, parse_id, policy::permission_of,
+    Database, Execution, RunConfig, StorageError, Tx, edits,
+    execution::{owned, settle_tool},
+    objective::PARTS_LEFT,
+    parse_id,
+    policy::permission_of,
 };
-use crate::tool::{CHANGED, Change, Overrides, Tool};
+use crate::tool::{CHANGED, Change, Overrides, Taken, Tool, digest};
 use protocol::{CheckResult, DraftState, OperationId, Permission, RunId, WorkspaceId};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::PathBuf;
@@ -136,21 +139,7 @@ impl Database {
         self.write(|tx| {
             owned(tx, execution)?;
             let change = edits::begin(tx, operation)?;
-            let session: String =
-                tx.query_row(ROOT_SESSION, [execution.run.to_string()], |row| row.get(0))?;
-            let draft = match open_of(tx, execution.run)? {
-                Some(draft) => draft,
-                None => {
-                    let id = operation.to_string();
-                    let config: RunConfig = execution.config.clone();
-                    let root = config.root.to_string_lossy().into_owned();
-                    tx.execute(
-                        "INSERT INTO drafts (id, session_id, root) VALUES (?1, ?2, ?3)",
-                        params![id, session, root],
-                    )?;
-                    id
-                }
-            };
+            let draft = opened(tx, execution, operation)?;
             let outcome = put_change(tx, &draft, operation, &change, (disk, moved))?;
             if outcome.is_ok() {
                 tx.execute(
@@ -161,6 +150,57 @@ impl Database {
             let made = outcome.as_ref().ok().cloned();
             edits::settle(tx, operation, &outcome.map(drop))?;
             Ok(made)
+        })
+    }
+
+    pub fn keeps_changes(&self, run: RunId) -> Result<bool, StorageError> {
+        let agent: String = self.connection.query_row(
+            "SELECT s.agent_id FROM runs r JOIN sessions s ON s.id = r.session_id WHERE r.id = ?1",
+            [run.to_string()],
+            |row| row.get(0),
+        )?;
+        let permission = permission_of(&self.connection, &agent, Tool::EditFiles.name())?;
+        Ok(permission != Permission::Deny && edits::closed(&self.connection, run)?.is_none())
+    }
+
+    pub(crate) fn draft_command(
+        &mut self,
+        execution: &Execution,
+        operation: OperationId,
+        call_id: &str,
+        succeeded: bool,
+        output: &str,
+        files: &[Taken],
+    ) -> Result<Overrides, StorageError> {
+        self.write(|tx| {
+            owned(tx, execution)?;
+            if !files.is_empty() {
+                let draft = opened(tx, execution, operation)?;
+                for file in files {
+                    put_file(tx, &draft, execution.run, operation, file)?;
+                }
+                if let Some(grown) = edits::grown_risky(tx, execution.run, operation)? {
+                    let id = operation.to_string();
+                    tx.execute(
+                        "UPDATE draft_files SET risk = coalesce(risk, ?3) WHERE draft_id = ?1
+                             AND path IN (SELECT path FROM edits WHERE operation_id = ?2)",
+                        params![draft, id, grown],
+                    )?;
+                    tx.execute(
+                        "UPDATE edits SET risk = coalesce(risk, ?2) WHERE operation_id = ?1",
+                        params![id, grown],
+                    )?;
+                }
+                tx.execute(
+                    "INSERT OR IGNORE INTO draft_runs (run_id, draft_id) VALUES (?1, ?2)",
+                    params![execution.run.to_string(), draft],
+                )?;
+            }
+            settle_tool(tx, execution, operation, call_id, succeeded, output)?;
+            Ok(files
+                .iter()
+                .map(|file| (file.path.clone(), file.content.clone()))
+                .collect())
         })
     }
 
@@ -195,6 +235,20 @@ impl Database {
                 .is_none_or(|check| check.result == CheckResult::Passed)
                 && self.write(|tx| super::objective::unmet(tx, run))? != PARTS_LEFT;
         Ok(permission != Permission::Deny && allowed && checked)
+    }
+
+    pub fn drop_draft(&mut self, draft: &str) -> Result<(), StorageError> {
+        self.write(|tx| {
+            for sql in [
+                "UPDATE edits SET state = 'dropped' WHERE draft_id = ?1",
+                "DELETE FROM draft_files WHERE draft_id = ?1",
+                "DELETE FROM draft_runs WHERE draft_id = ?1",
+                "DELETE FROM drafts WHERE id = ?1 AND state = 'open'",
+            ] {
+                tx.execute(sql, [draft])?;
+            }
+            Ok(())
+        })
     }
 
     pub fn draft_busy(&self, draft: &str) -> Result<bool, StorageError> {
@@ -373,6 +427,63 @@ impl Database {
             .collect::<Result<Vec<_>, _>>()?;
         rows.into_iter().flatten().map(parse_id).collect()
     }
+}
+
+fn opened(
+    tx: &Tx<'_>,
+    execution: &Execution,
+    operation: OperationId,
+) -> Result<String, StorageError> {
+    if let Some(draft) = open_of(tx, execution.run)? {
+        return Ok(draft);
+    }
+    let session: String =
+        tx.query_row(ROOT_SESSION, [execution.run.to_string()], |row| row.get(0))?;
+    let id = operation.to_string();
+    let config: RunConfig = execution.config.clone();
+    let root = config.root.to_string_lossy().into_owned();
+    tx.execute(
+        "INSERT INTO drafts (id, session_id, root) VALUES (?1, ?2, ?3)",
+        params![id, session, root],
+    )?;
+    Ok(id)
+}
+
+fn put_file(
+    tx: &Tx<'_>,
+    draft: &str,
+    run: RunId,
+    operation: OperationId,
+    file: &Taken,
+) -> Result<(), StorageError> {
+    let before = file.before.as_deref().map(digest);
+    let after = file.content.as_deref().map(digest).unwrap_or_default();
+    tx.execute(
+        "INSERT INTO edits (operation_id, run_id, path, at, old, new, before_hash, after_hash,
+             first, diff, added, removed, risk, written, state, draft_id)
+         VALUES (?1, ?2, ?3, 0, '', '', ?4, ?5, 1, ?6, ?7, ?8, ?9,
+             (SELECT max(rowid) FROM tool_operations), 'written', ?10)",
+        params![
+            operation.to_string(),
+            run.to_string(),
+            file.path,
+            before,
+            after,
+            file.diff,
+            file.added,
+            file.removed,
+            file.risk,
+            draft
+        ],
+    )?;
+    tx.execute(
+        "INSERT INTO draft_files (draft_id, path, base, content, risk)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (draft_id, path) DO UPDATE SET content = excluded.content,
+             risk = coalesce(draft_files.risk, excluded.risk)",
+        params![draft, file.path, file.base, file.content, file.risk],
+    )?;
+    Ok(())
 }
 
 fn runs_of(tx: &Tx<'_>, draft: &str) -> Result<Vec<String>, StorageError> {

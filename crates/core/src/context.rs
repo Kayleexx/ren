@@ -90,22 +90,49 @@ fn instructions(config: &RunConfig, tools: &[ToolSpec]) -> String {
         .iter()
         .any(|tool| Tool::WEB.iter().any(|web| web.name() == tool.name));
     let edits = tools.iter().any(|tool| tool.name == Tool::EditFile.name());
+    let runs = tools
+        .iter()
+        .any(|tool| tool.name == Tool::RunCommand.name());
+    let missing: Vec<&str> = [(!edits, "changes"), (!runs, "commands"), (!web, "network")]
+        .into_iter()
+        .filter_map(|(lacks, what)| lacks.then_some(what))
+        .collect();
+    let refuse = match (edits, runs) {
+        (false, false) => "change a file or run something",
+        (true, false) => "run something",
+        (false, true) => "change a file",
+        (true, true) => "",
+    };
     let access = if tools.is_empty() {
         "You have no tools: you cannot read files or take actions.".to_owned()
     } else {
-        format!(
-            "You can read files in the user's workspace with your tools{}: no {}commands{}. Paths are relative to the workspace root. To read outside it, call the tool with a \
+        let mut access = "You can read files in the user's workspace with your tools".to_owned();
+        if web {
+            access.push_str(", and use the web");
+        }
+        if runs {
+            access.push_str(", and run commands in a locked copy of it with `run_command`");
+        }
+        if !missing.is_empty() {
+            access.push_str(&format!(": no {}", missing.join(" or ")));
+        }
+        access.push_str(
+            ". Paths are relative to the workspace root. To read outside it, call the tool with a \
              path starting ../, ~/ or /; Ren asks the user for permission itself, so never ask \
              in your reply. Ask for independent calls together, and search instead of reading \
-             many whole files. Asked to {}run something, say first that you can't, then \
-             give it as text. Never say a command or test ran, or show \
-             its output, unless a tool result here does.",
-            if web { ", and use the web" } else { "" },
-            if edits { "" } else { "changes or " },
-            if web { "" } else { " or network" },
-            if edits { "" } else { "change a file or " },
-        )
+             many whole files.",
+        );
+        if !refuse.is_empty() {
+            access.push_str(&format!(
+                " Asked to {refuse}, say first that you can't, then give it as text."
+            ));
+        }
+        access.push_str(
+            " Never say a command or test ran, or show its output, unless a tool result here does.",
+        );
+        access
     };
+
     let mut text = format!(
         "You are @{}, an agent running in Ren.\nYour purpose: {}\nToday is {} (UTC).\n\n{access}\n\
          Ren is the program the user talks to you in. Agents are made in it with `/new` or \

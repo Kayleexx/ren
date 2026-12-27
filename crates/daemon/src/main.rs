@@ -2,6 +2,8 @@
 
 mod server;
 
+mod forward;
+
 use clap::Parser;
 use protocol::{DaemonStatus, ErrorCategory, EventKind};
 use runtime::{
@@ -83,6 +85,10 @@ impl DaemonError {
 const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
 
 fn main() -> ExitCode {
+    let mut given = env::args_os().skip(1);
+    if given.next().is_some_and(|first| first == "box-forward") {
+        return forward::run(given.collect());
+    }
     let args = Args::parse();
     if let Err(error) = init_logging(&args) {
         // No logger exists yet, so this is the only place the reason can go.

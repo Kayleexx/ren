@@ -130,7 +130,9 @@ def file_changes():
     write("/permissions")
     enter()
     shows("Edit files")
-    for _ in range(12):
+    for _ in range(20):
+        if "b: bypass" in screen():
+            break
         keys("Down")
     shows("b: bypass")
     keys("M-b")

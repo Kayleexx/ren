@@ -408,6 +408,7 @@ fn an_apply_cut_off_by_a_crash_finishes_every_file() -> TestResult {
             .env("REN_CRASH_EDIT", moment)
             .output()?;
         assert!(!cut.status.success(), "{moment}: it never crashed");
+        ren.kill_daemon()?;
 
         let report = ren.json(&["--json", "inspect", &run])?["report"].clone();
         assert_eq!(report["run"]["draft"], "applied", "{moment}: {report}");

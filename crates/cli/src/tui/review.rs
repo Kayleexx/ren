@@ -307,7 +307,7 @@ fn summary(
     let check = match &view.check {
         Some(check) if !warned(view) => check.said.clone(),
         Some(_) => String::new(),
-        None => "none ran".to_owned(),
+        None => "no test check is set".to_owned(),
     };
     if !check.is_empty() {
         lines.extend(filled(&format!("Check  {check}"), width, theme.muted));

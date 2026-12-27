@@ -90,7 +90,8 @@ fn sent_context(
         "{seen}
              SELECT json_extract(o.outcome_json, '$') FROM seen
              JOIN tasks k ON k.run_id = seen.id JOIN tool_operations o ON o.task_id = k.id
-             WHERE o.tool IN ('read_file', 'search_files', 'delegate') AND o.status = 'succeeded'
+             WHERE o.tool IN ('read_file', 'search_files', 'delegate', 'run_command')
+                 AND o.status IN ('succeeded', 'failed')
              UNION ALL SELECT json_extract(c.ran_json, '$.output') FROM seen
              JOIN task_checks c ON c.run_id = seen.id
              UNION ALL SELECT json_extract(a.value, '$.content') FROM seen

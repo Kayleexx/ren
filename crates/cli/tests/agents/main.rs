@@ -22,6 +22,7 @@ use std::{
 };
 use tempfile::TempDir;
 
+mod boxed;
 mod commands;
 mod memory;
 mod performance;
