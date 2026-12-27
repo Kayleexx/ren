@@ -655,6 +655,19 @@ fn shares(theme: &Theme, view: &ContextView, width: usize) -> Vec<Line<'static>>
         .collect()
 }
 
+pub(super) fn shortcuts(page: &TaskPage) -> Vec<(KeyCode, String)> {
+    if page.lens.is_some() {
+        return vec![(KeyCode::Char('c'), "close what it was given".to_owned())];
+    }
+    let lettered = |hint: String| {
+        let (key, does) = hint.split_once(' ')?;
+        let mut letters = key.chars();
+        let letter = letters.next().filter(|_| letters.next().is_none())?;
+        Some((KeyCode::Char(letter), does.to_owned()))
+    };
+    hints(page).into_iter().filter_map(lettered).collect()
+}
+
 fn keys(page: &TaskPage, sep: &str) -> String {
     if page.confirming {
         return format!(
@@ -664,18 +677,21 @@ fn keys(page: &TaskPage, sep: &str) -> String {
     if page.lens.is_some() {
         return format!("left/right call {sep} up/down scroll {sep} esc back");
     }
+    super::view::held(&hints(page).join(&format!(" {sep} ")), sep)
+}
+
+fn hints(page: &TaskPage) -> Vec<String> {
     let run = &page.report.run;
     let mut keys = vec!["c what it was given".to_owned()];
-    if let Some(kept) = &page.kept {
+    if !page.report.approvals.is_empty() {
+        keys.push("a answer".to_owned());
+    } else if let Some(kept) = &page.kept {
         let auto = if kept.auto {
             "a stop asking again by itself"
         } else {
             "a ask again by itself when it changes"
         };
         keys.push(auto.to_owned());
-    }
-    if !page.report.approvals.is_empty() {
-        keys.push("a answer".to_owned());
     }
     if !page.report.children.is_empty() {
         keys.push("enter helper".to_owned());
@@ -726,11 +742,14 @@ fn keys(page: &TaskPage, sep: &str) -> String {
     }
     if keepable(run) {
         keys.push("k check again".to_owned());
+        if !broke(page.kept.as_deref()).is_empty() {
+            keys.push("r do it again".to_owned());
+        }
     }
     if super::sure::deletable(run) {
         keys.push("x delete".to_owned());
     }
-    super::view::held(&keys.join(&format!(" {sep} ")), sep)
+    keys
 }
 
 pub(super) fn draw_page(

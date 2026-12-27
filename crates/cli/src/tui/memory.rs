@@ -730,6 +730,75 @@ impl MemoryPage {
         }
     }
 
+    fn note_shortcuts(&self, note: &MemoryView) -> Vec<(char, &'static str)> {
+        let mut found = Vec::new();
+        if note.status == MemoryStatus::Proposed {
+            found.extend([('y', "accept this note"), ('n', "reject this note")]);
+        }
+        let sharing = if note.owner.is_some() {
+            "share it with every agent"
+        } else {
+            "make it private"
+        };
+        found.extend([
+            ('e', "correct this note"),
+            ('f', "forget this note"),
+            ('p', sharing),
+            ('t', "change its topics"),
+        ]);
+        if self.held.is_none() {
+            found.push(('u', "how important it is"));
+        }
+        found
+    }
+
+    pub(super) fn shortcuts(&self) -> Vec<(char, &'static str)> {
+        let mut found = Vec::new();
+        if self.held.is_some() {
+            found.push(('u', "undo that answer"));
+        }
+        if self.mode == Mode::Connections {
+            found.extend(self.graph_shortcuts());
+        }
+        let detail = self.loaded.as_ref().and_then(|l| l.detail.as_deref());
+        let mut more = Vec::new();
+        if self.open.is_some() {
+            more.extend(self.note().iter().flat_map(|n| self.note_shortcuts(n)));
+            if detail.is_some_and(|d| !d.used_by.is_empty()) {
+                more.push(('g', "open the task that used it"));
+            }
+        } else {
+            if self.wide.get()
+                && self.mode != Mode::Connections
+                && let Some(shown) = detail.filter(|d| Some(d.memory.id) == self.selected())
+            {
+                more.extend(self.note_shortcuts(&shown.memory));
+            }
+            more.extend([
+                ('a', "add a note"),
+                ('v', "show one kind of note"),
+                ('o', "show one agent's notes"),
+            ]);
+            if let Some(loaded) = &self.loaded {
+                let (learning, tidying) = match (self.learning_off(), loaded.learning.dreaming) {
+                    (true, _) => ("turn automatic learning on", None),
+                    (_, true) => ("turn automatic learning off", Some("stop tidying up")),
+                    (_, false) => ("turn automatic learning off", Some("tidy up notes now")),
+                };
+                more.extend([('l', learning), ('d', tidying.unwrap_or(learning))]);
+                if tidying.is_some() && !loaded.learning.dreaming {
+                    more.push(('D', "go through all older tasks"));
+                }
+            }
+        }
+        for (key, does) in more {
+            if found.iter().all(|(taken, _)| *taken != key) {
+                found.push((key, does));
+            }
+        }
+        found
+    }
+
     /// The keys that do something here.
     pub(super) fn keys(&self, sep: &str) -> String {
         if self.confirming {

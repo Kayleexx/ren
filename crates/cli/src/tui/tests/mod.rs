@@ -30,6 +30,7 @@ mod permissions;
 mod picker;
 mod plain;
 mod setup;
+mod shortcuts;
 mod switching;
 mod tasks;
 mod team;

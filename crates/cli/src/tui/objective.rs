@@ -88,6 +88,16 @@ impl Plan {
         }
     }
 
+    pub(super) fn shortcuts(&self) -> Vec<(char, &'static str)> {
+        let chosen = self.keeping.is_none() && self.index < self.requirements.len();
+        let does = if self.removing {
+            "remove it, yes"
+        } else {
+            "remove this part"
+        };
+        chosen.then_some(('x', does)).into_iter().collect()
+    }
+
     pub(super) fn paste(&mut self, text: &str) {
         if let Some(typing) = &mut self.typing {
             typing.extend(text.chars().map(|c| if c.is_control() { ' ' } else { c }));

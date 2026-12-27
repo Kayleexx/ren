@@ -42,6 +42,30 @@ impl Permissions {
         }
     }
 
+    fn chosen(&self) -> Option<&PermissionView> {
+        self.rules.as_ref()?.get(self.index.checked_sub(1)?)
+    }
+
+    fn may_bypass(&self, bypass: Option<bool>) -> bool {
+        self.chosen().is_some_and(|rule| {
+            rule.tool == EDITS
+                && bypass.is_some()
+                && (bypass == Some(true) || rule.permission != Permission::Deny)
+        })
+    }
+
+    pub(super) fn shortcuts(&self, bypass: Option<bool>) -> Vec<(char, &'static str)> {
+        let folder = self.chosen().is_some_and(|r| r.tool.starts_with("folder:"));
+        let turn = if bypass == Some(true) {
+            "turn bypass off"
+        } else {
+            "bypass: never ask"
+        };
+        let ask = folder.then_some(('a', "ask me about this folder"));
+        let bypass = self.may_bypass(bypass).then_some(('b', turn));
+        ask.into_iter().chain(bypass).collect()
+    }
+
     /// Up and down choose a row, left and right change it. Enter and typing grant nothing.
     pub(super) fn key(&mut self, code: KeyCode, agents: &[AgentView], bypass: Option<bool>) -> Ask {
         let count = self.rules.as_ref().map_or(0, Vec::len);
@@ -55,25 +79,16 @@ impl Permissions {
                 return Ask::Nothing;
             }
             KeyCode::Char('a') => {
-                let rule = self.index.checked_sub(1);
-                let rule = rule.and_then(|at| self.rules.as_ref()?.get(at));
-                return match rule.filter(|r| r.tool.starts_with("folder:")) {
+                return match self.chosen().filter(|r| r.tool.starts_with("folder:")) {
                     Some(rule) => Ask::Change(rule.tool.clone(), Permission::Ask),
                     None => Ask::Nothing,
                 };
             }
             KeyCode::Char('b') => {
-                let rule = self.index.checked_sub(1);
-                let rule = rule.and_then(|at| self.rules.as_ref()?.get(at));
-                return match rule {
-                    Some(rule)
-                        if rule.tool == EDITS
-                            && bypass.is_some()
-                            && (bypass == Some(true) || rule.permission != Permission::Deny) =>
-                    {
-                        Ask::Bypass
-                    }
-                    _ => Ask::Nothing,
+                return if self.may_bypass(bypass) {
+                    Ask::Bypass
+                } else {
+                    Ask::Nothing
                 };
             }
             KeyCode::Left => -1,

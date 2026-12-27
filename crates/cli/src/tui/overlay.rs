@@ -21,7 +21,7 @@ const KEYS: [(&str, &str); 25] = [
     ("enter", "send or open"),
     ("alt+enter", "new line (also ctrl+j)"),
     ("@", "mention an agent or attach a file (path#10-40)"),
-    ("/  ctrl+k", "actions; search everything"),
+    ("/  ctrl+k", "actions, shortcuts and search"),
     ("ctrl+left", "move by word; shift selects"),
     ("ctrl+w ctrl+u", "delete a word or to the line start"),
     ("ctrl+p ctrl+n", "earlier and later messages you sent"),

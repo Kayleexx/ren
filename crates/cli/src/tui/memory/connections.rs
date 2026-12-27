@@ -68,6 +68,26 @@ impl MemoryPage {
         Key::Ask(self.ask(None))
     }
 
+    pub(super) fn graph_shortcuts(&self) -> Vec<(char, &'static str)> {
+        let past = if self.graph_query.periods {
+            "hide past ones"
+        } else {
+            "show past ones too"
+        };
+        let mut found = vec![('s', "find a name"), ('t', "pick a date"), ('h', past)];
+        let view = self.connections();
+        if view.is_some_and(|view| view.next.is_some()) {
+            found.push(('o', "older ones"));
+        }
+        if !self.graph_back.is_empty() {
+            found.push(('b', "go back"));
+        }
+        if view.is_some_and(|view| view.claims.get(self.graph_index).is_some()) {
+            found.extend([('q', "ask an agent about this"), ('g', "open its note")]);
+        }
+        found
+    }
+
     pub(super) fn graph_key(&mut self, code: KeyCode) -> Option<Key> {
         match code {
             KeyCode::Char('s' | '/') => {
@@ -97,16 +117,12 @@ impl MemoryPage {
                 self.scroll = scroll;
                 return Some(ask);
             }
-            KeyCode::Char('j') | KeyCode::Down
-                if self.graph_focused() && self.connections().is_some() =>
-            {
+            KeyCode::Down if self.graph_focused() && self.connections().is_some() => {
                 self.graph_index =
                     (self.graph_index + 1).min(self.connections()?.claims.len().saturating_sub(1));
                 self.scroll = self.graph_index.saturating_sub(2) as u16;
             }
-            KeyCode::Char('k') | KeyCode::Up
-                if self.graph_focused() && self.connections().is_some() =>
-            {
+            KeyCode::Up if self.graph_focused() && self.connections().is_some() => {
                 self.graph_index = self.graph_index.saturating_sub(1);
                 self.scroll = self.graph_index.saturating_sub(2) as u16;
             }

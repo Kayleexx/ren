@@ -54,11 +54,13 @@ mod lookups;
 mod overlays;
 mod replies;
 mod sending;
+mod shortcuts;
 mod status;
 mod types;
 
 use actions::CANCELLING;
 pub(super) use actions::{ACTIONS, shortcut};
+pub(super) use shortcuts::{Shortcut, named};
 use types::Pending;
 pub(super) use types::{
     Anchor, Click, Effect, Field, Live, Msg, NewAgent, Overlay, Reading, Snapshot, View,
@@ -477,7 +479,9 @@ impl App {
         }
         let saved = self.save_held_review(&message);
         let mut effects: Vec<Effect> = saved.into_iter().collect();
+        let menu = self.lift_menu(&message);
         effects.extend(self.handle(message));
+        self.lower_menu(menu);
         // A creature says hello when you turn to it.
         if self.selected != talking {
             self.greeted = self.pet.clock();
@@ -502,7 +506,16 @@ impl App {
             Msg::Key(key) => {
                 let answering = matches!(key.code, KeyCode::Char('y' | 'n' | 'u'));
                 let held = key.modifiers.contains(KeyModifiers::ALT);
-                !(answering && held && self.view == View::Memory && self.overlay.is_none())
+                let control = key.modifiers.contains(KeyModifiers::CONTROL);
+                let kept = match &self.overlay {
+                    None => answering && held || control && key.code == KeyCode::Char('k'),
+                    Some(Overlay::Palette(finder)) if key.code == KeyCode::Enter => {
+                        finder.takes(self, &['y', 'n', 'u'])
+                    }
+                    Some(Overlay::Palette(_)) => !control,
+                    Some(_) => false,
+                };
+                !(kept && self.view == View::Memory)
             }
             Msg::Paste(_) | Msg::Click(_) => true,
             _ => false,

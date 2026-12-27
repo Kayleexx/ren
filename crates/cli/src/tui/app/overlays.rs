@@ -189,6 +189,10 @@ impl App {
             Overlay::Undo(asked) => self.answer_undo(asked, key.code),
             Overlay::Sure(sure) => self.answer_sure(*sure, key.code),
             Overlay::Bypass(_) if cancel => self.permissions(self.selected.clone()),
+            Overlay::Palette(finder) if cancel => {
+                self.overlay = finder.beneath.map(|page| *page);
+                vec![]
+            }
             ref other if cancel && !matches!(other, Overlay::Chats(_) | Overlay::Goal { .. }) => {
                 vec![]
             }
@@ -421,6 +425,7 @@ impl App {
                     }
                     KeyCode::Backspace => {
                         if finder.input.pop().is_none() {
+                            self.overlay = finder.beneath.map(|page| *page);
                             return vec![];
                         }
                         finder.index = 0;
@@ -457,8 +462,15 @@ impl App {
         }
     }
 
-    pub(super) fn choose(&mut self, item: Item, finder: Box<Finder>) -> Vec<Effect> {
+    pub(super) fn choose(&mut self, item: Item, mut finder: Box<Finder>) -> Vec<Effect> {
+        let beneath = finder.beneath.take().map(|page| *page);
+        if matches!(item, Item::Key(_) | Item::Action(_, _, Some(_))) {
+            self.overlay = beneath;
+        } else {
+            self.under = None;
+        }
         match item {
+            Item::Key(shortcut) => self.press_shortcut(&shortcut),
             Item::Action(_, _, Some(why)) => {
                 self.notice = Some(why.to_owned());
                 vec![]

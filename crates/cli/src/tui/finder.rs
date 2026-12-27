@@ -1,8 +1,9 @@
 use super::{
-    app::{App, shortcut},
+    app::{App, Overlay, Shortcut, View, named, shortcut},
     tasks::state,
     theme::{Theme, fit, window},
 };
+use crossterm::event::KeyCode;
 use protocol::{AgentName, FileHit, MemoryView, RunView, SearchView, SessionView};
 use ratatui::{
     style::Style,
@@ -22,11 +23,14 @@ pub(super) struct Finder {
     pub group: usize,
     pub found: SearchView,
     pub searched: String,
+    pub keys: Vec<Shortcut>,
+    pub beneath: Option<Box<Overlay>>,
 }
 
 #[derive(Debug)]
 pub(super) enum Item {
     Action(&'static str, &'static str, Option<&'static str>),
+    Key(Shortcut),
     Agent(AgentName, String),
     Session(Box<SessionView>),
     Task(Box<RunView>),
@@ -37,7 +41,7 @@ pub(super) enum Item {
 impl Item {
     fn group(&self) -> usize {
         match self {
-            Self::Action(..) => 1,
+            Self::Action(..) | Self::Key(_) => 1,
             Self::Agent(..) => 2,
             Self::Session(_) => 3,
             Self::Task(_) => 4,
@@ -54,11 +58,32 @@ impl Finder {
             .input
             .split_once(' ')
             .is_some_and(|(first, _)| app.actions(first).iter().any(|(name, _)| *name == first));
-        if command || input.chars().count() < 2 {
+        if command || self.over_setup() || input.chars().count() < 2 {
             String::new()
         } else {
             input.to_owned()
         }
+    }
+
+    fn over_setup(&self) -> bool {
+        matches!(self.beneath.as_deref(), Some(Overlay::Setup(_)))
+    }
+
+    fn matching_keys(&self) -> impl Iterator<Item = Item> {
+        let wanted = self.input.trim().to_lowercase();
+        self.keys
+            .iter()
+            .filter(move |(code, does)| {
+                does.to_lowercase().contains(&wanted) || named(*code) == wanted
+            })
+            .cloned()
+            .map(Item::Key)
+    }
+
+    pub(super) fn takes(&self, app: &App, letters: &[char]) -> bool {
+        let items = self.items(app);
+        let chosen = items.get(self.index);
+        matches!(chosen, Some(Item::Key((KeyCode::Char(c), _))) if letters.contains(c))
     }
 
     pub(super) fn next_group(&mut self) {
@@ -74,11 +99,17 @@ impl Finder {
                 .map(|a| Item::Agent(a.name.clone(), a.purpose.to_string()))
                 .collect();
         }
+        if self.over_setup() {
+            return self.matching_keys().collect();
+        }
         let mut items: Vec<Item> = app
             .actions(&self.input)
             .into_iter()
             .map(|(name, about)| Item::Action(name, about, None))
             .collect();
+        let home = self.beneath.is_none() && app.view == View::Work;
+        let at = if home { items.len() } else { 0 };
+        items.splice(at..at, self.matching_keys());
         if !self.input.trim().is_empty() {
             items.extend(
                 app.unavailable(&self.input)
@@ -115,6 +146,9 @@ impl Finder {
         let mixed = self.group == 0 && !query.is_empty();
         items.retain(|item| {
             let group = item.group();
+            if matches!(item, Item::Key(_)) {
+                return self.group == 0 || self.group == group;
+            }
             shown[group] += 1;
             (self.group == 0 || self.group == group) && (!mixed || shown[group] <= PER_GROUP)
         });
@@ -156,6 +190,7 @@ impl Finder {
                     why.unwrap_or_else(|| shortcut(name)).to_owned(),
                     why.is_some(),
                 ),
+                Item::Key((code, does)) => (does.clone(), named(*code), false),
                 Item::Agent(name, purpose) => {
                     (format!("@{name:<13}{purpose}"), "agent".to_owned(), false)
                 }

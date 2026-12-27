@@ -133,14 +133,7 @@ impl App {
             self.quit = true;
             return vec![];
         }
-        // Actions are reachable from every page that holds nothing typed.
-        let page = !matches!(
-            self.overlay,
-            None | Some(Overlay::Setup(_) | Overlay::NewAgent(_))
-        );
-        if page && control && key.code == KeyCode::Char('k') {
-            self.under = None;
-            self.overlay = Some(Overlay::Palette(Box::default()));
+        if control && key.code == KeyCode::Char('k') && self.open_menu() {
             return vec![];
         }
         if matches!(key.code, KeyCode::Tab | KeyCode::BackTab)
@@ -239,9 +232,6 @@ impl App {
             }
             KeyCode::Char('c') if control => return self.interrupt(),
             KeyCode::Char('d') if control && self.composer.is_empty() => self.quit = true,
-            KeyCode::Char('k') if control => {
-                self.overlay = Some(Overlay::Palette(Box::default()));
-            }
             KeyCode::Char('a') if control && self.attention.needs() > 0 => {
                 return self.next_need();
             }

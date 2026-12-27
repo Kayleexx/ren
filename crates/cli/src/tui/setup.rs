@@ -535,6 +535,22 @@ impl Setup {
             )
     }
 
+    pub(super) fn shortcuts(&self) -> Vec<(char, &'static str)> {
+        match &self.step {
+            Step::Models { .. } => vec![
+                ('r', "look again for models here"),
+                ('f', "refresh the list of downloads"),
+            ],
+            Step::Plan {
+                waiting: true,
+                address: Some(_),
+                ..
+            } => vec![('c', "copy the sign-in link")],
+            Step::Confirm(_) => vec![('d', "show or hide details")],
+            _ => Vec::new(),
+        }
+    }
+
     pub(super) fn look_for(&mut self, letter: char) -> bool {
         let Step::Models { index } = &mut self.step else {
             return false;

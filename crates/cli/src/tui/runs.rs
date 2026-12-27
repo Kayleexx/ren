@@ -19,11 +19,11 @@ const RAIL: u16 = 36;
 const WIDE: u16 = 90;
 
 pub(super) fn draw(app: &App, theme: &Theme, frame: &mut Frame<'_>, body: Rect) -> Vec<u16> {
-    let (query, index, typing) = match &app.overlay {
+    let (query, index, typing) = match app.page() {
         Some(Overlay::History { query, index }) => (query.as_str(), *index, true),
         _ => ("", app.run_index, false),
     };
-    let page = match &app.overlay {
+    let page = match app.page() {
         Some(Overlay::Task(page)) => Some(page),
         _ => None,
     };

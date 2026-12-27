@@ -34,8 +34,14 @@ pub(super) const CAT: u16 = super::pet::WIDTH as u16;
 pub(super) fn draw(app: &App, theme: &Theme, frame: &mut Frame<'_>) {
     frame.render_widget(Block::new().style(theme.base), frame.area());
     // Setup is a screen of its own: nothing of the workspace shows behind it.
-    if let Some(Overlay::Setup(setup)) = &app.overlay {
+    if let Some(Overlay::Setup(setup)) = app.page() {
         setup_view::draw(app, setup, theme, frame);
+        if let Some(open) = app.overlay.as_ref().filter(|o| overlay::is_menu(o)) {
+            let mut area = inset(frame.area());
+            area.height = area.height.saturating_sub(2);
+            theme.cover(area);
+            overlay::menu(app, open, theme, frame, area);
+        }
     } else {
         draw_workspace(app, theme, frame);
     }
@@ -73,7 +79,7 @@ fn plain(symbol: &str) -> Option<&'static str> {
 fn draw_workspace(app: &App, theme: &Theme, frame: &mut Frame<'_>) {
     let inner = inset(frame.area());
     let width = inner.width;
-    let page = app.overlay.as_ref().filter(|o| !overlay::is_menu(o));
+    let page = app.page();
     let in_runs = matches!(page, Some(Overlay::Task(_) | Overlay::History { .. }));
     let composing = app.view == View::Work && page.is_none();
     let notice = notice(app, theme, width);

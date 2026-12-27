@@ -1,11 +1,11 @@
 use super::*;
-use crate::tui::{memory::Purpose, objective::Plan};
+use crate::tui::{memory::Purpose, objective::Plan, overlay};
 
 const HOW: &str = "hold alt for a shortcut, such as alt+";
 
 impl App {
-    fn acts(&self) -> bool {
-        match &self.overlay {
+    pub(super) fn acts(&self) -> bool {
+        match self.page() {
             None => match self.view {
                 View::Work => false,
                 View::Team | View::Runs => true,
@@ -23,7 +23,8 @@ impl App {
         let KeyCode::Char(letter) = key.code else {
             return Ok(key);
         };
-        if !letter.is_alphabetic() || key.modifiers.contains(KeyModifiers::CONTROL) {
+        let menu = self.overlay.as_ref().is_some_and(overlay::is_menu);
+        if menu || !letter.is_alphabetic() || key.modifiers.contains(KeyModifiers::CONTROL) {
             return Ok(key);
         }
         let alt = key.modifiers.contains(KeyModifiers::ALT);
