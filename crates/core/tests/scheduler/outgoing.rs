@@ -104,6 +104,11 @@ async fn an_address_nobody_gave_asks_first_and_a_site_yes_covers_only_that_site(
             .pop()
             .ok_or("not asked")?;
         assert_eq!(asked.target.as_deref(), Some(address.as_str()));
+        client
+            .permit("main", "web_fetch", Permission::Allow)
+            .await?;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(client.activity().await?.approvals.len(), 1, "{address}");
         let allow = Request::Decide {
             operation: asked.operation,
             decision,
