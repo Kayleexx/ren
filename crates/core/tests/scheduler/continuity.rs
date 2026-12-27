@@ -277,3 +277,35 @@ async fn a_changed_file_reopens_only_what_cited_it_and_leaves_running_helpers_al
     assert_eq!(report.repairs[0].dropped_calls, 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_rule_typed_in_a_turn_that_never_finished_reaches_the_next_one() -> TestResult {
+    let script = json!([
+        { "role": "user", "contains": "now?", "seen": "never touch the config",
+          "times": 1, "reply": reply("kept one") },
+        { "role": "user", "contains": "then?", "seen": "keep tabs in the makefile",
+          "times": 1, "reply": reply("kept both") },
+        { "role": "user", "contains": "?", "reply": reply("lost") },
+        { "role": "user", "contains": "keep tabs", "reply": { "terminal_error": "boom" } },
+        { "role": "user", "contains": "never touch the config", "delay_ms": 60_000,
+          "reply": reply("too late") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let log = "a long pasted log line\n".repeat(200);
+    let run = client
+        .submit("main", &format!("{log}never touch the config"))
+        .await?;
+    client
+        .until(run, |r| r.run.status == RunState::Running)
+        .await?;
+    client.call(Request::Cancel { run }).await?;
+    client.finished(run).await?;
+    assert_eq!(answer(&client, "main", "and now?").await?, "kept one");
+
+    let failed = client.submit("main", "keep tabs in the makefile").await?;
+    let report = client.finished(failed).await?;
+    assert_eq!(report.run.status, RunState::Failed, "{report:?}");
+    assert_eq!(answer(&client, "main", "and then?").await?, "kept both");
+    Ok(())
+}

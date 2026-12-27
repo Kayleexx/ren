@@ -87,3 +87,26 @@ async fn a_second_check_that_disagrees_counts_even_when_a_file_has_the_named_tex
     assert_eq!(report.run.ending(), Some(Ending::NotChecked));
     Ok(())
 }
+
+#[tokio::test]
+async fn a_text_the_model_chose_is_never_called_checked() -> TestResult {
+    let script = json!([
+        { "contains": "r1 [pending]", "seen": "heliotrope", "reply": call("p2", "progress",
+            json!({ "id": "r1", "state": "done", "evidence": ["c1"],
+                "check": { "path": "note.txt", "contains": "heliotrope" } })) },
+        { "contains": "r1 [pending]",
+          "reply": call("c1", "read_file", json!({ "path": "note.txt" })) },
+        { "contains": "No requirements recorded", "reply": call("p1", "progress",
+            json!({ "id": "r1", "text": "all tests pass", "state": "pending" })) },
+        { "contains": "r1 [", "reply": reply("all is done") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client.start("main", "test it", Some(budget(20))).await?;
+    let report = client.finished(run).await?;
+    let objective = report.objective.ok_or("no objective")?;
+    let shown = objective.requirements[0].support.ok_or("no support")?;
+    assert!(report.run.ran.is_empty(), "{:?}", report.run.ran);
+    assert_eq!(shown.label(), "text found");
+    Ok(())
+}

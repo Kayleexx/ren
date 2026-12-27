@@ -10,7 +10,7 @@ Ren is written in Rust and runs on Linux. It is early software: useful today, an
 
 - **Keeps working.** A small background program, `rend`, does the work. Close the window and it carries on. If `rend` stops, open Ren again and unfinished tasks resume.
 - **Lets you review changes first.** Agents work on a draft. You see one review at the end, apply it or discard it, and can undo it.
-- **Runs several agents on one task.** They share one budget and one draft, and you review the combined result.
+- **Runs several agents on one task.** They share one budget and one draft, and you review the combined result. Close to the limit, they stop using tools and answer with what they have.
 - **Runs commands and your tests in a locked box,** with no network.
 - **Remembers** facts, methods and past tasks, each with where it came from.
 - **Tells you when an answer stops being true,** because a file or page it relied on changed.

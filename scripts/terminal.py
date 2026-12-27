@@ -44,6 +44,7 @@ script = [
     {"role": "tool", "contains": "vermilion", "reply": use("edit_file", {"path": "paint.txt", "old": "vermilion", "new": "indigo"})},
     {"role": "user", "contains": "repaint", "reply": use("read_file", {"path": "paint.txt"})},
     {"role": "user", "contains": "while-blocked", "reply": {"response": {"finish_reason": "stop", "content": "answered meanwhile"}}},
+    {"role": "user", "contains": "zero-check", "reply": {"response": {"finish_reason": "stop", "content": "plain mock reply"}}},
     {
         "role": "user",
         "contains": "ship-the-docs",

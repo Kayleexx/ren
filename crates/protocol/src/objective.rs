@@ -186,7 +186,7 @@ impl Support {
             Self::Current => "shown by its work, unchanged at the end",
             Self::Reviewed => "another agent agreed, not proof",
             Self::Disputed => "another agent disagreed",
-            Self::Checked => "the file has the text it named",
+            Self::Checked => "text found",
         }
     }
 }

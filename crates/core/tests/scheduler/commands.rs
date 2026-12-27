@@ -226,6 +226,12 @@ async fn package_downloads_ask_first() -> TestResult {
     assert!(question.arguments.contains("new.txt"), "{question:?}");
     project
         .client
+        .permit("main", "run_command", Permission::Allow)
+        .await?;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(project.client.activity().await?.approvals.len(), 1);
+    project
+        .client
         .call(Request::Decide {
             operation: question.operation,
             decision: protocol::Decision::Deny,

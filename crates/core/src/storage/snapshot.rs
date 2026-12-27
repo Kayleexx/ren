@@ -16,6 +16,10 @@ use rusqlite::{OptionalExtension, params};
 
 const MAX_CHANGES: usize = 8;
 pub(super) const MAX_EARLIER: usize = 20;
+const UNANSWERED_CHARS: usize = 2_000;
+const UNANSWERED_EACH: usize = 600;
+const CLOSING: &str = "The budget for this request is almost used up, so tools are off: answer now \
+    with what you have, and say what is left undone.";
 
 #[derive(Debug)]
 pub enum Begin<T> {
@@ -122,6 +126,61 @@ fn earlier(tx: &Tx<'_>, execution: &Execution) -> Result<Vec<Earlier>, StorageEr
             })
         })
         .collect()
+}
+
+fn joined(first: Option<String>, second: Option<String>) -> Option<String> {
+    match (first, second) {
+        (Some(first), Some(second)) => Some(format!("{first}\n\n{second}")),
+        (first, second) => first.or(second),
+    }
+}
+
+fn unanswered(tx: &Tx<'_>, execution: &Execution) -> Result<Option<String>, StorageError> {
+    let mut statement = tx.prepare_cached(
+        "SELECT input FROM runs WHERE session_id = ?1 AND parent_run IS NULL AND withheld = 0
+             AND status IN ('cancelled', 'failed')
+             AND rowid < (SELECT rowid FROM runs WHERE id = ?2)
+         ORDER BY rowid DESC LIMIT ?3",
+    )?;
+    let inputs = statement
+        .query_map(
+            params![
+                execution.session.to_string(),
+                execution.run.to_string(),
+                MAX_EARLIER as i64
+            ],
+            |row| row.get::<_, String>(0),
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut left = UNANSWERED_CHARS;
+    let mut said: Vec<String> = inputs
+        .iter()
+        .map(|input| ends(input, UNANSWERED_EACH))
+        .map_while(|input| {
+            left = left.checked_sub(input.chars().count())?;
+            Some(format!("- {input}"))
+        })
+        .collect();
+    if said.is_empty() {
+        return Ok(None);
+    }
+    said.reverse();
+    Ok(Some(format!(
+        "The user sent these in this conversation and got no answer, because the turn was \
+         cancelled or failed. Rules in them still hold. Do not carry out the requests unless \
+         asked again:\n{}",
+        said.join("\n")
+    )))
+}
+
+fn ends(text: &str, chars: usize) -> String {
+    let all = text.chars().count();
+    if all <= chars {
+        return text.to_owned();
+    }
+    let head: String = text.chars().take(chars / 2).collect();
+    let tail: String = text.chars().skip(all - chars / 2).collect();
+    format!("{head} … {tail}")
 }
 
 fn paused(tx: &Tx<'_>, execution: &Execution) -> Result<Option<String>, StorageError> {
@@ -347,10 +406,16 @@ fn gather(
         connections,
         cited: Vec::new(),
         objective: None,
-        paused: match paused(tx, execution)? {
-            Some(paused) => Some(paused),
-            None => unfinished(tx, execution)?,
-        },
+        paused: joined(
+            match paused(tx, execution)? {
+                Some(paused) => Some(paused),
+                None => unfinished(tx, execution)?,
+            },
+            joined(
+                unanswered(tx, execution)?,
+                budget::closing(tx, run)?.then(|| CLOSING.to_owned()),
+            ),
+        ),
         folded: folded(tx, run)?,
         checks: super::check::feedback(tx, run)?,
     }))))

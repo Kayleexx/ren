@@ -404,3 +404,73 @@ async fn an_agent_that_may_not_run_or_download_cannot_get_it_done_by_a_helper() 
     }
     Ok(())
 }
+
+fn costly(page: usize) -> serde_json::Value {
+    json!({ "response": { "finish_reason": "tool_calls",
+        "usage": { "input_tokens": 60_000, "output_tokens": 100 },
+        "tool_calls": [{ "id": format!("p{page}"), "name": "read_file",
+            "arguments": { "path": format!("f{page}.txt") } }] } })
+}
+
+fn reading(first: &str, mut rules: Vec<serde_json::Value>) -> serde_json::Value {
+    for page in (0..12).rev() {
+        rules.push(json!({ "role": "tool", "contains": format!("page {page}."),
+            "reply": costly(page + 1) }));
+    }
+    rules.push(json!({ "role": "user", "contains": first, "reply": costly(0) }));
+    rules.push(json!({ "role": "user", "contains": "split it", "reply":
+        calls("delegate", json!({ "agent": "sora", "task": "survey part" })) }));
+    json!(rules)
+}
+
+async fn pages(script: serde_json::Value) -> TestResult<(Fixture, Client)> {
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    for page in 0..=12 {
+        std::fs::write(
+            fixture.temp.path().join(format!("work/f{page}.txt")),
+            format!("page {page}."),
+        )?;
+    }
+    let client = fixture.start().await?;
+    client.agent("sora").await?;
+    client.allow_delegation("main").await?;
+    Ok((fixture, client))
+}
+
+#[tokio::test]
+async fn helpers_leave_the_agent_that_asked_enough_to_answer() -> TestResult {
+    let script = reading(
+        "survey part",
+        vec![
+            json!({ "role": "tool", "contains": "partial survey", "reply": reply("answered") }),
+            json!({ "role": "tool", "seen": "answer now with what you have",
+                "reply": reply("partial survey") }),
+        ],
+    );
+    let (_fixture, client) = pages(script).await?;
+    let run = client.submit("main", "split it").await?;
+    let report = client.finished(run).await?;
+    assert_eq!(report.run.result.as_deref(), Some("answered"), "{report:?}");
+    assert_eq!(report.children[0].status, RunState::Completed, "{report:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_agent_near_the_budget_is_told_to_answer_with_no_tools() -> TestResult {
+    let script = reading(
+        "read every page",
+        vec![
+            json!({ "role": "tool", "seen": "answer now with what you have",
+            "reply": reply("answered from the reserve") }),
+        ],
+    );
+    let (_fixture, client) = pages(script).await?;
+    let run = client.submit("main", "read every page").await?;
+    let report = client.finished(run).await?;
+    assert_eq!(
+        report.run.result.as_deref(),
+        Some("answered from the reserve"),
+        "{report:?}"
+    );
+    Ok(())
+}

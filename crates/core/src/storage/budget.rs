@@ -4,6 +4,8 @@ use rusqlite::{OptionalExtension, params};
 
 pub(super) const ORDINARY_TOKENS: u64 = 400_000;
 pub(super) const ORDINARY_ACTIVE_MS: i64 = 20 * 60 * 1000;
+const ANSWER_TOKENS: u64 = ORDINARY_TOKENS / 8;
+const ANSWER_MS: i64 = ORDINARY_ACTIVE_MS / 8;
 
 const SPEND: &str = "CASE WHEN i.reserved > 0 THEN i.reserved ELSE CASE i.status
     WHEN 'completed' THEN CASE
@@ -167,6 +169,28 @@ pub(super) fn limits(tx: &Tx<'_>, scope: Scope) -> Result<Limits, StorageError> 
     )
 }
 
+fn allowed(tx: &Tx<'_>, scope: Scope, run: RunId) -> Result<Limits, StorageError> {
+    let mut limits = limits(tx, scope)?;
+    if let Scope::Tree(root) = scope
+        && run != root
+    {
+        limits.tokens = limits.tokens.saturating_sub(ANSWER_TOKENS);
+        limits.active_ms -= ANSWER_MS;
+    }
+    Ok(limits)
+}
+
+pub(super) fn closing(tx: &Tx<'_>, run: RunId) -> Result<bool, StorageError> {
+    let scope = scope(tx, run)?;
+    if matches!(scope, Scope::Objective(_)) {
+        return Ok(false);
+    }
+    let limits = allowed(tx, scope, run)?;
+    let spent = spent(tx, scope)?;
+    Ok(spent.tokens >= limits.tokens.saturating_sub(ANSWER_TOKENS)
+        || spent.active_ms >= limits.active_ms - ANSWER_MS)
+}
+
 pub(super) fn spent(tx: &Tx<'_>, scope: Scope) -> Result<Spent, StorageError> {
     let scoped = "WITH RECURSIVE scoped (id) AS (SELECT ?1
          UNION ALL SELECT r.id FROM runs r JOIN scoped s ON r.parent_run = s.id)";
@@ -272,7 +296,7 @@ fn elapsed(intervals: &[(i64, i64)]) -> (i64, i64) {
 
 fn reached(tx: &Tx<'_>, run: RunId, reserve: u64) -> Result<Option<Limit>, StorageError> {
     let scope = scope(tx, run)?;
-    let limits = limits(tx, scope)?;
+    let limits = allowed(tx, scope, run)?;
     let spent = spent(tx, scope)?;
     Ok(if limits.deadline_at.is_some_and(|at| tx.now().0 >= at) {
         Some(Limit::Deadline)
@@ -300,7 +324,7 @@ pub(super) fn check(tx: &Tx<'_>, run: RunId, reserve: u64) -> Result<Option<Limi
 
 pub(super) fn time_left(tx: &Tx<'_>, run: RunId) -> Result<i64, StorageError> {
     let scope = scope(tx, run)?;
-    let limits = limits(tx, scope)?;
+    let limits = allowed(tx, scope, run)?;
     let spent = spent(tx, scope)?;
     let mut left = limits.active_ms - spent.active_ms;
     if let Some(at) = limits.deadline_at {
@@ -313,6 +337,10 @@ impl super::Database {
     pub fn time_left(&mut self, run: RunId) -> Result<std::time::Duration, StorageError> {
         let left = self.write(|tx| time_left(tx, run))?;
         Ok(std::time::Duration::from_millis(left.unsigned_abs()))
+    }
+
+    pub fn closing(&mut self, execution: &super::Execution) -> Result<bool, StorageError> {
+        self.write(|tx| closing(tx, execution.run))
     }
 
     pub fn refused(

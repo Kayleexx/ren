@@ -25,6 +25,7 @@ async fn a_stopped_reply_keeps_its_words_and_is_never_taken_for_an_answer() -> T
     let whole = words("harbour");
     let script = json!([
         { "seen": "harbour3", "reply": reply("LEAKED") },
+        { "contains": "and now?", "reply": reply("a new answer") },
         { "contains": "write a lot", "word_ms": 20, "reply": reply(&whole) },
         { "reply": reply("a new answer") }
     ]);

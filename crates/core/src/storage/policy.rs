@@ -526,7 +526,7 @@ fn release(tx: &Tx<'_>, agent: AgentId, tool: &str) -> Result<(), StorageError> 
          JOIN tool_operations o ON o.id = a.operation_id
          JOIN runs r ON r.id = a.run_id JOIN sessions s ON s.id = r.session_id
          WHERE a.status = 'pending' AND a.kind = 'permission' AND s.agent_id = ?1 AND o.tool = ?2
-             AND (o.tool <> 'web_fetch' OR a.target IS NULL)",
+             AND a.target IS NULL AND json_extract(o.arguments_json, '$.packages') IS NOT 1",
     )?;
     let waiting = statement
         .query_map(params![agent.to_string(), tool], |row| {

@@ -137,7 +137,8 @@ impl Harness<'_> {
                 return self.exhaust(execution, Limit::Stalled, Some(reason)).await;
             }
             // Read every turn, so a changed permission applies from the next call.
-            let tools = if self.use_tools {
+            let closing = self.read(execution, |db, e| db.closing(e)).await?;
+            let tools = if self.use_tools && !closing {
                 let (tools, delegates) = self.read(execution, |db, e| db.offered(e)).await?;
                 let coordinates = tools.contains(&Tool::Progress);
                 let boxes = crate::check::boxes().await;

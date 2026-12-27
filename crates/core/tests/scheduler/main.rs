@@ -42,6 +42,7 @@ mod models;
 mod objectives;
 mod outages;
 mod outgoing;
+mod permissions;
 mod planted;
 mod replies;
 mod stalls;
@@ -590,41 +591,6 @@ async fn work_arriving_as_an_agent_falls_asleep_is_never_lost() -> TestResult {
     client.all_rest().await
 }
 
-#[tokio::test]
-async fn a_denied_action_never_happens_and_a_late_cancel_changes_nothing() -> TestResult {
-    let script = json!([
-        { "role": "user", "contains": "split",
-          "reply": calls("delegate", json!({ "agent": "sora", "task": "the part" })) },
-        { "role": "tool", "contains": "the user denied", "reply": reply("did it myself") }
-    ]);
-    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
-    let client = fixture.start().await?;
-    client.agent("sora").await?;
-    let run = client.submit("main", "split this").await?;
-    client
-        .until(run, |r| r.run.status == RunState::Waiting)
-        .await?;
-    let question = client
-        .activity()
-        .await?
-        .approvals
-        .pop()
-        .ok_or("not asked")?;
-    client
-        .call(Request::Decide {
-            operation: question.operation,
-            decision: Decision::Deny,
-        })
-        .await?;
-    let report = client.finished(run).await?;
-    assert_eq!(report.run.result.as_deref(), Some("did it myself"));
-    assert!(report.children.is_empty());
-    // Completion was committed first, so it stands.
-    client.call(Request::Cancel { run }).await?;
-    assert_eq!(client.inspect(run).await?.run.status, RunState::Completed);
-    client.all_rest().await
-}
-
 const FACT: &str = "The staging host is marlin";
 
 fn extraction(delay_ms: u64) -> serde_json::Value {
@@ -961,6 +927,7 @@ fn reading_then_failing() -> serde_json::Value {
         { "role": "user", "seen": "violet", "reply": reply("saw violet") },
         { "role": "user", "seen": "heliotrope", "reply": reply("saw heliotrope") },
         { "role": "user", "seen": "continue your unfinished task", "reply": reply("saw nothing") },
+        { "role": "user", "seen": "got no answer", "reply": reply("saw nothing") },
         { "role": "user", "contains": "read the note",
           "reply": calls("read_file", json!({ "path": "note.txt" })) },
         { "role": "tool", "reply": { "terminal_error": "boom" } },
