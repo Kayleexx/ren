@@ -518,11 +518,14 @@ async fn forget(
         memory,
         expected: found.memory.revision,
     };
-    let derived = expect_reply!(context.client.call(request).await, Forgotten)?;
+    let erased = expect_reply!(context.client.call(request).await, Forgotten)?;
     if context.cli.json {
-        output::json("derived_forgotten", &derived);
+        output::json("derived_forgotten", &erased.notes);
     } else {
-        println!("forgotten, with {derived} derived note(s)");
+        println!("forgotten, with {} derived note(s)", erased.notes);
+    }
+    if let Some(why) = &erased.left {
+        eprintln!("{}", crate::client::left(why));
     }
     Ok(())
 }

@@ -34,7 +34,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
 };
 use tokio::sync::{broadcast, mpsc};
@@ -79,6 +79,8 @@ pub(crate) struct Inner {
     pub(crate) plan: Arc<ChatGpt>,
     pub(crate) bypass: Arc<Bypass>,
     pub(crate) undoing: tokio::sync::Mutex<()>,
+    pub(crate) backing_up: tokio::sync::Mutex<()>,
+    pub(crate) erasing: Arc<AtomicUsize>,
     pub(crate) pricing: Mutex<HashMap<String, tokio::time::Instant>>,
 }
 
@@ -143,6 +145,8 @@ impl Runtime {
                 silence: AtomicU64::new(SILENCE.as_millis() as u64),
                 bypass: Arc::default(),
                 undoing: tokio::sync::Mutex::default(),
+                backing_up: tokio::sync::Mutex::default(),
+                erasing: Arc::default(),
                 pricing: Mutex::default(),
             }),
         };
@@ -503,14 +507,12 @@ impl Runtime {
                     .map_err(storage_error)?,
             )),
             Request::Undo { run } => Response::Undone(self.undo(run).await?),
-            Request::DeleteTask { run } => {
-                let notes = store
-                    .call(move |db| db.delete_task(run))
+            Request::DeleteTask { run } => Response::Forgotten(
+                self.inner
+                    .erase(move |db| db.delete_task(run))
                     .await
-                    .map_err(storage_error)?;
-                self.settle().await?;
-                Response::Forgotten(notes)
-            }
+                    .map_err(storage_error)?,
+            ),
             Request::Auto { run, on } => {
                 store
                     .call(move |db| db.set_auto(run, on))
@@ -718,15 +720,12 @@ impl Runtime {
                 workspace,
                 memory,
                 expected,
-            } => {
-                let derived = store
-                    .call(move |db| db.forget(workspace, memory, expected))
+            } => Response::Forgotten(
+                self.inner
+                    .erase(move |db| db.forget(workspace, memory, expected))
                     .await
-                    .map_err(storage_error)?;
-                // Runs that held the note have ended; stop them.
-                self.settle().await?;
-                Response::Forgotten(derived)
-            }
+                    .map_err(storage_error)?,
+            ),
             Request::Review {
                 workspace,
                 memory,

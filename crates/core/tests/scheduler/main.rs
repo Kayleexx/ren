@@ -29,6 +29,7 @@ use tempfile::TempDir;
 use tokio::time::{Instant, sleep, timeout};
 
 mod availability;
+mod backups;
 mod continuity;
 mod edits;
 mod indexing;

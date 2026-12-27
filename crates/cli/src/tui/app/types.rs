@@ -1,5 +1,7 @@
 use super::*;
-use protocol::{Avatar, DiffView, EntitiesView, KeptView, UndoView, WorkspaceId, WorkspaceView};
+use protocol::{
+    Avatar, DiffView, EntitiesView, Erased, KeptView, UndoView, WorkspaceId, WorkspaceView,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::tui) enum View {
@@ -282,7 +284,7 @@ pub(in crate::tui) enum Msg {
     Permissions(AgentName, Result<Vec<PermissionView>, ClientError>),
     Diff(OperationId, Result<Box<DiffView>, ClientError>),
     Undone(Result<UndoView, ClientError>),
-    Deleted(RunId, Result<u32, ClientError>),
+    Deleted(RunId, Result<Erased, ClientError>),
     BypassEnded(RequestId, Result<(), ClientError>),
     Stopped(Result<(), ClientError>),
     Priced(bool),

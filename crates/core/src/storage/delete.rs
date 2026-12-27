@@ -6,7 +6,7 @@ use super::{
     runs::is_terminal,
 };
 use protocol::{ErrorKind, EventKind, RunId};
-use rusqlite::{Connection, params};
+use rusqlite::Connection;
 
 const TREE: &str = "WITH RECURSIVE tree (id) AS (SELECT ?1
      UNION SELECT r.id FROM runs r JOIN tree t ON r.parent_run = t.id)
@@ -110,21 +110,13 @@ fn statements() -> Vec<String> {
     all
 }
 
-pub(super) fn erase_runs(
-    connection: &Connection,
-    runs: &[String],
-    older: bool,
-) -> Result<(), rusqlite::Error> {
+pub(super) fn erase_runs(connection: &Connection, runs: &[String]) -> Result<(), rusqlite::Error> {
     if runs.is_empty() {
         return Ok(());
     }
     let list = serde_json::json!(runs).to_string();
     for text in statements() {
-        let mut statement = match connection.prepare(&text) {
-            Ok(statement) => statement,
-            Err(rusqlite::Error::SqlInputError { .. }) if older => continue,
-            Err(error) => return Err(error),
-        };
+        let mut statement = connection.prepare(&text)?;
         match statement.parameter_count() {
             0 => statement.execute([])?,
             _ => statement.execute([&list])?,
@@ -148,6 +140,25 @@ fn only_from(tx: &Tx<'_>, list: &str) -> Result<Vec<String>, StorageError> {
 }
 
 impl Database {
+    pub(super) fn scrub<T>(
+        &mut self,
+        change: impl FnOnce(&Tx<'_>) -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
+        self.connection.pragma_update(None, "secure_delete", true)?;
+        let changed = self.write(|tx| {
+            tx.execute(
+                "INSERT INTO memory_text (memory_text, rank) VALUES ('secure-delete', 1)",
+                [],
+            )?;
+            let changed = change(tx)?;
+            tx.execute("INSERT OR IGNORE INTO deleted_runs VALUES ('backups')", [])?;
+            Ok(changed)
+        });
+        self.connection
+            .pragma_update(None, "secure_delete", false)?;
+        changed
+    }
+
     pub fn delete_task(&mut self, run: RunId) -> Result<u32, StorageError> {
         let refuse = |reason: &str| StorageError::rejected(ErrorKind::InvalidInput, reason);
         self.scrub(|tx| {
@@ -178,13 +189,7 @@ impl Database {
             for note in &notes {
                 affected.extend(vanish(tx, note)?);
             }
-            erase_runs(tx, &runs, false)?;
-            for gone in &runs {
-                tx.execute(
-                    "INSERT OR IGNORE INTO deleted_runs VALUES (?1)",
-                    params![gone],
-                )?;
-            }
+            erase_runs(tx, &runs)?;
             for affected in affected {
                 enforce_in(tx, affected)?;
             }

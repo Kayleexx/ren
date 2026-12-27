@@ -83,19 +83,20 @@ static int ren(const char *const *words) {
 
 #define REN(...) ren((const char *const[]){ __VA_ARGS__, NULL })
 
-static int undo(const char *version, const char *run) {
+static int ask(const char *what, const char *version, const char *run) {
     struct sockaddr_un place = { .sun_family = AF_UNIX, .sun_path = "/disk/data/rend.sock" };
     char text[4096];
     int line = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     need(connect(line, (struct sockaddr *)&place, sizeof place), "connect");
-    dprintf(line, "{\"version\":%s,\"request_id\":\"%s\",\"request\":{\"type\":\"undo\",\"run\":\"%s\"}}\n", version, run, run);
+    dprintf(line, "{\"version\":%s,\"request_id\":\"%s\",\"request\":{\"type\":\"%s\",\"run\":\"%s\"}}\n", version, run, what, run);
     ssize_t n;
     size_t held = 0;
     while (held < sizeof text - 1 && (n = read(line, text + held, sizeof text - 1 - held)) > 0) held += n;
     close(line);
     text[held] = 0;
     if (strstr(text, "\"undone\"") && strstr(text, "\"left\":[]")) return 0;
-    say("undo %s: %s\n", run, text);
+    if (strstr(text, "\"forgotten\"") && strstr(text, "\"left\":null")) return 0;
+    say("%s %s: %s\n", what, run, text);
     return 1;
 }
 
@@ -194,13 +195,13 @@ int main(int count, char **words) {
     } else if (!strcmp(words[2], "restore")) {
         outb(1, 0x501);
         restore();
-    } else if (!strcmp(words[2], "undo")) {
+    } else if (!strcmp(words[2], "undo") || !strcmp(words[2], "delete_task")) {
         need(REN("work"), "start");
         outb(1, 0x501);
         char *version = strtok(words[3], ",");
         for (char *run; (run = strtok(NULL, ","));) {
             say("asked %s\n", run);
-            if (!undo(version, run)) say("undone %s\n", run);
+            if (!ask(words[2], version, run)) say("undone %s\n", run);
         }
     } else if (!strcmp(words[2], "check")) {
         show("/disk/work");

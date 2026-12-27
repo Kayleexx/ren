@@ -165,7 +165,7 @@ Open **Activity** (or press `ctrl+l` from a chat).
 - `/` searches your tasks.
 - `enter` opens one. `alt+d` switches between the answer, the steps and technical details. `alt+c` lists everything the model was given, with long parts shortened.
 - `alt+u` carries on a task that failed or was stopped.
-- `alt+x` deletes a finished task for good, after asking: what you asked, the answer, its steps and helpers, and notes that came only from it. It is also removed from the copies and backups Ren saved. Your project files stay as they are. An online model may keep its own copy.
+- `alt+x` deletes a finished task for good, after asking: what you asked, the answer, its steps and helpers, and notes that came only from it. Ren then makes a new backup without it and removes the older ones. If that fails, Ren tells you and tries again later. Your project files stay as they are. An online model may keep its own copy.
 
 A task ends with one clear line: **Done**, **Undone**, **Stopped** or **It did not finish**, and which files changed.
 
@@ -189,7 +189,7 @@ Learning is **off** until you turn it on. Before anything is spent, Ren says whi
 - `alt+d` tidies up now. `alt+shift+d` goes through all older tasks; press it again to stop.
 - Online models stop at about 15,000 words a day (20,000 "tokens", the unit providers charge by). Change it with `ren memory learning --limit 50000`, in tokens.
 
-A note belongs to one agent unless you share it. Forgetting also removes it from the backups Ren made. The task it came from keeps its own text until you delete that task. Backups you made yourself are not touched.
+A note belongs to one agent unless you share it. Forgetting also makes a new backup without it and removes the older ones. The task it came from keeps its own text until you delete that task. Backups you made yourself are not touched.
 
 **Connections** draws how things relate. Press `alt+a` and write a line like this:
 
@@ -249,9 +249,9 @@ A new version may upgrade the database, and older versions will then refuse to o
 
 To go back, run `ren shutdown`, copy that file to `ren.db` inside a **new** private folder, and start the old version with `--data-dir` pointing there. Anything created after the upgrade stays only in the upgraded folder.
 
-Once a day, if something changed, Ren also saves a backup there and keeps the newest three. Each one is as big as your data. When Ren starts, it checks its data. If the file is damaged, `ren` says so and offers to bring back the newest good copy. Nothing is replaced until you say yes.
+Once an hour, if something changed, Ren also saves a backup there. It checks each new backup before it removes an old one. It keeps the newest three, and the last one of up to three earlier days. Each one is as big as your data. Together they stay under 2 GB, but the newest is always kept, even if it is bigger. When Ren starts, it checks its data. If the file is damaged, `ren` says so, shows when the newest good backup was made and what you would lose, and offers to bring it back. Nothing is replaced until you say yes.
 
-- What happened after that copy was made is missing. Work that was unfinished in it is stopped, so nothing runs twice.
+- What happened after that backup was made is missing. Work that was unfinished in it is stopped, so nothing runs twice.
 - The damaged file is kept as `damaged-<number>.db`. It is erased the next time you delete a task or forget a note, because it may still hold that text.
 - The backups are on the same drive. If the drive itself fails, they go with it, so keep your own copy of the folder somewhere else.
 

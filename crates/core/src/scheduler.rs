@@ -13,7 +13,7 @@ use crate::{
     storage::{Database, Execution, LEASE, Next, StorageError, backup},
     tool::Sandbox,
 };
-use protocol::{AgentId, ModelSettings, RunId, ServerKind, Update, state::RunState};
+use protocol::{AgentId, Erased, ModelSettings, RunId, ServerKind, Update, state::RunState};
 use std::{
     collections::HashMap,
     sync::{
@@ -27,7 +27,6 @@ use tokio::{sync::Notify, time};
 const CLOCK: Duration = Duration::from_millis(500);
 const REPLY_SAVED_EVERY: Duration = Duration::from_secs(1);
 const FAILURE_PAUSE: Duration = Duration::from_secs(2);
-const BACKUP_RETRY: Duration = Duration::from_secs(60 * 60);
 const SETTLED_IN: Duration = Duration::from_secs(60);
 
 pub(crate) struct Connected {
@@ -271,40 +270,94 @@ impl Inner {
     pub(crate) async fn keep_backups(self: Arc<Self>) {
         let path = self.data_dir.join("ren.db");
         let mut changes = self.store.changes();
+        let mut erased = self.store.call(|db| db.erased()).await.unwrap_or(false);
+        let mut wait = SETTLED_IN;
         loop {
-            let wait = backup::wait(&path).max(SETTLED_IN);
-            tokio::select! {
-                () = self.shutdown.cancelled() => return,
-                () = time::sleep(wait) => {}
-            }
-            tokio::select! {
-                () = self.shutdown.cancelled() => return,
-                changed = changes.changed() => if changed.is_err() { return },
-            }
-            changes.borrow_and_update();
-            if let Err(error) = self.back_up(&path).await {
-                tracing::warn!(%error, "could not back up the database");
+            if !std::mem::take(&mut erased) {
                 tokio::select! {
                     () = self.shutdown.cancelled() => return,
-                    () = time::sleep(BACKUP_RETRY) => changes.mark_changed(),
+                    () = time::sleep(wait) => {}
+                }
+                wait = backup::wait(&path);
+                if !wait.is_zero() {
+                    continue;
+                }
+                changes.borrow_and_update();
+                let place = path.clone();
+                let unsaved = self
+                    .store
+                    .call(move |db| Ok(db.erased()? || db.unsaved(&place)?))
+                    .await;
+                if !unsaved.unwrap_or(true) {
+                    tokio::select! {
+                        () = self.shutdown.cancelled() => return,
+                        changed = changes.changed() => if changed.is_err() { return },
+                    }
+                    continue;
                 }
             }
+            wait = match self.back_up().await {
+                Ok(true) => backup::EVERY,
+                Ok(false) => SETTLED_IN,
+                Err(error) => {
+                    tracing::warn!(%error, "could not back up the database");
+                    backup::EVERY
+                }
+            };
         }
     }
 
-    pub(crate) async fn back_up(&self, path: &std::path::Path) -> Result<bool, StorageError> {
-        if !backup::fits(path) {
-            tracing::warn!("no backup was made: the disk is almost full");
-            return Ok(false);
+    pub(crate) async fn back_up(&self) -> Result<bool, StorageError> {
+        let _turn = self.backing_up.lock().await;
+        self.snapshot(true).await
+    }
+
+    async fn snapshot(&self, yields: bool) -> Result<bool, StorageError> {
+        let path = self.data_dir.join("ren.db");
+        let alone = self
+            .store
+            .call(|db| {
+                let erased = db.erased()?;
+                if erased {
+                    db.compact()?;
+                }
+                Ok(erased)
+            })
+            .await?;
+        let (shutdown, erasing) = (self.shutdown.clone(), Arc::clone(&self.erasing));
+        let stop = move || shutdown.is_cancelled() || yields && erasing.load(Ordering::SeqCst) > 0;
+        let kept = tokio::task::spawn_blocking(move || {
+            let Some(taken) = backup::take(&path, stop)? else {
+                return Ok(false);
+            };
+            backup::keep(&taken, alone).map(|()| true)
+        })
+        .await
+        .map_err(|_| StorageError::Closed)??;
+        if kept && alone {
+            self.store.call(|db| db.settled()).await?;
         }
-        let erasures = self.store.call(|db| Ok(db.erasures())).await?;
-        let place = path.to_owned();
-        let taken = tokio::task::spawn_blocking(move || backup::take(&place))
-            .await
-            .map_err(|_| StorageError::Closed)??;
-        self.store
-            .call(move |db| db.keep_backup(&taken, erasures))
-            .await
+        Ok(kept)
+    }
+
+    pub(crate) async fn erase(
+        self: &Arc<Self>,
+        change: impl FnOnce(&mut Database) -> Result<u32, StorageError> + Send + 'static,
+    ) -> Result<Erased, StorageError> {
+        self.erasing.fetch_add(1, Ordering::SeqCst);
+        let _turn = self.backing_up.lock().await;
+        self.erasing.fetch_sub(1, Ordering::SeqCst);
+        let notes = self.store.call(change).await?;
+        self.settle().await?;
+        let left = match self.snapshot(false).await {
+            Ok(true) => None,
+            Ok(false) => Some("Ren is closing".to_owned()),
+            Err(error) => {
+                tracing::warn!(%error, "older backups still hold what was deleted");
+                Some(error.to_string())
+            }
+        };
+        Ok(Erased { notes, left })
     }
 
     /// Brings memory in line with storage after a change: stops what ended, tells followers what

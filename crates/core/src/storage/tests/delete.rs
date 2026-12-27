@@ -23,11 +23,13 @@ fn a_deleted_task_leaves_no_text_here_or_in_saved_copies() -> Outcome {
     let kept = done(&mut db, workspace, "we ship on friday", 2)?;
     let path = lock.directory().database_path();
     crate::storage::keep_copy(&db.connection, &path, 1)?;
-    let copy = copies(&path).pop().ok_or("no copy")?;
-    let before = std::fs::read(&copy)?;
-    assert!(holds(&copy, "saffron")?);
+    let old = copies(&path).pop().ok_or("no copy")?;
+    assert!(holds(&old, "saffron")?);
 
     db.delete_task(secret.run)?;
+    super::backup::replaced(&db, &path)?;
+    assert!(!old.exists());
+    let copy = copies(&path).pop().ok_or("no copy")?;
     assert!(db.run(secret.run).is_err());
     assert_eq!(db.run(kept.run)?.input, "we ship on friday");
     for file in [&path, &copy] {
@@ -38,15 +40,6 @@ fn a_deleted_task_leaves_no_text_here_or_in_saved_copies() -> Outcome {
         db.memories(workspace, Some("saffron"), true, 10)?
             .is_empty()
     );
-
-    std::fs::write(&copy, before)?;
-    db.connection.execute(
-        "INSERT INTO deleted_runs VALUES (?1)",
-        [secret.run.to_string()],
-    )?;
-    drop(db);
-    let (_db, _) = Database::open(&lock)?;
-    assert!(!holds(&copy, "saffron")?, "a crash left the word in a copy");
     Ok(())
 }
 
@@ -94,6 +87,7 @@ fn deleting_keeps_the_notes_the_user_wrote_and_later_answers_still_work() -> Out
     call_model(&mut db, &working)?;
     db.cancel(working.run)?;
     db.delete_task(first.run)?;
+    db.compact()?;
     let notes = db.memories(workspace, None, false, 10)?;
     assert!(
         notes.iter().any(|note| note.content == "We use port 8080"),
@@ -122,10 +116,9 @@ fn deleting_and_forgetting_leave_nothing_behind_in_the_file() -> Outcome {
         Ok(())
     };
     shuffle(&db)?;
-    crate::storage::keep_copy(&db.connection, &path, 1)?;
-    let copy = copies(&path).pop().ok_or("no copy")?;
-
     db.delete_task(secret.run)?;
+    super::backup::replaced(&db, &path)?;
+    let copy = copies(&path).pop().ok_or("no copy")?;
     for file in [&path, &copy] {
         assert!(!holds(file, "saffron")?, "{}", file.display());
     }

@@ -88,7 +88,7 @@ class Lab:
             database.close()
             (content / "data/ren.db").chmod(0o600)
         with image.open("wb") as out:
-            out.truncate(512 << 20)
+            out.truncate(2 << 30)
         make = ["mkfs.btrfs", "-q", "--rootdir", content, image] if system == "btrfs" else ["mkfs.ext4", "-q", "-d", content, image]
         subprocess.run(make, check=True)
         return image
@@ -182,6 +182,33 @@ def judge(worked, checked, folder):
     return problems
 
 
+def deleted(cut, worked, checked, folder):
+    if b"broken" in checked or not checked.endswith(b"end\n"):
+        return [f"Ren did not come back: {checked[-600:]!r}"]
+    gone = {run.decode() for run in re.findall(rb"^undone (\S+)$", worked, re.M)}
+    problems = []
+    for moment, found in (("at the cut", files(cut)), ("after", files(checked.partition(b"\nnow\n")[2]))):
+        (folder / moment).mkdir()
+        try:
+            live = opened(found, folder / moment)
+            states = {"ren.db": live.execute("PRAGMA integrity_check").fetchall()}
+            waiting = live.execute("SELECT count(*) FROM deleted_runs").fetchone()[0]
+            kept = {"ren.db": {run for (run,) in live.execute("SELECT id FROM runs")}}
+            live.close()
+            for name in {pathlib.Path(path).name for path in found if re.search(r"/backup-\d+\.db$", path)}:
+                backup = opened(found, folder / moment, name)
+                states[name] = backup.execute("PRAGMA integrity_check").fetchall()
+                kept[name] = {run for (run,) in backup.execute("SELECT id FROM runs")}
+                backup.close()
+        except sqlite3.DatabaseError as error:
+            return [*problems, f"{moment}: {error}"]
+        problems += [f"{moment}: {name} is damaged" for name, state in states.items() if state != [("ok",)]]
+        problems += [f"{moment}: {name} still has a deleted task" for name, runs in kept.items() if gone & runs and not (waiting and name != "ren.db")]
+        if gone and len(kept) == 1:
+            problems.append(f"{moment}: no backup is left")
+    return problems
+
+
 def finished(out):
     return len(re.findall(rb"^(?:un)?done ", out, re.M))
 
@@ -256,7 +283,7 @@ def main():
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--system", choices=["ext4", "btrfs"], action="append")
-    parser.add_argument("--during", choices=["work", "undo", "restore", "upgrade", "first"], default="work", help="ordinary tasks, undoing them, bringing back a backup, a database upgrade, or the first start")
+    parser.add_argument("--during", choices=["work", "undo", "backup", "restore", "upgrade", "first"], default="work", help="ordinary tasks, undoing them, the backups made when tasks are deleted, bringing back a backup, a database upgrade, or the first start")
     parser.add_argument("--lying-disk", action="store_true", help="the disk says it saved and did not; problems are expected")
     parser.add_argument("--bin", type=pathlib.Path, default=HERE.parent / "target/release")
     options = parser.parse_args()
@@ -266,12 +293,13 @@ def main():
         lab = Lab(base, options.bin.resolve())
         for system in options.system or ["ext4", "btrfs"]:
             start = lab.format(system, system, options.during == "upgrade")
-            action = {"first": "prepare"}.get(options.during, options.during)
+            action = {"first": "prepare", "backup": "delete_task"}.get(options.during, options.during)
             what, judged = 1, options.during in ("work", "undo")
-            if judged or options.during == "restore":
+            edited = options.during in ("undo", "backup")
+            if judged or edited or options.during == "restore":
                 out, said = lab.run(start, system, "prepare", 0)
                 assert out.endswith(b"end\n") and b"broken" not in out, (out, said)
-            if options.during == "undo":
+            if edited:
                 out, said = lab.run(start, system, "work", 1)
                 assert out.endswith(b"end\n") and b"broken" not in out, (out, said)
                 what = newest(lab.run(start, system, "look", 0)[0], base / f"{system}-runs")
@@ -286,6 +314,7 @@ def main():
                 (base / system).mkdir()
                 problems = judge(out, lab.run(trial, system, "check", 0)[0], base / system)
                 assert not problems, problems
+            assert not edited or finished(out) == UNDONE, out[-900:]
             total = sum(map(int, re.search(r"writes=(\d+) flushes=(\d+)", said).groups()))
             print(f"{system}: {total} disk writes and flushes when nothing goes wrong, {finished(out)} jobs", flush=True)
 
@@ -299,6 +328,9 @@ def main():
                 try:
                     if options.during == "upgrade":
                         problems = upgraded(lab.run(image, system, "look", 0)[0], folder)
+                    elif options.during == "backup":
+                        cut_disk = lab.run(image, system, "look", 0)[0]
+                        problems = deleted(cut_disk, worked, lab.run(image, system, "check", 0)[0], folder)
                     elif options.during == "restore":
                         lab.run(image, system, "restore", 0)
                         problems = restored(lab.run(image, system, "look", 0)[0], folder)

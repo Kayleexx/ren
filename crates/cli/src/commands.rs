@@ -2,7 +2,7 @@
 
 use crate::{
     Cli, Command, Outcome,
-    client::{Client, ClientError, expect_reply, new_request_id, taken},
+    client::{Client, ClientError, expect_reply, missing, new_request_id, taken},
     control, doctor, memory, output, settings, tui,
 };
 use clap::CommandFactory;
@@ -38,9 +38,8 @@ impl Context {
             match &damage.copy {
                 Some(copy) => {
                     println!("There is a good copy from {}.", taken(copy));
-                    println!(
-                        "Work done after that would be missing. Your project files stay as they are."
-                    );
+                    println!("{}", missing(&damage));
+                    println!("Your project files stay as they are, and the damaged file is kept.");
                     print!("Bring that copy back? [y/N] ");
                 }
                 None => {

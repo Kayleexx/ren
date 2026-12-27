@@ -299,9 +299,14 @@ pub enum Response {
     Sessions(Vec<SessionView>),
     Found(Box<SearchView>),
     Attachments(Vec<AttachmentView>),
-    /// A note was forgotten, along with this many experiences derived from it.
-    Forgotten(u32),
+    Forgotten(Erased),
     Diff(Box<crate::DiffView>),
     Undone(crate::UndoView),
     Done,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Erased {
+    pub notes: u32,
+    pub left: Option<String>,
 }

@@ -292,6 +292,9 @@ impl App {
                 vec![]
             }
             Msg::Memory(Ok(loaded)) => {
+                if let Some(why) = &loaded.left {
+                    self.notice = Some(format!("forgotten, but {}", crate::client::left(why)));
+                }
                 self.memory.receive(loaded);
                 vec![]
             }
@@ -341,7 +344,7 @@ impl App {
                 self.failed(&error);
                 self.refresh().into_iter().collect()
             }
-            Msg::Deleted(run, Ok(notes)) => self.deleted(run, notes),
+            Msg::Deleted(run, Ok(erased)) => self.deleted(run, &erased),
             Msg::Deleted(_, Err(error)) => {
                 self.failed(&error);
                 self.refresh().into_iter().collect()

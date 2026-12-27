@@ -23,6 +23,7 @@ mod changes;
 mod composer;
 mod creatures;
 mod layout;
+mod leftovers;
 mod letters;
 mod memory;
 mod mouse;
@@ -211,6 +212,7 @@ fn remembered(app: &mut App, status: MemoryStatus) -> TestResult {
         stale: false,
     };
     let loaded = Loaded {
+        left: None,
         graph: None,
         query: app.memory.query.clone(),
         notes: vec![note.clone()],

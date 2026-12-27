@@ -5,7 +5,7 @@ use super::{
     overlay::Rows,
     tasks::TaskPage,
 };
-use protocol::{LearningMode, LearningView, ModelSettings, Request, RunId, RunView};
+use protocol::{Erased, LearningMode, LearningView, ModelSettings, Request, RunId, RunView};
 use ratatui::{crossterm::event::KeyCode, style::Style, text::Line};
 
 #[derive(Debug)]
@@ -77,7 +77,7 @@ impl App {
         vec![]
     }
 
-    pub(super) fn deleted(&mut self, run: RunId, notes: u32) -> Vec<Effect> {
+    pub(super) fn deleted(&mut self, run: RunId, erased: &Erased) -> Vec<Effect> {
         let said = self
             .conversation
             .iter()
@@ -100,10 +100,14 @@ impl App {
         self.conversation.retain(|m| m.run != run);
         self.steps.reset();
         self.memory.stale = true;
-        self.notice = Some(match notes {
+        let said = match erased.notes {
             0 => "deleted".to_owned(),
             1 => "deleted, with 1 note that came only from it".to_owned(),
             n => format!("deleted, with {n} notes that came only from it"),
+        };
+        self.notice = Some(match &erased.left {
+            Some(why) => format!("deleted, but {}", crate::client::left(why)),
+            None => said,
         });
         self.refresh().into_iter().collect()
     }

@@ -6,7 +6,7 @@ use crossterm::event::KeyCode;
 use protocol::{
     AgentName, Author, ConnectionQuery, ConnectionsView, EntitiesView, EntityMatch, LearningMode,
     LearningView, MemoryChange, MemoryDetail, MemoryDraft, MemoryEdit, MemoryId, MemoryKind,
-    MemoryStatus, MemoryView, Request, RunId, Timestamp, Urgency, WorkspaceId,
+    MemoryStatus, MemoryView, Request, Response, RunId, Timestamp, Urgency, WorkspaceId,
 };
 use std::cell::Cell;
 
@@ -48,6 +48,7 @@ pub(super) struct Loaded {
     /// The open note, if it still exists.
     pub detail: Option<Box<MemoryDetail>>,
     pub graph: Option<((AgentName, ConnectionQuery), Box<ConnectionsView>)>,
+    pub left: Option<String>,
 }
 
 /// What to ask the daemon: optionally a change, then the state to show.
@@ -823,7 +824,7 @@ impl MemoryPage {
     }
 }
 
-pub(super) fn ago(seconds: u64) -> String {
+pub(crate) fn ago(seconds: u64) -> String {
     match seconds {
         0..60 => "just now".to_owned(),
         60..3_600 => format!("{}m ago", seconds / 60),
@@ -851,8 +852,11 @@ pub(super) async fn load(
     ask: Ask,
 ) -> Result<Box<Loaded>, ClientError> {
     use crate::client::expect_reply;
-    if let Some(change) = ask.change {
-        client.call(*change).await?;
+    let mut left = None;
+    if let Some(change) = ask.change
+        && let Response::Forgotten(erased) = client.call(*change).await?
+    {
+        left = erased.left;
     }
     let query = (!ask.query.is_empty()).then(|| ask.query.clone());
     let request = Request::Memories {
@@ -905,5 +909,6 @@ pub(super) async fn load(
         learning,
         detail,
         graph,
+        left,
     }))
 }

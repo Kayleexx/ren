@@ -340,7 +340,7 @@ fn a_topic_search_depends_on_that_topic_and_on_unclassified_notes() -> Outcome {
 }
 
 #[test]
-fn forgetting_keeps_upgrade_backups_and_erases_the_note_inside_them() -> Outcome {
+fn forgetting_replaces_older_copies_with_one_that_never_held_the_note() -> Outcome {
     let (_temp, lock, mut db, workspace) = configured()?;
     let note = db.remember(
         workspace,
@@ -354,10 +354,13 @@ fn forgetting_keeps_upgrade_backups_and_erases_the_note_inside_them() -> Outcome
     )?;
     let path = lock.directory().database_path();
     crate::storage::keep_copy(&db.connection, &path, 1)?;
-    let backup = crate::storage::copies(&path).pop().ok_or("no copy")?;
-    let crashed_before_erasing = std::fs::read(&backup)?;
+    let old = crate::storage::copies(&path).pop().ok_or("no copy")?;
 
     db.forget(workspace, note.id, 1)?;
+    assert!(db.erased()?);
+    super::backup::replaced(&db, &path)?;
+    assert!(!db.erased()? && !old.exists());
+    let backup = crate::storage::copies(&path).pop().ok_or("no copy")?;
     let holds = |file: &std::path::Path, word: &[u8]| -> Outcome<bool> {
         Ok(std::fs::read(file)?
             .windows(word.len())
@@ -367,11 +370,6 @@ fn forgetting_keeps_upgrade_backups_and_erases_the_note_inside_them() -> Outcome
         assert!(!holds(file, b"saffron")?, "{}", file.display());
     }
     assert!(holds(&backup, b"we ship on friday")?);
-
-    std::fs::write(&backup, crashed_before_erasing)?;
-    drop(db);
-    let (_db, _) = Database::open(&lock)?;
-    assert!(!holds(&backup, b"saffron")? && holds(&backup, b"we ship on friday")?);
     Ok(())
 }
 

@@ -15,7 +15,7 @@ use std::{
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -24,6 +24,7 @@ use tokio::{
 };
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+const ERASE_TIMEOUT: Duration = Duration::from_secs(600);
 /// Verification may load a large model.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(420);
 const START_TIMEOUT: Duration = Duration::from_secs(10);
@@ -53,7 +54,11 @@ pub(crate) enum ClientError {
 
 fn damaged(damage: &Damage) -> String {
     let next = match &damage.copy {
-        Some(copy) => format!("bring back the copy from {}", taken(copy)),
+        Some(copy) => format!(
+            "bring back the copy from {}. {}",
+            taken(copy),
+            missing(damage)
+        ),
         None => "start fresh; there is no good copy".to_owned(),
     };
     format!("Ren's saved data is damaged. Run `ren` in a terminal to {next}")
@@ -61,7 +66,48 @@ fn damaged(damage: &Damage) -> String {
 
 pub(crate) fn taken(copy: &Saved) -> String {
     let at = i64::try_from(copy.taken).unwrap_or(i64::MAX);
-    crate::when::show(at.saturating_mul(1000), &crate::when::zone())
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |now| now.as_secs());
+    let date = crate::when::show(at.saturating_mul(1000), &crate::when::zone());
+    format!(
+        "{date} ({})",
+        crate::tui::ago(now.saturating_sub(copy.taken))
+    )
+}
+
+pub(crate) fn missing(damage: &Damage) -> String {
+    let Some(found) = damage.missing else {
+        return "Work done after that would be missing. The damaged file is too broken to say how much."
+            .to_owned();
+    };
+    let count = |number: usize, one: &str| match number {
+        1 => format!("1 {one}"),
+        n => format!("{n} {one}s"),
+    };
+    let mut lost = Vec::new();
+    if found.tasks > 0 {
+        lost.push(count(found.tasks, "newer task"));
+    }
+    if found.notes > 0 {
+        lost.push(count(found.notes, "newer note"));
+    }
+    if found.older > 0 {
+        let tasks = count(found.older, "task");
+        lost.push(format!("the latest progress of {tasks}"));
+    }
+    match lost.split_last() {
+        None => "Work done after that would be missing, but Ren sees no newer tasks or notes in the damaged file.".to_owned(),
+        Some((only, [])) => format!("You would lose {only}, as far as Ren can still read."),
+        Some((last, rest)) => format!(
+            "You would lose {} and {last}, as far as Ren can still read.",
+            rest.join(", ")
+        ),
+    }
+}
+
+pub(crate) fn left(why: &str) -> String {
+    format!("Ren's older backups still have it. Ren will try again ({why})")
 }
 
 impl ClientError {
@@ -245,6 +291,7 @@ impl Client {
             | Request::Models { .. }
             | Request::Discover { refresh: true } => PROBE_TIMEOUT,
             Request::Status => Duration::from_secs(3),
+            Request::DeleteTask { .. } | Request::Forget { .. } => ERASE_TIMEOUT,
             _ => CALL_TIMEOUT,
         };
         let waits = matches!(request, Request::Watch { .. });

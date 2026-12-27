@@ -9,7 +9,6 @@ mod browse;
 mod budget;
 mod claim;
 mod continuation;
-mod copies;
 #[cfg(debug_assertions)]
 mod crash;
 mod delegate;
@@ -129,6 +128,8 @@ pub enum StorageError {
     Rejected { kind: ErrorKind, message: String },
     #[error("the storage worker has stopped")]
     Closed,
+    #[error("the disk is almost full")]
+    Full,
 }
 
 impl StorageError {
@@ -167,7 +168,6 @@ pub struct Database {
     repair: Repair,
     graph_steps: Arc<AtomicI32>,
     learning: std::collections::HashMap<protocol::SessionId, learn::Part>,
-    erasures: u64,
 }
 
 /// One `BEGIN IMMEDIATE` transaction with the identifier and time sources.
@@ -253,10 +253,8 @@ impl Database {
             repair: Repair::default(),
             graph_steps,
             learning: std::collections::HashMap::new(),
-            erasures: 0,
         };
         database.review_untrusted()?;
-        database.erase_forgotten_from_copies()?;
         Ok((database, migration))
     }
 
@@ -347,20 +345,6 @@ fn file_error(path: &Path) -> impl FnOnce(io::Error) -> StorageError {
     move |source| StorageError::File { path, source }
 }
 
-fn copy_into(connection: &Connection, unfinished: &Path) -> Result<(), StorageError> {
-    match std::fs::remove_file(unfinished) {
-        Err(source) if source.kind() != io::ErrorKind::NotFound => {
-            return Err(file_error(unfinished)(source));
-        }
-        _ => {}
-    }
-    create_private(unfinished)?;
-    connection.execute("VACUUM INTO ?1", [unfinished.to_string_lossy()])?;
-    std::fs::File::open(unfinished)
-        .and_then(|file| file.sync_all())
-        .map_err(file_error(unfinished))
-}
-
 fn settle_name(from: &Path, to: &Path) -> Result<(), StorageError> {
     std::fs::rename(from, to)
         .and_then(|()| std::fs::File::open(to.parent().unwrap_or(Path::new("."))))
@@ -370,7 +354,7 @@ fn settle_name(from: &Path, to: &Path) -> Result<(), StorageError> {
 
 fn keep_copy(connection: &Connection, path: &Path, version: u32) -> Result<(), StorageError> {
     let unfinished = path.with_file_name(format!("{COPIES}unfinished"));
-    copy_into(connection, &unfinished)?;
+    backup::copy_into(connection, &unfinished, Duration::ZERO, || false)?;
     let copy = format!("{COPIES}{SCHEMA_VERSION}-was-{version}.db");
     settle_name(&unfinished, &path.with_file_name(copy))
 }

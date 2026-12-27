@@ -49,7 +49,7 @@ pub use objective::{
     Budget, HelperView, ModelSpend, ObjectiveAction, ObjectiveStop, ObjectiveView, Preset,
     RequirementState, RequirementView, Spent, Support,
 };
-pub use request::{Request, Response};
+pub use request::{Erased, Request, Response};
 pub use view::{
     ActivityItem, ActivityKind, ActivityView, AgentView, ApprovalKind, ApprovalView, Avatar,
     BlockState, BlockView, BrokenView, ContextView, DaemonStatus, Decision, DiffView, EditView,
