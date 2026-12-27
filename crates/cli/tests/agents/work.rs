@@ -195,6 +195,17 @@ fn an_objective_is_started_inspected_and_a_failed_task_continued_from_the_comman
     let requirement = &shown["goal"]["requirements"][0];
     assert_eq!(requirement["state"], "done", "{shown}");
     assert_eq!(requirement["support"], "checked", "{shown}");
+    for command in [vec!["goal", &id, "show"], vec!["inspect", &id]] {
+        let said = ren.ok(&command)?;
+        assert!(
+            said.contains(" words") && said.contains("step"),
+            "{command:?}: {said}"
+        );
+        assert!(
+            !said.contains("tokens") && !said.contains("model calls"),
+            "{command:?}: {said}"
+        );
+    }
     assert_eq!(ren.code(&["goal", &id, "pause"])?, Some(2));
 
     assert_ne!(ren.code(&["run", "main", "--", "broken one"])?, Some(0));

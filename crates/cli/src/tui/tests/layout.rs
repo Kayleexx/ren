@@ -14,6 +14,7 @@ fn renders_draft_memory_offline_and_sanitizes_output() -> TestResult {
         agents: app.agents.clone(),
         runs: vec![protocol::RunView {
             unshown: false,
+            cut: false,
             check: None,
             id: run,
             agent: AgentName::main(),

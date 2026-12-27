@@ -629,17 +629,32 @@ pub(crate) async fn follow(
                                     );
                                 }
                             }
+                            if run.cut {
+                                eprintln!(
+                                    "cut short by the budget, so this may be partial; go on \
+                                     with `ren run {} continue`",
+                                    run.agent
+                                );
+                            }
                             if run.unmet || run.unshown {
                                 let what = if run.unmet { "done" } else { "checked" };
                                 eprintln!(
                                     "not all of the goal was {what}; `ren goal {} show` lists it",
                                     run.id
                                 );
-                            } else if ending == Some(Ending::NotChecked) && run.check.is_none() {
+                            } else if ending == Some(Ending::NotChecked)
+                                && run.check.is_none()
+                                && !run.cut
+                            {
                                 eprintln!("finished, not checked: no test check is set");
                             }
                         }
-                        u8::from(run.unmet || run.unshown || ending == Some(Ending::NotWorking))
+                        u8::from(
+                            run.cut
+                                || run.unmet
+                                || run.unshown
+                                || ending == Some(Ending::NotWorking),
+                        )
                     }
                     RunState::Cancelled => {
                         eprintln!("\ntask cancelled");

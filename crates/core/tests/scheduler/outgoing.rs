@@ -115,3 +115,55 @@ async fn an_address_nobody_gave_asks_first_and_a_site_yes_covers_only_that_site(
     assert_eq!(sent.len(), 2, "{sent:?} {:?}", report.steps);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_page_read_earlier_still_makes_a_later_change_ask_and_say_which() -> TestResult {
+    let (base, _seen) = engine()?;
+    let page = format!("{base}/recipe");
+    let script = json!([
+        { "role": "tool", "contains": "changed note.txt", "reply": reply("changed it") },
+        { "role": "tool", "contains": "results", "reply": reply("read the page") },
+        { "role": "tool", "reply": { "response": { "finish_reason": "tool_calls", "tool_calls": [
+            { "id": "e1", "name": "edit_file",
+              "arguments": { "path": "note.txt", "old": "heliotrope", "new": "indigo" } } ] } } },
+        { "role": "user", "contains": "now change the note", "reply":
+            calls("read_file", json!({ "path": "note.txt" })) },
+        { "role": "user", "reply": calls("web_fetch", json!({ "url": page })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    client
+        .permit("main", "edit_files", Permission::Allow)
+        .await?;
+    let service = Some(base.clone());
+    client.call(Request::SetWebSearch { service }).await?;
+    let first = client.submit("main", &format!("read {page}")).await?;
+    let read = client.finished(first).await?;
+    assert_eq!(
+        read.run.result.as_deref(),
+        Some("read the page"),
+        "{read:?}"
+    );
+
+    let second = client.submit("main", "now change the note").await?;
+    let report = client.finished(second).await?;
+    assert_eq!(
+        report.run.draft,
+        Some(protocol::DraftState::Open),
+        "{report:?}"
+    );
+    let why = report.edits[0].risk.clone().ok_or("no reason given")?;
+    assert!(why.contains(&page), "{why}");
+    let note = fixture.temp.path().join("work/note.txt");
+    assert_eq!(std::fs::read_to_string(note)?, "heliotrope");
+
+    client.new_conversation("main").await?;
+    let third = client.submit("main", "now change the note").await?;
+    let report = client.finished(third).await?;
+    assert_eq!(
+        report.run.draft,
+        Some(protocol::DraftState::Applied),
+        "{report:?}"
+    );
+    Ok(())
+}

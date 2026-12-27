@@ -24,12 +24,12 @@ pub(super) fn heading(theme: &Theme, name: &str, aside: &str, width: usize) -> L
     ])
 }
 
-pub(super) fn many<N: std::fmt::Display + PartialEq + From<u8>>(count: N, word: &str) -> String {
+pub(crate) fn many<N: std::fmt::Display + PartialEq + From<u8>>(count: N, word: &str) -> String {
     let plural = if count == N::from(1) { "" } else { "s" };
     format!("{count} {word}{plural}")
 }
 
-pub(super) fn words(tokens: u64) -> String {
+pub(crate) fn words(tokens: u64) -> String {
     format!("{} words", super::objective::grouped(tokens * 3 / 4))
 }
 

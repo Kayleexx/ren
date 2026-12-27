@@ -837,6 +837,18 @@ fn outcome(app: &App, theme: &Theme, run: &RunView) -> Option<(String, Style)> {
             format!("{} Discarded; your files are as they were", g.offline),
             theme.attention,
         ),
+        RunState::Completed if run.cut => {
+            let test = run
+                .check
+                .as_ref()
+                .map_or(String::new(), |check| format!(". {}", visible(&check.said)));
+            let said = format!(
+                "{} Cut short by the budget, so this may be partial. Say continue to go \
+                 on{test}{changed}{undone}",
+                g.offline
+            );
+            (said, theme.attention)
+        }
         RunState::Completed => {
             let took = match app.finished {
                 Some((done, took, _)) if done == run.id => {

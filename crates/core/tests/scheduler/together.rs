@@ -452,6 +452,7 @@ async fn helpers_leave_the_agent_that_asked_enough_to_answer() -> TestResult {
     let report = client.finished(run).await?;
     assert_eq!(report.run.result.as_deref(), Some("answered"), "{report:?}");
     assert_eq!(report.children[0].status, RunState::Completed, "{report:?}");
+    assert!(report.run.cut, "{report:?}");
     Ok(())
 }
 
@@ -460,8 +461,11 @@ async fn an_agent_near_the_budget_is_told_to_answer_with_no_tools() -> TestResul
     let script = reading(
         "read every page",
         vec![
+            json!({ "role": "tool", "contains": "heliotrope", "reply": reply("went on") }),
+            json!({ "role": "user", "contains": "continue", "seen": "answered from the reserve",
+                "reply": calls("read_file", json!({ "path": "note.txt" })) }),
             json!({ "role": "tool", "seen": "answer now with what you have",
-            "reply": reply("answered from the reserve") }),
+                "reply": reply("answered from the reserve") }),
         ],
     );
     let (_fixture, client) = pages(script).await?;
@@ -470,6 +474,16 @@ async fn an_agent_near_the_budget_is_told_to_answer_with_no_tools() -> TestResul
     assert_eq!(
         report.run.result.as_deref(),
         Some("answered from the reserve"),
+        "{report:?}"
+    );
+    assert_eq!(report.run.ending(), Some(Ending::NotChecked), "{report:?}");
+
+    let next = client.submit("main", "continue").await?;
+    let report = client.finished(next).await?;
+    assert_eq!(report.run.result.as_deref(), Some("went on"), "{report:?}");
+    assert_eq!(
+        report.run.ending(),
+        Some(Ending::NothingChanged),
         "{report:?}"
     );
     Ok(())

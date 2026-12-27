@@ -420,9 +420,16 @@ fn footer_line(app: &App, theme: &Theme, width: u16) -> (Line<'static>, u16, Str
         View::Memory => held(&format!("{} {sep} ? help", app.memory.keys(sep)), sep),
         View::Team => held(&format!("{} {sep} ? help", team_keys(app, sep)), sep),
         View::Runs => {
-            format!(
-                "up/down task {sep} enter open {sep} type to search {sep} alt+s stop {sep} ? help"
-            )
+            let stops = app
+                .shortcuts()
+                .iter()
+                .any(|(k, _)| *k == KeyCode::Char('s'));
+            let stop = if stops {
+                format!(" {sep} alt+s stop")
+            } else {
+                String::new()
+            };
+            format!("up/down task {sep} enter open {sep} type to search{stop} {sep} ? help")
         }
     };
     let mouse = format!(

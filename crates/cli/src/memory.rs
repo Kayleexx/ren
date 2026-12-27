@@ -1,5 +1,6 @@
 //! `ren memory`: the same notes and rules the terminal shows, for scripts and quick edits.
 
+use crate::tui::words;
 use crate::{
     client::{ClientError, expect_reply},
     commands::{Context, usage},
@@ -425,8 +426,9 @@ pub(crate) async fn run(
                 );
             } else if view.hosted && view.mode != LearningMode::Off {
                 println!(
-                    "{} of {} tokens used today",
-                    view.used_today, view.daily_limit
+                    "{} of {} used today",
+                    words(view.used_today),
+                    words(view.daily_limit)
                 );
             }
             if view.connection_proposals > 0 {

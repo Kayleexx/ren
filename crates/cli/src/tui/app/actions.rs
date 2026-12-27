@@ -32,8 +32,8 @@ pub(in crate::tui) const ACTIONS: [(&str, &str); 23] = [
     ("shutdown", "stop Ren completely, work included"),
 ];
 
-const FIRST: [&str; 9] = [
-    "model", "chats", "new", "cancel", "settings", "help", "copy", "leave", "activity",
+const FIRST: [&str; 10] = [
+    "model", "chats", "new", "goal", "cancel", "settings", "help", "copy", "leave", "activity",
 ];
 
 /// The key that does the same as an action.

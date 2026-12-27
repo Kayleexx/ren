@@ -165,6 +165,7 @@ fn report(run: protocol::RunView) -> Box<protocol::RunReport> {
 fn task(n: u128, agent: &str, status: RunState) -> Result<protocol::RunView, &'static str> {
     Ok(protocol::RunView {
         unshown: false,
+        cut: false,
         check: None,
         id: RunId::new(Uuid::from_u128(n)),
         agent: AgentName::try_from(agent.to_owned())?,

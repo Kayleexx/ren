@@ -10,7 +10,7 @@ Ren is written in Rust and runs on Linux. It is early software: useful today, an
 
 - **Keeps working.** A small background program, `rend`, does the work. Close the window and it carries on. If `rend` stops, open Ren again and unfinished tasks resume.
 - **Lets you review changes first.** Agents work on a draft. You see one review at the end, apply it or discard it, and can undo it.
-- **Runs several agents on one task.** They share one budget and one draft, and you review the combined result. Close to the limit, they stop using tools and answer with what they have.
+- **Runs several agents on one task.** They share one budget and one draft, and you review the combined result. Close to the limit, they stop using tools and answer with what they have; the answer says it was cut short, and `continue` carries on.
 - **Runs commands and your tests in a locked box,** with no network.
 - **Remembers** facts, methods and past tasks, each with where it came from.
 - **Tells you when an answer stops being true,** because a file or page it relied on changed.
@@ -71,7 +71,7 @@ It stops and asks you when it is done, out of budget or time, waiting for permis
 
 Unless you allow it (below, or a goal), a task does not write into your files: it works on a draft, and your editor sees nothing until you apply. Choose **Review changes** under the answer, or press `ctrl+a`:
 
-- **Apply** writes the changes. **Undo its changes**, under the answer, takes them back. A file you have edited since is left as it is, and Ren says so. You can also open the task from **Activity** (`ctrl+l`, then `enter`) and press `alt+z`.
+- **Apply** writes the changes. **Undo its changes**, under the answer, takes them back. A file you have edited since is left as it is, and Ren says so. You can also open the task with `ctrl+l` and press `alt+z`.
 - **Look** shows each file's change (`←` `→`); `o` shows the test output.
 - **Ask for changes** keeps them waiting while you tell the agent what to fix.
 - **Discard** drops them.
@@ -85,7 +85,7 @@ If you changed the same file meanwhile, both changes are kept when they are on d
 In `/permissions`, **Edit files** has three settings for each agent:
 
 - **ask me** (the default): you review everything.
-- **without asking**: changes are written when the task ends. The whole task waits for you instead if it deletes or moves a file, makes a risky change (build files, settings, scripts, secrets, very large changes), has read web pages, met a change of yours or of another agent, or had a helper fail with no passing test.
+- **without asking**: changes are written when the task ends. The whole task waits for you instead if it deletes or moves a file, makes a risky change (build files, settings, scripts, secrets, very large changes), has read web pages (in this task or in an earlier turn still in view), met a change of yours or of another agent, or had a helper fail with no passing test.
 - **never**: the agent changes no files.
 
 `alt+b` turns on **BYPASS**, which writes everything by itself. It warns first, shows a red label, and ends when you close the window, switch agent or start a new conversation.

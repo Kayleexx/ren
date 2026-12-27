@@ -143,6 +143,8 @@ pub struct RunView {
     pub web: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft: Option<DraftState>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -253,7 +255,7 @@ impl RunView {
             (RunState::Failed, _) => Ending::Stuck,
             (RunState::Completed, Some(CheckResult::Failing)) => Ending::NotWorking,
             (RunState::Completed, _) if self.unmet => Ending::Stuck,
-            (RunState::Completed, _) if self.unshown => Ending::NotChecked,
+            (RunState::Completed, _) if self.unshown || self.cut => Ending::NotChecked,
             (RunState::Completed, Some(CheckResult::Passed)) => Ending::Passed,
             (RunState::Completed, Some(CheckResult::NotChecked)) => Ending::NotChecked,
             (RunState::Completed, None) if self.changed > 0 => Ending::NotChecked,

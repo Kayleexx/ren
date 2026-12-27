@@ -201,31 +201,98 @@ pub(super) fn barred(
     Ok(false)
 }
 
+const TREE: &str = "tree (id) AS (SELECT id FROM above WHERE parent IS NULL
+         UNION ALL SELECT r.id FROM runs r JOIN tree t ON r.parent_run = t.id)";
+const FROM_WEB: &str = "o.tool IN ('web_search', 'web_fetch') AND o.status = 'succeeded'";
+const SOURCE: &str = "coalesce(json_extract(o.arguments_json, '$.url'),
+         'a search for ' || json_extract(o.arguments_json, '$.query'), '')";
+const SOURCE_SHOWN: usize = 120;
+
+fn web_source(tx: &Tx<'_>, run: RunId) -> Result<Option<String>, StorageError> {
+    let found: Option<String> = tx
+        .query_row(
+            &format!(
+                "{ABOVE}, {TREE}
+                 SELECT {SOURCE} FROM tree CROSS JOIN tasks k ON k.run_id = tree.id
+                 CROSS JOIN tool_operations o ON o.task_id = k.id
+                 WHERE {FROM_WEB} ORDER BY o.rowid DESC LIMIT 1"
+            ),
+            [run.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(source) = found {
+        return Ok(Some(named("this task has read web pages", &source)));
+    }
+    let found: Option<String> = tx
+        .query_row(
+            &format!(
+                "{ABOVE}, {TREE},
+                 asked (id, session, at) AS (SELECT r.id, r.session_id, r.rowid FROM runs r
+                     WHERE r.id = (SELECT id FROM above WHERE parent IS NULL)),
+                 shown (at) AS (SELECT min(r.rowid) FROM tree
+                     CROSS JOIN tasks k ON k.run_id = tree.id
+                     CROSS JOIN attempts a ON a.task_id = k.id
+                     CROSS JOIN model_invocations i ON i.attempt_id = a.id
+                     CROSS JOIN context_blocks b ON b.invocation_id = i.id
+                     CROSS JOIN runs r ON r.id = b.source
+                     WHERE b.kind IN ('conversation', 'summary')
+                         AND r.session_id = (SELECT session FROM asked)),
+                 earlier (id, at) AS (SELECT r.id, r.rowid FROM runs r, asked, shown
+                     WHERE r.session_id = asked.session AND r.rowid >= shown.at
+                         AND r.rowid < asked.at
+                     UNION ALL SELECT r.id, e.at FROM runs r JOIN earlier e ON r.parent_run = e.id)
+                 SELECT {SOURCE} FROM earlier e CROSS JOIN tasks k ON k.run_id = e.id
+                 CROSS JOIN tool_operations o ON o.task_id = k.id
+                 WHERE {FROM_WEB} ORDER BY e.at DESC, o.rowid DESC LIMIT 1"
+            ),
+            [run.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(found.map(|source| named("an earlier turn here read web pages", &source)))
+}
+
+fn named(what: &str, source: &str) -> String {
+    let source: String = source.chars().take(SOURCE_SHOWN).collect();
+    if source.is_empty() {
+        what.to_owned()
+    } else {
+        format!("{what}: {source}")
+    }
+}
+
 pub(super) fn grown_risky(
     tx: &Tx<'_>,
     run: RunId,
     operation: OperationId,
 ) -> Result<Option<String>, StorageError> {
-    let (files, web): (u32, bool) = tx.query_row(
+    if let Some(web) = web_source(tx, run)? {
+        return Ok(Some(web));
+    }
+    let files: u32 = tx.query_row(
         &format!(
-            "{ABOVE}, tree (id) AS (SELECT id FROM above WHERE parent IS NULL
-             UNION ALL SELECT r.id FROM runs r JOIN tree t ON r.parent_run = t.id)
-         SELECT (SELECT count(DISTINCT path) FROM edits WHERE run_id IN tree AND state = 'written'
-                     AND path != (SELECT path FROM edits WHERE operation_id = ?2)),
-             EXISTS (SELECT 1 FROM tree CROSS JOIN tasks k ON k.run_id = tree.id
-                 CROSS JOIN tool_operations o ON o.task_id = k.id
-                 WHERE o.tool IN ('web_search', 'web_fetch') AND o.status = 'succeeded')"
+            "{ABOVE}, {TREE}
+             SELECT count(DISTINCT path) FROM edits WHERE run_id IN tree AND state = 'written'
+                 AND path != (SELECT path FROM edits WHERE operation_id = ?2)"
         ),
         params![run.to_string(), operation.to_string()],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        |row| row.get(0),
     )?;
-    Ok(if web {
-        Some("this task has read web pages".to_owned())
-    } else if files >= MANY_FILES {
-        Some(format!("this task already changed {files} files"))
-    } else {
-        None
-    })
+    Ok((files >= MANY_FILES).then(|| format!("this task already changed {files} files")))
+}
+
+pub(super) fn add_risk(
+    tx: &Tx<'_>,
+    operation: OperationId,
+    grown: &str,
+) -> Result<(), StorageError> {
+    tx.execute(
+        "UPDATE edits SET risk = coalesce(risk || '; ', '') || ?2
+         WHERE operation_id = ?1 AND instr(coalesce(risk, ''), ?2) = 0",
+        params![operation.to_string(), grown],
+    )?;
+    Ok(())
 }
 
 pub(super) fn authorize(
@@ -254,12 +321,13 @@ pub(super) fn authorize(
     if permission == Permission::Deny || (!approved && closed(tx, run)?.is_some()) {
         return Ok(Authorization::Denied);
     }
-    if risk.is_none() {
-        let risk = grown_risky(tx, run, operation)?;
-        tx.execute(
-            "UPDATE edits SET risk = ?2 WHERE operation_id = ?1",
-            params![id, risk],
-        )?;
+    let grown = match web_source(tx, run)? {
+        Some(web) => Some(web),
+        None if risk.is_none() => grown_risky(tx, run, operation)?,
+        None => None,
+    };
+    if let Some(grown) = grown {
+        add_risk(tx, operation, &grown)?;
     }
     notice::depend(tx, run, &grant_key(agent, Tool::EditFiles.name()))?;
     Ok(Authorization::Allowed)

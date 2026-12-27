@@ -79,7 +79,7 @@ pub(super) const SELECT_RUN: &str =
          FROM under JOIN tasks k ON k.run_id = under.id
          JOIN tool_operations o ON o.task_id = k.id
          WHERE o.tool IN ('web_search', 'web_fetch') AND o.outcome_json IS NOT NULL),
-        d.state
+        d.state, r.cut
     FROM runs r CROSS JOIN sessions s ON s.id = r.session_id
     CROSS JOIN agents a ON a.id = s.agent_id
     LEFT JOIN draft_runs x ON x.run_id = r.id LEFT JOIN drafts d ON d.id = x.draft_id";
@@ -538,6 +538,7 @@ struct RawRun {
     ran: String,
     web: String,
     draft: Option<String>,
+    cut: bool,
 }
 
 fn raw_run(row: &Row<'_>) -> rusqlite::Result<RawRun> {
@@ -562,6 +563,7 @@ fn raw_run(row: &Row<'_>) -> rusqlite::Result<RawRun> {
         ran: row.get(17)?,
         web: row.get(18)?,
         draft: row.get(19)?,
+        cut: row.get(20)?,
     })
 }
 
@@ -579,6 +581,7 @@ impl RawRun {
             ran: counted(serde_json::from_str(&self.ran)?),
             web: sent(serde_json::from_str(&self.web)?),
             draft: self.draft.as_deref().map(super::draft::state),
+            cut: self.cut && self.status == RunState::Completed.as_str(),
             kept: self
                 .kept
                 .and_then(|word| serde_json::from_value(serde_json::Value::String(word)).ok()),

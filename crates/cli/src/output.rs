@@ -1,6 +1,7 @@
 //! Terminal-safe text and machine output.
 
 use crate::client::ClientError;
+use crate::tui::{many, words};
 use protocol::{
     BlockState, ContextView, DiffView, ErrorKind, Holding, KeptItem, KeptView, RepairView, RunView,
     StepAction,
@@ -115,6 +116,11 @@ pub(crate) fn run_line(run: &RunView) -> String {
         .waiting
         .as_deref()
         .map_or_else(String::new, |reason| format!("  ({})", line(reason, 60)));
+    let note = if run.cut {
+        "  (cut short by the budget)".to_owned()
+    } else {
+        note
+    };
     format!(
         "{:<10} {} {}@{:<12} {}{note}",
         run.status.as_str(),
@@ -127,12 +133,19 @@ pub(crate) fn run_line(run: &RunView) -> String {
 
 pub(crate) fn context_summary(view: &ContextView) -> String {
     let mut text = format!(
-        "@{} · model call {} of {} · about {} of {} input tokens · {} kept for the answer",
-        view.agent, view.call, view.calls, view.estimated, view.budget, view.reserved_output
+        "@{} · step {} of {} · about {} of {} read · {} kept for the answer",
+        view.agent,
+        view.call,
+        view.calls,
+        words(view.estimated),
+        words(view.budget),
+        words(view.reserved_output)
     );
     if let Some(reported) = view.reported_input {
-        text.push_str(&format!("\nthe provider counted {reported} input tokens"));
+        let read = words(reported);
+        text.push_str(&format!("\nthe provider counted {read} read"));
         if let Some(cached) = view.cached_input {
+            let cached = words(cached);
             text.push_str(&format!(", {cached} from its cache"));
         }
     }
@@ -237,8 +250,11 @@ pub(crate) fn repair_summary(view: &RepairView) -> String {
 
 pub(crate) fn repair_totals(view: &RepairView) -> String {
     format!(
-        "kept {} model call(s) ({} tokens); discarded {} ({} tokens)",
-        view.kept_calls, view.kept_tokens, view.dropped_calls, view.dropped_tokens
+        "kept {} ({}); discarded {} ({})",
+        many(view.kept_calls, "step"),
+        words(view.kept_tokens),
+        many(view.dropped_calls, "step"),
+        words(view.dropped_tokens)
     )
 }
 
@@ -329,9 +345,9 @@ pub(crate) fn objective_lines(view: &protocol::ObjectiveView, completed: bool) -
     let (b, s) = (view.budget, view.spent);
     let calls = b.calls.map_or(String::new(), |c| format!(" of {c}"));
     lines.push(format!(
-        "  budget   {} of {} tokens, {}{calls} model calls, {} of {} min working",
-        s.tokens,
-        b.tokens,
+        "  budget   {} of {}, {}{calls} steps, {} of {} min working",
+        words(s.tokens),
+        words(b.tokens),
         s.calls,
         s.active_secs / 60,
         b.active_secs / 60
@@ -344,8 +360,10 @@ pub(crate) fn objective_lines(view: &protocol::ObjectiveView, completed: bool) -
                 "this machine"
             };
             lines.push(format!(
-                "  model    {} ({place}): {} tokens, {} calls",
-                model.model, model.tokens, model.calls
+                "  model    {} ({place}): {}, {}",
+                model.model,
+                words(model.tokens),
+                many(model.calls, "step")
             ));
         }
     }
@@ -358,8 +376,10 @@ pub(crate) fn objective_lines(view: &protocol::ObjectiveView, completed: bool) -
         None => {}
     }
     lines.push(format!(
-        "  tokens   {} reused from cache, {} for calls that were cut off, {} call(s) estimated",
-        s.cached_tokens, s.uncertain_tokens, s.unreported_calls
+        "  words    {} reused from cache, {} for steps that were cut off, {} estimated",
+        words(s.cached_tokens),
+        words(s.uncertain_tokens),
+        many(s.unreported_calls, "step")
     ));
     lines.push(format!(
         "  time     {} s with work running, {} s across workers, {} s since it started",

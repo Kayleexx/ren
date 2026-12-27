@@ -61,7 +61,11 @@ fn totals(theme: &Theme, repair: &RepairView, width: usize) -> Vec<Line<'static>
     ]
     .into_iter()
     .flat_map(|(name, calls, tokens, style)| {
-        let numbers = format!("{}, {tokens} tokens", super::kit::many(calls, "step"));
+        let numbers = format!(
+            "{}, {}",
+            super::kit::many(calls, "step"),
+            super::kit::words(tokens)
+        );
         if cells < 8 {
             let text = format!("{name}: {numbers}");
             return wrap(&text, width)
@@ -145,7 +149,7 @@ pub(super) fn card(theme: &Theme, report: &RunReport, width: usize) -> Vec<Line<
         body.push(Line::default());
     }
     body.extend(totals(theme, repair, inner));
-    body.push(Line::styled("ctrl+l opens this in runs", theme.muted));
+    body.push(Line::styled("ctrl+l opens this in activity", theme.muted));
     let bar = if theme.unicode { "┃" } else { "|" };
     body.into_iter()
         .map(|line| {

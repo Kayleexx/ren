@@ -208,7 +208,7 @@ fn both_approval_cards_use_the_same_words_and_keys() -> TestResult {
 }
 
 #[test]
-fn memory_activity_and_goals_stay_away_until_they_matter() -> TestResult {
+fn memory_and_activity_stay_away_until_they_matter() -> TestResult {
     let mut app = app()?;
     app.prefs.everything = false;
     let header = |app: &App| -> Result<String, Box<dyn std::error::Error>> {
@@ -219,11 +219,9 @@ fn memory_activity_and_goals_stay_away_until_they_matter() -> TestResult {
     press(&mut app, KeyCode::Char('/'));
     let menu = screen(&app, 100, 40)?;
     assert!(
-        !menu.contains("/goal") && !menu.contains("/context"),
+        menu.contains("/goal") && !menu.contains("/context"),
         "{menu}"
     );
-    type_text(&mut app, "goal");
-    assert!(screen(&app, 100, 40)?.contains("/goal"));
     app.composer.clear();
     press(&mut app, KeyCode::Tab);
     assert!(app.view == View::Work);
@@ -439,5 +437,52 @@ fn a_tab_or_task_is_not_ticked_when_unchecked_or_out_of_date() -> TestResult {
     run.created_at = protocol::Timestamp(since.map_or(0, |d| d.as_millis() as i64));
     app.runs = vec![run];
     assert_ne!(app.mood(&agent), crate::tui::avatar::Mood::Done);
+    Ok(())
+}
+
+#[test]
+fn an_answer_cut_short_says_so_and_how_to_go_on() -> TestResult {
+    let mut app = app()?;
+    let mut run = task(1, "main", RunState::Completed)?;
+    run.cut = true;
+    ended(&mut app, run, &[]);
+    let shown = screen(&app, 100, 30)?;
+    assert!(
+        shown.contains("Cut short by the budget") && shown.contains("Say continue to go on"),
+        "{shown}"
+    );
+    assert!(!shown.contains("No files changed"), "{shown}");
+    Ok(())
+}
+
+#[test]
+fn a_new_user_is_shown_that_goals_exist() -> TestResult {
+    let mut app = app()?;
+    let home = screen(&app, 100, 30)?;
+    assert!(home.contains("opens /goal"), "{home}");
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Down);
+    }
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(&*app.composer, "/goal ");
+
+    let mut app = self::app()?;
+    type_text(&mut app, "/");
+    let listed = screen(&app, 100, 30)?;
+    assert!(listed.contains("a bigger job: say yes once"), "{listed}");
+    Ok(())
+}
+
+#[test]
+fn activity_offers_stop_only_for_a_task_that_can_be_stopped() -> TestResult {
+    let mut app = app()?;
+    app.view = View::Runs;
+    app.runs = vec![task(1, "main", RunState::Completed)?];
+    let finished = screen(&app, 120, 30)?;
+    assert!(!finished.contains("alt+s stop"), "{finished}");
+
+    app.runs = vec![task(2, "main", RunState::Running)?];
+    let working = screen(&app, 120, 30)?;
+    assert!(working.contains("alt+s stop"), "{working}");
     Ok(())
 }

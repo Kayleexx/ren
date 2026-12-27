@@ -17,6 +17,7 @@ mod inspector;
 mod intent;
 mod journal;
 mod kit;
+pub(crate) use kit::{many, words};
 mod layout;
 mod lounge;
 mod markdown;

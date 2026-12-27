@@ -566,7 +566,7 @@ def goal_change_and_needs_you():
     send("while-blocked")
     shows("answered meanwhile")
     assert "used its approved budget" in ren("goal", run, "show")
-    spent = lambda: (ren("goal", run, "show").split("model calls")[0].split()[-3:], len(runs()))
+    spent = lambda: (ren("goal", run, "show").split(" steps,")[0].split()[-3:], len(runs()))
     before = spent()
     send("/activity")
     shows("NEEDS YOU")

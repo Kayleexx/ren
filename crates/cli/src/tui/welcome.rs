@@ -13,9 +13,10 @@ use ratatui::{
     text::{Line, Span},
 };
 
-pub(super) const STARTERS: [(&str, &str); 3] = [
+pub(super) const STARTERS: [(&str, &str); 4] = [
     ("help me understand this codebase", "reads files"),
     ("remember that we deploy on Tuesdays", "saves a note"),
+    ("give it a bigger job", "opens /goal"),
     ("make a new agent", "opens /new"),
 ];
 const WORDMARK: &str = "r e n .";

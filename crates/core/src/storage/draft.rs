@@ -195,10 +195,7 @@ impl Database {
                              AND path IN (SELECT path FROM edits WHERE operation_id = ?2)",
                         params![draft, id, grown],
                     )?;
-                    tx.execute(
-                        "UPDATE edits SET risk = coalesce(risk, ?2) WHERE operation_id = ?1",
-                        params![id, grown],
-                    )?;
+                    edits::add_risk(tx, operation, &grown)?;
                 }
                 shown(tx, execution.run, &draft)?;
             }

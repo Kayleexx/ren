@@ -347,6 +347,14 @@ fn gather(
         }
     }
     let connections = graph::read(tx, run, &recall)?;
+    let closing = budget::closing(tx, run)?;
+    if closing {
+        let root = budget::root_of(tx, run)?;
+        tx.execute(
+            "UPDATE runs SET cut = 1 WHERE id IN (?1, ?2)",
+            [run.to_string(), root.to_string()],
+        )?;
+    }
     let mut transcript = transcript(tx, execution, history_bytes)?;
     let mut earlier = earlier(tx, execution)?;
     if graph::has_used_claims(tx)? {
@@ -413,7 +421,7 @@ fn gather(
             },
             joined(
                 unanswered(tx, execution)?,
-                budget::closing(tx, run)?.then(|| CLOSING.to_owned()),
+                closing.then(|| CLOSING.to_owned()),
             ),
         ),
         folded: folded(tx, run)?,

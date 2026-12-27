@@ -85,8 +85,10 @@ impl App {
                 if at == last {
                     return Some(self.new_agent(NewAgent::new()));
                 }
-                if let Some((text, _)) = welcome::STARTERS.get(at) {
-                    self.composer.insert(text);
+                match welcome::STARTERS.get(at) {
+                    Some((_, "opens /goal")) => self.composer.set("/goal ".to_owned()),
+                    Some((text, _)) => self.composer.insert(text),
+                    None => {}
                 }
             }
             _ => {
