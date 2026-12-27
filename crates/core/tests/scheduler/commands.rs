@@ -331,3 +331,40 @@ async fn a_command_never_overwrites_what_you_saved_while_it_ran() -> TestResult 
     assert_eq!(project.text("app.txt")?, "one\nmine\n", "{report:?}");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_file_you_saved_during_a_task_is_not_rewritten_from_memory() -> TestResult {
+    if !boxed() {
+        return Ok(());
+    }
+    let script = json!([
+        { "role": "tool", "contains": "first", "delay_ms": 1500,
+          "reply": command("c2", "printf 'one\\nagent\\n' > app.txt; echo second") },
+        { "role": "tool", "contains": "second", "delay_ms": 0,
+          "reply": step("d1", "remove_file", json!({ "path": "other.txt" })) },
+        { "role": "tool", "reply": reply("done") },
+        { "role": "user", "reply": command("c1", "cat app.txt other.txt; echo first") }
+    ]);
+    let files = [("app.txt", "one\n"), ("other.txt", "x\n")];
+    let project = Project::new(script, &files).await?;
+    let run = project.client.submit("main", "work on it").await?;
+    project
+        .client
+        .until(run, |r| {
+            r.steps
+                .iter()
+                .any(|s| s.label.starts_with("run_command") && s.status == "succeeded")
+        })
+        .await?;
+    std::fs::write(project.at("app.txt"), "one\nmine\n")?;
+    std::fs::write(project.at("other.txt"), "x\nmine\n")?;
+    let report = project.client.finished(run).await?;
+    let apply = Request::Apply {
+        run,
+        keep_mine: false,
+    };
+    let _ = project.client.call(apply).await;
+    assert_eq!(project.text("app.txt")?, "one\nmine\n", "{report:?}");
+    assert_eq!(project.text("other.txt")?, "x\nmine\n", "{report:?}");
+    Ok(())
+}

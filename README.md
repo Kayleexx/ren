@@ -88,6 +88,8 @@ In `/permissions`, **Edit files** has three settings for each agent:
 - **without asking**: changes are written when the task ends. The whole task waits for you instead if it deletes or moves a file, makes a risky change (build files, settings, scripts, secrets, very large changes), has read web pages (in this task or in an earlier turn still in view), met a change of yours or of another agent, or had a helper fail with no passing test.
 - **never**: the agent changes no files.
 
+`ren permissions` calls these `ask`, `allow` and `deny`.
+
 With **Edit files** chosen there, `alt+b` turns on **BYPASS**, which writes everything by itself. It warns first, shows a red label, and ends when you close the window, switch agent or start a new conversation.
 
 Ren never edits files outside the project, inside `.git`, or that it recognises as holding secrets. It cannot recognise every one.
@@ -194,7 +196,7 @@ A new version may upgrade the database, and older versions then refuse to open i
 
 - Helpers go two levels deep and can see each other's half-finished work.
 - A stopped task keeps what it had prepared. Look before you apply it.
-- A command's change to a file that is saved while it runs is dropped, so your edit stays. The agent is told to run it again.
+- A command's change to a file that is saved after the task started is dropped, so your edit stays. The agent is told to read the file and use its edit tool.
 - A command's changes over 10 MB per file, 200 MB or 20,000 files are not kept, and it cannot make your files runnable.
 - A review over 2,000 files or 500 MB can only be looked at or discarded.
 - One test command per project. Package downloads are tested against a stand-in, not the real registries.

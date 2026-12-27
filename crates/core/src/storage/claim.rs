@@ -3,6 +3,7 @@
 
 use super::{
     Database, Execution, StorageError, Tx,
+    edits::ABOVE,
     execution::{begin, run_status, set_agent, set_task},
     finish::finish,
     parse_id,
@@ -12,7 +13,7 @@ use protocol::{
     state::{AgentState, AttemptState, InvocationState, RunState, TaskState, WaitReason},
 };
 use rusqlite::{OptionalExtension, params};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 /// How long a claim lasts without a heartbeat.
 pub const LEASE: Duration = Duration::from_secs(60);
@@ -180,7 +181,15 @@ impl Database {
                 [run.to_string()],
                 |row| row.get(0),
             )?;
+            let began: i64 = tx.query_row(
+                &format!(
+                    "{ABOVE} SELECT min(r.created_at) FROM runs r JOIN above a ON a.id = r.id"
+                ),
+                [run.to_string()],
+                |row| row.get(0),
+            )?;
             Ok(Some(Execution {
+                began: UNIX_EPOCH + Duration::from_millis(began.unsigned_abs()),
                 run,
                 session,
                 task,

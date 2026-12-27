@@ -29,8 +29,8 @@ impl Harness<'_> {
         self.baseline(execution).await?;
         self.publish_tool(execution.run, &call.summary(), ToolStatus::Started);
         let limit = output_limit(&execution.config);
+        let began = execution.began;
         let asked = call.arguments["packages"].as_bool() == Some(true);
-        let began = SystemTime::now();
         let line = call.arguments["command"]
             .as_str()
             .unwrap_or_default()
@@ -119,7 +119,7 @@ fn reported(
     for made in done.made {
         if sandbox.saved_since(&made.path, began) {
             left.push(format!(
-                "{} (saved by someone else while the command ran; run it again)",
+                "{} (saved by someone else during this task; read it and use edit_file)",
                 made.path
             ));
             continue;

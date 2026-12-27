@@ -29,9 +29,15 @@ impl Harness<'_> {
         let (sandbox, call) = (self.sandbox.clone(), request.call.clone());
         let limit = output_limit(&execution.config);
         let keys: Vec<String> = self.key.iter().map(|k| k.expose().to_owned()).collect();
+        let began = execution.began;
         let staged = tokio::task::spawn_blocking(move || {
             tool::stage(&sandbox, &call, |path| {
-                has_read(&sandbox, &keys, &known, path, limit)
+                has_read(&sandbox, &keys, &known, path, limit).map_err(|reason| {
+                    match sandbox.saved_since(path, began) {
+                        true => CHANGED.to_owned(),
+                        false => reason,
+                    }
+                })
             })
         })
         .await

@@ -21,7 +21,7 @@ use protocol::{
 };
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::{path::PathBuf, time::SystemTime};
 
 /// Everything resolved when a run first starts; later changes do not affect it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -44,6 +44,7 @@ pub struct Execution {
     /// Only the newest claim of a task has the current token.
     pub fence: i64,
     pub config: RunConfig,
+    pub began: SystemTime,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
