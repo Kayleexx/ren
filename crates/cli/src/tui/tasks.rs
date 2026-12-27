@@ -403,12 +403,6 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
                 lines.extend(plain(&format!("checked: {text}"), theme.attention));
                 lines.push(Line::default());
             }
-            if let Some(result) = &run.result
-                && run.status == RunState::Completed
-                && let Some(told) = output::false_claim(result, run.changed > 0)
-            {
-                lines.extend(plain(&format!("! {told}"), theme.attention));
-            }
             if let Some((said, style)) = super::inline::ended(app, theme, run) {
                 lines.extend(plain(&said, style));
                 lines.push(Line::default());
@@ -436,6 +430,7 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
                 }
             }
             lines.extend(changes::made(theme, &report.edits, width));
+            lines.extend(changes::shown(theme, report, width));
             for step in tools.iter().filter(|s| s.status == "needs_resolution") {
                 let text = format!("May already have happened: {}", described(&step.label));
                 lines.extend(plain(&text, theme.attention));

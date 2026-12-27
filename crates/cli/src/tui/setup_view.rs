@@ -4,8 +4,8 @@ use super::{
     app::App,
     layout::{centered, inset, introduction, readable, split},
     setup::{
-        FIELDS, Item, PLACES, PROVIDERS, Setup, Step, matching_providers, names_a_variable,
-        server_name,
+        FIELDS, Item, PLACES, PROVIDERS, Setup, Step, matching_providers, missing_variables,
+        names_a_variable, server_name,
     },
     theme::{Figure, Theme, ends, fit, window, wrap},
 };
@@ -439,7 +439,11 @@ fn step_lines(
                 lines.extend(theme.choice(i == *index, preset.name, about, width));
             }
         }
-        Step::Key { provider, key } => {
+        Step::Key {
+            provider,
+            key,
+            named,
+        } => {
             let preset = &PROVIDERS[*provider];
             heading(&mut lines, &format!("connect {}", preset.name));
             lines.push(Line::default());
@@ -453,6 +457,18 @@ fn step_lines(
             );
             lines.extend(text(&how, theme.muted, width));
             lines.push(Line::default());
+            let found = missing_variables(*provider);
+            if !found.is_empty() {
+                let lead = format!(
+                    "{} is not set, but these are. Pick one with ↓ and press enter.",
+                    preset.variable
+                );
+                lines.extend(text(&lead, theme.muted, width));
+                for (i, name) in found.iter().enumerate().take(5) {
+                    lines.extend(theme.choice(*named == Some(i), name, "", width));
+                }
+                lines.push(Line::default());
+            }
             let host = preset.endpoint.split('/').nth(2).unwrap_or(preset.endpoint);
             let leaves = format!(
                 "Using this may cost money. What you write and the files your agents read are \
@@ -550,7 +566,7 @@ fn step_lines(
             heading(&mut lines, "connect a model server");
             lines.push(Line::default());
             for (i, (label, value)) in FIELDS.iter().zip(values).enumerate() {
-                let room = usize::from(width).saturating_sub(18);
+                let room = usize::from(width).saturating_sub(19);
                 let skip = value.chars().count().saturating_sub(room);
                 let hidden = i == 2 && !names_a_variable(value);
                 let mut shown: String = match hidden {
@@ -560,7 +576,7 @@ fn step_lines(
                 if i == *field {
                     shown.push('_');
                 }
-                let row = format!("{label:<14}{shown}");
+                let row = format!("{label:<15}{shown}");
                 lines.extend(theme.choice(i == *field, &row, "", width));
             }
             lines.push(Line::default());

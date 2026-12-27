@@ -17,6 +17,8 @@ use std::path::PathBuf;
 const MANY_FILES: u32 = 20;
 const RECENT: u32 = 2000;
 
+const SHOWN_DIFFS: usize = 96 * 1024;
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct OwnEdit {
     pub path: String,
@@ -432,6 +434,29 @@ impl Database {
         let mut found = Vec::new();
         while let Some(row) = rows.next()? {
             found.extend(listed(row)?);
+        }
+        Ok(found)
+    }
+
+    pub(super) fn diffs(&self, run: RunId) -> Result<Vec<DiffView>, StorageError> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT *, before_hash IS NULL AS creates FROM edits
+             WHERE run_id = ?1 AND state IN ('written', 'undoing', 'undone')
+             ORDER BY written, rowid LIMIT 50",
+        )?;
+        let mut rows = statement.query([run.to_string()])?;
+        let (mut found, mut room) = (Vec::new(), SHOWN_DIFFS);
+        while let Some(row) = rows.next()? {
+            let diff: String = row.get("diff")?;
+            let (Some(left), Some(edit)) = (room.checked_sub(diff.len()), listed(row)?) else {
+                break;
+            };
+            room = left;
+            found.push(DiffView {
+                edit,
+                first: row.get("first")?,
+                diff,
+            });
         }
         Ok(found)
     }

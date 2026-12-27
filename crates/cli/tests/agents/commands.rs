@@ -281,10 +281,10 @@ fn the_shell_says_when_a_goal_is_not_all_done_or_nothing_was_run() -> TestResult
     assert!(shown.contains("not all of the goal was done"), "{shown}");
     let (code, shown) = told(&["run the tests"])?;
     assert_eq!(code, Some(0), "{shown}");
-    assert!(shown.contains("ran nothing itself"), "{shown}");
+    assert!(shown.contains("Ran nothing"), "{shown}");
     let (code, shown) = told(&["good morning"])?;
     assert_eq!(code, Some(0), "{shown}");
-    assert!(!shown.contains("ran nothing itself"), "{shown}");
+    assert!(shown.contains("Ran nothing"), "{shown}");
     assert!(!shown.contains("not all of the goal"), "{shown}");
     Ok(())
 }

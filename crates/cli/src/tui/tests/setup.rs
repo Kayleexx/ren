@@ -333,6 +333,7 @@ fn a_local_model_that_cannot_keep_up_is_pointed_out_but_never_replaced() -> Test
         changed: 0,
         files: Vec::new(),
         undone: 0,
+        ran: Vec::new(),
         repaired: false,
         unmet: false,
         unshown: false,
@@ -784,4 +785,28 @@ fn vercel_is_found_and_the_custom_form_shows_what_goes_where() -> TestResult {
     let shown = screen(&app, 100, 36)?;
     assert!(shown.contains("should look like"), "{shown}");
     Ok(())
+}
+
+#[test]
+fn a_key_variable_under_another_name_is_offered_by_name_only() {
+    use crate::tui::{setup::PROVIDERS, setup_presets::lookalikes};
+    let vercel = PROVIDERS.iter().position(|p| p.name == "Vercel AI Gateway");
+    let vercel = vercel.unwrap_or_default();
+    let names = |list: &[&str]| {
+        list.iter()
+            .map(|name| (*name).to_owned())
+            .collect::<Vec<_>>()
+    };
+    let have = [
+        "HOME",
+        "VERCEL_AI_GATEWAY_API_KEY",
+        "OPENAI_API_KEY",
+        "VERCEL_URL",
+    ];
+    assert_eq!(
+        lookalikes(vercel, names(&have).into_iter()),
+        names(&["VERCEL_AI_GATEWAY_API_KEY"])
+    );
+    let usual = ["AI_GATEWAY_API_KEY", "VERCEL_AI_GATEWAY_API_KEY"];
+    assert!(lookalikes(vercel, names(&usual).into_iter()).is_empty());
 }

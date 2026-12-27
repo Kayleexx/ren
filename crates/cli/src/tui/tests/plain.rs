@@ -350,3 +350,62 @@ fn a_stopped_answer_keeps_its_words_and_says_it_is_not_finished() -> TestResult 
     assert!(!shown.contains("No answer was recorded"), "{shown}");
     Ok(())
 }
+
+#[test]
+fn a_tick_only_ever_means_answered_or_passed() -> Result<(), &'static str> {
+    use protocol::{CheckResult, CheckView, Ending};
+    let app = app()?;
+    let theme = &Theme::detect(app.prefs.theme, true, |_| None);
+    let states = [
+        RunState::Queued,
+        RunState::Running,
+        RunState::Waiting,
+        RunState::Completed,
+        RunState::Failed,
+        RunState::Cancelled,
+    ];
+    let results = [
+        None,
+        Some(CheckResult::Passed),
+        Some(CheckResult::Failing),
+        Some(CheckResult::NotChecked),
+    ];
+    for status in states {
+        for result in results {
+            for flags in 0u32..16 {
+                let mut run = task(1, "main", status)?;
+                run.unmet = flags & 1 != 0;
+                run.unshown = flags & 2 != 0;
+                run.changed = u32::from(flags & 4 != 0);
+                run.undone = u32::from(flags & 8 != 0);
+                run.check = result.map(|result| {
+                    Box::new(CheckView {
+                        command: "true".into(),
+                        result,
+                        said: "said".into(),
+                        tests_changed: Vec::new(),
+                    })
+                });
+                let good = status == RunState::Completed
+                    && !crate::tui::tasks::undone(&run)
+                    && matches!(run.ending(), Some(Ending::Passed | Ending::NothingChanged));
+                let (mark, _) = crate::tui::sidebar::helper_mark(&app, theme, &run, 0);
+                assert!(good || mark != theme.glyphs.done, "{run:?}");
+                if let Some((said, _)) = crate::tui::inline::ended(&app, theme, &run) {
+                    assert!(good || !said.contains(theme.glyphs.done), "{said} {run:?}");
+                    assert!(said.contains("Ran nothing"), "{said}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn what_ran_is_said_in_full() -> Result<(), &'static str> {
+    let mut run = task(1, "main", RunState::Completed)?;
+    assert_eq!(run.ran_line(), "Ran nothing");
+    run.ran = vec!["make test (2 times)".into(), "make lint".into()];
+    assert_eq!(run.ran_line(), "Ran: make test (2 times), make lint");
+    Ok(())
+}

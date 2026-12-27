@@ -242,9 +242,30 @@ fn a_finished_task_offers_undo_and_says_what_was_left_alone() -> TestResult {
             && shown.contains("Undo its changes")
     );
     press(&mut app, KeyCode::Right);
-    assert!(press(&mut app, KeyCode::Enter).is_empty(), "undone unasked");
+    let effects = press(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(effects.as_slice(), [Effect::UndoPreview(id)] if *id == run.id),
+        "undone unasked: {effects:?}"
+    );
     let shown = screen(&app, 80, 24)?;
     assert!(shown.contains("There is no redo"), "{shown}");
+    assert!(shown.contains("Checking your files"), "{shown}");
+    app.update(Msg::UndoSeen(
+        run.id,
+        Ok(protocol::UndoView {
+            undone: Vec::new(),
+            left: vec![protocol::LeftView {
+                path: "b.rs".into(),
+                why: "you changed it".into(),
+            }],
+        }),
+    ));
+    let shown = screen(&app, 80, 30)?;
+    assert!(shown.contains("WILL BE LEFT ALONE"), "{shown}");
+    assert!(shown.contains("b.rs: you changed it"), "{shown}");
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
+    let shown = screen(&app, 80, 30)?;
+    assert!(shown.contains("pick with"), "{shown}");
     press(&mut app, KeyCode::Left);
     assert!(press(&mut app, KeyCode::Enter).is_empty());
     assert!(app.overlay.is_none(), "saying no did not go back");
@@ -274,7 +295,8 @@ fn a_finished_task_offers_undo_and_says_what_was_left_alone() -> TestResult {
     app.open(run.id, false);
     app.update(Msg::Opened(Ok(page)));
     assert!(screen(&app, 80, 24)?.contains("FILES IT CHANGED"));
-    assert!(alt(&mut app, 'z').is_empty());
+    let effects = alt(&mut app, 'z');
+    assert!(matches!(effects.as_slice(), [Effect::UndoPreview(_)]));
     let shown = screen(&app, 80, 24)?;
     assert!(
         shown.contains("WILL BE DELETED") && shown.contains("src/made.rs"),

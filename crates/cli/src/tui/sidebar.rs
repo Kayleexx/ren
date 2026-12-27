@@ -196,7 +196,9 @@ pub(super) fn helper_mark(
                 (g.alert, theme.attention)
             }
             Some(protocol::Ending::NotChecked) => (g.offline, theme.attention),
-            _ => (g.done, theme.accent),
+            Some(protocol::Ending::Passed | protocol::Ending::NothingChanged) | None => {
+                (g.done, theme.accent)
+            }
         },
         RunState::Failed => (g.failed, theme.error),
         RunState::Cancelled => (g.offline, theme.muted),

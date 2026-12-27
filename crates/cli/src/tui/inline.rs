@@ -281,7 +281,14 @@ impl App {
             }
             KeyCode::Esc if self.focus.is_some() => self.focus = None,
             KeyCode::Enter => {
-                let at = held?;
+                let Some(at) = held else {
+                    let question = matches!(asked, Asked::Approval(_));
+                    if question && self.composer.is_empty() {
+                        self.notice = Some(changes::PICK.to_owned());
+                        return Some(Vec::new());
+                    }
+                    return None;
+                };
                 self.focus = None;
                 return Some(match asked {
                     Asked::Approval(operation) => self.decide(operation, at),
@@ -340,7 +347,10 @@ impl App {
             KeyCode::Right => held.map_or(0, |at| (at + 1).min(last)),
             KeyCode::Left => held.map_or(last, |at| at.saturating_sub(1)),
             KeyCode::Enter => {
-                let at = held?;
+                let Some(at) = held else {
+                    self.notice = Some(changes::PICK.to_owned());
+                    return Some(Vec::new());
+                };
                 self.focus = None;
                 return Some(self.decide(operation, at));
             }
@@ -748,6 +758,12 @@ fn edited_tests(run: &RunView) -> String {
 }
 
 pub(super) fn ended(app: &App, theme: &Theme, run: &RunView) -> Option<(String, Style)> {
+    let (said, style) = outcome(app, theme, run)?;
+    let said = format!("{said} {} {}", theme.glyphs.sep, visible(&run.ran_line()));
+    Some((said, style))
+}
+
+fn outcome(app: &App, theme: &Theme, run: &RunView) -> Option<(String, Style)> {
     let g = theme.glyphs;
     let changed = match run.files.as_slice() {
         [] => String::new(),

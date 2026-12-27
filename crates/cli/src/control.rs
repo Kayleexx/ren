@@ -77,6 +77,17 @@ pub(crate) async fn inspect(context: &Context, run: String) -> Result<(), Client
     for step in &report.steps {
         println!("  {:<16} {}", step.status, output::line(&step.label, 100));
     }
+    println!("{}", output::clean(&report.run.ran_line()));
+    for view in &report.diffs {
+        println!("changed {}:", output::visible(&view.edit.path));
+        for (at, mark, line) in output::diff_rows(view) {
+            let at = at.map_or_else(String::new, |at| at.to_string());
+            println!("{at:>6} {mark} {line}");
+        }
+    }
+    if let Some(text) = &report.test_output {
+        println!("last test run:\n{}", output::clean(text));
+    }
     for child in &report.children {
         println!("  delegated        {}", output::run_line(child));
     }

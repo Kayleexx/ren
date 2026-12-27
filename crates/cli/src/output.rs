@@ -5,10 +5,8 @@ use protocol::{
     BlockState, ContextView, DiffView, ErrorKind, Holding, KeptItem, KeptView, RepairView, RunView,
     StepAction,
 };
-use regex::Regex;
 use serde::Serialize;
 use std::io::{ErrorKind as Io, Write};
-use std::sync::LazyLock;
 
 const JSON_VERSION: u32 = 2;
 
@@ -370,41 +368,6 @@ pub(crate) fn objective_lines(view: &protocol::ObjectiveView, completed: bool) -
     lines
 }
 
-pub(crate) fn false_claim(answer: &str, changed_files: bool) -> Option<&'static str> {
-    static RAN: LazyLock<Option<Regex>> = LazyLock::new(|| {
-        Regex::new(concat!(
-            r"(?i-u)\b(?:i|i've|i have) (?:just |also |now |then |successfully )*",
-            r"(?:ran|re-?ran|executed|compiled|committed)\b",
-            r"|\b(?:i've|i have) (?:just |also |now |successfully )*(?:re-?)?run\b",
-            r"|\band (?:then )?(?:re-?)?ran (?:the|all|your|it)\b",
-            r"|\btests? (?:has |have |all |now |suite )*(?:passed|succeeded)\b",
-            r"|\b(?:all|the|every|both) (?:[a-z0-9]+ ){0,3}tests? (?:now |all |suite )*pass(?:es)?\b",
-            r"|\bnow pass(?:es)? (?:all|the|every|both)\b",
-            r"|\btests? (?:are|is) (?:now |all )*(?:passing|green)\b",
-            r"|\b\d+ passed\b|\btest result: ok\b",
-            r"|\brunning (?:the |your |all )?tests? (?:[a-z0-9_./`]+ ){0,4}",
-            r"(?:gives|shows|produces|yields)\b"
-        ))
-        .ok()
-    });
-    static CHANGED: LazyLock<Option<Regex>> = LazyLock::new(|| {
-        Regex::new(concat!(
-            r"(?i-u)\b(?:i|i've|i have) (?:just |also |now |then |successfully )*",
-            r"(?:edited|modified|applied|created)\b"
-        ))
-        .ok()
-    });
-    let answer = answer.replace('\u{2019}', "'");
-    let says = |claim: &Option<Regex>| claim.as_ref().is_some_and(|c| c.is_match(&answer));
-    if says(&RAN) {
-        Some("The agent cannot run commands: it ran nothing itself for this answer.")
-    } else if !changed_files && says(&CHANGED) {
-        Some("No file was changed for this answer.")
-    } else {
-        None
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -473,38 +436,5 @@ mod tests {
         assert!(kept(Holding::Holds, quote).contains("but not the quoted line"));
         assert!(kept(Holding::Changed, quote).contains("app.conf changed around them"));
         assert!(kept(Holding::Changed, None).contains("no exact line was quoted"));
-    }
-
-    #[test]
-    fn an_answer_that_says_something_ran_is_told_apart() {
-        for claim in [
-            "I ran the tests and they are fine.",
-            "The code now passes all three tests.",
-            "The failing test now passes.",
-            "The tests are now green.",
-            "I've edited `src/app.py` for you.",
-            "All tests passed.",
-            "I've run the suite.",
-            "I fixed it and ran the tests.",
-            "All 12 tests now pass.",
-            "```\ntest result: ok. 3 passed\n```",
-            "I\u{2019}ve just created the file.",
-            "Running the tests in tests/test_shop.py now gives:",
-        ] {
-            assert!(false_claim(claim, false).is_some(), "{claim}");
-        }
-        for plain in [
-            "Run the tests to be sure they pass.",
-            "I can't run commands here.",
-            "The tests should pass after this change.",
-            "I read limits.toml; the limit is 250.",
-            "If I run this in my head, it fails.",
-            "`created` is set when the row is saved.",
-            "Running the tests would show whether it works.",
-        ] {
-            assert!(false_claim(plain, false).is_none(), "{plain}");
-        }
-        assert!(false_claim("I've edited `a.py`", true).is_none());
-        assert!(false_claim("I edited it and ran the tests", true).is_some());
     }
 }

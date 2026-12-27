@@ -245,6 +245,8 @@ impl Database {
             children,
             objective: None,
             incomplete: self.unfinished_reply(run)?,
+            diffs: self.diffs(run)?,
+            test_output: self.test_output(run)?,
         })
     }
 

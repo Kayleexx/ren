@@ -504,3 +504,41 @@ fn each_new_agent_gets_its_own_stored_look() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn a_task_and_its_helpers_spend_from_one_budget() -> TestResult {
+    let (_temp, _lock, mut database, workspace) = configured()?;
+    another(&mut database, workspace, "sora", 100)?;
+    let (parent, _) = database.submit(workspace, &AgentName::main(), &task("big")?, request(1))?;
+    let ask = call(
+        "delegate",
+        serde_json::json!({"agent": "sora", "task": "part"}),
+    );
+    let (execution, operations) = turn(&mut database, parent, &[(&ask, Effect::Internal)])?;
+    assert_eq!(
+        database.authorize(&execution, operations[0], "delegate")?,
+        Authorization::Asked
+    );
+    assert!(database.suspend(&execution)?);
+    database.decide(operations[0], Decision::AllowOnce)?;
+    let execution = database.claim(parent)?.ok_or("not resumed")?;
+    database.authorize(&execution, operations[0], "delegate")?;
+    assert_eq!(
+        database.delegate(&execution, operations[0], &to_helper("sora", "part"))?,
+        Ok(())
+    );
+    assert!(database.suspend(&execution)?);
+    let child = database.inspect_run(parent)?.children[0].id;
+    database
+        .connection
+        .execute("UPDATE model_invocations SET reserved = 399999", [])?;
+    let helper = database.claim(child)?.ok_or("helper not claimed")?;
+    let begun = database.begin_invocation(&helper, usize::MAX, |_| {
+        Ok(((), "{}".to_owned(), Vec::new(), Vec::new()))
+    })?;
+    assert!(
+        matches!(begun, Begin::Stopped(reason) if reason.contains("token budget")),
+        "a helper had a budget of its own"
+    );
+    Ok(())
+}

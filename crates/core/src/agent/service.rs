@@ -1,7 +1,6 @@
 use super::*;
-use crate::tool::CHANGED_SINCE;
 
-const NAMED_CHARS: usize = 60;
+pub(super) const NAMED_CHARS: usize = 60;
 const PRICE_RETRY: Duration = Duration::from_secs(600);
 
 #[derive(Debug)]
@@ -113,20 +112,7 @@ impl Runtime {
                 let left = view.left.iter().any(|left| left.path == path);
                 match undone {
                     Err(why) if !left => {
-                        let newer = inner
-                            .store
-                            .call(move |db| db.changed_later(operation))
-                            .await?;
-                        let why = match newer {
-                            Some(task) if why == CHANGED_SINCE => {
-                                let asked: String = task.chars().take(NAMED_CHARS).collect();
-                                let asked = asked.lines().next().unwrap_or_default();
-                                format!(
-                                    "a newer task changed it too (\"{asked}\"); undo that one first"
-                                )
-                            }
-                            _ => why,
-                        };
+                        let why = inner.explained(operation, why).await?;
                         view.undone.retain(|earlier| *earlier != path);
                         view.left.push(LeftView { path, why });
                     }
@@ -140,6 +126,45 @@ impl Runtime {
             .await
             .map_err(|error| refuse(ErrorKind::Storage, error))?
             .map_err(storage_error)
+    }
+
+    pub(super) async fn undo_preview(&self, run: RunId) -> Result<UndoView, ErrorBody> {
+        let _one = self.inner.undoing.lock().await;
+        let mut view = UndoView::default();
+        let mut paths: Vec<Vec<crate::storage::Open>> = Vec::new();
+        let opens = self.inner.store.call(move |db| db.undoable(run));
+        for open in opens.await.map_err(storage_error)? {
+            let same = paths.iter_mut().find(|held| {
+                held.first()
+                    .is_some_and(|h| h.change.path == open.change.path)
+            });
+            match same {
+                Some(held) => held.push(open),
+                None => paths.push(vec![open]),
+            }
+        }
+        for held in paths {
+            let Some(first) = held.first() else {
+                continue;
+            };
+            let (operation, path) = (first.operation, first.change.path.clone());
+            let sandbox = Sandbox::new(first.root.clone(), self.inner.data_dir.clone());
+            let would = tokio::task::spawn_blocking(move || {
+                let changes: Vec<_> = held.iter().map(|open| &open.change).collect();
+                sandbox.would_revert(&changes)
+            })
+            .await
+            .map_err(|error| refuse(ErrorKind::Storage, error))?;
+            match would {
+                Ok(()) => view.undone.push(path),
+                Err(why) => {
+                    let why = self.inner.explained(operation, why).await;
+                    let why = why.map_err(storage_error)?;
+                    view.left.push(LeftView { path, why });
+                }
+            }
+        }
+        Ok(view)
     }
 
     pub(super) async fn graph_evidence(
@@ -472,7 +497,9 @@ impl Runtime {
         match view {
             Ok((view, _)) if crate::storage::is_terminal(view.status) => {
                 self.inner.hub.forget(run);
-                follow.queued.push(Update::Finished { run: view });
+                follow.queued.push(Update::Finished {
+                    run: Box::new(view),
+                });
             }
             Ok((_, true)) => follow.queued.push(Update::Blocked {
                 reason: "waiting for your answer".to_owned(),

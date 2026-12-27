@@ -1,6 +1,25 @@
 use super::*;
 
 impl Inner {
+    pub(crate) async fn explained(
+        &self,
+        operation: protocol::OperationId,
+        why: String,
+    ) -> Result<String, crate::storage::StorageError> {
+        let newer = self
+            .store
+            .call(move |db| db.changed_later(operation))
+            .await?;
+        Ok(match newer {
+            Some(task) if why == crate::tool::CHANGED_SINCE => {
+                let asked: String = task.chars().take(super::service::NAMED_CHARS).collect();
+                let asked = asked.lines().next().unwrap_or_default();
+                format!("a newer task changed it too (\"{asked}\"); undo that one first")
+            }
+            _ => why,
+        })
+    }
+
     pub(crate) async fn sandbox(&self, workspace: WorkspaceId) -> Result<Sandbox, ErrorBody> {
         let root = self
             .store

@@ -1,5 +1,6 @@
 //! First-run setup: choose where inference happens, pick or download a model, verify, confirm.
 
+pub(super) use super::setup_presets::{PLAN, PROVIDERS, matching_providers, missing_variables};
 use super::{
     app::Effect,
     picker::{Cost, Row, hosted_settings, models_of, rows},
@@ -27,115 +28,6 @@ pub(super) const PLACES: [(&str, &str); 3] = [
         "Look around and see an example. No model or key needed.",
     ),
 ];
-
-pub(super) struct Preset {
-    pub name: &'static str,
-    /// Empty for a server the user describes themselves.
-    pub endpoint: &'static str,
-    pub variable: &'static str,
-    pub note: &'static str,
-}
-
-impl Preset {
-    pub(super) fn app(&self) -> Option<ServerKind> {
-        Some(ServerKind::ClaudeCode).filter(|server| server.app() == Some(self.name))
-    }
-}
-
-const fn preset(
-    name: &'static str,
-    endpoint: &'static str,
-    variable: &'static str,
-    note: &'static str,
-) -> Preset {
-    Preset {
-        name,
-        endpoint,
-        variable,
-        note,
-    }
-}
-
-pub(super) const PLAN: &str = "ChatGPT plan";
-
-pub(super) const PROVIDERS: [Preset; 11] = [
-    preset(
-        PLAN,
-        "https://api.openai.com/v1",
-        "",
-        "beta: sign in and use your ChatGPT subscription, no API key",
-    ),
-    preset(
-        "Claude Code",
-        "https://claude.ai/code",
-        "",
-        "beta: your Claude plan, through the app you installed",
-    ),
-    preset(
-        "Anthropic",
-        "https://api.anthropic.com/v1",
-        "ANTHROPIC_API_KEY",
-        "Claude models",
-    ),
-    preset(
-        "OpenAI",
-        "https://api.openai.com/v1",
-        "OPENAI_API_KEY",
-        "GPT models",
-    ),
-    preset(
-        "Google Gemini",
-        "https://generativelanguage.googleapis.com/v1beta/openai",
-        "GEMINI_API_KEY",
-        "Gemini models",
-    ),
-    preset(
-        "DeepSeek",
-        "https://api.deepseek.com",
-        "DEEPSEEK_API_KEY",
-        "DeepSeek models",
-    ),
-    preset(
-        "OpenRouter",
-        "https://openrouter.ai/api/v1",
-        "OPENROUTER_API_KEY",
-        "many models, publishes prices, some free",
-    ),
-    preset(
-        "Vercel AI Gateway",
-        "https://ai-gateway.vercel.sh/v1",
-        "AI_GATEWAY_API_KEY",
-        "many models with one key",
-    ),
-    preset(
-        "Groq",
-        "https://api.groq.com/openai/v1",
-        "GROQ_API_KEY",
-        "open models, online",
-    ),
-    preset(
-        "Mistral",
-        "https://api.mistral.ai/v1",
-        "MISTRAL_API_KEY",
-        "Mistral models",
-    ),
-    preset(
-        "Another address",
-        "",
-        "",
-        "your own OpenAI-compatible server",
-    ),
-];
-
-pub(super) fn matching_providers(filter: &str) -> Vec<usize> {
-    let filter = filter.to_lowercase();
-    (0..PROVIDERS.len())
-        .filter(|i| {
-            let Preset { name, note, .. } = &PROVIDERS[*i];
-            name.to_lowercase().contains(&filter) || note.to_lowercase().contains(&filter)
-        })
-        .collect()
-}
 
 /// A key being typed. It is never printed and never kept in earlier steps.
 #[derive(Clone, Default)]
@@ -248,6 +140,7 @@ pub(super) enum Step {
     Key {
         provider: usize,
         key: Hidden,
+        named: Option<usize>,
     },
     Connecting {
         provider: usize,
@@ -345,6 +238,7 @@ impl Setup {
             provider,
             key: Hidden::default(),
             refresh: false,
+            variable: None,
         })
     }
 
@@ -655,6 +549,7 @@ impl Setup {
                             provider,
                             key: Hidden::default(),
                             refresh: true,
+                            variable: None,
                         }];
                     }
                     let next = if PROVIDERS[provider].endpoint.is_empty() {
@@ -665,6 +560,7 @@ impl Setup {
                         Step::Key {
                             provider,
                             key: Hidden::default(),
+                            named: None,
                         }
                     };
                     self.forward(next);
@@ -688,7 +584,16 @@ impl Setup {
                 KeyCode::F(8) => return vec![Effect::SignOut],
                 _ => {}
             },
-            Step::Key { provider, key } => match code {
+            Step::Key {
+                provider,
+                key,
+                named,
+            } => match code {
+                KeyCode::Down => {
+                    let last = missing_variables(*provider).len().checked_sub(1);
+                    *named = last.map(|last| named.map_or(0, |at| (at + 1).min(last)));
+                }
+                KeyCode::Up => *named = named.and_then(|at| at.checked_sub(1)),
                 KeyCode::Char(c) => key.0.push(c),
                 KeyCode::Backspace => {
                     key.0.pop();
@@ -698,11 +603,15 @@ impl Setup {
                     // Taken before the step is remembered, so going back never shows it.
                     let key = std::mem::take(key);
                     let refresh = !key.0.is_empty();
+                    let variable = named
+                        .filter(|_| key.0.is_empty())
+                        .and_then(|at| missing_variables(provider).into_iter().nth(at));
                     self.forward(Step::Connecting { provider });
                     return vec![Effect::Connect {
                         provider,
                         key,
                         refresh,
+                        variable,
                     }];
                 }
                 _ => {}
@@ -724,6 +633,7 @@ impl Setup {
                         provider,
                         key: Hidden::default(),
                         refresh: true,
+                        variable: None,
                     }];
                 }
                 if *index == 0 {
@@ -778,6 +688,7 @@ impl Setup {
                             provider,
                             key: Hidden::default(),
                             refresh: true,
+                            variable: None,
                         }];
                     }
                     KeyCode::Enter => match found.get(*index) {

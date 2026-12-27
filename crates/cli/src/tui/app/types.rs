@@ -285,6 +285,7 @@ pub(in crate::tui) enum Msg {
     Permissions(AgentName, Result<Vec<PermissionView>, ClientError>),
     Diff(OperationId, Result<Box<DiffView>, ClientError>),
     Undone(Result<UndoView, ClientError>),
+    UndoSeen(RunId, Result<UndoView, ClientError>),
     Deleted(RunId, Result<Erased, ClientError>),
     BypassEnded(RequestId, Result<(), ClientError>),
     Stopped(Result<(), ClientError>),
@@ -326,6 +327,7 @@ pub(in crate::tui) enum Effect {
         provider: usize,
         key: Hidden,
         refresh: bool,
+        variable: Option<String>,
     },
     Discover {
         refresh: bool,
@@ -353,6 +355,7 @@ pub(in crate::tui) enum Effect {
     },
     Diff(OperationId),
     Undo(RunId),
+    UndoPreview(RunId),
     Delete(RunId),
     Bypass(RequestId, AgentName),
     EndBypass,

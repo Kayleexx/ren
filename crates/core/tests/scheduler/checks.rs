@@ -86,6 +86,13 @@ async fn a_failing_change_is_sent_back_and_passes_after_the_fix() -> TestResult 
     assert_eq!(report.run.result.as_deref(), Some("fixed now"), "{view:?}");
     assert_eq!(view.result, CheckResult::Passed, "{view:?}");
     assert_eq!(report.run.ending(), Some(Ending::Passed));
+    assert_eq!(report.run.ran, [format!("{APPROVED} (3 times)")]);
+    assert_eq!(report.diffs.len(), 2);
+    assert!(
+        report.diffs.iter().all(|d| d.diff.contains("wrong")),
+        "{:?}",
+        report.diffs
+    );
     assert_eq!(project.text("app.txt")?, "good\n");
     let run = report.run.id;
     project
@@ -114,6 +121,12 @@ async fn a_change_that_stays_broken_is_sent_back_twice_and_no_more() -> TestResu
     let Some(view) = checked(&report)? else {
         return Ok(());
     };
+    assert!(
+        report
+            .test_output
+            .as_deref()
+            .is_some_and(|out| out.contains("FAIL: app_is_good"))
+    );
     assert_eq!(report.run.result.as_deref(), Some("all done, tests pass"));
     assert_eq!(view.result, CheckResult::Failing, "{view:?}");
     assert!(

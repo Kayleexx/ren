@@ -95,6 +95,13 @@ impl Work {
         }
     }
 
+    async fn preview(&self, run: RunId) -> TestResult<UndoView> {
+        match self.client.call(Request::UndoPreview { run }).await? {
+            Response::Undone(view) => Ok(view),
+            other => Err(format!("{other:?}").into()),
+        }
+    }
+
     async fn auto(&self) -> TestResult {
         self.client
             .permit("main", "edit_files", Permission::Allow)
@@ -292,7 +299,11 @@ async fn undo_brings_back_a_whole_task_and_leaves_later_changes_alone() -> TestR
     work.client.finished(run).await?;
 
     std::fs::write(work.at("two.txt"), "two\nmine\n")?;
+    let foretold = work.preview(run).await?;
+    assert_eq!(work.text("note.txt")?, "indigo\nstays\n", "a preview wrote");
+    assert!(work.at("app.toml").exists());
     let view = work.undo(run).await?;
+    assert_eq!(foretold, view);
     assert_eq!(view.undone, ["app.toml", "note.txt"]);
     assert_eq!(view.left.len(), 1);
     assert_eq!(view.left[0].path, "two.txt");

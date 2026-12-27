@@ -33,6 +33,7 @@ mod pixel;
 mod prefs;
 mod runs;
 mod setup;
+mod setup_presets;
 mod setup_view;
 mod sidebar;
 mod small;
@@ -430,7 +431,8 @@ fn perform(
                 provider,
                 key,
                 refresh,
-            } => Msg::Listed(connect(&client, provider, key, refresh).await),
+                variable,
+            } => Msg::Listed(connect(&client, provider, key, refresh, variable).await),
             Effect::SignIn => Msg::Listed(sign_in(&client, &messages).await),
             Effect::SignOut => Msg::SignedOut(match client.call(Request::SignOut).await {
                 Ok(Response::SignedOut { confirmed }) => Ok(confirmed),
@@ -517,6 +519,10 @@ fn perform(
             Effect::Diff(operation) => Msg::Diff(
                 operation,
                 expect_reply!(client.call(Request::Diff { operation }).await, Diff),
+            ),
+            Effect::UndoPreview(run) => Msg::UndoSeen(
+                run,
+                expect_reply!(client.call(Request::UndoPreview { run }).await, Undone),
             ),
             Effect::Undo(run) => Msg::Undone(expect_reply!(
                 client.call(Request::Undo { run }).await,
@@ -700,6 +706,7 @@ async fn connect(
     provider: usize,
     key: setup::Hidden,
     refresh: bool,
+    named: Option<String>,
 ) -> Result<(HostedProvider, ModelList), ClientError> {
     let preset = &setup::PROVIDERS[provider];
     let invalid = |message: String| {
@@ -729,8 +736,10 @@ async fn connect(
             Ok(Some(_))
         )
     };
+    let stored = stored && named.is_none();
+    let asked = named.unwrap_or_else(|| preset.variable.to_owned());
     let variable = (!stored && app.is_none())
-        .then(|| EnvVarName::try_from(preset.variable.to_owned()))
+        .then(|| EnvVarName::try_from(asked.clone()))
         .transpose()
         .map_err(|e| invalid(e.into()))?;
     let access = HostedProvider {
@@ -751,6 +760,16 @@ async fn connect(
         credential::put_back(credential::PROGRAM, &access.endpoint, earlier)
             .await
             .map_err(|e| invalid(e.to_string()))?;
+    }
+    let unseen = format!("environment variable {asked} is not set");
+    if let Err(ClientError::Refused(refused)) = &listed
+        && refused.message.contains(&unseen)
+        && std::env::var_os(&asked).is_some()
+    {
+        return Err(invalid(format!(
+            "Ren's background program started before {asked} was set. Run /shutdown, open ren \
+             again, then connect."
+        )));
     }
     Ok((access, expect_reply!(listed, Models)?))
 }

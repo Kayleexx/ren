@@ -1,6 +1,6 @@
 use super::{
     app::{App, Effect, Overlay},
-    changes::{choose, either},
+    changes::{PICK, choose, either},
     memory::Ask,
     overlay::Rows,
     tasks::TaskPage,
@@ -40,6 +40,9 @@ pub(super) fn deletable(run: &RunView) -> bool {
 impl App {
     pub(super) fn answer_sure(&mut self, mut sure: Sure, code: KeyCode) -> Vec<Effect> {
         if code != KeyCode::Enter || sure.chosen.is_none() {
+            if code == KeyCode::Enter {
+                self.notice = Some(PICK.to_owned());
+            }
             sure.chosen = choose(code, sure.chosen);
             self.overlay = Some(Overlay::Sure(Box::new(sure)));
             return vec![];

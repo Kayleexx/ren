@@ -237,6 +237,16 @@ impl Change {
         self.splice(was, &self.old, &self.new)
     }
 
+    fn undone(&self, now: &[u8]) -> Result<Option<Vec<u8>>, String> {
+        let Some(before) = &self.before else {
+            return Ok(None);
+        };
+        self.backward(now)
+            .filter(|bytes| digest(bytes) == *before)
+            .map(Some)
+            .ok_or_else(|| "the stored change does not fit the file".to_owned())
+    }
+
     fn backward(&self, now: &[u8]) -> Option<Vec<u8>> {
         self.splice(now, &self.new, &self.old)
     }
@@ -601,20 +611,32 @@ impl Sandbox {
         let _one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
         let place = self.place(&change.path, false)?;
         let Some(found) = place.read(&place.name)? else {
-            return Ok(Written::Left("it is no longer there".to_owned()));
+            return Ok(Written::Left(GONE.to_owned()));
         };
         if digest(&found.bytes) != change.after {
             return Ok(Written::Left(CHANGED_SINCE.to_owned()));
         }
         found.editable()?;
-        let Some(before) = &change.before else {
-            return place.swap(Some(&found), None, temporary);
+        let becomes = change.undone(&found.bytes)?;
+        place.swap(Some(&found), becomes.as_deref(), temporary)
+    }
+
+    pub(crate) fn would_revert(&self, newest_first: &[&Change]) -> Result<(), String> {
+        let Some(path) = newest_first.first().map(|change| &change.path) else {
+            return Ok(());
         };
-        let becomes = change
-            .backward(&found.bytes)
-            .filter(|bytes| digest(bytes) == *before)
-            .ok_or("the stored change does not fit the file")?;
-        place.swap(Some(&found), Some(&becomes), temporary)
+        let place = self.place(path, false)?;
+        let found = place.read(&place.name)?.ok_or(GONE)?;
+        found.editable()?;
+        let mut now = Some(found.bytes);
+        for change in newest_first {
+            let bytes = now.ok_or(GONE)?;
+            if digest(&bytes) != change.after {
+                return Err(CHANGED_SINCE.to_owned());
+            }
+            now = change.undone(&bytes)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn holds(&self, path: &str, hash: &str) -> bool {
@@ -680,6 +702,7 @@ impl Sandbox {
     }
 }
 
+const GONE: &str = "it is no longer there";
 pub(crate) const CHANGED_SINCE: &str = "it was changed after Ren edited it";
 pub(crate) const CHANGED: &str = "the file changed after you read it; read it again";
 const NETWORK: &str = "files on a network folder are not edited";

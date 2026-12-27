@@ -6,7 +6,7 @@ use super::{
 use crate::{client::new_request_id, output};
 use protocol::{
     AgentName, AgentView, ApprovalView, DiffView, EditView, OperationId, Permission, RunId,
-    UndoView,
+    RunReport, UndoView,
 };
 use ratatui::{
     crossterm::event::KeyCode,
@@ -17,6 +17,7 @@ use ratatui::{
 pub(super) const UNDO: &str = "Undo its changes";
 pub(super) const ANSWERS: [&str; 3] = ["Yes", "Yes to all for this task", "No"];
 pub(super) const TALL: u32 = 12;
+pub(super) const PICK: &str = "pick with ← → first, then enter";
 
 #[derive(Debug)]
 pub(super) struct Undoing {
@@ -24,6 +25,7 @@ pub(super) struct Undoing {
     made: Vec<String>,
     changed: Vec<String>,
     chosen: Option<bool>,
+    seen: Option<UndoView>,
 }
 
 impl App {
@@ -83,12 +85,24 @@ impl App {
             made,
             changed,
             chosen: None,
+            seen: None,
         }));
-        vec![]
+        vec![Effect::UndoPreview(run)]
+    }
+
+    pub(super) fn undo_seen(&mut self, run: RunId, view: UndoView) {
+        if let Some(Overlay::Undo(asked)) = &mut self.overlay
+            && asked.run == run
+        {
+            asked.seen = Some(view);
+        }
     }
 
     pub(super) fn answer_undo(&mut self, mut asked: Undoing, code: KeyCode) -> Vec<Effect> {
         if code != KeyCode::Enter || asked.chosen.is_none() {
+            if code == KeyCode::Enter {
+                self.notice = Some(PICK.to_owned());
+            }
             asked.chosen = choose(code, asked.chosen);
             self.overlay = Some(Overlay::Undo(asked));
             return vec![];
@@ -215,6 +229,28 @@ pub(super) fn diff(theme: &Theme, view: &DiffView, width: usize) -> Vec<Line<'st
     lines
 }
 
+pub(super) fn shown(theme: &Theme, report: &RunReport, width: usize) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    for view in &report.diffs {
+        lines.push(Line::default());
+        let title = output::visible(&view.edit.path);
+        lines.extend(styled(&title, width, theme.muted));
+        lines.extend(diff(theme, view, width));
+    }
+    if report.diffs.len() < report.edits.len() {
+        let text = "Some changes are too long to show here.";
+        lines.extend(styled(text, width, theme.muted));
+    }
+    if let Some(text) = &report.test_output {
+        lines.push(Line::default());
+        lines.push(Line::styled("LAST TEST RUN", theme.muted));
+        for line in text.lines() {
+            lines.extend(styled(&output::visible(line), width, Style::new()));
+        }
+    }
+    lines
+}
+
 pub(super) fn about(chosen: Option<usize>, approval: &ApprovalView, edit: &EditView) -> String {
     let agent = &approval.agent;
     match chosen {
@@ -258,12 +294,15 @@ pub(super) fn undoing(rows: &Rows<'_>, asked: &Undoing) -> Vec<Line<'static>> {
     let theme = rows.theme;
     let mut lines = rows.prose("Undo what this task did to your files?", theme.attention);
     lines.push(Line::default());
+    let left = asked.seen.as_ref().map_or(&[][..], |seen| &seen.left);
+    let kept = |path: &&String| !left.iter().any(|left| left.path == **path);
     let named = [
         ("WILL BE DELETED", &asked.made, theme.error),
         ("GO BACK AS THEY WERE", &asked.changed, theme.accent),
     ];
     for (title, paths, style) in named {
-        if paths.is_empty() {
+        let mut paths = paths.iter().filter(kept).peekable();
+        if paths.peek().is_none() {
             continue;
         }
         lines.push(Line::styled(title, theme.muted));
@@ -272,16 +311,23 @@ pub(super) fn undoing(rows: &Rows<'_>, asked: &Undoing) -> Vec<Line<'static>> {
         }
         lines.push(Line::default());
     }
-    if asked.made.is_empty() && asked.changed.is_empty() {
+    if !left.is_empty() {
+        lines.push(Line::styled("WILL BE LEFT ALONE", theme.muted));
+        for left in left {
+            let text = format!("{}: {}", output::visible(&left.path), left.why);
+            lines.extend(rows.prose(&text, theme.attention));
+        }
+        lines.push(Line::default());
+    }
+    if asked.seen.is_none() {
+        lines.extend(rows.prose("Checking your files...", theme.muted));
+    } else if asked.made.is_empty() && asked.changed.is_empty() {
         lines.extend(rows.prose(
             "Files it made are deleted. Files it changed go back as they were.",
             Style::new(),
         ));
     }
-    lines.extend(rows.prose(
-        "Files you changed afterwards are left alone. There is no redo.",
-        Style::new(),
-    ));
+    lines.extend(rows.prose("There is no redo.", Style::new()));
     lines.push(Line::default());
     lines.extend(either(rows, "Keep the changes", "Undo them", asked.chosen));
     lines

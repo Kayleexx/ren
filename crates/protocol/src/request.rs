@@ -165,6 +165,9 @@ pub enum Request {
     Undo {
         run: RunId,
     },
+    UndoPreview {
+        run: RunId,
+    },
     DeleteTask {
         run: RunId,
     },
@@ -285,7 +288,7 @@ pub enum Response {
     /// The daemon is stopping with this many runs unfinished.
     Stopping(u32),
     Update(Update),
-    Run(RunView),
+    Run(Box<RunView>),
     Kept(Vec<crate::KeptView>),
     Runs(Vec<RunView>),
     Conversation(Vec<MessageView>),

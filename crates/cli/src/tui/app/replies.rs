@@ -322,6 +322,14 @@ impl App {
                 self.failed(&error);
                 vec![]
             }
+            Msg::UndoSeen(run, Ok(view)) => {
+                self.undo_seen(run, view);
+                vec![]
+            }
+            Msg::UndoSeen(_, Err(error)) => {
+                self.failed(&error);
+                vec![]
+            }
             Msg::Undone(Ok(view)) => {
                 let page = match self.overlay.take() {
                     Some(Overlay::Task(page)) => Some(Box::new(page)),

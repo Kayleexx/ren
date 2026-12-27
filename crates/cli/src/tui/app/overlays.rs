@@ -364,6 +364,9 @@ impl App {
             }
             Overlay::Bypass(chosen) => {
                 if key.code != KeyCode::Enter || chosen.is_none() {
+                    if key.code == KeyCode::Enter {
+                        self.notice = Some(changes::PICK.to_owned());
+                    }
                     self.overlay = Some(Overlay::Bypass(changes::choose(key.code, chosen)));
                     return vec![];
                 }

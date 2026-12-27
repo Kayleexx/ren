@@ -42,7 +42,9 @@ pub(super) const SELECT_RUN: &str =
             AND NOT EXISTS (SELECT 1 FROM edits w WHERE w.run_id = r.id AND w.path = u.path
                 AND w.state = 'written')),
         (SELECT view_json FROM task_checks c WHERE c.run_id = r.id AND c.view_json IS NOT NULL
-            ORDER BY c.place DESC LIMIT 1)
+            ORDER BY c.place DESC LIMIT 1),
+        (SELECT json_group_array(command) FROM task_checks WHERE run_id = r.id
+            AND json_extract(ran_json, '$.unrun') IS NULL)
     FROM runs r CROSS JOIN sessions s ON s.id = r.session_id
     CROSS JOIN agents a ON a.id = s.agent_id";
 
@@ -442,6 +444,22 @@ pub(super) fn truncate(text: &mut String, limit: usize) {
     }
 }
 
+fn counted(ran: Vec<String>) -> Vec<String> {
+    let mut seen: Vec<(String, u32)> = Vec::new();
+    for what in ran {
+        match seen.iter_mut().find(|(known, _)| *known == what) {
+            Some((_, times)) => *times += 1,
+            None => seen.push((what, 1)),
+        }
+    }
+    seen.into_iter()
+        .map(|(what, times)| match times {
+            1 => what,
+            times => format!("{what} ({times} times)"),
+        })
+        .collect()
+}
+
 struct RawRun {
     id: String,
     agent: String,
@@ -460,6 +478,7 @@ struct RawRun {
     files: String,
     undone: u32,
     check: Option<String>,
+    ran: String,
 }
 
 fn raw_run(row: &Row<'_>) -> rusqlite::Result<RawRun> {
@@ -481,6 +500,7 @@ fn raw_run(row: &Row<'_>) -> rusqlite::Result<RawRun> {
         files: row.get(14)?,
         undone: row.get(15)?,
         check: row.get(16)?,
+        ran: row.get(17)?,
     })
 }
 
@@ -495,6 +515,7 @@ impl RawRun {
             files: serde_json::from_str(&self.files)?,
             undone: self.undone,
             check: self.check.and_then(|json| serde_json::from_str(&json).ok()),
+            ran: counted(serde_json::from_str(&self.ran)?),
             kept: self
                 .kept
                 .and_then(|word| serde_json::from_value(serde_json::Value::String(word)).ok()),

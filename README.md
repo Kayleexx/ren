@@ -2,7 +2,7 @@
 
 Ren runs AI agents on your own computer. You talk to them in your terminal, and they keep working after you close it.
 
-An agent in Ren is not a single chat. It has a name, a purpose, its own memory and its own history. It can ask other agents for help, work on a big goal for hours, and tell you only when it needs you.
+An agent in Ren is not a single chat. It has a name, a purpose, its own memory and its own history. It can ask other agents for help (they share one budget with it), work on a big goal for hours, and tell you only when it needs you.
 
 Ren is written in Rust. It runs on Linux. It is early software: useful today, and still changing.
 
@@ -187,7 +187,7 @@ Nothing is approved for you unless you choose it. In `/permissions`, **Edit file
 
 Whatever you choose, Ren never edits files outside the project, inside `.git`, or that it recognises as holding passwords or keys. It cannot recognise every one. If a file changed after the agent read it, the change is refused and the agent must read it again.
 
-A finished or stopped task that changed files has an **Undo its changes** button (`alt+z` when the task is open). Ren shows what will change and asks first. Files you changed afterwards are left alone, and Ren tells you which. If a newer task changed the same file, it names that task so you can undo it first.
+A finished or stopped task that changed files has an **Undo its changes** button (`alt+z` when the task is open). Ren shows what will change and asks first. Before you say yes, it lists what will go back and what will be left alone because you changed it. If a newer task changed the same file, it names that task so you can undo it first.
 
 ### Look at past work
 
@@ -198,7 +198,7 @@ Open **Activity** (or press `ctrl+l` from a chat).
 - `alt+u` carries on a task that failed or was stopped.
 - `alt+x` deletes a finished task for good, after asking: what you asked, the answer, its steps and helpers, and notes that came only from it. Ren then makes a new backup without it and removes the older ones. If that fails, Ren tells you and tries again later. Your project files stay as they are. An online model may keep its own copy.
 
-A task ends with one clear line, such as **Answered**, **Finished, not checked**, **Not working yet**, **Stuck**, **Nothing changed**, **Stopped** or **Undone**, with which files changed. Without a test command, Ren does not check that a change works.
+A task ends with one clear line, such as **Answered**, **Finished, not checked**, **Not working yet**, **Stuck**, **Nothing changed**, **Stopped** or **Undone**, with which files changed. Under it, **Ran** lists the commands Ren actually ran for the task, or **Ran nothing**, whatever the answer says. A task's page shows each change and what the last test run printed. Without a test command, Ren does not check that a change works.
 
 ### Memory
 

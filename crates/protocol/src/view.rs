@@ -135,6 +135,8 @@ pub struct RunView {
     pub files: Vec<String>,
     #[serde(default)]
     pub undone: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ran: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,6 +178,13 @@ impl Ending {
 }
 
 impl RunView {
+    pub fn ran_line(&self) -> String {
+        match self.ran.as_slice() {
+            [] => "Ran nothing".to_owned(),
+            ran => format!("Ran: {}", ran.join(", ")),
+        }
+    }
+
     pub const fn ending(&self) -> Option<Ending> {
         let checked = match &self.check {
             Some(check) => Some(check.result),
@@ -285,7 +294,7 @@ pub enum Update {
         reason: String,
     },
     Finished {
-        run: RunView,
+        run: Box<RunView>,
     },
 }
 
@@ -542,4 +551,8 @@ pub struct RunReport {
     pub edits: Vec<EditView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub incomplete: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diffs: Vec<DiffView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_output: Option<String>,
 }

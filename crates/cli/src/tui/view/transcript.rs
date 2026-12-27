@@ -1,5 +1,4 @@
 use super::{CAT, company, duration, pad_top};
-use crate::output;
 use crate::tui::app::{Anchor, App, elapsed};
 use crate::tui::markdown::Block as Part;
 use crate::tui::tasks::{NOT_FINISHED, Told, told};
@@ -223,12 +222,7 @@ pub(super) fn conversation(
                 let status = format!("{}{clock}", waiting.unwrap_or(doing));
                 push(&mut lines, &status, "  ", theme.muted);
             }
-            RunState::Completed => {
-                let changed = run.is_some_and(|run| run.changed > 0);
-                if let Some(told) = output::false_claim(&message.content, changed) {
-                    push(&mut lines, told, "  ! ", theme.attention);
-                }
-            }
+            RunState::Completed => {}
         }
         if message.report.is_none() {
             lines.extend(attention::tree(app, theme, message.run, width));

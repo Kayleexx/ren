@@ -142,6 +142,8 @@ fn download(name: &str, fit: Fit, recommended: bool) -> Download {
 fn report(run: protocol::RunView) -> Box<protocol::RunReport> {
     Box::new(protocol::RunReport {
         incomplete: None,
+        diffs: Vec::new(),
+        test_output: None,
         edits: Vec::new(),
         kept: None,
         redone: 0,
@@ -175,6 +177,7 @@ fn task(n: u128, agent: &str, status: RunState) -> Result<protocol::RunView, &'s
         changed: 0,
         files: Vec::new(),
         undone: 0,
+        ran: Vec::new(),
         repaired: false,
         unmet: false,
         outdated: false,

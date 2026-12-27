@@ -489,7 +489,7 @@ impl Runtime {
                     .map_err(storage_error)?;
                 self.settle().await?;
                 self.inner.hub.finish(view.clone());
-                Response::Run(view)
+                Response::Run(Box::new(view))
             }
             Request::Keep { run, on } => {
                 let view = store
@@ -499,7 +499,7 @@ impl Runtime {
                     })
                     .await
                     .map_err(storage_error)?;
-                Response::Run(view)
+                Response::Run(Box::new(view))
             }
             Request::Diff { operation } => Response::Diff(Box::new(
                 store
@@ -508,6 +508,7 @@ impl Runtime {
                     .map_err(storage_error)?,
             )),
             Request::Undo { run } => Response::Undone(self.undo(run).await?),
+            Request::UndoPreview { run } => Response::Undone(self.undo_preview(run).await?),
             Request::DeleteTask { run } => Response::Forgotten(
                 self.inner
                     .erase(move |db| db.delete_task(run))
@@ -552,7 +553,7 @@ impl Runtime {
                     .await
                     .map_err(storage_error)?;
                 self.inner.asked(agent);
-                Response::Run(view)
+                Response::Run(Box::new(view))
             }
             Request::ListRuns { workspace, limit } => {
                 let mut runs = store

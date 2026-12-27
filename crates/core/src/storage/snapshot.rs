@@ -428,7 +428,7 @@ impl Database {
                         park(tx, execution, WaitReason::Input)?;
                         Ok(Begin::Ended)
                     }
-                    budget::Scope::Run(_) => Ok(Begin::Stopped(limit.reason())),
+                    budget::Scope::Tree(_) => Ok(Begin::Stopped(limit.reason())),
                 };
             }
             if coordinating {

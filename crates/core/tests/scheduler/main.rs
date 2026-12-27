@@ -38,6 +38,7 @@ mod learning;
 mod models;
 mod objectives;
 mod outages;
+mod planted;
 mod replies;
 mod stalls;
 
@@ -182,14 +183,7 @@ impl Client {
     }
 
     async fn allow_delegation(&self, agent: &str) -> TestResult {
-        self.call(Request::SetPermission {
-            workspace: self.workspace,
-            agent: AgentName::try_from(agent.to_owned())?,
-            tool: "delegate".to_owned(),
-            permission: Permission::Allow,
-        })
-        .await?;
-        Ok(())
+        self.permit(agent, "delegate", Permission::Allow).await
     }
 
     async fn permit(&self, agent: &str, tool: &str, permission: Permission) -> TestResult {

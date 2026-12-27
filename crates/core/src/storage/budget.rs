@@ -82,13 +82,13 @@ impl Limit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Scope {
     Objective(RunId),
-    Run(RunId),
+    Tree(RunId),
 }
 
 impl Scope {
     pub(super) const fn root(self) -> RunId {
         match self {
-            Self::Objective(run) | Self::Run(run) => run,
+            Self::Objective(run) | Self::Tree(run) => run,
         }
     }
 }
@@ -136,7 +136,7 @@ pub(super) fn scope(tx: &Tx<'_>, run: RunId) -> Result<Scope, StorageError> {
     Ok(if objective {
         Scope::Objective(root)
     } else {
-        Scope::Run(run)
+        Scope::Tree(root)
     })
 }
 
@@ -168,13 +168,8 @@ pub(super) fn limits(tx: &Tx<'_>, scope: Scope) -> Result<Limits, StorageError> 
 }
 
 pub(super) fn spent(tx: &Tx<'_>, scope: Scope) -> Result<Spent, StorageError> {
-    let scoped = match scope {
-        Scope::Objective(_) => {
-            "WITH RECURSIVE scoped (id) AS (SELECT ?1
-                 UNION ALL SELECT r.id FROM runs r JOIN scoped s ON r.parent_run = s.id)"
-        }
-        Scope::Run(_) => "WITH scoped (id) AS (SELECT ?1)",
-    };
+    let scoped = "WITH RECURSIVE scoped (id) AS (SELECT ?1
+         UNION ALL SELECT r.id FROM runs r JOIN scoped s ON r.parent_run = s.id)";
     let root = scope.root().to_string();
     let from = "FROM scoped CROSS JOIN tasks t ON t.run_id = scoped.id
              CROSS JOIN attempts a ON a.task_id = t.id
@@ -447,7 +442,7 @@ pub(super) fn halt(
             )?;
             super::delegate::park(tx, execution, protocol::state::WaitReason::Input)
         }
-        Scope::Run(run) => give_up(tx, run, why, detail),
+        Scope::Tree(_) => give_up(tx, execution.run, why, detail),
     }
 }
 

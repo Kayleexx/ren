@@ -146,7 +146,9 @@ impl Hub {
 
     pub(crate) fn finish(&self, view: RunView) {
         if let Some(updates) = self.lock().remove(&view.id).and_then(|live| live.updates) {
-            let _ = updates.send(Update::Finished { run: view });
+            let _ = updates.send(Update::Finished {
+                run: Box::new(view),
+            });
         }
     }
 

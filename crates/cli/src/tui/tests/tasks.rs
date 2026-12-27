@@ -16,6 +16,7 @@ fn history_opens_a_finished_task_and_status_is_a_screen() -> TestResult {
         changed: 0,
         files: Vec::new(),
         undone: 0,
+        ran: Vec::new(),
         repaired: false,
         unmet: false,
         unshown: false,
@@ -272,6 +273,8 @@ fn a_repair_is_shown_from_the_record_and_a_redone_helper_is_listed_once() -> Tes
     };
     let report = protocol::RunReport {
         incomplete: None,
+        diffs: Vec::new(),
+        test_output: None,
         edits: Vec::new(),
         kept: None,
         run: parent,
@@ -393,6 +396,7 @@ fn the_task_list_says_which_work_was_redone_or_has_gone_stale() -> TestResult {
         changed: 0,
         files: Vec::new(),
         undone: 0,
+        ran: Vec::new(),
         repaired,
         unmet: false,
         unshown: false,
@@ -428,6 +432,7 @@ fn a_task_page_passes_the_everyday_keys_through() -> TestResult {
         changed: 0,
         files: Vec::new(),
         undone: 0,
+        ran: Vec::new(),
         repaired: false,
         unmet: false,
         unshown: false,
@@ -559,7 +564,7 @@ fn each_answer_offers_to_be_kept_and_one_key_redoes_a_changed_one() -> TestResul
 }
 
 #[test]
-fn a_goal_not_all_done_and_a_claim_that_nothing_backs_are_named() -> TestResult {
+fn a_goal_not_all_done_is_named_and_what_ran_is_said() -> TestResult {
     let mut app = app()?;
     let mut goal = task(1, "main", RunState::Completed)?;
     for unmet in [true, false] {
@@ -575,12 +580,11 @@ fn a_goal_not_all_done_and_a_claim_that_nothing_backs_are_named() -> TestResult 
         assert_eq!(shown.contains("stuck"), unmet, "{shown}");
     }
     app.overlay = None;
-    for (answer, noticed) in [("All tests passed.", true), ("Hello.", false)] {
-        answered(&mut app, &[answer]);
-        let shown = screen(&app, 100, 30)?;
-        assert!(shown.contains(answer), "{shown}");
-        assert_eq!(shown.contains("ran nothing itself"), noticed, "{shown}");
-    }
+    app.runs = vec![task(0, "main", RunState::Completed)?];
+    answered(&mut app, &["All tests passed."]);
+    let shown = screen(&app, 100, 30)?;
+    assert!(shown.contains("All tests passed."), "{shown}");
+    assert!(shown.contains("Ran nothing"), "{shown}");
     Ok(())
 }
 
@@ -627,7 +631,7 @@ fn a_task_page_keeps_the_warnings_the_chat_shows() -> TestResult {
     for (run, wanted) in [
         (
             run.clone(),
-            &["ran nothing itself", "`make test` ran no tests"][..],
+            &["Ran nothing", "`make test` ran no tests"][..],
         ),
         (failed, &["did not finish", "`make test` ran no tests"][..]),
     ] {
@@ -639,7 +643,7 @@ fn a_task_page_keeps_the_warnings_the_chat_shows() -> TestResult {
         });
         press(&mut app, KeyCode::Enter);
         app.update(Msg::Opened(Ok(report(run))));
-        let shown = screen(&app, 110, 40)?;
+        let shown = screen(&app, 160, 40)?;
         for text in wanted {
             assert!(shown.contains(text), "{text}\n{shown}");
         }

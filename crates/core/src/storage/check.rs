@@ -28,6 +28,8 @@ pub(crate) struct Due {
     pub written: i64,
 }
 
+const SHOWN_OUTPUT: usize = 16 * 1024;
+
 fn approved(tx: &Tx<'_>, run: RunId) -> Result<Option<String>, StorageError> {
     Ok(tx
         .query_row(APPROVED, [run.to_string()], |row| row.get(0))
@@ -72,6 +74,24 @@ pub(super) fn feedback(tx: &Tx<'_>, run: RunId) -> Result<Vec<(i64, String)>, St
 }
 
 impl Database {
+    pub(super) fn test_output(&self, run: RunId) -> Result<Option<String>, StorageError> {
+        let output: Option<Option<String>> = self
+            .connection
+            .prepare_cached(
+                "SELECT json_extract(ran_json, '$.output') FROM task_checks
+                 WHERE run_id = ?1 AND view_json IS NOT NULL ORDER BY place DESC LIMIT 1",
+            )?
+            .query_row([run.to_string()], |row| row.get(0))
+            .optional()?;
+        Ok(output
+            .flatten()
+            .filter(|output| !output.trim().is_empty())
+            .map(|output| {
+                let from = output.len().saturating_sub(SHOWN_OUTPUT);
+                output[output.ceil_char_boundary(from)..].to_owned()
+            }))
+    }
+
     pub fn set_test_command(
         &mut self,
         workspace: WorkspaceId,

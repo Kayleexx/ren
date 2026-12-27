@@ -595,7 +595,7 @@ pub(crate) async fn follow(
                 return Ok(match run.status {
                     RunState::Completed => {
                         let ending = run.ending();
-                        let result = run.result.unwrap_or_default();
+                        let result = run.result.clone().unwrap_or_default();
                         if !context.cli.json {
                             if live && streamed == result {
                                 println!();
@@ -605,9 +605,7 @@ pub(crate) async fn follow(
                             if live {
                                 eprintln!("— accepted —");
                             }
-                            if let Some(told) = output::false_claim(&result, run.changed > 0) {
-                                eprintln!("{told}");
-                            }
+                            eprintln!("{}", output::clean(&run.ran_line()));
                             if let Some(check) = &run.check {
                                 eprintln!("{}", output::clean(&check.said));
                                 if !check.tests_changed.is_empty() {

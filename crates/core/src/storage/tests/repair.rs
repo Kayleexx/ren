@@ -697,7 +697,7 @@ fn a_call_without_reported_usage_counts_as_unknown_and_still_fills_the_budget() 
     assert_eq!((spent.model_calls, spent.unreported_calls), (1, 1));
     assert_eq!(spent.tokens, 0);
     let budget =
-        db.write(|tx| super::super::budget::spent(tx, super::super::budget::Scope::Run(run)))?;
+        db.write(|tx| super::super::budget::spent(tx, super::super::budget::Scope::Tree(run)))?;
     assert!(budget.tokens >= 400);
     Ok(())
 }
