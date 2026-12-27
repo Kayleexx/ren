@@ -4,6 +4,7 @@
 mod activity;
 mod agents;
 mod attach;
+pub mod backup;
 mod browse;
 mod budget;
 mod claim;
@@ -131,6 +132,20 @@ pub enum StorageError {
 }
 
 impl StorageError {
+    pub fn is_damage(&self) -> bool {
+        use rusqlite::ffi::ErrorCode::{DatabaseCorrupt, NotADatabase};
+        match self {
+            Self::Corrupt(_) => true,
+            Self::Sqlite(error) => {
+                matches!(
+                    error.sqlite_error_code(),
+                    Some(DatabaseCorrupt | NotADatabase)
+                )
+            }
+            _ => false,
+        }
+    }
+
     fn rejected(kind: ErrorKind, message: impl Into<String>) -> Self {
         Self::Rejected {
             kind,
@@ -152,6 +167,7 @@ pub struct Database {
     repair: Repair,
     graph_steps: Arc<AtomicI32>,
     learning: std::collections::HashMap<protocol::SessionId, learn::Part>,
+    erasures: u64,
 }
 
 /// One `BEGIN IMMEDIATE` transaction with the identifier and time sources.
@@ -211,7 +227,8 @@ impl Database {
         let mut connection = Connection::open(&path)?;
         connection.busy_timeout(BUSY_TIMEOUT)?;
         // Classify before any pragma that would modify a file belonging to something else.
-        let version = migrate::version(&connection)?;
+        let version = backup::sound(&path, &connection)?;
+        backup::clear(&path)?;
         if version > 0 && version < SCHEMA_VERSION {
             keep_copy(&connection, &path, version)?;
         }
@@ -236,6 +253,7 @@ impl Database {
             repair: Repair::default(),
             graph_steps,
             learning: std::collections::HashMap::new(),
+            erasures: 0,
         };
         database.review_untrusted()?;
         database.erase_forgotten_from_copies()?;
@@ -261,11 +279,7 @@ impl Database {
         }
         let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         connection.busy_timeout(BUSY_TIMEOUT)?;
-        let version = migrate::version(&connection)?;
-        let check: String = connection.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
-        if check != "ok" {
-            return Err(StorageError::Corrupt(check));
-        }
+        let version = backup::sound(path, &connection)?;
         Ok(if version == SCHEMA_VERSION {
             Inspection::Current
         } else {
@@ -318,34 +332,52 @@ fn copies(path: &Path) -> Vec<PathBuf> {
     };
     entries
         .flatten()
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with(COPIES))
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            (name.starts_with(COPIES) && name != "before-schema-unfinished")
+                || name.starts_with(backup::BACKUPS)
+        })
         .map(|entry| entry.path())
         .collect()
 }
 
-fn keep_copy(connection: &Connection, path: &Path, version: u32) -> Result<(), StorageError> {
-    let copy = path.with_file_name(format!("{COPIES}{SCHEMA_VERSION}-was-{version}.db"));
-    let unfinished = path.with_file_name(format!("{COPIES}unfinished"));
-    match std::fs::remove_file(&unfinished) {
-        Err(source) if source.kind() != std::io::ErrorKind::NotFound => {
-            return Err(StorageError::File {
-                path: unfinished,
-                source,
-            });
+fn file_error(path: &Path) -> impl FnOnce(io::Error) -> StorageError {
+    let path = path.to_owned();
+    move |source| StorageError::File { path, source }
+}
+
+fn copy_into(connection: &Connection, unfinished: &Path) -> Result<(), StorageError> {
+    match std::fs::remove_file(unfinished) {
+        Err(source) if source.kind() != io::ErrorKind::NotFound => {
+            return Err(file_error(unfinished)(source));
         }
         _ => {}
     }
-    create_private(&unfinished)?;
+    create_private(unfinished)?;
     connection.execute("VACUUM INTO ?1", [unfinished.to_string_lossy()])?;
-    std::fs::rename(&unfinished, &copy).map_err(|source| StorageError::File { path: copy, source })
+    std::fs::File::open(unfinished)
+        .and_then(|file| file.sync_all())
+        .map_err(file_error(unfinished))
+}
+
+fn settle_name(from: &Path, to: &Path) -> Result<(), StorageError> {
+    std::fs::rename(from, to)
+        .and_then(|()| std::fs::File::open(to.parent().unwrap_or(Path::new("."))))
+        .and_then(|folder| folder.sync_all())
+        .map_err(file_error(to))
+}
+
+fn keep_copy(connection: &Connection, path: &Path, version: u32) -> Result<(), StorageError> {
+    let unfinished = path.with_file_name(format!("{COPIES}unfinished"));
+    copy_into(connection, &unfinished)?;
+    let copy = format!("{COPIES}{SCHEMA_VERSION}-was-{version}.db");
+    settle_name(&unfinished, &path.with_file_name(copy))
 }
 
 /// SQLite gives its WAL and shared-memory files the same mode as the database.
 fn create_private(path: &Path) -> Result<(), StorageError> {
-    let file = |source| StorageError::File {
-        path: path.to_owned(),
-        source,
-    };
+    let file = |source| file_error(path)(source);
     OpenOptions::new()
         .write(true)
         .create(true)

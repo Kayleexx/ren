@@ -964,7 +964,7 @@ def main():
         for journey in [
             plain_start, switching, mentions, delegation, permissions, file_changes, concurrency, command_line, goal_change_and_needs_you, connections,
             memory_lifecycle, temporal_evidence, sharing_and_revocation, long_input_arrives_without_another_key, creatures_and_editing,
-            greeting_name, paging_names_and_periods, learning_queue, zero_inference, onboarding, unreachable_model_and_recovery, mouse_navigation,
+            greeting_name, paging_names_and_periods, learning_queue, zero_inference, onboarding, unreachable_model_and_recovery, damaged_database, mouse_navigation,
             journal_and_permissions, graph_by_mouse, private_notes_stay_out_of_other_views,
             deleting_a_task, asking_before_spending_or_sharing, graph_lag_and_recovery,
             graph_dependent_repair,

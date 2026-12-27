@@ -10,7 +10,7 @@ use crate::{
     model::{AnthropicModel, ChatGptModel, ClaudeCodeModel, OpenAiModel, Provider},
     resource::Admission,
     secret::Secret,
-    storage::{Database, Execution, LEASE, Next, StorageError},
+    storage::{Database, Execution, LEASE, Next, StorageError, backup},
     tool::Sandbox,
 };
 use protocol::{AgentId, ModelSettings, RunId, ServerKind, Update, state::RunState};
@@ -27,6 +27,8 @@ use tokio::{sync::Notify, time};
 const CLOCK: Duration = Duration::from_millis(500);
 const REPLY_SAVED_EVERY: Duration = Duration::from_secs(1);
 const FAILURE_PAUSE: Duration = Duration::from_secs(2);
+const BACKUP_RETRY: Duration = Duration::from_secs(60 * 60);
+const SETTLED_IN: Duration = Duration::from_secs(60);
 
 pub(crate) struct Connected {
     pub provider: Provider,
@@ -264,6 +266,45 @@ impl Inner {
                 () = time::sleep(REPLY_SAVED_EVERY) => {}
             }
         }
+    }
+
+    pub(crate) async fn keep_backups(self: Arc<Self>) {
+        let path = self.data_dir.join("ren.db");
+        let mut changes = self.store.changes();
+        loop {
+            let wait = backup::wait(&path).max(SETTLED_IN);
+            tokio::select! {
+                () = self.shutdown.cancelled() => return,
+                () = time::sleep(wait) => {}
+            }
+            tokio::select! {
+                () = self.shutdown.cancelled() => return,
+                changed = changes.changed() => if changed.is_err() { return },
+            }
+            changes.borrow_and_update();
+            if let Err(error) = self.back_up(&path).await {
+                tracing::warn!(%error, "could not back up the database");
+                tokio::select! {
+                    () = self.shutdown.cancelled() => return,
+                    () = time::sleep(BACKUP_RETRY) => changes.mark_changed(),
+                }
+            }
+        }
+    }
+
+    pub(crate) async fn back_up(&self, path: &std::path::Path) -> Result<bool, StorageError> {
+        if !backup::fits(path) {
+            tracing::warn!("no backup was made: the disk is almost full");
+            return Ok(false);
+        }
+        let erasures = self.store.call(|db| Ok(db.erasures())).await?;
+        let place = path.to_owned();
+        let taken = tokio::task::spawn_blocking(move || backup::take(&place))
+            .await
+            .map_err(|_| StorageError::Closed)??;
+        self.store
+            .call(move |db| db.keep_backup(&taken, erasures))
+            .await
     }
 
     /// Brings memory in line with storage after a change: stops what ended, tells followers what

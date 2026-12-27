@@ -271,3 +271,40 @@ def unreachable_model_and_recovery():
         assert again.returncode == 2 and "set up" in (again.stderr + again.stdout).lower(), (again.returncode, again.stderr, again.stdout)
         ren("settings", "--script", str(base / "script.json"), "--no-verify")
         assert "plain mock reply" in ren("run", "main", "hello")
+
+
+def damaged_database():
+    with Fresh() as fresh:
+        ren("settings", "--script", str(base / "script.json"), "--no-verify")
+        ren("run", "main", "alpha-question")
+        ren("shutdown")
+        saved = fresh.base / "data" / "ren.db"
+        database = sqlite3.connect(saved)
+        copy = saved.with_name(f"backup-{int(time.time())}.db")
+        database.execute("VACUUM INTO ?", (str(copy),))
+        database.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        database.close()
+        copy.chmod(0o600)
+        ren("run", "main", "beta-question")
+        ren("shutdown")
+        sqlite3.connect(saved).execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        with saved.open("r+b") as file:
+            for page in range(1, saved.stat().st_size // 4096):
+                file.seek(page * 4096)
+                file.write(b"\xa5" * 512)
+        broken = saved.read_bytes()
+        refused = subprocess.run([ren_bin, "work"], cwd=work, env=env, capture_output=True, text=True, timeout=30)
+        assert refused.returncode == 1 and "bring back the copy from" in refused.stderr, (refused.returncode, refused.stderr)
+        for answer, text in (("n", "Nothing was changed."), ("y", "alpha-question")):
+            tmux("kill-session", "-t", "e", missing_ok=True)
+            tmux("new-session", "-d", "-s", "e", "-x", "130", "-y", "40", "-c", str(work), "sh")
+            keys(str(ren_bin), "Enter")
+            shows("Bring that copy back? [y/N]")
+            keys(answer, "Enter")
+            shows(text)
+            if answer == "n":
+                assert saved.read_bytes() == broken, "saying no changed the damaged file"
+        assert "beta-question" not in screen()
+        detach()
+        kept = list(saved.parent.glob("damaged-*.db"))
+        assert len(kept) == 1 and kept[0].read_bytes() == broken, kept

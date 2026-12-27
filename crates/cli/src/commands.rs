@@ -2,7 +2,7 @@
 
 use crate::{
     Cli, Command, Outcome,
-    client::{Client, ClientError, expect_reply, new_request_id},
+    client::{Client, ClientError, expect_reply, new_request_id, taken},
     control, doctor, memory, output, settings, tui,
 };
 use clap::CommandFactory;
@@ -26,6 +26,48 @@ impl Context {
     /// Whether a person can answer questions.
     pub(crate) fn interactive(&self) -> bool {
         !self.cli.json && io::stdin().is_terminal() && io::stdout().is_terminal()
+    }
+
+    pub(crate) async fn ready(&self) -> Result<(), ClientError> {
+        loop {
+            let damage = match self.client.ensure_daemon().await {
+                Err(ClientError::Damaged(damage)) if self.interactive() => damage,
+                other => return other,
+            };
+            println!("Ren's saved data is damaged, so Ren cannot open it.");
+            match &damage.copy {
+                Some(copy) => {
+                    println!("There is a good copy from {}.", taken(copy));
+                    println!(
+                        "Work done after that would be missing. Your project files stay as they are."
+                    );
+                    print!("Bring that copy back? [y/N] ");
+                }
+                None => {
+                    println!("There is no good copy to bring back.");
+                    print!("Start fresh? Your project files stay as they are. [y/N] ");
+                }
+            }
+            io::stdout().flush()?;
+            let mut answer = String::new();
+            io::stdin().lock().read_line(&mut answer)?;
+            if !matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
+                println!("Nothing was changed.");
+                return Err(ClientError::Damaged(damage));
+            }
+            if let Some(restored) = self.client.restore(&damage)? {
+                println!(
+                    "Done. The damaged file is kept as {}",
+                    restored.damaged.display()
+                );
+                if restored.stopped > 0 {
+                    println!(
+                        "{} unfinished task(s) from then are stopped; open one in /activity to continue it.",
+                        restored.stopped
+                    );
+                }
+            }
+        }
     }
 
     pub(crate) fn directory(&self) -> Result<std::path::PathBuf, ClientError> {
@@ -138,7 +180,7 @@ async fn run(cli: Cli) -> Result<u8, ClientError> {
             _ => "this needs a terminal; use `ren run <agent> <task>` in scripts",
         }));
     }
-    context.client.ensure_daemon().await?;
+    context.ready().await?;
 
     match command {
         None => {
@@ -449,7 +491,7 @@ async fn submit(
     let accepted = match context.client.call_as(id, request.clone()).await {
         // The acknowledgment may have been lost; the same id cannot create a second run.
         Err(ClientError::Io(_) | ClientError::Timeout | ClientError::Protocol(_)) => {
-            context.client.ensure_daemon().await?;
+            context.ready().await?;
             context.client.call_as(id, request).await
         }
         other => other,

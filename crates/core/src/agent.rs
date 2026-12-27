@@ -160,6 +160,10 @@ impl Runtime {
             .inner
             .tasks
             .spawn(Arc::clone(&runtime.inner).reply_saver());
+        runtime
+            .inner
+            .tasks
+            .spawn(Arc::clone(&runtime.inner).keep_backups());
         Ok(runtime)
     }
 

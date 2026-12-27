@@ -60,6 +60,23 @@ fn erase(
     if !has(&connection, "memories")? {
         return Ok(());
     }
+    let any = |query: &str, ids: &[String]| -> Result<bool, rusqlite::Error> {
+        let mut statement = connection.prepare(query)?;
+        for id in ids {
+            if statement.exists([id])? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    if !any(
+        "SELECT 1 FROM memories WHERE id = ?1 AND status != 'forgotten'",
+        notes,
+    )? && !any("SELECT 1 FROM runs WHERE id = ?1", deleted)?
+        && !any("SELECT 1 FROM runs WHERE id = ?1 AND withheld = 0", runs)?
+    {
+        return Ok(());
+    }
     let transaction = connection.transaction()?;
     transaction.execute(
         "INSERT INTO memory_text (memory_text, rank) VALUES ('secure-delete', 1)",
@@ -101,6 +118,10 @@ impl Database {
         self.connection.execute_batch("VACUUM")?;
         self.connection
             .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        self.erasures += 1;
+        if let Some(path) = self.connection.path() {
+            Self::erase_damaged(std::path::Path::new(path))?;
+        }
         self.erase_forgotten_from_copies()?;
         Ok(changed)
     }

@@ -8,6 +8,7 @@ use protocol::{
 use runtime::{
     id::{IdSource, SystemIds},
     paths::{DataDir, PathError},
+    storage::backup::{self, Damage, Restored, Saved},
 };
 use std::{
     io,
@@ -26,6 +27,7 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Verification may load a large model.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(420);
 const START_TIMEOUT: Duration = Duration::from_secs(10);
+const CHECK_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ClientError {
@@ -43,8 +45,23 @@ pub(crate) enum ClientError {
     Unexpected,
     #[error("rend did not start{reason}; see {log}")]
     Start { log: PathBuf, reason: String },
+    #[error("{}", damaged(.0))]
+    Damaged(Box<Damage>),
     #[error(transparent)]
     Path(#[from] PathError),
+}
+
+fn damaged(damage: &Damage) -> String {
+    let next = match &damage.copy {
+        Some(copy) => format!("bring back the copy from {}", taken(copy)),
+        None => "start fresh; there is no good copy".to_owned(),
+    };
+    format!("Ren's saved data is damaged. Run `ren` in a terminal to {next}")
+}
+
+pub(crate) fn taken(copy: &Saved) -> String {
+    let at = i64::try_from(copy.taken).unwrap_or(i64::MAX);
+    crate::when::show(at.saturating_mul(1000), &crate::when::zone())
 }
 
 impl ClientError {
@@ -53,6 +70,7 @@ impl ClientError {
             Self::Refused(body) => body.kind.category(),
             Self::Protocol(_) | Self::Unexpected => ErrorCategory::Protocol,
             Self::Path(_) => ErrorCategory::Config,
+            Self::Damaged(_) => ErrorCategory::Storage,
             Self::NotRunning | Self::Io(_) | Self::Timeout | Self::Start { .. } => {
                 ErrorCategory::DaemonUnavailable
             }
@@ -152,9 +170,11 @@ impl Client {
         let log = self.directory.log_path();
         let earlier = std::fs::metadata(&log).map_or(0, |m| m.len());
         let mut child = command.spawn()?;
-        let deadline = Instant::now() + START_TIMEOUT;
+        let started = Instant::now();
         let mut exited = None;
-        while Instant::now() < deadline {
+        while started.elapsed() < START_TIMEOUT
+            || (exited.is_none() && started.elapsed() < CHECK_TIMEOUT)
+        {
             if self.connect().await.is_ok() {
                 if first {
                     eprintln!(
@@ -172,11 +192,24 @@ impl Client {
             }
             sleep(Duration::from_millis(25)).await;
         }
+        if let Some(damage) = backup::damage(&self.directory.database_path()) {
+            return Err(ClientError::Damaged(Box::new(damage)));
+        }
         let said = std::fs::read(&log).unwrap_or_default();
         let new = usize::try_from(earlier).ok().and_then(|at| said.get(at..));
         Err(ClientError::Start {
             reason: reason(&String::from_utf8_lossy(new.unwrap_or_default())),
             log,
+        })
+    }
+
+    pub(crate) fn restore(&self, damage: &Damage) -> Result<Option<Restored>, ClientError> {
+        let lock = self.directory.clone().lock()?;
+        backup::restore(&lock, damage).map_err(|error| {
+            ClientError::Refused(ErrorBody {
+                kind: protocol::ErrorKind::Storage,
+                message: error.to_string(),
+            })
         })
     }
 
