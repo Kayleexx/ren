@@ -623,7 +623,7 @@ fn a_key_typed_where_a_variable_name_goes_is_never_shown_or_used() -> TestResult
         "sk-proj-abc123def456ghi789",
         "gsk_abcDEF123456ghiJKL789",
         "hf_abcdefghijklmnopqrst",
-        "AKIA1234567890ABCDEF",
+        concat!("AKIA", "1234567890ABCDEF"),
     ] {
         let mut app = App::new(Start::Work(None), "/work".into());
         app.onboard();

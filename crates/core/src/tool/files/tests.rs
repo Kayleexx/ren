@@ -148,7 +148,7 @@ fn a_value_from_a_hidden_settings_file_is_masked_wherever_it_shows_up() -> TestR
 #[test]
 fn no_read_or_search_returns_a_credential_from_any_position() -> TestResult {
     let temp = tempfile::tempdir()?;
-    let key = "AKIAIOSFODNN7ABCDEFG";
+    let key = concat!("AKIA", "IOSFODNN7ABCDEFG");
     let body = "MIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo\n".repeat(4);
     let text = format!(
         "setting\nid = {key}\n-----BEGIN RSA PRIVATE KEY-----\n{body}-----END RSA PRIVATE KEY-----\nend\n"

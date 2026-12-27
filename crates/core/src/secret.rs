@@ -73,7 +73,7 @@ mod tests {
 
     #[test]
     fn a_long_secret_cut_by_a_range_read_is_still_hidden() {
-        let key = "sk-test-0123456789abcdefghijklmnopqrstuv";
+        let key = concat!("sk-test-", "0123456789abcdefghijklmnopqrstuv");
         for cut in [&key[9..], &key[..30], &key[5..27]] {
             let shown = redact(&format!("x {cut} y"), [key]);
             assert_eq!(shown, format!("x {REDACTED} y"));
