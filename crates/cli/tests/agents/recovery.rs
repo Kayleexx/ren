@@ -402,6 +402,9 @@ fn an_apply_cut_off_by_a_crash_finishes_every_file() -> TestResult {
         let run = finished["run"]["id"].as_str().ok_or("no task")?.to_owned();
         assert_eq!(finished["run"]["draft"], "open", "{finished}");
         assert!(!ren.work().join("other.txt").exists());
+        let told = ren.command(&["inspect", &run]).output()?.stdout;
+        let told = String::from_utf8(told)?;
+        assert!(told.contains("not in your files yet"), "{told}");
         ren.ok(&["shutdown"])?;
         let cut = ren
             .command(&["apply", &run])

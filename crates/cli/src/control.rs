@@ -129,6 +129,16 @@ pub(crate) async fn inspect(context: &Context, run: String) -> Result<(), Client
             println!("{at:>6} {mark} {line}");
         }
     }
+    let id = report.run.id;
+    match report.run.draft {
+        Some(protocol::DraftState::Open) => println!(
+            "not in your files yet: `ren apply {id}` writes these changes, \
+             `ren discard {id}` drops them"
+        ),
+        Some(protocol::DraftState::Discarded) => println!("these changes were discarded"),
+        Some(protocol::DraftState::Undone) => println!("these changes were undone"),
+        Some(protocol::DraftState::Applied) | None => {}
+    }
     if let Some(text) = &report.test_output {
         println!("last test run:\n{}", output::clean(text));
     }
