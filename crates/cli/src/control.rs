@@ -122,14 +122,27 @@ pub(crate) async fn inspect(context: &Context, run: String) -> Result<(), Client
         println!("  {:<16} {}", step.status, output::line(&step.label, 100));
     }
     println!("{}", output::clean(&report.run.ran_line()));
-    for view in &report.diffs {
-        println!("changed {}:", output::visible(&view.edit.path));
-        for (at, mark, line) in output::diff_rows(view) {
-            let at = at.map_or_else(String::new, |at| at.to_string());
-            println!("{at:>6} {mark} {line}");
+    let id = report.run.id;
+    if report.run.draft == Some(protocol::DraftState::Open) {
+        let reply = context.client.call(Request::Draft { run: id }).await;
+        for file in expect_reply!(reply, Draft)?.files {
+            println!("changed {}:", output::visible(&file.path));
+            if let Some(why) = file.conflict {
+                println!("  conflict: {why}");
+            }
+            for line in file.diff.lines() {
+                println!("  {}", output::visible(line));
+            }
+        }
+    } else {
+        for view in &report.diffs {
+            println!("changed {}:", output::visible(&view.edit.path));
+            for (at, mark, line) in output::diff_rows(view) {
+                let at = at.map_or_else(String::new, |at| at.to_string());
+                println!("{at:>6} {mark} {line}");
+            }
         }
     }
-    let id = report.run.id;
     match report.run.draft {
         Some(protocol::DraftState::Open) => println!(
             "not in your files yet: `ren apply {id}` writes these changes, \

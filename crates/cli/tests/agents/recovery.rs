@@ -426,3 +426,39 @@ fn an_apply_cut_off_by_a_crash_finishes_every_file() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn inspect_shows_everything_apply_would_write() -> TestResult {
+    let step = |id: &str, name: &str, arguments: Value| {
+        json!({ "response": { "finish_reason": "tool_calls",
+            "tool_calls": [{ "id": id, "name": name, "arguments": arguments }] } })
+    };
+    let ren = Ren::new()?;
+    let script = ren.temp.path().join("script.json");
+    let edit = json!({ "path": "note.txt", "old": "one", "new": "two" });
+    let make = json!({ "path": "other.txt", "content": "new\n" });
+    fs::write(
+        &script,
+        json!([
+            { "role": "tool", "contains": "created other.txt", "reply":
+                { "response": { "content": "done", "finish_reason": "stop" } } },
+            { "role": "tool", "contains": "changed note.txt", "reply":
+                { "response": { "content": "done", "finish_reason": "stop" } } },
+            { "role": "tool", "contains": "one", "reply": step("e1", "edit_file", edit) },
+            { "role": "user", "contains": "add a file", "reply": step("e2", "create_file", make) },
+            { "role": "user", "reply": step("r1", "read_file", json!({ "path": "note.txt" })) }
+        ])
+        .to_string(),
+    )?;
+    fs::write(ren.work().join("note.txt"), "one\nstays\n")?;
+    let script = script.to_str().ok_or("path")?.to_owned();
+    ren.ok(&["settings", "--script", &script, "--no-verify"])?;
+    ren.json(&["--json", "run", "main", "change it"])?;
+    let finished = ren.json(&["--json", "run", "main", "add a file"])?;
+    let run = finished["run"]["id"].as_str().ok_or("no task")?.to_owned();
+    let told = String::from_utf8(ren.command(&["inspect", &run]).output()?.stdout)?;
+    for shown in ["note.txt", "+two", "other.txt", "+new"] {
+        assert!(told.contains(shown), "{shown}: {told}");
+    }
+    Ok(())
+}
