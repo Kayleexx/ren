@@ -14,7 +14,9 @@ import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 MIGRATIONS = HERE.parent / "crates/core/src/storage/migrations"
+PROTOCOL = re.search(r"PROTOCOL_VERSION: u32 = (\d+)", (HERE.parent / "crates/protocol/src/envelope.rs").read_text())[1]
 JOBS = 1000
+UNDONE = 14
 FILLER = "".join(f"line {n} {'stays as it is ' * 7}\n" for n in range(150))
 
 
@@ -68,11 +70,14 @@ class Lab:
         subprocess.run(["cc", "-O2", "-o", base / "vm", HERE / "power/vm.c"], check=True)
         self.kernel = f"/usr/lib/modules/{os.uname().release}/vmlinuz"
 
-    def format(self, system, name, old=False):
+    def format(self, system, name, old=False, data=None):
         content, image = self.base / f"{name}.d", self.base / f"{name}.img"
         (content / "work").mkdir(parents=True)
         (content / "model.json").write_text(model())
         (content / "work/a.txt").write_text(f"word 000\n{FILLER}")
+        if data:
+            shutil.copytree(data, content / "data")
+            (content / "data").chmod(0o700)
         if old:
             (content / "data").mkdir(mode=0o700)
             database = sqlite3.connect(content / "data/ren.db")
@@ -153,6 +158,12 @@ def judge(worked, checked, folder):
         written = dict(database.execute("SELECT path, after_hash FROM edits WHERE state = 'written' ORDER BY written, rowid"))
         changed = {task for (task,) in database.execute(
             "SELECT m.content FROM edits e JOIN session_messages m ON m.run_id = e.run_id AND m.role = 'user' WHERE e.state = 'written'")}
+        states = dict(database.execute("SELECT run_id, state FROM edits"))
+        asked, undone = (re.findall(rf"^{word} (\S+-\S+)$".encode(), worked, re.M) for word in ("asked", "undone"))
+        problems += [f"{run.decode()} was undone, now {states.get(run.decode())}" for run in undone if states.get(run.decode()) != "undone"]
+        problems += [f"{run} was undone and nobody asked" for run, state in states.items() if state == "undone" and run.encode() not in asked]
+        if "a.txt" not in written and work.get("a.txt") != f"word 000\n{FILLER}".encode():
+            problems.append("a.txt did not go back to how it started")
         for job in done:
             if runs.get(f"job {job:03}.") != "completed":
                 problems.append(f"job {job} was finished, now {runs.get(f'job {job:03}.')}")
@@ -168,6 +179,50 @@ def judge(worked, checked, folder):
         problems.append(f"database: {error}")
     finally:
         database.close()
+    return problems
+
+
+def finished(out):
+    return len(re.findall(rb"^(?:un)?done ", out, re.M))
+
+
+def newest(looked, folder):
+    folder.mkdir()
+    database = opened(files(looked), folder)
+    runs = [run for (run,) in database.execute("SELECT run_id FROM edits WHERE state = 'written' ORDER BY written DESC, rowid DESC LIMIT ?", (UNDONE,))]
+    database.close()
+    return ",".join([PROTOCOL, *runs])
+
+
+def damaged(looked, folder):
+    folder.mkdir()
+    database = opened(files(looked), folder)
+    database.execute("VACUUM INTO ?", (str(folder / "backup-1.db"),))
+    database.execute("PRAGMA journal_mode = DELETE")
+    database.close()
+    with (folder / "ren.db").open("r+b") as file:
+        for page in range(1, (folder / "ren.db").stat().st_size // 4096):
+            file.seek(page * 4096)
+            file.write(b"\xa5" * 512)
+    for path in folder.iterdir():
+        path.chmod(0o600)
+    return folder
+
+
+def restored(looked, folder):
+    if b"broken" in looked or not looked.endswith(b"end\n"):
+        return [f"the disk could not be read: {looked[-300:]!r}"]
+    found = files(looked)
+    try:
+        database = opened(found, folder)
+        state = database.execute("PRAGMA integrity_check").fetchall()
+        jobs = database.execute("SELECT count(*) FROM runs WHERE status = 'completed'").fetchone()[0]
+        database.close()
+        problems = [] if state == [("ok",)] and jobs else [f"database: {state[:3]}, {jobs} jobs"]
+    except sqlite3.DatabaseError as error:
+        problems = [f"database: {error}"]
+    if not any("/damaged-" in path for path in found):
+        problems.append("the damaged file was not kept")
     return problems
 
 
@@ -201,7 +256,7 @@ def main():
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--system", choices=["ext4", "btrfs"], action="append")
-    parser.add_argument("--during", choices=["work", "upgrade", "first"], default="work", help="ordinary tasks, a database upgrade, or the first start")
+    parser.add_argument("--during", choices=["work", "undo", "restore", "upgrade", "first"], default="work", help="ordinary tasks, undoing them, bringing back a backup, a database upgrade, or the first start")
     parser.add_argument("--lying-disk", action="store_true", help="the disk says it saved and did not; problems are expected")
     parser.add_argument("--bin", type=pathlib.Path, default=HERE.parent / "target/release")
     options = parser.parse_args()
@@ -212,30 +267,41 @@ def main():
         for system in options.system or ["ext4", "btrfs"]:
             start = lab.format(system, system, options.during == "upgrade")
             action = {"first": "prepare"}.get(options.during, options.during)
-            if options.during == "work":
+            what, judged = 1, options.during in ("work", "undo")
+            if judged or options.during == "restore":
                 out, said = lab.run(start, system, "prepare", 0)
                 assert out.endswith(b"end\n") and b"broken" not in out, (out, said)
+            if options.during == "undo":
+                out, said = lab.run(start, system, "work", 1)
+                assert out.endswith(b"end\n") and b"broken" not in out, (out, said)
+                what = newest(lab.run(start, system, "look", 0)[0], base / f"{system}-runs")
+            if options.during == "restore":
+                data = damaged(lab.run(start, system, "look", 0)[0], base / f"{system}-data")
+                start = lab.format(system, f"{system}-damaged", data=data)
             trial = base / f"{system}-whole.img"
             copy(start, trial)
-            out, said = lab.run(trial, system, action, 1)
+            out, said = lab.run(trial, system, action, what)
             assert out.endswith(b"end\n") and b"broken" not in out, (out, said)
-            if options.during == "work":
+            if judged:
                 (base / system).mkdir()
                 problems = judge(out, lab.run(trial, system, "check", 0)[0], base / system)
                 assert not problems, problems
             total = sum(map(int, re.search(r"writes=(\d+) flushes=(\d+)", said).groups()))
-            print(f"{system}: {total} disk writes and flushes when nothing goes wrong, {out.count(b'done ')} jobs", flush=True)
+            print(f"{system}: {total} disk writes and flushes when nothing goes wrong, {finished(out)} jobs", flush=True)
 
             def attempt(index):
                 cut, keep = 1 + index * total // options.cuts, (0, 50, 90)[index % 3]
                 image, folder = base / f"{system}-{index}.img", base / f"{system}-{index}"
                 folder.mkdir()
                 copy(start, image)
-                worked, said = lab.run(image, system, action, 1, cut=cut, seed=options.seed + index, keep=keep, lying=int(options.lying_disk))
+                worked, said = lab.run(image, system, action, what, cut=cut, seed=options.seed + index, keep=keep, lying=int(options.lying_disk))
                 lost = int(re.search(r"unflushed=(\d+)", said)[1])
                 try:
                     if options.during == "upgrade":
                         problems = upgraded(lab.run(image, system, "look", 0)[0], folder)
+                    elif options.during == "restore":
+                        lab.run(image, system, "restore", 0)
+                        problems = restored(lab.run(image, system, "look", 0)[0], folder)
                     elif options.during == "first":
                         again = lab.run(image, system, "prepare", 0)[0]
                         problems = [f"could not start again: {again[-300:]!r}"] if b"broken" in again else []
@@ -244,7 +310,7 @@ def main():
                 except RuntimeError as error:
                     problems = [str(error)[-500:]]
                 image.unlink()
-                return cut, keep, lost, worked.count(b"done "), problems
+                return cut, keep, lost, finished(worked), problems
 
             with concurrent.futures.ThreadPoolExecutor(options.jobs) as pool:
                 results = list(pool.map(attempt, range(options.cuts)))

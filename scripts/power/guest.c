@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <net/if.h>
+#include <pty.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,8 +12,10 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -80,6 +83,49 @@ static int ren(const char *const *words) {
 
 #define REN(...) ren((const char *const[]){ __VA_ARGS__, NULL })
 
+static int undo(const char *version, const char *run) {
+    struct sockaddr_un place = { .sun_family = AF_UNIX, .sun_path = "/disk/data/rend.sock" };
+    char text[4096];
+    int line = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    need(connect(line, (struct sockaddr *)&place, sizeof place), "connect");
+    dprintf(line, "{\"version\":%s,\"request_id\":\"%s\",\"request\":{\"type\":\"undo\",\"run\":\"%s\"}}\n", version, run, run);
+    ssize_t n;
+    size_t held = 0;
+    while (held < sizeof text - 1 && (n = read(line, text + held, sizeof text - 1 - held)) > 0) held += n;
+    close(line);
+    text[held] = 0;
+    if (strstr(text, "\"undone\"") && strstr(text, "\"left\":[]")) return 0;
+    say("undo %s: %s\n", run, text);
+    return 1;
+}
+
+static void restore(void) {
+    int terminal;
+    char text[4096];
+    size_t held = 0;
+    ssize_t n;
+    pid_t child = forkpty(&terminal, NULL, NULL, NULL);
+    need(child < 0, "terminal");
+    if (!child) {
+        if (chdir("/disk/work")) _exit(9);
+        execl("/bin/ren", "/bin/ren", "--plain", "work", NULL);
+        _exit(9);
+    }
+    while (held < sizeof text - 1 && (n = read(terminal, text + held, sizeof text - 1 - held)) > 0) {
+        held += n;
+        text[held] = 0;
+        char *asked = strstr(text, "[y/N]");
+        if (asked) {
+            *asked = ' ';
+            need(write(terminal, "y\n", 2) != 2, "answer");
+        }
+    }
+    int status = 0;
+    waitpid(child, &status, 0);
+    text[held] = 0;
+    say(status ? "broken restore: %s\n" : "restored\n", text);
+}
+
 static void show(const char *folder) {
     DIR *open_folder = opendir(folder);
     if (!open_folder) return;
@@ -109,6 +155,8 @@ int main(int count, char **words) {
     mount("proc", "/proc", "proc", 0, NULL);
     mount("sys", "/sys", "sysfs", 0, NULL);
     mount("dev", "/dev", "devtmpfs", 0, NULL);
+    mkdir("/dev/pts", 0755);
+    mount("pts", "/dev/pts", "devpts", 0, "ptmxmode=666");
     mail = mmap(NULL, MAIL, PROT_READ | PROT_WRITE, MAP_SHARED, open("/dev/mem", O_RDWR | O_SYNC | O_CLOEXEC), 0xc0000000);
     if (mail == MAP_FAILED) outb(2, 0x501);
     int module = open("/virtio_mmio.ko", O_RDONLY | O_CLOEXEC);
@@ -122,8 +170,8 @@ int main(int count, char **words) {
     setenv("PATH", "/bin", 1);
     setenv("REN_DATA_DIR", "/disk/data", 1);
     int first = atoi(words[3]);
-    const char *mine[] = { "/disk/work", "/disk/work/a.txt", "/disk/data", "/disk/data/ren.db" };
-    for (int i = 0; strcmp(words[2], "look") && i < 4; i++)
+    const char *mine[] = { "/disk/work", "/disk/work/a.txt", "/disk/data", "/disk/data/ren.db", "/disk/data/backup-1.db" };
+    for (int i = 0; strcmp(words[2], "look") && i < 5; i++)
         if (lchown(mine[i], 0, 0) && errno != ENOENT) need(1, "owner");
 
     if (!strcmp(words[2], "prepare")) {
@@ -142,6 +190,17 @@ int main(int count, char **words) {
             snprintf(task, sizeof task, "job %03d.", job);
             say("asked %d\n", job);
             if (!REN("run", "main", task)) say("done %d\n", job);
+        }
+    } else if (!strcmp(words[2], "restore")) {
+        outb(1, 0x501);
+        restore();
+    } else if (!strcmp(words[2], "undo")) {
+        need(REN("work"), "start");
+        outb(1, 0x501);
+        char *version = strtok(words[3], ",");
+        for (char *run; (run = strtok(NULL, ","));) {
+            say("asked %s\n", run);
+            if (!undo(version, run)) say("undone %s\n", run);
         }
     } else if (!strcmp(words[2], "check")) {
         show("/disk/work");
