@@ -12,6 +12,7 @@ use crate::{
 };
 use protocol::{CheckView, ErrorKind, InvocationId, RunId, WorkspaceId};
 use rusqlite::{OptionalExtension, params};
+use std::collections::BTreeMap;
 
 const MAX_COMMAND: usize = 500;
 
@@ -36,6 +37,7 @@ pub(crate) struct Due {
     pub base: Overrides,
     pub tries: u32,
     pub written: i64,
+    pub undone: Vec<String>,
 }
 
 const SHOWN_OUTPUT: usize = 16 * 1024;
@@ -255,7 +257,26 @@ impl Database {
             let base = statement
                 .query_map([&run, &root], |row| Ok((row.get(0)?, row.get(1)?)))?
                 .collect::<Result<_, _>>()?;
+            let mut hashes: BTreeMap<String, (Option<String>, Option<String>)> = BTreeMap::new();
+            if tries > 0 {
+                let mut statement = tx.prepare_cached(&format!(
+                    "{MINE} SELECT e.path, e.before_hash, e.after_hash FROM edits e
+                     WHERE e.state = 'written' AND e.moved_from IS NULL AND e.run_id IN mine
+                     ORDER BY e.rowid"
+                ))?;
+                let mut rows = statement.query([&run])?;
+                while let Some(row) = rows.next()? {
+                    let after: Option<String> = row.get(2)?;
+                    hashes.entry(row.get(0)?).or_insert((row.get(1)?, None)).1 = after;
+                }
+            }
+            let undone = hashes
+                .into_iter()
+                .filter(|(_, (first, last))| first == last)
+                .map(|(path, _)| path)
+                .collect();
             Ok(Some(Due {
+                undone,
                 command,
                 before: before.and_then(|json| serde_json::from_str(&json).ok()),
                 edits,

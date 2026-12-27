@@ -189,6 +189,11 @@ impl Harness<'_> {
                 .said
                 .push_str(&format!(", after {n} failures were sent back")),
         }
+        if !due.undone.is_empty() {
+            let names = due.undone.join(", ");
+            view.said
+                .push_str(&format!("; its change to {names} was undone again"));
+        }
         let written = due.written;
         if ran.passed() || due.tries >= check::retries(due.before.as_ref(), &view, &ran) {
             self.read(execution, move |db, e| {

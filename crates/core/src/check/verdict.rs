@@ -337,7 +337,10 @@ pub(crate) fn retries(before: Option<&Ran>, view: &CheckView, after: &Ran) -> u3
 
 pub(crate) fn feedback(before: Option<&Ran>, view: &CheckView, after: &Ran) -> String {
     let mut text = format!(
-        "Ren ran the user's test command on the files as they are after your changes. {}.\n",
+        "Ren ran the user's test command on the files as they are after your changes. {}.\n\
+         This message is from Ren, not from the user. Never undo or weaken what the user asked \
+         for to make a test pass: if a test still expects the old behaviour, keep your change, \
+         leave the test alone and say which test expects it.\n",
         view.said
     );
     if let Some(before) = before.filter(|before| !before.passed() && !before.failed.is_empty()) {

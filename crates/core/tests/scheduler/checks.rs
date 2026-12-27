@@ -104,6 +104,30 @@ async fn a_failing_change_is_sent_back_and_passes_after_the_fix() -> TestResult 
 }
 
 #[tokio::test]
+async fn a_change_taken_back_to_pass_is_said_so() -> TestResult {
+    let script = json!([
+        { "role": "user", "contains": "Ren ran the user's test command",
+          "seen": "Never undo or weaken what the user asked for",
+          "reply": change("e2", "app.txt", "bad", "good") },
+        { "role": "tool", "contains": "changed app.txt", "reply": reply("changed it") },
+        { "role": "tool", "contains": "good", "reply": change("e1", "app.txt", "good", "bad") },
+        { "role": "user", "contains": "make it good", "reply": read("app.txt") }
+    ]);
+    let project = Project::new("good\n", Some(APPROVED), script).await?;
+    let report = project.done().await?;
+    let Some(view) = checked(&report)? else {
+        return Ok(());
+    };
+    assert_eq!(project.text("app.txt")?, "good\n", "{report:?}");
+    assert!(
+        view.said
+            .ends_with("its change to app.txt was undone again"),
+        "{report:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_change_that_stays_broken_is_sent_back_twice_and_no_more() -> TestResult {
     let script = json!([
         { "role": "user", "contains": "Ren ran the user's test command", "times": 1,
