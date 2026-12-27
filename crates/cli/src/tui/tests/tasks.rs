@@ -18,6 +18,7 @@ fn history_opens_a_finished_task_and_status_is_a_screen() -> TestResult {
         undone: 0,
         repaired: false,
         unmet: false,
+        unshown: false,
         outdated: false,
         kept: None,
     };
@@ -393,6 +394,7 @@ fn the_task_list_says_which_work_was_redone_or_has_gone_stale() -> TestResult {
         undone: 0,
         repaired,
         unmet: false,
+        unshown: false,
         outdated,
         kept: None,
     };
@@ -426,6 +428,7 @@ fn a_task_page_passes_the_everyday_keys_through() -> TestResult {
         undone: 0,
         repaired: false,
         unmet: false,
+        unshown: false,
         outdated: false,
         kept: None,
     };
@@ -566,7 +569,7 @@ fn a_goal_not_all_done_and_a_claim_that_nothing_backs_are_named() -> TestResult 
         press(&mut app, KeyCode::Enter);
         app.update(Msg::Opened(Ok(report(goal.clone()))));
         let shown = screen(&app, 100, 30)?;
-        assert_eq!(shown.contains("ended, not all done"), unmet, "{shown}");
+        assert_eq!(shown.contains("stuck"), unmet, "{shown}");
     }
     app.overlay = None;
     for (answer, noticed) in [("All tests passed.", true), ("Hello.", false)] {

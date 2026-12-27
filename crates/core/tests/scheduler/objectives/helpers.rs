@@ -136,7 +136,7 @@ async fn an_answer_written_for_an_earlier_goal_does_not_finish_a_revised_objecti
     let script = json!([
         { "contains": "goal changed; it was \"find the word\"",
           "reply": reply("the colour is violet") },
-        { "contains": "r1 [done", "delay_ms": 800, "reply": reply("the word is heliotrope") },
+        { "contains": "r1 [unchecked", "delay_ms": 800, "reply": reply("the word is heliotrope") },
         { "reply": call("p1", "progress", json!({ "id": "r1", "text": "name it", "state": "done",
             "evidence": ["none"], "note": "a judgement" })) }
     ]);
@@ -150,7 +150,7 @@ async fn an_answer_written_for_an_earlier_goal_does_not_finish_a_revised_objecti
             r.objective.as_ref().is_some_and(|o| {
                 o.requirements
                     .iter()
-                    .any(|q| q.state == RequirementState::Done)
+                    .any(|q| q.state == RequirementState::Unchecked)
             })
         })
         .await?;
@@ -244,14 +244,14 @@ async fn changing_one_requirement_keeps_the_others_and_redoes_the_answer() -> Te
         let [r1, r2] = objective.requirements.as_slice() else {
             return Err(format!("{objective:?}").into());
         };
-        assert_eq!((r1.state, r1.revision), (RequirementState::Done, 1));
+        assert_eq!((r1.state, r1.revision), (RequirementState::Unchecked, 1));
         assert_eq!(objective.goal_revision, 1);
         assert_eq!(objective.history.len(), 1);
         assert_eq!(r2.removed, remove);
         if remove {
             assert_eq!(r2.state, RequirementState::Dropped);
         } else {
-            assert_eq!((r2.state, r2.revision), (RequirementState::Done, 2));
+            assert_eq!((r2.state, r2.revision), (RequirementState::Unchecked, 2));
             assert_eq!(r2.text, "name the second thing differently");
         }
         let total = if remove { "of 1" } else { "of 2" };
@@ -402,7 +402,7 @@ async fn an_answered_question_does_not_wait_for_a_busy_helper() -> TestResult {
 #[tokio::test]
 async fn rewording_a_requirement_drops_the_check_written_for_the_old_wording() -> TestResult {
     let script = json!([
-        { "contains": "r1 [done", "reply": reply("finished") },
+        { "contains": "r1 [unchecked", "reply": reply("finished") },
         { "contains": "changed it while you worked", "reply": call("p2", "progress", json!({ "id": "r1",
             "state": "done", "evidence": ["none"], "note": "a judgement now" })) },
         { "contains": "r1 [pending", "delay_ms": 800, "reply": reply("not yet") },
@@ -437,7 +437,7 @@ async fn rewording_a_requirement_drops_the_check_written_for_the_old_wording() -
     let objective = report.objective.ok_or("no objective")?;
     assert_eq!(
         objective.requirements[0].state,
-        RequirementState::Done,
+        RequirementState::Unchecked,
         "{objective:?}"
     );
     Ok(())

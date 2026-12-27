@@ -33,8 +33,8 @@ pub(super) const SELECT_RUN: &str =
             IN ('changed', 'broken') FROM kept k WHERE k.run_id = r.id), 0),
         (SELECT coalesce(json_extract(k.verdict_json, '$.holding'), 'unproven')
             FROM kept k WHERE k.run_id = r.id),
-        r.status = 'completed'
-            AND coalesce((SELECT unmet FROM objectives WHERE run_id = r.id), 0),
+        CASE WHEN r.status = 'completed'
+            THEN coalesce((SELECT unmet FROM objectives WHERE run_id = r.id), 0) ELSE 0 END,
         (SELECT count(DISTINCT path) FROM edits WHERE run_id = r.id AND state = 'written'),
         (SELECT json_group_array(path) FROM (SELECT DISTINCT path FROM edits
             WHERE run_id = r.id AND state = 'written' ORDER BY path LIMIT 3)),
@@ -453,7 +453,7 @@ struct RawRun {
     repaired: bool,
     outdated: bool,
     kept: Option<String>,
-    unmet: bool,
+    unmet: u8,
     changed: u32,
     files: String,
     undone: u32,
@@ -485,7 +485,8 @@ impl RawRun {
         Ok(RunView {
             repaired: self.repaired,
             outdated: self.outdated,
-            unmet: self.unmet,
+            unmet: self.unmet == super::objective::PARTS_LEFT,
+            unshown: self.unmet == super::objective::NOT_SHOWN,
             changed: self.changed,
             files: serde_json::from_str(&self.files)?,
             undone: self.undone,

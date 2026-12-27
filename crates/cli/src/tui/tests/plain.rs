@@ -255,7 +255,7 @@ fn done_undone_stopped_and_failed_read_differently() -> TestResult {
     ended(&mut app, run.clone(), &[]);
     let shown = screen(&app, 100, 30)?;
     assert!(
-        shown.contains("Done. Changed index.html, style.css"),
+        shown.contains("Finished, not checked: no test was run. Changed index.html, style.css"),
         "{shown}"
     );
     assert!(shown.contains("Undo its changes") && shown.contains("More"));
@@ -268,7 +268,7 @@ fn done_undone_stopped_and_failed_read_differently() -> TestResult {
     let shown = screen(&app, 100, 30)?;
     assert!(shown.contains("Undone. 2 files are back"), "{shown}");
     assert_eq!(crate::tui::tasks::state(&run), "undone");
-    assert!(!shown.contains("Done.") && !shown.contains("Undo its"));
+    assert!(!shown.contains("Finished") && !shown.contains("Undo its"));
 
     run.undone = 0;
     run.status = RunState::Cancelled;
@@ -279,7 +279,7 @@ fn done_undone_stopped_and_failed_read_differently() -> TestResult {
     ended(&mut app, run.clone(), &[r#"read_file {"path":"a.txt"}"#]);
     let shown = screen(&app, 100, 30)?;
     assert!(shown.contains("Tell me if this changes"));
-    assert!(shown.contains("Done. No files changed"), "{shown}");
+    assert!(shown.contains("Answered. No files changed"), "{shown}");
     run.kept = Some(protocol::Holding::Holds);
     ended(&mut app, run.clone(), &[r#"read_file {"path":"a.txt"}"#]);
     let shown = screen(&app, 100, 30)?;
@@ -295,7 +295,8 @@ fn done_undone_stopped_and_failed_read_differently() -> TestResult {
     }
     let shown = screen(&app, 100, 30)?;
     assert!(
-        shown.contains("Done, but no file was changed") && shown.contains("Watching the files"),
+        shown.contains("Nothing changed: the change was not made")
+            && shown.contains("Watching the files"),
         "{shown}"
     );
     assert!(!shown.contains("can't check"), "{shown}");
@@ -304,7 +305,7 @@ fn done_undone_stopped_and_failed_read_differently() -> TestResult {
     }
     let shown = screen(&app, 100, 30)?;
     assert!(
-        shown.contains("Nothing changed: you said no") && !shown.contains("Done"),
+        shown.contains("Nothing changed: you said no") && !shown.contains("Answered"),
         "{shown}"
     );
     assert!(!shown.contains("the user denied"), "{shown}");
@@ -332,7 +333,7 @@ fn a_stopped_answer_keeps_its_words_and_says_it_is_not_finished() -> TestResult 
     let note = shown.find(NOT_FINISHED).ok_or("no note")?;
     assert!(note < shown.find("Venus is the").ok_or("no words")?);
     assert!(
-        shown.contains("Stopped") && !shown.contains("Done"),
+        shown.contains("Stopped") && !shown.contains("Answered"),
         "{shown}"
     );
 

@@ -119,7 +119,9 @@ impl ObjectiveStop {
         match self {
             Self::Paused => "paused by you",
             Self::Budget => "used its approved budget; raise it to continue",
-            Self::Stalled => "stopped making progress; resume to try again or revise the goal",
+            Self::Stalled => {
+                "stuck: it stopped making progress; resume to try again or revise the goal"
+            }
             Self::Unavailable => {
                 "the model server stayed unavailable; nothing is lost, resume to try again"
             }
@@ -133,15 +135,21 @@ impl ObjectiveStop {
 pub enum RequirementState {
     Pending,
     Done,
+    Unchecked,
     Blocked,
     Dropped,
 }
 
 impl RequirementState {
+    pub const fn finished(self) -> bool {
+        matches!(self, Self::Done | Self::Unchecked)
+    }
+
     pub fn parse(text: &str) -> Option<Self> {
         match text {
             "pending" => Some(Self::Pending),
             "done" => Some(Self::Done),
+            "unchecked" => Some(Self::Unchecked),
             "blocked" => Some(Self::Blocked),
             "dropped" => Some(Self::Dropped),
             _ => None,
@@ -152,6 +160,7 @@ impl RequirementState {
         match self {
             Self::Pending => "pending",
             Self::Done => "done",
+            Self::Unchecked => "unchecked",
             Self::Blocked => "blocked",
             Self::Dropped => "dropped",
         }
@@ -177,7 +186,7 @@ impl Support {
             Self::Current => "shown by its work, still true",
             Self::Reviewed => "another agent agreed, not proof",
             Self::Disputed => "another agent disagreed",
-            Self::Checked => "checked by Ren",
+            Self::Checked => "the file has the text it named",
         }
     }
 }
@@ -194,6 +203,8 @@ pub struct RequirementView {
     pub check: Option<String>,
     #[serde(default)]
     pub removed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reviewed: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub after: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -292,6 +303,10 @@ impl ObjectiveView {
             (count(&|r| r.state == RequirementState::Blocked), "blocked"),
             (count(&|r| r.state == RequirementState::Dropped), "dropped"),
             (
+                count(&|r| r.state == RequirementState::Unchecked),
+                "not checked",
+            ),
+            (
                 count(&|r| r.support == Some(Support::Claimed)),
                 "not proven",
             ),
@@ -301,13 +316,30 @@ impl ObjectiveView {
         .filter(|(count, _)| *count > 0)
         .map(|(count, what)| format!("{count} {what}"))
         .collect();
-        (!parts.is_empty()).then(|| {
+        let part = (!parts.is_empty()).then(|| {
             format!(
                 "finished in part: {} of {}",
                 parts.join(", "),
                 kept().count()
             )
-        })
+        });
+        let said: Vec<String> = part.into_iter().chain(self.second_check()).collect();
+        (!said.is_empty()).then(|| said.join("; "))
+    }
+
+    fn second_check(&self) -> Option<String> {
+        if !self.budget.review {
+            return None;
+        }
+        if self.review.is_none() {
+            return Some("the second check did not run".to_owned());
+        }
+        let silent = self
+            .requirements
+            .iter()
+            .filter(|r| r.state == RequirementState::Done && !r.removed && !r.reviewed)
+            .count();
+        (silent > 0).then(|| format!("the second check gave no clear answer on {silent}"))
     }
 
     pub fn active_helpers(&self) -> usize {

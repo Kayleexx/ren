@@ -1,6 +1,7 @@
 use super::*;
 use crate::tool::listed;
 
+mod checks;
 mod depend;
 
 const MAX_NOTED: usize = 80;
@@ -434,6 +435,7 @@ pub(in crate::storage) fn requirements(
         revision: 1,
         check: None,
         removed: false,
+        reviewed: false,
         after: Vec::new(),
         waits: Vec::new(),
         assignee: None,
@@ -475,12 +477,17 @@ pub(in crate::storage) fn requirements(
             if let Some(text) = update.text.filter(|_| user.is_none()) {
                 entry.text = text;
             }
+            let state = if state == RequirementState::Done && recorded_as.ends_with(UNPROVEN) {
+                RequirementState::Unchecked
+            } else {
+                state
+            };
             entry.state = state;
             let streak = streaks.entry(id.to_owned()).or_default();
             if recorded_as.contains(ANEW) {
                 streak.clear();
             }
-            if state == RequirementState::Done {
+            if state.finished() {
                 streak.push(at);
             } else {
                 streak.clear();
@@ -494,8 +501,6 @@ pub(in crate::storage) fn requirements(
             }
             if let Some(calls) = resolved(recorded_as) {
                 entry.evidence = calls;
-            } else if recorded_as.ends_with(UNPROVEN) {
-                entry.evidence.clear();
             }
             entry.revision = recorded(recorded_as).unwrap_or(entry.revision);
         }
@@ -544,6 +549,9 @@ pub(in crate::storage) fn requirements(
         let Some(mut view) = found.remove(&id) else {
             continue;
         };
+        if view.state == RequirementState::Unchecked && checks.get(&view.id) == Some(&false) {
+            reopen(&mut view);
+        }
         if view.state == RequirementState::Done {
             let mut support = Support::Claimed;
             if !view.evidence.is_empty() {
@@ -572,16 +580,7 @@ pub(in crate::storage) fn requirements(
             }
             match checks.get(&view.id) {
                 Some(true) => view.support = Some(Support::Checked),
-                Some(false) => {
-                    let check = view.check.as_deref().unwrap_or("what it said");
-                    view.note = Some(format!(
-                        "{}recorded as done, but Ren's check did not pass: it is not true that \
-                         {check}; look again and record what is really there",
-                        noted(view.note.take())
-                    ));
-                    view.state = RequirementState::Pending;
-                    view.support = None;
-                }
+                Some(false) => reopen(&mut view),
                 None => {}
             }
         }
@@ -594,6 +593,17 @@ pub(in crate::storage) fn requirements(
         &said,
     );
     Ok(views)
+}
+
+fn reopen(view: &mut RequirementView) {
+    let check = view.check.as_deref().unwrap_or("what it said");
+    view.note = Some(format!(
+        "{}recorded as done, but Ren's check did not pass: it is not true that {check}; look \
+         again and record what is really there",
+        noted(view.note.take())
+    ));
+    view.state = RequirementState::Pending;
+    view.support = None;
 }
 
 fn prerequisites(given: &[String]) -> Vec<String> {
@@ -719,9 +729,9 @@ fn check_update(
                 None => {
                     return Ok(Err(format!(
                         "nothing shows it is done; put the id of the call or report that does, \
-                         or a quote from it, in `evidence`, not in `text` ({}). If it is a \
-                         judgement or writing that nothing can show, give \
-                         `evidence: [\"none\"]` and the reason in `note`",
+                         or a quote from it, in `evidence`, not in `text` ({}). If nothing can \
+                         show it, give `evidence: [\"none\"]` and the reason in `note`; the user \
+                         then sees it as not checked",
                         citable(tx, root)?
                     )));
                 }
@@ -805,7 +815,7 @@ fn check_update(
         Some(seen) => seen,
         None => revision(tx, root)?,
     };
-    let cited = if waived {
+    let cited = if waived && state == RequirementState::Done {
         UNPROVEN.to_owned()
     } else if calls.is_empty() {
         String::new()
@@ -816,8 +826,13 @@ fn check_update(
         && batch
             .state
             .get(id)
-            .is_some_and(|earlier| *earlier != RequirementState::Done);
+            .is_some_and(|earlier| !earlier.finished());
     let anew = if anew { ANEW } else { "" };
+    let state = if waived && state == RequirementState::Done {
+        RequirementState::Unchecked
+    } else {
+        state
+    };
     batch.state.insert(id.to_owned(), state);
     batch.after.insert(id.to_owned(), after);
     Ok(Ok(format!(
@@ -897,59 +912,6 @@ impl Database {
                 succeeded,
                 &text,
             )
-        })
-    }
-
-    pub fn wanted_checks(
-        &mut self,
-        execution: &Execution,
-    ) -> Result<Vec<(String, String, String)>, StorageError> {
-        self.write(|tx| {
-            if !super::coordinator(tx, execution.run)? {
-                return Ok(Vec::new());
-            }
-            let mut statement = tx.prepare_cached(
-                "SELECT o.arguments_json FROM tool_operations o JOIN tasks t ON t.id = o.task_id
-                 WHERE t.run_id = ?1 AND o.tool = 'progress' AND o.status = 'succeeded'
-                   AND o.superseded = 0 ORDER BY o.rowid",
-            )?;
-            let mut wanted = BTreeMap::new();
-            for arguments in
-                statement.query_map([execution.run.to_string()], |row| row.get::<_, String>(0))?
-            {
-                let Ok(arguments) = serde_json::from_str(&arguments?) else {
-                    continue;
-                };
-                for update in updates(&arguments).unwrap_or_default() {
-                    if let Some(check) = update.check {
-                        wanted.insert(update.id.trim().to_owned(), (check.path, check.contains));
-                    }
-                }
-            }
-            let kept = requirements(tx, execution.run)?;
-            Ok(wanted
-                .into_iter()
-                .filter(|(id, _)| kept.iter().any(|r| r.id == *id && r.check.is_some()))
-                .map(|(id, (path, contains))| (id, path, contains))
-                .collect())
-        })
-    }
-
-    pub fn record_checks(
-        &mut self,
-        execution: &Execution,
-        results: &[(String, bool)],
-    ) -> Result<(), StorageError> {
-        self.write(|tx| {
-            owned(tx, execution)?;
-            let all: BTreeMap<&str, bool> =
-                results.iter().map(|(id, ok)| (id.as_str(), *ok)).collect();
-            let json = serde_json::to_string(&all)?;
-            tx.execute(
-                "UPDATE objectives SET checks = ?2 WHERE run_id = ?1",
-                params![execution.run.to_string(), json],
-            )?;
-            Ok(())
         })
     }
 }

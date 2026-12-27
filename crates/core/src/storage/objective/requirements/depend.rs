@@ -24,7 +24,7 @@ impl Batch {
             state: views
                 .iter()
                 .map(|r| {
-                    let state = if r.revision < goal && r.state == RequirementState::Done {
+                    let state = if r.revision < goal && r.state.finished() {
                         RequirementState::Pending
                     } else {
                         r.state
@@ -57,16 +57,17 @@ impl Batch {
                 return Err(format!("`after` would make a cycle through {first}"));
             }
         }
-        if state != RequirementState::Done {
+        if !state.finished() {
             return Ok(());
         }
         let unmet = after
             .iter()
             .map(|wanted| named(wanted))
             .find(|(first, optional)| {
-                !self.state.get(*first).is_some_and(|state| {
-                    *state == RequirementState::Done || *optional && failed(*state)
-                })
+                !self
+                    .state
+                    .get(*first)
+                    .is_some_and(|state| state.finished() || *optional && failed(*state))
             });
         match unmet {
             Some((first, _)) => Err(format!("{id} waits for {first}; finish that first")),
@@ -137,7 +138,7 @@ impl<'a> Graph<'a> {
             return *known;
         }
         self.found.insert(&view.id, None);
-        let at = if view.state == RequirementState::Done && view.revision >= self.goal {
+        let at = if view.state.finished() && view.revision >= self.goal {
             let (waits, floor) = self.waits(view);
             self.streaks
                 .get(&view.id)
@@ -172,9 +173,8 @@ pub(super) fn settle(
                 return (Vec::new(), false);
             }
             let (waits, _) = graph.waits(view);
-            let reopened = view.state == RequirementState::Done
-                && view.revision >= goal
-                && graph.established(view).is_none();
+            let reopened =
+                view.state.finished() && view.revision >= goal && graph.established(view).is_none();
             (waits, reopened)
         })
         .collect();

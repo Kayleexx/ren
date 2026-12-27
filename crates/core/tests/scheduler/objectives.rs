@@ -1,3 +1,5 @@
+mod endings;
+
 mod helpers;
 
 mod requirements;
@@ -364,7 +366,7 @@ async fn an_objective_may_think_for_many_turns_but_not_repeat_itself_forever() -
         "Tenth, I now have enough to conclude.",
     ];
     let mut rules = vec![
-        json!({ "contains": "[done", "reply": reply("SQLite fits") }),
+        json!({ "contains": "[unchecked", "reply": reply("SQLite fits") }),
         json!({ "contains": "No requirements recorded",
                 "reply": call("p1", "progress", json!({ "id": "r1", "text": "decide", "state": "pending" })) }),
     ];

@@ -425,6 +425,7 @@ fn slash_now_alone_moves_the_waiting_message_ahead() -> TestResult {
     let mut app = app()?;
     let run = RunId::new(Uuid::from_u128(4));
     app.runs = vec![protocol::RunView {
+        unshown: false,
         id: run,
         agent: AgentName::main(),
         input: "how far are you?".into(),

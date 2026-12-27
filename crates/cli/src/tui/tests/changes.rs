@@ -237,7 +237,10 @@ fn a_finished_task_offers_undo_and_says_what_was_left_alone() -> TestResult {
     app.runs = vec![run.clone()];
     answered(&mut app, &["raised it"]);
     let shown = screen(&app, 100, 30)?;
-    assert!(shown.contains("Done. Changed a.rs, b.rs") && shown.contains("Undo its changes"));
+    assert!(
+        shown.contains("Finished, not checked: no test was run. Changed a.rs, b.rs")
+            && shown.contains("Undo its changes")
+    );
     press(&mut app, KeyCode::Right);
     assert!(press(&mut app, KeyCode::Enter).is_empty(), "undone unasked");
     let shown = screen(&app, 80, 24)?;

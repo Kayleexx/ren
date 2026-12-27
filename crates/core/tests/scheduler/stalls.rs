@@ -497,7 +497,7 @@ async fn a_helper_report_stops_counting_when_its_helper_loses_the_permission_beh
 }
 
 #[tokio::test]
-async fn done_needs_something_that_shows_it_or_an_explicit_reason_why_nothing_can() -> TestResult {
+async fn done_needs_something_that_shows_it() -> TestResult {
     let update = |id: &str, more: serde_json::Value| {
         let mut update = json!({ "id": id, "state": "done" });
         if let (Some(update), Some(more)) = (update.as_object_mut(), more.as_object()) {
@@ -535,10 +535,7 @@ async fn done_needs_something_that_shows_it_or_an_explicit_reason_why_nothing_ca
         .iter()
         .filter_map(|r| r.support)
         .collect();
-    assert_eq!(
-        support,
-        [Support::Current, Support::Claimed, Support::Current]
-    );
+    assert_eq!(support, [Support::Current, Support::Current]);
     assert_eq!(
         objective.requirements[0].evidence,
         ["c1"],
@@ -546,7 +543,7 @@ async fn done_needs_something_that_shows_it_or_an_explicit_reason_why_nothing_ca
     );
     assert_eq!(
         objective.shortfall().as_deref(),
-        Some("finished in part: 1 not proven of 3")
+        Some("finished in part: 1 not checked of 3")
     );
     Ok(())
 }

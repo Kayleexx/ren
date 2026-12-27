@@ -121,6 +121,8 @@ pub struct RunView {
     pub outdated: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unmet: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unshown: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept: Option<crate::Holding>,
     #[serde(default)]
@@ -129,6 +131,35 @@ pub struct RunView {
     pub files: Vec<String>,
     #[serde(default)]
     pub undone: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    NotChecked,
+    Stuck,
+    NothingChanged,
+}
+
+impl Ending {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::NotChecked => "not checked",
+            Self::Stuck => "stuck",
+            Self::NothingChanged => "nothing changed",
+        }
+    }
+}
+
+impl RunView {
+    pub const fn ending(&self) -> Option<Ending> {
+        match self.status {
+            RunState::Failed => Some(Ending::Stuck),
+            RunState::Completed if self.unmet => Some(Ending::Stuck),
+            RunState::Completed if self.unshown || self.changed > 0 => Some(Ending::NotChecked),
+            RunState::Completed => Some(Ending::NothingChanged),
+            RunState::Queued | RunState::Running | RunState::Waiting | RunState::Cancelled => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

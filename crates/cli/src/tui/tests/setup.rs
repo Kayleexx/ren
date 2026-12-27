@@ -335,6 +335,7 @@ fn a_local_model_that_cannot_keep_up_is_pointed_out_but_never_replaced() -> Test
         undone: 0,
         repaired: false,
         unmet: false,
+        unshown: false,
         outdated: false,
         kept: None,
     }];

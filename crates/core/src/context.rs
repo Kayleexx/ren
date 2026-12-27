@@ -138,7 +138,7 @@ fn instructions(config: &RunConfig, tools: &[ToolSpec]) -> String {
              Old results leave your view, so note findings. Read only what a requirement needs. \
              `delegate` independent parts, saying what evidence to return; keep working until \
              reports arrive. Done needs call or report ids, or exact quotes from them. Answer \
-             only when every requirement is done, blocked or dropped.",
+             only when every requirement is done, unchecked, blocked or dropped.",
         );
     }
     text

@@ -301,7 +301,10 @@ pub(super) fn lines(
         }
         (_, RunState::Completed) => match objective.shortfall() {
             Some(shortfall) => (shortfall, theme.attention),
-            None => ("done".to_owned(), theme.accent),
+            None => (
+                "finished: its work shows every part".to_owned(),
+                theme.accent,
+            ),
         },
         (Some(stop), _) => (stop.explain().to_owned(), theme.attention),
         _ if objective.active_helpers() > 0 => (
@@ -337,6 +340,7 @@ pub(super) fn lines(
             RequirementState::Pending if r.assignee.is_some() => (g.option, theme.accent),
             RequirementState::Done => (g.done, theme.accent),
             RequirementState::Pending => (g.option, theme.muted),
+            RequirementState::Unchecked => (g.offline, theme.attention),
             RequirementState::Blocked => (g.alert, theme.attention),
             RequirementState::Dropped => ("-", theme.muted),
         };
@@ -347,6 +351,9 @@ pub(super) fn lines(
                 "current when it finished".to_owned()
             }
             (None, Some(support)) => support.label().to_owned(),
+            (None, None) if r.state == RequirementState::Unchecked => {
+                "not checked, nothing shows it".to_owned()
+            }
             (None, None) => r.state.as_str().to_owned(),
         };
         if !r.waits.is_empty() {

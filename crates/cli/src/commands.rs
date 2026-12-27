@@ -7,8 +7,8 @@ use crate::{
 };
 use clap::CommandFactory;
 use protocol::{
-    AgentName, Budget, Decision, ErrorBody, ErrorKind, ModelSettings, Purpose, Request, RunId,
-    TaskText, ToolStatus, Update, WorkspaceView, state::RunState,
+    AgentName, Budget, Decision, Ending, ErrorBody, ErrorKind, ModelSettings, Purpose, Request,
+    RunId, TaskText, ToolStatus, Update, WorkspaceView, state::RunState,
 };
 use runtime::{
     config::Config,
@@ -594,6 +594,7 @@ pub(crate) async fn follow(
                 }
                 return Ok(match run.status {
                     RunState::Completed => {
+                        let ending = run.ending();
                         let result = run.result.unwrap_or_default();
                         if !context.cli.json {
                             if live && streamed == result {
@@ -607,14 +608,17 @@ pub(crate) async fn follow(
                             if let Some(told) = output::false_claim(&result, run.changed > 0) {
                                 eprintln!("{told}");
                             }
-                            if run.unmet {
+                            if run.unmet || run.unshown {
+                                let what = if run.unmet { "done" } else { "checked" };
                                 eprintln!(
-                                    "not all of the goal was done; `ren goal {} show` lists it",
+                                    "not all of the goal was {what}; `ren goal {} show` lists it",
                                     run.id
                                 );
+                            } else if ending == Some(Ending::NotChecked) {
+                                eprintln!("finished, not checked: no test was run");
                             }
                         }
-                        u8::from(run.unmet)
+                        u8::from(run.unmet || run.unshown)
                     }
                     RunState::Cancelled => {
                         eprintln!("\ntask cancelled");

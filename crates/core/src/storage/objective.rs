@@ -51,6 +51,10 @@ const RECENT_READS: u32 = 400;
 
 const GROWTHS: u32 = 2;
 
+const ALL_SHOWN: u8 = 0;
+pub(super) const PARTS_LEFT: u8 = 1;
+pub(super) const NOT_SHOWN: u8 = 2;
+
 pub(super) fn grow(tx: &Tx<'_>, root: RunId, limit: Limit) -> Result<bool, StorageError> {
     let column = match limit {
         Limit::Tokens => "tokens",
@@ -506,6 +510,21 @@ fn view(tx: &Tx<'_>, root: RunId, detailed: bool) -> Result<Option<ObjectiveView
             .transpose()?
             .flatten(),
     }))
+}
+
+pub(super) fn unmet(tx: &Tx<'_>, root: RunId) -> Result<u8, StorageError> {
+    let Some(view) = view(tx, root, false)? else {
+        return Ok(ALL_SHOWN);
+    };
+    let left = view
+        .requirements
+        .iter()
+        .any(|r| !r.removed && !r.state.finished());
+    Ok(match view.shortfall() {
+        Some(_) if left => PARTS_LEFT,
+        Some(_) => NOT_SHOWN,
+        None => ALL_SHOWN,
+    })
 }
 
 fn files_read(tx: &Tx<'_>, root: RunId) -> Result<BTreeMap<String, String>, StorageError> {

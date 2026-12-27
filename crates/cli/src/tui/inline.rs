@@ -10,8 +10,8 @@ use super::{
 };
 use crate::output::{holding_word, visible};
 use protocol::{
-    ApprovalKind, ApprovalView, Decision, Holding, KeptView, OperationId, ReportView, Request,
-    Role, RunId, RunView, state::RunState,
+    ApprovalKind, ApprovalView, Decision, Ending, Holding, KeptView, OperationId, ReportView,
+    Request, Role, RunId, RunView, state::RunState,
 };
 use ratatui::{
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
@@ -763,25 +763,38 @@ fn ended(app: &App, theme: &Theme, run: &RunView) -> Option<(String, Style)> {
                 }
                 _ => String::new(),
             };
-            let none = (run.changed + run.undone == 0).then_some(". No files changed");
-            match run.unmet {
-                true => (
+            match run.ending() {
+                Some(Ending::Stuck) => (
                     format!(
-                        "{} Ended, but some parts are not done{changed}{undone}",
+                        "{} Stuck: some parts are not done{changed}{undone}",
                         g.alert
                     ),
                     theme.attention,
                 ),
-                false if run.changed + run.undone == 0 && refused_edit(app, run.id, DENIED) => (
+                _ if run.unshown => (
+                    format!(
+                        "{} Finished{took}, but not all of it is checked{changed}{undone}",
+                        g.offline
+                    ),
+                    theme.attention,
+                ),
+                Some(Ending::NotChecked) => (
+                    format!(
+                        "{} Finished{took}, not checked: no test was run{changed}{undone}",
+                        g.offline
+                    ),
+                    theme.attention,
+                ),
+                _ if run.changed + run.undone == 0 && refused_edit(app, run.id, DENIED) => (
                     format!("{} Nothing changed: you said no", g.offline),
                     theme.attention,
                 ),
-                false if run.changed + run.undone == 0 && refused_edit(app, run.id, "") => (
-                    format!("{} Done, but no file was changed", g.alert),
+                _ if run.changed + run.undone == 0 && refused_edit(app, run.id, "") => (
+                    format!("{} Nothing changed: the change was not made", g.alert),
                     theme.attention,
                 ),
-                false => (
-                    format!("{} Done{took}{}{undone}", g.done, none.unwrap_or(&changed)),
+                _ => (
+                    format!("{} Answered{took}. No files changed{undone}", g.done),
                     theme.accent,
                 ),
             }
@@ -791,7 +804,7 @@ fn ended(app: &App, theme: &Theme, run: &RunView) -> Option<(String, Style)> {
             theme.attention,
         ),
         RunState::Failed if run.changed + run.undone > 0 => (
-            format!("{} It did not finish{changed}{undone}", g.failed),
+            format!("{} Stuck: it did not finish{changed}{undone}", g.failed),
             theme.attention,
         ),
         RunState::Failed | RunState::Queued | RunState::Running | RunState::Waiting => return None,

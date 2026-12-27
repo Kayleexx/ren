@@ -159,6 +159,7 @@ fn goal(state: RunState, stop: Option<ObjectiveStop>) -> Made {
         stop,
         stop_detail: None,
         requirements: vec![protocol::RequirementView {
+            reviewed: false,
             id: "r1".to_owned(),
             text: "every module listed".to_owned(),
             state: protocol::RequirementState::Pending,

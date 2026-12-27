@@ -567,7 +567,10 @@ impl App {
             return;
         };
         let how = match run.status {
-            RunState::Completed if run.unmet => "stopped before all was done on",
+            RunState::Completed if run.unmet => "got stuck before all was done on",
+            RunState::Completed if run.ending() == Some(protocol::Ending::NotChecked) => {
+                "finished, not checked,"
+            }
             RunState::Completed => "finished",
             RunState::Cancelled => "was stopped on",
             _ => "could not finish",

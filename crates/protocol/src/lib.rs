@@ -53,7 +53,7 @@ pub use request::{Erased, Request, Response};
 pub use view::{
     ActivityItem, ActivityKind, ActivityView, AgentView, ApprovalKind, ApprovalView, Avatar,
     BlockState, BlockView, BrokenView, ContextView, DaemonStatus, Decision, DiffView, EditView,
-    FailedCall, LeftView, MessageView, OwnModel, Permission, PermissionView, RepairStep,
+    Ending, FailedCall, LeftView, MessageView, OwnModel, Permission, PermissionView, RepairStep,
     RepairView, ReportView, Role, RunReport, RunStep, RunView, Spend, StepAction, StoppedView,
     ToolStatus, UndoView, Update, WorkspaceView,
 };

@@ -13,6 +13,7 @@ fn renders_draft_memory_offline_and_sanitizes_output() -> TestResult {
         agent: AgentName::main(),
         agents: app.agents.clone(),
         runs: vec![protocol::RunView {
+            unshown: false,
             id: run,
             agent: AgentName::main(),
             input: "q".into(),
@@ -421,6 +422,7 @@ fn the_budget_card_and_an_objective_page_fit_every_size_and_say_what_they_mean()
         stop: Some(protocol::ObjectiveStop::Stalled),
         stop_detail: Some("stopped: the last 6 model turns found nothing new".to_owned()),
         requirements: vec![protocol::RequirementView {
+            reviewed: false,
             id: "r1".to_owned(),
             text: "every module listed".to_owned(),
             state: protocol::RequirementState::Done,

@@ -2,7 +2,7 @@
 //! background learning.
 
 use protocol::{
-    ActivityView, AgentName, Budget, Decision, EventCursor, EventKind, Holding, KeptView,
+    ActivityView, AgentName, Budget, Decision, Ending, EventCursor, EventKind, Holding, KeptView,
     LearningView, MemoryDraft, MemoryKind, MemoryStatus, MemoryView, ModelSettings,
     ObjectiveAction, ObjectiveStop, ObjectiveView, Permission, Purpose, Request, RequestId,
     RequirementState, RequirementView, Response, RunId, RunReport, StepAction, Support, TaskText,

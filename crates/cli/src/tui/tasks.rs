@@ -23,10 +23,9 @@ use ratatui::{
 pub(super) fn state(run: &RunView) -> &'static str {
     if undone(run) {
         "undone"
-    } else if run.unmet {
-        "ended, not all done"
     } else {
-        label(run.status)
+        run.ending()
+            .map_or(label(run.status), protocol::Ending::label)
     }
 }
 
@@ -907,5 +906,9 @@ fn sections(theme: &Theme, page: &TaskPage) -> Line<'static> {
 }
 
 pub(super) fn state_mark(app: &App, theme: &Theme, run: &RunView) -> (&'static str, Style) {
-    super::sidebar::helper_mark(app, theme, run, 0)
+    match run.ending() {
+        Some(protocol::Ending::NotChecked) => (theme.glyphs.offline, theme.attention),
+        Some(protocol::Ending::Stuck) if run.unmet => (theme.glyphs.alert, theme.attention),
+        _ => super::sidebar::helper_mark(app, theme, run, 0),
+    }
 }

@@ -6,7 +6,7 @@ use super::{
     runs,
     theme::{Theme, fit},
 };
-use protocol::{ActivityKind, RunId, state::RunState};
+use protocol::{ActivityKind, Ending, RunId, state::RunState};
 use ratatui::{
     Frame,
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
@@ -138,10 +138,16 @@ pub(super) fn entries(app: &App) -> Vec<Entry> {
                 Mark::Done,
                 if super::tasks::undone(run) {
                     format!("made changes you undid, {task}{parent}")
-                } else if run.unmet {
-                    format!("ended with parts not done, {task}{parent}")
                 } else {
-                    format!("finished {task}{parent}")
+                    match run.ending() {
+                        Some(Ending::Stuck) => {
+                            format!("got stuck with parts not done, {task}{parent}")
+                        }
+                        Some(Ending::NotChecked) => {
+                            format!("finished, not checked, {task}{parent}")
+                        }
+                        _ => format!("finished {task}{parent}"),
+                    }
                 },
                 "read the answer",
             ),

@@ -3,7 +3,7 @@ use super::*;
 #[tokio::test]
 async fn a_requirement_is_neither_finished_nor_assigned_before_what_it_needs() -> TestResult {
     let script = json!([
-        { "seen": "recorded r2: done", "reply": reply("finished") },
+        { "seen": "recorded r2: unchecked", "reply": reply("finished") },
         { "seen": "there is no requirement zz", "reply": call("p3", "progress",
             json!({ "updates": [done("r1"), done("r2")] })) },
         { "seen": "do not assign r2 yet", "reply": call("d2", "delegate",
@@ -26,7 +26,10 @@ async fn a_requirement_is_neither_finished_nor_assigned_before_what_it_needs() -
     assert!(report.children.is_empty(), "{report:?}");
     let objective = report.objective.ok_or("no objective")?;
     assert_eq!(requirement(&objective, "r2")?.after, ["r1"]);
-    assert_eq!(requirement(&objective, "r2")?.state, RequirementState::Done);
+    assert_eq!(
+        requirement(&objective, "r2")?.state,
+        RequirementState::Unchecked
+    );
     assert!(requirement(&objective, "r1")?.after.is_empty());
     client.runtime.shutdown().await;
     let client = fixture.start().await?;
@@ -55,7 +58,7 @@ async fn changing_what_something_needs_reopens_it_and_a_rewrite_keeps_what_the_u
     for id in ["r1", "r2", "r3"] {
         assert_eq!(
             requirement(&stopped, id)?.state,
-            RequirementState::Done,
+            RequirementState::Unchecked,
             "{id}"
         );
     }
@@ -72,7 +75,10 @@ async fn changing_what_something_needs_reopens_it_and_a_rewrite_keeps_what_the_u
     let second = requirement(&reworded, "r2")?;
     assert_eq!(second.state, RequirementState::Pending);
     assert_eq!(second.waits, ["r1"]);
-    assert_eq!(requirement(&reworded, "r3")?.state, RequirementState::Done);
+    assert_eq!(
+        requirement(&reworded, "r3")?.state,
+        RequirementState::Unchecked
+    );
 
     let rewritten = client
         .objective(
@@ -130,7 +136,10 @@ async fn a_kept_part_is_not_done_again_when_only_what_it_needs_is_redone() -> Te
         })
         .await?;
     let objective = report.objective.ok_or("no objective")?;
-    assert_eq!(requirement(&objective, "r1")?.state, RequirementState::Done);
+    assert_eq!(
+        requirement(&objective, "r1")?.state,
+        RequirementState::Unchecked
+    );
     assert_eq!(
         requirement(&objective, "r2")?.state,
         RequirementState::Pending

@@ -302,7 +302,7 @@ pub(crate) fn objective_lines(view: &protocol::ObjectiveView, completed: bool) -
             .filter(|_| !r.removed)
             .map_or(String::new(), |agent| format!(" · @{agent}"));
         lines.push(format!(
-            "  {state:<8} {:<4} {} {}{support}{earlier}{who}",
+            "  {state:<9} {:<4} {} {}{support}{earlier}{who}",
             r.id,
             line(&r.text, 100),
             if support.is_empty() { "" } else { "· " }
@@ -378,7 +378,9 @@ pub(crate) fn false_claim(answer: &str, changed_files: bool) -> Option<&'static 
             r"|\b(?:i've|i have) (?:just |also |now |successfully )*(?:re-?)?run\b",
             r"|\band (?:then )?(?:re-?)?ran (?:the|all|your|it)\b",
             r"|\btests? (?:has |have |all |now |suite )*(?:passed|succeeded)\b",
-            r"|\ball (?:\d+ |the |of the )*tests? (?:now )?pass\b",
+            r"|\b(?:all|the|every|both) (?:[a-z0-9]+ ){0,3}tests? (?:now |all |suite )*pass(?:es)?\b",
+            r"|\bnow pass(?:es)? (?:all|the|every|both)\b",
+            r"|\btests? (?:are|is) (?:now |all )*(?:passing|green)\b",
             r"|\b\d+ passed\b|\btest result: ok\b"
         ))
         .ok()
@@ -475,6 +477,9 @@ mod tests {
     fn an_answer_that_says_something_ran_is_told_apart() {
         for claim in [
             "I ran the tests and they are fine.",
+            "The code now passes all three tests.",
+            "The failing test now passes.",
+            "The tests are now green.",
             "I've edited `src/app.py` for you.",
             "All tests passed.",
             "I've run the suite.",

@@ -2,6 +2,8 @@ use super::*;
 use protocol::RequirementView;
 
 const REVIEW: &str = "review:";
+const REVIEW_TRIES: u32 = 3;
+const DENIED: &str = "user denied";
 const REVIEWED_AFTER: &str = "c.created_at >= coalesce((SELECT max(o.created_at)
     FROM tool_operations o JOIN tasks t ON t.id = o.task_id
     WHERE t.run_id = ?1 AND o.tool = 'progress' AND o.status = 'succeeded'
@@ -33,12 +35,14 @@ pub(in crate::storage) fn neutral(
          JOIN tasks t ON t.id = o.task_id
          WHERE t.run_id = ?1 AND o.call_id = ?2 AND o.superseded = 0",
     )?;
-    let mut listed = 0;
+    let mut first = String::new();
     for r in requirements(tx, root)? {
         if r.state != RequirementState::Done {
             continue;
         }
-        listed += 1;
+        if first.is_empty() {
+            first.clone_from(&r.id);
+        }
         let mut paths = Vec::new();
         for call in &r.evidence {
             let path: Option<String> = source
@@ -55,12 +59,12 @@ pub(in crate::storage) fn neutral(
         };
         text.push_str(&format!("- {}: {}{from}\n", r.id, r.text));
     }
-    text.push_str(
-        "Answer with one line for each id, such as `r1: confirmed`, `r1: refuted` or \
-         `r1: unclear`, each followed by a short exact quote from the source that shows it.",
-    );
+    text.push_str(&format!(
+        "Answer with one line for each id, such as `{first}: confirmed`, `{first}: refuted` or \
+         `{first}: unclear`, each followed by a short exact quote from the source that shows it.",
+    ));
     text.truncate(text.floor_char_boundary(protocol::MAX_TASK_BYTES));
-    Ok((listed > 0).then_some(text))
+    Ok((!first.is_empty()).then_some(text))
 }
 
 fn verdict(report: &str, id: &str) -> Option<Support> {
@@ -104,9 +108,13 @@ pub(super) fn apply(
     };
     for r in found
         .iter_mut()
-        .filter(|r| r.state == RequirementState::Done && r.support != Some(Support::Checked))
+        .filter(|r| r.state == RequirementState::Done)
     {
-        r.support = verdict(&report, &r.id).or(r.support);
+        let said = verdict(&report, &r.id);
+        r.reviewed = said.is_some();
+        if said == Some(Support::Disputed) || r.support != Some(Support::Checked) {
+            r.support = said.or(r.support);
+        }
     }
     Ok(())
 }
@@ -147,7 +155,7 @@ pub(in crate::storage) fn review_pending(
         params![root.to_string(), REVIEW],
         |row| row.get(0),
     )?;
-    if reviewed {
+    if reviewed || gave_up(tx, root)? {
         return Ok(false);
     }
     let reviewers: bool = tx.query_row(
@@ -159,6 +167,20 @@ pub(in crate::storage) fn review_pending(
         |row| row.get(0),
     )?;
     Ok(reviewers)
+}
+
+fn gave_up(tx: &Tx<'_>, root: RunId) -> Result<bool, StorageError> {
+    Ok(tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM runs c WHERE c.parent_run = ?1
+                AND c.status IN ('failed', 'cancelled') AND lower(substr(c.input, 1, 7)) = ?2)
+             OR (SELECT count(*) >= ?3 OR coalesce(max(instr(o.outcome_json, ?4)), 0) > 0
+                 FROM tool_operations o JOIN tasks t ON t.id = o.task_id
+                 WHERE t.run_id = ?1 AND o.tool = 'delegate' AND o.status = 'failed'
+                   AND o.superseded = 0
+                   AND lower(substr(json_extract(o.arguments_json, '$.task'), 1, 7)) = ?2)",
+        params![root.to_string(), REVIEW, REVIEW_TRIES, DENIED],
+        |row| row.get(0),
+    )?)
 }
 
 #[cfg(test)]

@@ -365,6 +365,7 @@ fn only_agents_that_are_really_busy_are_counted_as_working() -> TestResult {
         undone: 0,
         repaired: false,
         unmet: false,
+        unshown: false,
         outdated: false,
         kept: None,
     };

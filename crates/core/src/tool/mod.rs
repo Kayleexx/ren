@@ -205,10 +205,10 @@ impl Tool {
                  dropped with why. Notes outlast old results.",
                 json!({ "updates": { "type": "array", "items": { "type": "object", "properties": {
                         "id": { "type": "string" },
-                        "text": { "type": "string", "description": "what must be true; once" },
+                        "text": { "type": "string", "description": "what must be true; once; 300 max" },
                         "state": { "type": "string", "enum": ["pending", "done", "blocked", "dropped"] },
                         "evidence": { "type": "array", "items": { "type": "string" },
-                                      "description": "call or report ids, or exact quotes; [\"none\"] if nothing can show it, saying why in note" },
+                                      "description": "call or report ids, or exact quotes; [\"none\"] if nothing can show it, saying why in note (unchecked)" },
                         "note": { "type": "string" },
                         "after": { "type": "array", "items": { "type": "string" },
                                    "description": "ids to do first; end with ? if it may fail" },
