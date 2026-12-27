@@ -741,10 +741,13 @@ fn edited_tests(run: &RunView) -> String {
         0 => String::new(),
         n => format!(" and {n} more"),
     };
-    format!(". Read the changed tests: {}{more}", names.join(", "))
+    format!(
+        ". Read these, they change how it is tested: {}{more}",
+        names.join(", ")
+    )
 }
 
-fn ended(app: &App, theme: &Theme, run: &RunView) -> Option<(String, Style)> {
+pub(super) fn ended(app: &App, theme: &Theme, run: &RunView) -> Option<(String, Style)> {
     let g = theme.glyphs;
     let changed = match run.files.as_slice() {
         [] => String::new(),
@@ -837,10 +840,18 @@ fn ended(app: &App, theme: &Theme, run: &RunView) -> Option<(String, Style)> {
             format!("{} Stopped{changed}{undone}", g.alert),
             theme.attention,
         ),
-        RunState::Failed if run.changed + run.undone > 0 => (
-            format!("{} Stuck: it did not finish{changed}{undone}", g.failed),
-            theme.attention,
-        ),
+        RunState::Failed if run.changed + run.undone > 0 => {
+            let test = run.check.as_ref().map_or(String::new(), |check| {
+                format!(". Last test run: {}", visible(&check.said))
+            });
+            (
+                format!(
+                    "{} Stuck: it did not finish{test}{changed}{undone}",
+                    g.failed
+                ),
+                theme.attention,
+            )
+        }
         RunState::Failed | RunState::Queued | RunState::Running | RunState::Waiting => return None,
     })
 }

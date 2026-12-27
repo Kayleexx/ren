@@ -108,7 +108,7 @@ The task then ends with one of these:
 
 - **Finished**, your command **passed**, with how many tests ran. It says nothing about what your tests do not cover.
 - **Not working yet**: the command still fails.
-- **Finished, not checked**: the command could not run, ran no tests, ran fewer tests than before, or the task changed the tests themselves. Ren names the changed tests so you can read them.
+- **Finished, not checked**: the command could not run, ran no tests, ran fewer tests than before, or the task changed the tests themselves, the files that run them, or code that touches the test framework. Ren names those files so you can read them.
 
 You also see which files changed, and **Undo its changes**.
 

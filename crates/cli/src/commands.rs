@@ -612,7 +612,10 @@ pub(crate) async fn follow(
                                 eprintln!("{}", output::clean(&check.said));
                                 if !check.tests_changed.is_empty() {
                                     let names = check.tests_changed.join(", ");
-                                    eprintln!("read the changed tests: {}", output::clean(&names));
+                                    eprintln!(
+                                        "read these, they change how it is tested: {}",
+                                        output::clean(&names)
+                                    );
                                 }
                             }
                             if run.unmet || run.unshown {

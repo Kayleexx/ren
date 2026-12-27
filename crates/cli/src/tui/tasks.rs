@@ -403,6 +403,16 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
                 lines.extend(plain(&format!("checked: {text}"), theme.attention));
                 lines.push(Line::default());
             }
+            if let Some(result) = &run.result
+                && run.status == RunState::Completed
+                && let Some(told) = output::false_claim(result, run.changed > 0)
+            {
+                lines.extend(plain(&format!("! {told}"), theme.attention));
+            }
+            if let Some((said, style)) = super::inline::ended(app, theme, run) {
+                lines.extend(plain(&said, style));
+                lines.push(Line::default());
+            }
             match (&run.result, &run.error, &run.waiting) {
                 (Some(result), ..) => {
                     for part in markdown::render(theme, result, width, app.raw) {
@@ -852,9 +862,8 @@ fn kept_section(theme: &Theme, kept: &KeptView, width: usize) -> Vec<Line<'stati
     if kept.items.len() > 1 || kept.items.iter().any(|item| item.quote.is_some()) {
         for item in &kept.items {
             let mark = match item.holding {
-                Holding::Holds => g.done,
                 Holding::Broken => g.failed,
-                Holding::Unproven | Holding::Changed => g.option,
+                Holding::Holds | Holding::Unproven | Holding::Changed => g.option,
             };
             let by = match output::by(item) {
                 by if by.is_empty() => by,

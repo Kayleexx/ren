@@ -610,6 +610,44 @@ fn home_never_ticks_work_that_is_not_working_or_not_checked() -> TestResult {
 }
 
 #[test]
+fn a_task_page_keeps_the_warnings_the_chat_shows() -> TestResult {
+    let mut app = app()?;
+    let mut run = task(1, "main", RunState::Completed)?;
+    run.result = Some("All tests passed.".to_owned());
+    run.changed = 1;
+    run.check = Some(Box::new(protocol::CheckView {
+        command: "make test".to_owned(),
+        result: protocol::CheckResult::NotChecked,
+        said: "`make test` ran no tests".to_owned(),
+        tests_changed: Vec::new(),
+    }));
+    let mut failed = run.clone();
+    failed.status = RunState::Failed;
+    failed.result = None;
+    for (run, wanted) in [
+        (
+            run.clone(),
+            &["ran nothing itself", "`make test` ran no tests"][..],
+        ),
+        (failed, &["did not finish", "`make test` ran no tests"][..]),
+    ] {
+        app.runs = vec![run.clone()];
+        app.show(View::Work);
+        app.overlay = Some(Overlay::History {
+            query: String::new(),
+            index: 0,
+        });
+        press(&mut app, KeyCode::Enter);
+        app.update(Msg::Opened(Ok(report(run))));
+        let shown = screen(&app, 110, 40)?;
+        for text in wanted {
+            assert!(shown.contains(text), "{text}\n{shown}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn ctrl_c_never_stops_a_task_that_is_not_the_one_in_view() -> TestResult {
     let mut app = app()?;
     app.runs = vec![
