@@ -457,11 +457,14 @@ fn a_chatgpt_plan_is_joined_by_signing_in_and_named_on_every_screen() -> TestRes
     assert!(!screen(&app, 100, 36)?.contains("Sign in with ChatGPT"));
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Enter);
-    assert!(screen(&app, 100, 36)?.contains("sign in and use your ChatGPT subscription"));
+    assert!(screen(&app, 100, 36)?.contains("beta: sign in and use your ChatGPT subscription"));
     type_text(&mut app, "chatgpt");
     press(&mut app, KeyCode::Enter);
     let offer = screen(&app, 100, 36)?;
-    assert!(offer.contains("never switches to a paid key"), "{offer}");
+    assert!(
+        offer.contains("(beta)") && offer.contains("never switches to a paid key"),
+        "{offer}"
+    );
     assert!(matches!(
         press(&mut app, KeyCode::Enter).as_slice(),
         [Effect::SignIn]
@@ -667,7 +670,7 @@ fn claude_code_asks_before_using_a_paid_key_instead_of_the_plan() -> TestResult 
     type_text(&mut app, "plan");
     let both = screen(&app, 80, 24)?;
     assert!(
-        both.contains("ChatGPT plan") && both.contains("your Claude plan, through the app"),
+        both.contains("ChatGPT plan") && both.contains("beta: your Claude plan, through the app"),
         "{both}"
     );
     for _ in 0..4 {

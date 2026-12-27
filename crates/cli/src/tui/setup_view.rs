@@ -463,7 +463,7 @@ fn step_lines(
         Step::Plan {
             waiting, address, ..
         } => {
-            heading(&mut lines, "use your ChatGPT plan");
+            heading(&mut lines, "use your ChatGPT plan (beta)");
             lines.push(Line::default());
             if *waiting {
                 let now = match address {
@@ -512,7 +512,7 @@ fn step_lines(
             let paid_by = now.map_or("another paid service", |now| {
                 access.server.paid_by(now.kind)
             });
-            heading(&mut lines, "this would not use your Claude plan");
+            heading(&mut lines, "this would not use your Claude plan (beta)");
             lines.push(Line::default());
             if let Some(now) = now {
                 lines.extend(text(&format!("{}.", now.label), theme.attention, width));

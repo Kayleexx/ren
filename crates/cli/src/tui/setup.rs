@@ -63,13 +63,13 @@ pub(super) const PROVIDERS: [Preset; 11] = [
         PLAN,
         "https://api.openai.com/v1",
         "",
-        "sign in and use your ChatGPT subscription, no API key",
+        "beta: sign in and use your ChatGPT subscription, no API key",
     ),
     preset(
         "Claude Code",
         "https://claude.ai/code",
         "",
-        "your Claude plan, through the app you installed",
+        "beta: your Claude plan, through the app you installed",
     ),
     preset(
         "Anthropic",
