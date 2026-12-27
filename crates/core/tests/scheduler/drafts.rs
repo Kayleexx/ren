@@ -507,3 +507,59 @@ async fn a_goal_with_parts_left_waits_for_you() -> TestResult {
     assert_eq!(check.result, CheckResult::NotChecked, "{check:?}");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_file_you_change_after_looking_is_looked_at_again_before_it_is_applied() -> TestResult {
+    if !std::path::Path::new("/usr/bin/bwrap").exists() {
+        return Ok(());
+    }
+    let project = Project::new(changing("one", "ONE")).await?;
+    let command = Some("! grep -q FIVE app.txt".to_owned());
+    project
+        .client
+        .call(Request::SetTestCommand {
+            workspace: project.client.workspace,
+            command,
+        })
+        .await?;
+    let run = project.done().await?.run.id;
+    project.draft(run).await?;
+    let mine = APP.replace("five", "FIVE");
+    project.write(&mine)?;
+    let refused = project.moved(apply(run)).await?;
+    assert!(refused.undone.is_empty(), "{refused:?}");
+    assert_eq!(refused.left[0].why, protocol::LOOK_AGAIN, "{refused:?}");
+    assert_eq!(project.text()?, mine);
+
+    let check = project.draft(run).await?.check.ok_or("never checked")?;
+    assert_eq!(check.result, CheckResult::Failing, "{}", check.said);
+    project.moved(apply(run)).await?;
+    assert_eq!(project.text()?, mine.replace("one", "ONE"));
+    let report = project.client.inspect(run).await?;
+    let check = report.run.check.ok_or("the result was lost")?;
+    assert_eq!(check.result, CheckResult::Failing, "{}", check.said);
+    Ok(())
+}
+
+#[tokio::test]
+async fn applying_without_looking_never_repeats_a_pass_from_before_your_change() -> TestResult {
+    if !std::path::Path::new("/usr/bin/bwrap").exists() {
+        return Ok(());
+    }
+    let project = Project::new(changing("one", "ONE")).await?;
+    let command = Some("grep -q ONE app.txt".to_owned());
+    project
+        .client
+        .call(Request::SetTestCommand {
+            workspace: project.client.workspace,
+            command,
+        })
+        .await?;
+    let run = project.done().await?.run.id;
+    project.write(&APP.replace("five", "FIVE"))?;
+    project.moved(apply(run)).await?;
+    let report = project.client.inspect(run).await?;
+    let check = report.run.check.ok_or("never checked")?;
+    assert_eq!(check.result, CheckResult::NotChecked, "{}", check.said);
+    Ok(())
+}

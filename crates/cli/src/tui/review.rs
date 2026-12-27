@@ -6,7 +6,8 @@ use super::{
 };
 use crate::output::visible;
 use protocol::{
-    AgentName, CheckResult, DraftFile, DraftState, DraftView, FileChange, RunId, RunView, UndoView,
+    AgentName, CheckResult, DraftFile, DraftState, DraftView, FileChange, LOOK_AGAIN, RunId,
+    RunView, UndoView,
 };
 use ratatui::{
     crossterm::event::KeyCode,
@@ -174,6 +175,11 @@ impl App {
             return Vec::new();
         }
         self.uncover();
+        self.applying_passed = review
+            .view
+            .as_ref()
+            .and_then(|view| view.check.as_ref())
+            .is_some_and(|check| check.result == CheckResult::Passed);
         match button {
             Button::Apply | Button::Anyway => vec![Effect::Apply(run, false)],
             Button::Keep => vec![Effect::Apply(run, true)],
@@ -194,21 +200,26 @@ impl App {
         }
     }
 
-    pub(super) fn applied(&mut self, run: RunId, view: UndoView) {
+    pub(super) fn applied(&mut self, run: RunId, view: UndoView) -> Vec<Effect> {
+        if view.undone.is_empty() && view.left.iter().any(|left| left.why == LOOK_AGAIN) {
+            self.notice = Some("your files changed after you looked; look again".to_owned());
+            return self.review(run);
+        }
         if view.left.is_empty() {
             let files = match view.undone.len() {
                 1 => "1 file".to_owned(),
                 n => format!("{n} files"),
             };
-            let check = self.known(run).and_then(|known| known.check.as_ref());
-            let passed = match check {
-                Some(check) if check.result == CheckResult::Passed => " · check passed",
-                _ => "",
+            let passed = if std::mem::take(&mut self.applying_passed) {
+                " · check passed"
+            } else {
+                ""
             };
             self.notice = Some(format!("applied {files}{passed}"));
         } else {
             self.overlay = Some(Overlay::Applied(Box::new(view)));
         }
+        Vec::new()
     }
 
     pub(super) fn discarded(&mut self, again: Option<(AgentName, String)>) -> Vec<Effect> {

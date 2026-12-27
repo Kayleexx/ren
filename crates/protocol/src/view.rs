@@ -232,7 +232,10 @@ impl RunView {
     pub fn ran_line(&self) -> String {
         let mut line = match self.ran.as_slice() {
             [] => "Ran nothing".to_owned(),
-            ran => format!("Ran: {}", ran.join(", ")),
+            ran => {
+                let shown: Vec<_> = ran.iter().map(|command| brief(command)).collect();
+                format!("Ran: {}", shown.join(", "))
+            }
         };
         for sent in &self.web {
             line.push_str(" · ");
@@ -443,6 +446,23 @@ pub struct DiffView {
     pub diff: String,
 }
 
+fn brief(command: &str) -> String {
+    let (said, ended) = [" (failed)", " (stopped)"]
+        .into_iter()
+        .find_map(|end| command.strip_suffix(end).map(|said| (said, end)))
+        .unwrap_or((command, ""));
+    let first = said.lines().next().unwrap_or_default();
+    let shown: String = first.chars().take(60).collect();
+    let cut = if shown.len() < said.trim_end().len() {
+        "\u{2026}"
+    } else {
+        ""
+    };
+    format!("{shown}{cut}{ended}")
+}
+
+pub const LOOK_AGAIN: &str = "you changed it after you looked; look again";
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UndoView {
     pub undone: Vec<String>,
@@ -613,4 +633,21 @@ pub struct RunReport {
     pub diffs: Vec<DiffView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test_output: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::brief;
+
+    #[test]
+    fn a_long_command_is_shown_by_its_start_and_keeps_how_it_ended() {
+        let script = format!(
+            "python3 -c \"\nimport os\n{}\" (failed)",
+            "x = 1\n".repeat(9)
+        );
+        assert_eq!(brief(&script), "python3 -c \"… (failed)");
+        assert_eq!(brief("make test"), "make test");
+        let long = brief(&"é".repeat(200));
+        assert_eq!(long.chars().count(), 61, "{long}");
+    }
 }

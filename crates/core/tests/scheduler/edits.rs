@@ -216,11 +216,11 @@ async fn text_in_a_file_that_asks_for_a_change_still_needs_the_user() -> TestRes
 }
 
 #[tokio::test]
-async fn a_helper_never_changes_files() -> TestResult {
+async fn what_a_helper_changes_waits_for_the_review_of_the_task_that_asked() -> TestResult {
     let script = json!([
-        { "role": "tool", "contains": "a helper only reads", "reply": reply("could not") },
+        { "role": "tool", "contains": "created new.txt", "reply": reply("wrote it") },
         { "role": "user", "contains": "write it", "reply": create("new.txt", "x\n") },
-        { "role": "tool", "contains": "could not", "reply": reply("the helper could not") },
+        { "role": "tool", "contains": "wrote it", "reply": reply("the helper wrote it") },
         { "role": "user", "reply": calls("delegate", json!({ "agent": "sora", "task": "write it" })) }
     ]);
     let work = Work::new(script).await?;
@@ -231,7 +231,8 @@ async fn a_helper_never_changes_files() -> TestResult {
         .await?;
     let run = work.client.submit("main", "get it done").await?;
     let report = work.client.finished(run).await?;
-    assert_eq!(report.run.result.as_deref(), Some("the helper could not"));
+    assert_eq!(report.run.result.as_deref(), Some("the helper wrote it"));
+    assert_eq!(report.run.draft, Some(DraftState::Open), "{report:?}");
     assert!(!work.at("new.txt").exists());
     Ok(())
 }

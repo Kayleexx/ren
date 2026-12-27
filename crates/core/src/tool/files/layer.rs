@@ -14,6 +14,16 @@ type Held = BTreeMap<PathBuf, Option<Arc<[u8]>>>;
 pub(crate) struct Layer(Arc<RwLock<Held>>);
 
 impl Layer {
+    pub(crate) fn reset(&self, held: Overrides) {
+        self.0
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        for (path, content) in held {
+            self.put(&path, content);
+        }
+    }
+
     pub(crate) fn put(&self, path: &str, content: Option<Vec<u8>>) {
         self.0
             .write()

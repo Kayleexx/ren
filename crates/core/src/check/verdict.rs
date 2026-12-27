@@ -347,6 +347,12 @@ pub(crate) fn feedback(before: Option<&Ran>, view: &CheckView, after: &Ran) -> S
             listed(&before.failed)
         ));
     }
+    if old_only(before, after) {
+        text.push_str(
+            "Nothing new fails. If you were not asked to fix this, change nothing more and \
+             give your answer again.\n",
+        );
+    }
     let from = after
         .output
         .ceil_char_boundary(after.output.len().saturating_sub(SENT_OUTPUT));

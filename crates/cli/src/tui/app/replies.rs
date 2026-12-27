@@ -357,8 +357,8 @@ impl App {
                 vec![]
             }
             Msg::Applied(run, Ok(view)) => {
-                self.applied(run, view);
-                self.refresh().into_iter().collect()
+                let again = self.applied(run, view);
+                again.into_iter().chain(self.refresh()).collect()
             }
             Msg::Discarded(again, Ok(_)) => {
                 let mut effects = self.discarded(again);

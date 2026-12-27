@@ -674,7 +674,7 @@ fn step_lines(
                 ("folder", theme.path(&app.directory)),
                 (
                     "agents may",
-                    "read this folder, and ask before changing a file".to_owned(),
+                    "read this folder, run boxed commands, ask before changing a file".to_owned(),
                 ),
                 ("privacy", privacy.to_owned()),
                 ("memory", memory.to_owned()),

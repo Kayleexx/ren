@@ -45,6 +45,7 @@ mod outgoing;
 mod planted;
 mod replies;
 mod stalls;
+mod together;
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 const GIB: u64 = 1 << 30;

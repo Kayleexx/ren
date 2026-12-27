@@ -120,6 +120,7 @@ impl Harness<'_> {
         self.recheck_earlier(execution).await?;
         self.recheck_notes(execution).await?;
         loop {
+            self.refresh(execution).await?;
             let latest = self.read(execution, |db, e| db.latest_turn(e)).await?;
             if let Some(batch) = pending_calls(&latest, execution.run) {
                 self.batch(execution, batch).await?;
@@ -268,6 +269,7 @@ impl Harness<'_> {
         segment: Vec<Pending>,
         limit: usize,
     ) -> Result<bool, RunError> {
+        self.refresh(execution).await?;
         let mut requests = Vec::with_capacity(segment.len());
         for pending in &segment {
             let known = Tool::named(&pending.call.name);
@@ -453,6 +455,12 @@ impl Harness<'_> {
             tool,
             arguments: call.arguments.clone(),
         })
+    }
+
+    async fn refresh(&self, execution: &Execution) -> Result<(), RunError> {
+        let held = self.read(execution, |db, e| db.draft_layer(e.run)).await?;
+        self.sandbox.layer().reset(held);
+        Ok(())
     }
 
     async fn files(&self, run: RunId) -> Result<Sandbox, RunError> {

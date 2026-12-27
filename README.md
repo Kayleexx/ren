@@ -196,12 +196,14 @@ When it is done, choose **Review changes** under the answer, or press `ctrl+a`. 
 - **Ask for changes** leaves them waiting while you tell the agent what to fix.
 - **Discard** drops them. Your files stay as they were.
 
-Nothing is chosen for you; `esc` decides later. If you changed the same file meanwhile, both changes are kept when they are on different lines, and the tests run again on the result. When you both changed the same line, pick **Let the agent redo it** or **Keep mine**.
+Nothing is chosen for you; `esc` decides later. If you changed the same file meanwhile, both changes are kept when they are on different lines, and the tests run again on the result. If you change a file after you opened the review, Ren does not apply it: it asks you to look again. When you both changed the same line, pick **Let the agent redo it** or **Keep mine**.
+
+Helpers can change files too, without separate copies of your project. They all work on the same task's changes. An agent that tries to change something another has changed since it read it is told so and reads it again. You review the combined result once, and your test command runs on it. The review says when one agent replaced or deleted what another wrote, or when a helper did not finish.
 
 In `/permissions`, **Edit files** has these settings for each agent:
 
 - **ask me** (the default): you review everything.
-- **without asking**: changes are written when the task ends. A task with a delete, a move or a risky change (build files, settings, scripts, anything that looks like a secret, very large changes, or a task that has read web pages) waits for you instead, all of it. So does a task during which you edited a file it was working on.
+- **without asking**: changes are written when the task ends. A task with a delete, a move or a risky change (build files, settings, scripts, anything that looks like a secret, very large changes, or a task that has read web pages) waits for you instead, all of it. So does a task during which you edited a file it was working on, where two agents tried to change the same thing, or where a helper failed with no passing test.
 - **never**: the agent does not change files.
 - `alt+b` turns on **BYPASS**, which writes everything by itself. It shows a warning first and a red label the whole time. It ends when you close the window, switch agent or start a new conversation, and Ren never remembers it.
 

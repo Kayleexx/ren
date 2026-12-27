@@ -189,6 +189,9 @@ pub(crate) async fn settle(
 ) -> Result<(), StorageError> {
     let found = store
         .call(move |db| {
+            let Some(run) = db.answers_for(run)? else {
+                return Ok(None);
+            };
             let draft = db.draft_of(run)?;
             let Some(draft) = draft.filter(|draft| draft.state == DraftState::Open) else {
                 return Ok(None);

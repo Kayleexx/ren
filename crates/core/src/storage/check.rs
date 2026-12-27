@@ -1,6 +1,8 @@
 use super::{
     Database, Execution, StorageError, Tx,
+    edits::ABOVE,
     execution::{accept_response, owned},
+    parse_id,
     policy::enforce_in,
 };
 use crate::{
@@ -16,9 +18,15 @@ const MAX_COMMAND: usize = 500;
 const SAME: &str = "WITH RECURSIVE same (id) AS (SELECT ?1 UNION
         SELECT r.continues FROM runs r JOIN same s ON r.id = s.id WHERE r.continues IS NOT NULL)";
 
+const MINE: &str = "WITH RECURSIVE same (id) AS (SELECT ?1 UNION
+        SELECT r.continues FROM runs r JOIN same s ON r.id = s.id WHERE r.continues IS NOT NULL),
+    mine (id) AS (SELECT id FROM same UNION
+        SELECT r.id FROM runs r JOIN mine m ON r.parent_run = m.id)";
+
 const APPROVED: &str = "SELECT t.command FROM runs r JOIN sessions s ON s.id = r.session_id
     JOIN agents a ON a.id = s.agent_id JOIN test_commands t ON t.workspace_id = a.workspace_id
-    WHERE r.id = ?1 AND r.parent_run IS NULL";
+    WHERE r.id = ?1 AND (r.parent_run IS NULL
+        OR EXISTS (SELECT 1 FROM runs p WHERE p.id = r.parent_run AND p.asked = 1))";
 
 #[derive(Debug)]
 pub(crate) struct Due {
@@ -31,6 +39,15 @@ pub(crate) struct Due {
 }
 
 const SHOWN_OUTPUT: usize = 16 * 1024;
+
+fn root_of(tx: &Tx<'_>, run: RunId) -> Result<RunId, StorageError> {
+    let root: String = tx.query_row(
+        &format!("{ABOVE} SELECT id FROM above WHERE parent IS NULL"),
+        [run.to_string()],
+        |row| row.get(0),
+    )?;
+    parse_id(root)
+}
 
 fn approved(tx: &Tx<'_>, run: RunId) -> Result<Option<String>, StorageError> {
     Ok(tx
@@ -121,23 +138,33 @@ impl Database {
         })
     }
 
+    pub(crate) fn record_applied(
+        &mut self,
+        run: RunId,
+        view: &CheckView,
+        ran: &Ran,
+    ) -> Result<(), StorageError> {
+        self.write(|tx| record(tx, run, 0, view, ran, None))
+    }
+
     pub(crate) fn baseline_due(
         &mut self,
         execution: &Execution,
     ) -> Result<Option<String>, StorageError> {
         self.write(|tx| {
             owned(tx, execution)?;
-            let Some(command) = approved(tx, execution.run)? else {
+            let root = root_of(tx, execution.run)?;
+            let Some(command) = approved(tx, root)? else {
                 return Ok(None);
             };
             let done: bool = tx.query_row(
                 &format!(
-                    "{SAME} SELECT EXISTS (SELECT 1 FROM edits e JOIN same ON same.id = e.run_id
+                    "{MINE} SELECT EXISTS (SELECT 1 FROM edits e JOIN mine ON mine.id = e.run_id
                              WHERE e.state IN ('writing', 'written', 'undoing', 'undone'))
                          OR EXISTS (SELECT 1 FROM task_checks c JOIN same ON same.id = c.run_id
                              WHERE c.place = 0 AND c.command = ?2)"
                 ),
-                params![execution.run.to_string(), command],
+                params![root.to_string(), command],
                 |row| row.get(0),
             )?;
             Ok((!done).then_some(command))
@@ -156,7 +183,7 @@ impl Database {
                 "INSERT OR REPLACE INTO task_checks (run_id, place, command, ran_json)
                  VALUES (?1, 0, ?2, ?3)",
                 params![
-                    execution.run.to_string(),
+                    root_of(tx, execution.run)?.to_string(),
                     command,
                     serde_json::to_string(ran)?
                 ],
@@ -169,16 +196,20 @@ impl Database {
         self.write(|tx| {
             owned(tx, execution)?;
             let run = execution.run.to_string();
+            let root = root_of(tx, execution.run)?.to_string();
             let Some(command) = approved(tx, execution.run)? else {
                 return Ok(None);
             };
             let (written, checked, tries): (Option<i64>, Option<i64>, u32) = tx.query_row(
-                "SELECT (SELECT max(written) FROM edits WHERE run_id = ?1 AND state = 'written'),
+                "SELECT (SELECT max(written) FROM edits WHERE state = 'written'
+                         AND (run_id = ?1 OR draft_id IN (SELECT d.id FROM drafts d
+                             JOIN runs r ON r.session_id = d.session_id
+                             WHERE r.id = ?3 AND d.state = 'open'))),
                      (SELECT max(written) FROM task_checks
                           WHERE run_id = ?1 AND place > 0 AND command = ?2),
                      (SELECT count(*) FROM task_checks
                           WHERE run_id = ?1 AND feedback IS NOT NULL)",
-                params![run, command],
+                params![run, command, root],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )?;
             let Some(written) = written.filter(|at| checked.is_none_or(|was| *at > was)) else {
@@ -190,27 +221,27 @@ impl Database {
                         "{SAME} SELECT c.ran_json FROM task_checks c JOIN same ON same.id = c.run_id
                          WHERE c.place = 0 AND c.command = ?2 LIMIT 1"
                     ),
-                    params![run, command],
+                    params![root, command],
                     |row| row.get(0),
                 )
                 .optional()?;
             let draft = "(SELECT d.id FROM drafts d JOIN draft_runs x ON x.draft_id = d.id
                  WHERE x.run_id IN same AND d.state = 'open'
                  UNION SELECT d.id FROM drafts d JOIN runs r ON r.session_id = d.session_id
-                 WHERE r.id = ?1 AND d.state = 'open')";
+                 WHERE r.id = ?2 AND d.state = 'open')";
             let mut statement = tx.prepare_cached(&format!(
-                "{SAME}
+                "{MINE}
                  SELECT e.path, e.before_hash IS NULL OR e.moved_from IS NOT NULL, e.diff,
                      e.written, e.rowid AS at
                  FROM edits e WHERE e.state = 'written'
-                     AND (e.run_id IN same OR e.draft_id IN {draft})
+                     AND (e.run_id IN mine OR e.draft_id IN {draft})
                  UNION ALL SELECT e.moved_from, 0, '', e.written, e.rowid
                  FROM edits e WHERE e.state = 'written' AND e.moved_from IS NOT NULL
-                     AND (e.run_id IN same OR e.draft_id IN {draft})
+                     AND (e.run_id IN mine OR e.draft_id IN {draft})
                  ORDER BY 4, 5"
             ))?;
             let edits = statement
-                .query_map([&run], |row| {
+                .query_map([&run, &root], |row| {
                     Ok(Edited {
                         path: row.get(0)?,
                         created: row.get(1)?,
@@ -222,7 +253,7 @@ impl Database {
                 "{SAME} SELECT f.path, f.base FROM draft_files f WHERE f.draft_id IN {draft}"
             ))?;
             let base = statement
-                .query_map([&run], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .query_map([&run, &root], |row| Ok((row.get(0)?, row.get(1)?)))?
                 .collect::<Result<_, _>>()?;
             Ok(Some(Due {
                 command,

@@ -53,9 +53,9 @@ pub use request::{Erased, Request, Response};
 pub use view::{
     ActivityItem, ActivityKind, ActivityView, AgentView, ApprovalKind, ApprovalView, Avatar,
     BlockState, BlockView, BrokenView, CheckResult, CheckView, ContextView, DaemonStatus, Decision,
-    DiffView, DraftFile, DraftState, DraftView, EditView, Ending, FailedCall, FileChange, LeftView,
-    MessageView, OwnModel, Permission, PermissionView, RepairStep, RepairView, ReportView, Role,
-    RunReport, RunStep, RunView, Spend, StepAction, StoppedView, ToolStatus, UndoView, Update,
-    WorkspaceView,
+    DiffView, DraftFile, DraftState, DraftView, EditView, Ending, FailedCall, FileChange,
+    LOOK_AGAIN, LeftView, MessageView, OwnModel, Permission, PermissionView, RepairStep,
+    RepairView, ReportView, Role, RunReport, RunStep, RunView, Spend, StepAction, StoppedView,
+    ToolStatus, UndoView, Update, WorkspaceView,
 };
 pub use work::{AttachmentView, FileHit, SearchScope, SearchView, SessionChange, SessionView};

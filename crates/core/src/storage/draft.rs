@@ -142,10 +142,7 @@ impl Database {
             let draft = opened(tx, execution, operation)?;
             let outcome = put_change(tx, &draft, operation, &change, (disk, moved))?;
             if outcome.is_ok() {
-                tx.execute(
-                    "INSERT OR IGNORE INTO draft_runs (run_id, draft_id) VALUES (?1, ?2)",
-                    params![execution.run.to_string(), draft],
-                )?;
+                shown(tx, execution.run, &draft)?;
             }
             let made = outcome.as_ref().ok().cloned();
             edits::settle(tx, operation, &outcome.map(drop))?;
@@ -174,10 +171,22 @@ impl Database {
     ) -> Result<Overrides, StorageError> {
         self.write(|tx| {
             owned(tx, execution)?;
+            let mut said = output.to_owned();
+            let mut kept = Vec::new();
             if !files.is_empty() {
                 let draft = opened(tx, execution, operation)?;
                 for file in files {
-                    put_file(tx, &draft, execution.run, operation, file)?;
+                    match beside(tx, &draft, file)? {
+                        Some(file) => {
+                            put_file(tx, &draft, execution.run, operation, &file)?;
+                            kept.push(file);
+                        }
+                        None => said.push_str(&format!(
+                            "\n[not kept: {} was changed by another agent meanwhile; \
+                             read it and run again]",
+                            file.path
+                        )),
+                    }
                 }
                 if let Some(grown) = edits::grown_risky(tx, execution.run, operation)? {
                     let id = operation.to_string();
@@ -191,15 +200,12 @@ impl Database {
                         params![id, grown],
                     )?;
                 }
-                tx.execute(
-                    "INSERT OR IGNORE INTO draft_runs (run_id, draft_id) VALUES (?1, ?2)",
-                    params![execution.run.to_string(), draft],
-                )?;
+                shown(tx, execution.run, &draft)?;
             }
-            settle_tool(tx, execution, operation, call_id, succeeded, output)?;
-            Ok(files
-                .iter()
-                .map(|file| (file.path.clone(), file.content.clone()))
+            settle_tool(tx, execution, operation, call_id, succeeded, &said)?;
+            Ok(kept
+                .into_iter()
+                .map(|file| (file.path, file.content))
                 .collect())
         })
     }
@@ -211,10 +217,41 @@ impl Database {
         })
     }
 
+    pub fn helper_unfinished(&self, run: RunId) -> Result<bool, StorageError> {
+        Ok(self.connection.query_row(
+            "WITH RECURSIVE below (id) AS (SELECT id FROM runs WHERE parent_run = ?1
+                 UNION ALL SELECT r.id FROM runs r JOIN below b ON r.parent_run = b.id)
+             SELECT EXISTS (SELECT 1 FROM below CROSS JOIN runs r ON r.id = below.id
+                 WHERE r.status IN ('failed', 'cancelled'))",
+            [run.to_string()],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub fn answers_for(&self, run: RunId) -> Result<Option<RunId>, StorageError> {
+        let parent: Option<(String, bool)> = self
+            .connection
+            .query_row(
+                "SELECT p.id, p.asked FROM runs c JOIN runs p ON p.id = c.parent_run
+                 WHERE c.id = ?1",
+                [run.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        match parent {
+            None => Ok(Some(run)),
+            Some((parent, true)) => parse_id(parent).map(Some),
+            Some((_, false)) => Ok(None),
+        }
+    }
+
     pub fn applies_itself(&mut self, run: RunId, bypass: bool) -> Result<bool, StorageError> {
         let yours: bool = self.connection.query_row(
-            "SELECT EXISTS (SELECT 1 FROM tool_operations o JOIN tasks t ON t.id = o.task_id
-                 WHERE t.run_id = ?1 AND instr(o.outcome_json, ?2) > 0)",
+            "WITH RECURSIVE tree (id) AS (SELECT ?1
+                 UNION ALL SELECT r.id FROM runs r JOIN tree u ON r.parent_run = u.id)
+             SELECT EXISTS (SELECT 1 FROM tree CROSS JOIN tasks t ON t.run_id = tree.id
+                 CROSS JOIN tool_operations o ON o.task_id = t.id
+                 WHERE instr(o.outcome_json, ?2) > 0)",
             params![run.to_string(), CHANGED],
             |row| row.get(0),
         )?;
@@ -226,6 +263,11 @@ impl Database {
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
         let permission = permission_of(&self.connection, &agent, Tool::EditFiles.name())?;
+        let halted = self.helper_unfinished(run)?
+            && self
+                .run(run)?
+                .check
+                .is_none_or(|check| check.result != CheckResult::Passed);
         let allowed = (bypass && !continued)
             || (!yours && (permission == Permission::Allow || goal == Some(true)));
         let checked = goal.is_none()
@@ -234,7 +276,7 @@ impl Database {
                 .check
                 .is_none_or(|check| check.result == CheckResult::Passed)
                 && self.write(|tx| super::objective::unmet(tx, run))? != PARTS_LEFT;
-        Ok(permission != Permission::Deny && allowed && checked)
+        Ok(permission != Permission::Deny && allowed && checked && (bypass || !halted))
     }
 
     pub fn drop_draft(&mut self, draft: &str) -> Result<(), StorageError> {
@@ -429,6 +471,18 @@ impl Database {
     }
 }
 
+fn shown(tx: &Tx<'_>, run: RunId, draft: &str) -> Result<(), StorageError> {
+    tx.execute(
+        &format!(
+            "{} INSERT OR IGNORE INTO draft_runs (run_id, draft_id)
+             SELECT id, ?2 FROM above WHERE parent IS NULL",
+            edits::ABOVE
+        ),
+        params![run.to_string(), draft],
+    )?;
+    Ok(())
+}
+
 fn opened(
     tx: &Tx<'_>,
     execution: &Execution,
@@ -447,6 +501,30 @@ fn opened(
         params![id, session, root],
     )?;
     Ok(id)
+}
+
+fn beside(tx: &Tx<'_>, draft: &str, file: &Taken) -> Result<Option<Taken>, StorageError> {
+    let held: Option<Option<Vec<u8>>> = tx
+        .query_row(
+            "SELECT content FROM draft_files WHERE draft_id = ?1 AND path = ?2",
+            params![draft, file.path],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let now = held.unwrap_or_else(|| file.base.clone());
+    if now == file.before {
+        return Ok(Some(file.clone()));
+    }
+    let (Some(before), Some(now), Some(content)) = (&file.before, &now, &file.content) else {
+        return Ok(None);
+    };
+    Ok(diffy::merge_bytes(before, content, now)
+        .ok()
+        .map(|merged| Taken {
+            before: Some(now.clone()),
+            content: Some(merged),
+            ..file.clone()
+        }))
 }
 
 fn put_file(
@@ -483,6 +561,57 @@ fn put_file(
              risk = coalesce(draft_files.risk, excluded.risk)",
         params![draft, file.path, file.base, file.content, file.risk],
     )?;
+    crossed(tx, draft, operation, &file.path, file.content.is_none())
+}
+
+fn crossed(
+    tx: &Tx<'_>,
+    draft: &str,
+    operation: OperationId,
+    path: &str,
+    deleted: bool,
+) -> Result<(), StorageError> {
+    const WHO: &str = "SELECT e.run_id, a.name, r.parent_run IS NOT NULL, e.diff FROM edits e
+         JOIN runs r ON r.id = e.run_id JOIN sessions s ON s.id = r.session_id
+         JOIN agents a ON a.id = s.agent_id";
+    type Wrote = (String, String, bool, String);
+    fn wrote(row: &rusqlite::Row<'_>) -> rusqlite::Result<Wrote> {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+    }
+    let (run, name, helping, diff): Wrote = tx.query_row(
+        &format!("{WHO} WHERE e.operation_id = ?1 AND e.path = ?2"),
+        params![operation.to_string(), path],
+        wrote,
+    )?;
+    let earlier = tx
+        .prepare_cached(&format!(
+            "{WHO} WHERE e.draft_id = ?1 AND e.path = ?2 AND e.run_id != ?3 AND e.added > 0"
+        ))?
+        .query_map(params![draft, path, run], wrote)?
+        .collect::<Result<Vec<_>, _>>()?;
+    let marked = |diff: &str, mark: char| -> Vec<String> {
+        diff.lines()
+            .filter_map(|line| line.strip_prefix(mark))
+            .map(|line| line.trim().to_owned())
+            .filter(|line| line.len() >= 4 && line.chars().any(char::is_alphanumeric))
+            .collect()
+    };
+    let removed = marked(&diff, '-');
+    let said = earlier.iter().find_map(|(_, other, helper, wrote)| {
+        if deleted {
+            Some(format!("@{name} deletes a file @{other} changed"))
+        } else {
+            (helping && *helper && marked(wrote, '+').iter().any(|line| removed.contains(line)))
+                .then(|| format!("@{name} replaced what @{other} wrote"))
+        }
+    });
+    if let Some(said) = said {
+        tx.execute(
+            "UPDATE draft_files SET risk = coalesce(risk || '; ', '') || ?3
+             WHERE draft_id = ?1 AND path = ?2 AND instr(coalesce(risk, ''), ?3) = 0",
+            params![draft, path, said],
+        )?;
+    }
     Ok(())
 }
 
@@ -552,6 +681,8 @@ fn put_change(
         "UPDATE edits SET draft_id = ?2 WHERE operation_id = ?1",
         params![operation.to_string(), draft],
     )?;
+    let deleted = change.from.is_none() && writes.iter().all(|(_, _, content)| content.is_none());
+    crossed(tx, draft, operation, &change.path, deleted)?;
     Ok(Ok(writes
         .into_iter()
         .map(|(path, _, content)| (path, content))

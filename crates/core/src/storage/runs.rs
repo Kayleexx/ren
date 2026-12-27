@@ -62,7 +62,10 @@ pub(super) const SELECT_RUN: &str =
                 || CASE WHEN o.outcome_json IS NULL THEN ' (stopped)'
                     WHEN o.status = 'failed' THEN ' (failed)' ELSE '' END
             FROM tasks k JOIN tool_operations o ON o.task_id = k.id
-            WHERE k.run_id = r.id AND o.tool = 'run_command'
+            WHERE k.run_id IN (WITH RECURSIVE below (id) AS (SELECT r.id
+                    UNION ALL SELECT c.id FROM runs c JOIN below b ON c.parent_run = b.id)
+                    SELECT id FROM below)
+                AND o.tool = 'run_command'
                 AND (substr(o.outcome_json, 1, 7) != '\"error:'
                     OR o.outcome_json IS NULL AND o.status = 'failed' AND NOT EXISTS
                         (SELECT 1 FROM approvals a WHERE a.operation_id = o.id

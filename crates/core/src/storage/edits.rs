@@ -15,6 +15,11 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::path::PathBuf;
 
 const MANY_FILES: u32 = 20;
+pub(super) const ABOVE: &str = "WITH RECURSIVE above (id, parent) AS (
+         SELECT id, parent_run FROM runs WHERE id = ?1
+         UNION ALL SELECT r.id, r.parent_run FROM runs r JOIN above a ON r.id = a.parent)";
+const BELOW: &str = "WITH RECURSIVE below (id) AS (SELECT ?1
+         UNION ALL SELECT r.id FROM runs r JOIN below b ON r.parent_run = b.id)";
 const ON_DISK: &str =
     "(e.draft_id IS NULL OR e.draft_id IN (SELECT id FROM drafts WHERE state = 'applied'))";
 const RECENT: u32 = 2000;
@@ -124,13 +129,13 @@ pub(super) fn propose(
 }
 
 pub(super) fn own(connection: &Connection, run: RunId) -> Result<Vec<OwnEdit>, StorageError> {
-    let mut statement = connection.prepare_cached(
-        "SELECT path, after_hash, before_hash IS NULL, written, rowid AS at FROM edits
-         WHERE run_id = ?1 AND state = 'written'
+    let mut statement = connection.prepare_cached(&format!(
+        "{BELOW} SELECT path, after_hash, before_hash IS NULL, written, rowid AS at FROM edits
+         WHERE run_id IN below AND state = 'written'
          UNION ALL SELECT moved_from, '', 0, written, rowid FROM edits
-         WHERE run_id = ?1 AND state = 'written' AND moved_from IS NOT NULL
-         ORDER BY written, at",
-    )?;
+         WHERE run_id IN below AND state = 'written' AND moved_from IS NOT NULL
+         ORDER BY written, at"
+    ))?;
     let found = statement
         .query_map([run.to_string()], |row| {
             Ok(OwnEdit {
@@ -162,20 +167,29 @@ pub(super) fn closed(
     connection: &Connection,
     run: RunId,
 ) -> Result<Option<&'static str>, StorageError> {
-    let (helper, redo): (bool, bool) = connection.query_row(
-        "SELECT r.parent_run IS NOT NULL OR s.delegated != 0,
-                EXISTS (SELECT 1 FROM auto_redos WHERE run_id = r.id)
-         FROM runs r JOIN sessions s ON s.id = r.session_id WHERE r.id = ?1",
+    let redo: bool = connection.query_row(
+        "SELECT EXISTS (SELECT 1 FROM auto_redos WHERE run_id = ?1)",
         [run.to_string()],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        |row| row.get(0),
     )?;
-    Ok(if redo {
-        Some("a check that runs by itself only reads; it never changes files")
-    } else if helper {
-        Some("a helper only reads; say what to change in your answer instead")
-    } else {
-        None
-    })
+    if redo {
+        return Ok(Some(
+            "a check that runs by itself only reads; it never changes files",
+        ));
+    }
+    let above = connection
+        .prepare_cached(&format!(
+            "{ABOVE} SELECT s.agent_id FROM above a JOIN runs r ON r.id = a.id
+             JOIN sessions s ON s.id = r.session_id WHERE a.id != ?1"
+        ))?
+        .query_map([run.to_string()], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for agent in above {
+        if permission_of(connection, &agent, Tool::EditFiles.name())? == Permission::Deny {
+            return Ok(Some("the agent that asked may not change files"));
+        }
+    }
+    Ok(None)
 }
 
 pub(super) fn grown_risky(
@@ -184,13 +198,15 @@ pub(super) fn grown_risky(
     operation: OperationId,
 ) -> Result<Option<String>, StorageError> {
     let (files, web): (u32, bool) = tx.query_row(
-        "WITH RECURSIVE tree (id) AS (SELECT ?1
+        &format!(
+            "{ABOVE}, tree (id) AS (SELECT id FROM above WHERE parent IS NULL
              UNION ALL SELECT r.id FROM runs r JOIN tree t ON r.parent_run = t.id)
-         SELECT (SELECT count(DISTINCT path) FROM edits WHERE run_id = ?1 AND state = 'written'
+         SELECT (SELECT count(DISTINCT path) FROM edits WHERE run_id IN tree AND state = 'written'
                      AND path != (SELECT path FROM edits WHERE operation_id = ?2)),
              EXISTS (SELECT 1 FROM tree CROSS JOIN tasks k ON k.run_id = tree.id
                  CROSS JOIN tool_operations o ON o.task_id = k.id
-                 WHERE o.tool IN ('web_search', 'web_fetch') AND o.status = 'succeeded')",
+                 WHERE o.tool IN ('web_search', 'web_fetch') AND o.status = 'succeeded')"
+        ),
         params![run.to_string(), operation.to_string()],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;

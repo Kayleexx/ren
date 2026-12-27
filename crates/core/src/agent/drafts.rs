@@ -4,7 +4,31 @@ use crate::{
     draft::{self, Plan},
     storage::{Draft, DraftStep, Drafted},
 };
-use protocol::{CheckResult, CheckView, DraftState, DraftView, state::RunState};
+use protocol::{
+    CheckResult, CheckView, DraftState, DraftView, LOOK_AGAIN, LeftView, state::RunState,
+};
+use sha2::{Digest, Sha256};
+
+#[derive(Debug)]
+pub(crate) struct Seen {
+    steps: Vec<u8>,
+    check: Option<(CheckView, check::Ran)>,
+}
+
+fn fingerprint(steps: &[DraftStep]) -> Vec<u8> {
+    let mut hash = Sha256::new();
+    for step in steps {
+        for part in [
+            Some(step.path.as_bytes()),
+            step.was.as_deref(),
+            step.put.as_deref(),
+        ] {
+            hash.update(part.map_or(u64::MAX, |p| p.len() as u64).to_le_bytes());
+            hash.update(part.unwrap_or_default());
+        }
+    }
+    hash.finalize().to_vec()
+}
 
 impl Runtime {
     async fn drafted(&self, run: RunId) -> Result<Option<(Draft, Vec<Drafted>)>, ErrorBody> {
@@ -60,24 +84,31 @@ impl Runtime {
             }
             plan.steps.clear();
         }
-        let report = self
+        let (report, halted) = self
             .inner
             .store
-            .call(move |db| db.inspect_run(run))
+            .call(move |db| Ok((db.inspect_run(run)?, db.helper_unfinished(run)?)))
             .await
             .map_err(storage_error)?;
         let (mut check, mut output) = (report.run.check, report.test_output);
         let stopped = report.run.status != RunState::Completed;
-        if draft.state == DraftState::Open && (stopped || report.run.unmet && check.is_none()) {
+        let unmet = (report.run.unmet || halted) && check.is_none();
+        if draft.state == DraftState::Open && (stopped || unmet) {
+            let what = if stopped || report.run.unmet {
+                "the task"
+            } else {
+                "a helper"
+            };
             check = Some(Box::new(CheckView {
                 command: String::new(),
                 result: CheckResult::NotChecked,
-                said: "the task did not finish, so look before you apply".to_owned(),
+                said: format!("{what} did not finish, so look before you apply"),
                 tests_changed: Vec::new(),
             }));
             output = None;
         }
         let merged = plan.files.iter().any(|file| file.merged);
+        let mut rerun = None;
         if let Some(command) = check.as_ref().map(|check| check.command.clone())
             && merged
             && plan.conflicts().is_empty()
@@ -97,13 +128,22 @@ impl Runtime {
                     format!("`{command}` fails on the merged result"),
                 ),
             };
-            check = Some(Box::new(CheckView {
+            let view = CheckView {
                 command,
                 result,
                 said,
                 tests_changed: Vec::new(),
-            }));
+            };
             output = Some(crate::tool::hidden(&ran.output));
+            rerun = Some((view.clone(), ran));
+            check = Some(Box::new(view));
+        }
+        if draft.state == DraftState::Open {
+            let seen = Seen {
+                steps: fingerprint(&plan.steps),
+                check: rerun,
+            };
+            lock(&self.inner.seen).insert(draft.id.clone(), seen);
         }
         Ok(DraftView {
             state: draft.state,
@@ -146,6 +186,30 @@ impl Runtime {
         }
         let plan = self.planned(&draft, files).await?;
         let conflicts = plan.conflicts();
+        let differs = plan
+            .files
+            .iter()
+            .any(|file| file.merged || file.conflict.is_some());
+        let seen = lock(&self.inner.seen).remove(&draft.id);
+        if !keep_mine
+            && seen
+                .as_ref()
+                .is_some_and(|seen| seen.steps != fingerprint(&plan.steps))
+        {
+            let changed = plan
+                .files
+                .iter()
+                .filter(|file| !differs || file.merged || file.conflict.is_some());
+            return Ok(UndoView {
+                undone: Vec::new(),
+                left: changed
+                    .map(|file| LeftView {
+                        path: file.path.clone(),
+                        why: LOOK_AGAIN.to_owned(),
+                    })
+                    .collect(),
+            });
+        }
         if !conflicts.is_empty() && !keep_mine {
             return Ok(UndoView {
                 undone: Vec::new(),
@@ -162,8 +226,37 @@ impl Runtime {
             });
         }
         let mut view = self.carried(draft, false, plan.steps).await?;
+        if differs {
+            self.retested(run, seen.and_then(|seen| seen.check)).await?;
+        }
         view.left.extend(conflicts);
         Ok(view)
+    }
+
+    async fn retested(
+        &self,
+        run: RunId,
+        rerun: Option<(CheckView, check::Ran)>,
+    ) -> Result<(), ErrorBody> {
+        self.inner
+            .store
+            .call(move |db| {
+                let Some(old) = db.inspect_run(run)?.run.check else {
+                    return Ok(());
+                };
+                let (view, ran) = rerun.unwrap_or_else(|| {
+                    let view = CheckView {
+                        command: old.command.clone(),
+                        result: CheckResult::NotChecked,
+                        said: "you changed a file after the test ran".to_owned(),
+                        tests_changed: Vec::new(),
+                    };
+                    (view, check::Ran::default())
+                });
+                db.record_applied(run, &view, &ran)
+            })
+            .await
+            .map_err(storage_error)
     }
 
     async fn carried(

@@ -216,6 +216,13 @@ fn report_to_parent(
         set_task(tx, parse_id(task)?, TaskState::Running)?;
         experience(tx, parent, &report)?;
         learn::enqueue(tx, parent, session)?;
+        tx.execute(
+            "INSERT OR REPLACE INTO task_checks
+                 (run_id, place, command, ran_json, view_json, written)
+             SELECT ?1, max(place, 1), command, ran_json, view_json, written FROM task_checks
+             WHERE run_id = ?2 AND view_json IS NOT NULL ORDER BY place DESC LIMIT 1",
+            params![parent.to_string(), run.to_string()],
+        )?;
         return finish(tx, parent, RunState::Completed, Some(&report), None);
     }
     answer_call(tx, parent, &session, &operation, &call, succeeded, &output)?;
