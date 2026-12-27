@@ -225,10 +225,10 @@ impl Runtime {
                 left: conflicts,
             });
         }
-        let mut view = self.carried(draft, false, plan.steps).await?;
         if differs {
             self.retested(run, seen.and_then(|seen| seen.check)).await?;
         }
+        let mut view = self.carried(draft, false, plan.steps).await?;
         view.left.extend(conflicts);
         Ok(view)
     }

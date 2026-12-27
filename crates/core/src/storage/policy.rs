@@ -156,12 +156,17 @@ pub(super) fn authorize_in(
         return edits::authorize(tx, execution, operation, &agent);
     }
     let permission = permission_of(tx, &agent, tool)?;
-    let closed = tool == Tool::RunCommand.name() && edits::closed(tx, execution.run)?.is_some();
+    let closed = tool == Tool::RunCommand.name()
+        && (edits::closed(tx, execution.run)?.is_some()
+            || edits::barred(tx, execution.run, Tool::RunCommand)?);
     if permission == Permission::Deny || closed {
         return Ok(Authorization::Denied);
     }
     let mut ask = permission == Permission::Ask;
     if tool == Tool::RunCommand.name() && downloads(tx, operation)? {
+        if edits::barred(tx, execution.run, Tool::InstallPackages)? {
+            return Ok(Authorization::Denied);
+        }
         match permission_of(tx, &agent, Tool::InstallPackages.name())? {
             Permission::Deny => return Ok(Authorization::Denied),
             Permission::Ask => ask = true,
@@ -284,6 +289,7 @@ impl Database {
         }
         if edits::closed(&self.connection, execution.run)?.is_none() {
             if permission_of(&self.connection, &agent, Tool::RunCommand.name())? != Permission::Deny
+                && !edits::barred(&self.connection, execution.run, Tool::RunCommand)?
             {
                 tools.extend(Tool::RUN);
             }

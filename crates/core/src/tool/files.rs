@@ -15,6 +15,8 @@ mod stream;
 pub(crate) use edit::{CHANGED, CHANGED_SINCE, Standing, Taken, Took, digest, temporary};
 pub use edit::{Change, Staged};
 pub(crate) use layer::{Layer, Overrides};
+pub(crate) use mask::hidden;
+pub use mask::holds_key;
 use protocol::FileHit;
 pub use references::{Reference, references};
 use regex::bytes::{Regex, RegexBuilder};
@@ -211,10 +213,6 @@ impl Sandbox {
             self.layer.put(&path, content);
         }
         self
-    }
-
-    pub(crate) fn hides(&self, text: &str) -> bool {
-        mask::mask(&mut text.as_bytes().to_vec(), self.known())
     }
 
     fn known(&self) -> Option<&Regex> {
@@ -977,16 +975,6 @@ impl Sandbox {
         }
         Ok(ended)
     }
-}
-
-pub fn holds_key(text: &str) -> bool {
-    hidden(text) != text
-}
-
-pub(crate) fn hidden(text: &str) -> String {
-    let mut bytes = text.as_bytes().to_vec();
-    mask::mask(&mut bytes, None);
-    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 #[cfg(test)]

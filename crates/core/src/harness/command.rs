@@ -77,7 +77,7 @@ impl Harness<'_> {
                 (succeeded, said, files)
             }
         };
-        let output = self.clean(&output);
+        let output = self.clean(&self.sandbox.shown(&output));
         let call_id = call.id.clone();
         let made = self
             .read(execution, move |db, e| {

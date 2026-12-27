@@ -177,6 +177,15 @@ pub(super) fn closed(
             "a check that runs by itself only reads; it never changes files",
         ));
     }
+    Ok(barred(connection, run, Tool::EditFiles)?
+        .then_some("the agent that asked may not change files"))
+}
+
+pub(super) fn barred(
+    connection: &Connection,
+    run: RunId,
+    tool: Tool,
+) -> Result<bool, StorageError> {
     let above = connection
         .prepare_cached(&format!(
             "{ABOVE} SELECT s.agent_id FROM above a JOIN runs r ON r.id = a.id
@@ -185,11 +194,11 @@ pub(super) fn closed(
         .query_map([run.to_string()], |row| row.get::<_, String>(0))?
         .collect::<Result<Vec<_>, _>>()?;
     for agent in above {
-        if permission_of(connection, &agent, Tool::EditFiles.name())? == Permission::Deny {
-            return Ok(Some("the agent that asked may not change files"));
+        if permission_of(connection, &agent, tool.name())? == Permission::Deny {
+            return Ok(true);
         }
     }
-    Ok(None)
+    Ok(false)
 }
 
 pub(super) fn grown_risky(

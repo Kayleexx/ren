@@ -39,7 +39,7 @@ impl Harness<'_> {
             ..Limits::default()
         };
         let mut ran = check::run(command, place, limits).await;
-        ran.output = self.clean(&tool::hidden(&ran.output));
+        ran.output = self.clean(&self.sandbox.shown(&ran.output));
         status(None);
         ran
     }

@@ -1,3 +1,4 @@
+use super::Sandbox;
 use regex::bytes::{Captures, Regex};
 use std::sync::LazyLock;
 
@@ -254,6 +255,30 @@ fn secret(found: &Captures<'_>, check: Check) -> Option<(usize, usize)> {
         }
     };
     secret.then(|| (value.start(), value.end()))
+}
+
+impl Sandbox {
+    pub(crate) fn hides(&self, text: &str) -> bool {
+        mask(&mut text.as_bytes().to_vec(), self.known())
+    }
+
+    pub(crate) fn shown(&self, text: &str) -> String {
+        covered(text, self.known())
+    }
+}
+
+pub fn holds_key(text: &str) -> bool {
+    hidden(text) != text
+}
+
+pub(crate) fn hidden(text: &str) -> String {
+    covered(text, None)
+}
+
+fn covered(text: &str, known: Option<&Regex>) -> String {
+    let mut bytes = text.as_bytes().to_vec();
+    mask(&mut bytes, known);
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// Overwrites credentials with `*`, keeping every byte position.

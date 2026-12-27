@@ -278,3 +278,27 @@ async fn a_change_that_is_undone_again_leaves_nothing_to_review() -> TestResult 
     assert!(project.client.activity().await?.reviews.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn a_secret_a_command_prints_is_masked_like_one_that_is_read() -> TestResult {
+    if !boxed() {
+        return Ok(());
+    }
+    let key = &format!("sk-{}-{}", "proj", "Zx8Qm2Lp9Rt4Vb7Nc1Kd5Hf3Wg6Ys0AjEu");
+    let held = "plainlonghiddenvalue42";
+    let script = json!([
+        { "role": "tool", "contains": key, "reply": reply("leaked") },
+        { "role": "tool", "contains": held, "reply": reply("leaked") },
+        { "role": "tool", "contains": "notes end", "reply": reply("safe") },
+        { "role": "user", "reply": command("c1", "cat notes.txt && echo notes end") }
+    ]);
+    let notes = format!("api_key = {key}\nseen {held} here\n");
+    let files = [
+        ("notes.txt", notes.as_str()),
+        (".env", "SERVICE_TOKEN=plainlonghiddenvalue42\n"),
+    ];
+    let project = Project::new(script, &files).await?;
+    let report = project.done().await?;
+    assert_eq!(report.run.result.as_deref(), Some("safe"), "{report:?}");
+    Ok(())
+}

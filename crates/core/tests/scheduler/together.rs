@@ -370,3 +370,37 @@ async fn one_helper_undoing_what_another_did_is_said_on_the_review() -> TestResu
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn an_agent_that_may_not_run_or_download_cannot_get_it_done_by_a_helper() -> TestResult {
+    if !std::path::Path::new("/usr/bin/bwrap").exists() {
+        return Ok(());
+    }
+    let line = "echo x > made.txt";
+    for (never, arguments) in [
+        ("run_command", json!({ "command": line })),
+        (
+            "install_packages",
+            json!({ "command": line, "packages": true }),
+        ),
+    ] {
+        let script = json!([
+            { "role": "tool", "contains": "-finished", "reply": reply("all finished") },
+            { "role": "user", "contains": "split it", "reply":
+                calls("delegate", json!({ "agent": "sora", "task": "task-alpha" })) },
+            { "role": "tool", "seen": "task-alpha", "reply": reply("alpha-finished") },
+            { "role": "user", "contains": "task-alpha", "reply":
+                step("c", "run_command", arguments) }
+        ]);
+        let team = Team::new(script, None).await?;
+        team.client.permit("main", never, Permission::Deny).await?;
+        let report = team.done().await?;
+        assert_eq!(report.run.draft, None, "{never}: {report:?}");
+        assert_eq!(
+            report.run.result.as_deref(),
+            Some("all finished"),
+            "{never}"
+        );
+    }
+    Ok(())
+}
