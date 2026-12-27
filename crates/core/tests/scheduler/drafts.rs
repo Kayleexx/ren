@@ -563,3 +563,34 @@ async fn applying_without_looking_never_repeats_a_pass_from_before_your_change()
     assert_eq!(check.result, CheckResult::NotChecked, "{}", check.said);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_file_you_changed_is_not_deleted_on_the_strength_of_an_old_read() -> TestResult {
+    let remove = json!({ "path": "app.txt" });
+    let create = json!({ "path": "app.txt", "content": "ONE\n" });
+    let script = json!([
+        { "times": 1, "reply": step("r1", "read_file", remove.clone()) },
+        { "times": 1, "delay_ms": 1500, "reply": step("d1", "remove_file", remove) },
+        { "times": 1, "reply": step("c1", "create_file", create) },
+        { "reply": reply("done") }
+    ]);
+    let project = Project::new(script).await?;
+    project
+        .client
+        .permit("main", "edit_files", Permission::Allow)
+        .await?;
+    let run = project.client.submit("main", "shout").await?;
+    project
+        .client
+        .until(run, |r| {
+            r.steps
+                .iter()
+                .any(|s| s.label.starts_with("read_file") && s.status == "succeeded")
+        })
+        .await?;
+    let mine = format!("{APP}mine\n");
+    project.write(&mine)?;
+    let report = project.client.finished(run).await?;
+    assert_eq!(project.text()?, mine, "{report:?}");
+    Ok(())
+}

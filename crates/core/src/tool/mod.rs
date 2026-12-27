@@ -412,6 +412,12 @@ pub(crate) fn stage(
     if call.name == Tool::RemoveFile.name() {
         let args: Remove = arguments(call)?;
         let to = args.to.as_deref().filter(|to| !to.is_empty());
+        if to.is_none()
+            && let Err(reason) = seen(&sandbox.editable(&args.path)?)
+            && reason == CHANGED
+        {
+            return Err(reason);
+        }
         return sandbox.stage_remove(&args.path, to);
     }
     let args: Edit = arguments(call)?;
