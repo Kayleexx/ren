@@ -17,6 +17,9 @@ impl Fixture {
         fs::write(home.path().join("private.txt"), "home-secret")?;
         fs::write(project.join("app.txt"), "original")?;
         fs::write(project.join(".env"), "TOKEN=env-secret")?;
+        fs::create_dir(project.join(".git"))?;
+        fs::write(project.join(".git/config"), "url = https://git-secret@host")?;
+        fs::write(project.join(".npmrc"), "_authToken=npm-secret")?;
         Ok(Self {
             home,
             data: tempfile::tempdir()?,
@@ -95,7 +98,8 @@ async fn home_secrets_network_and_system_are_out_of_reach() -> Outcome {
     let server = TcpListener::bind("127.0.0.1:0")?;
     let port = server.local_addr()?.port();
     let command = format!(
-        "cat ../private.txt; cat .env; cat {home}/private.txt; ls /run /var /root; \
+        "cat ../private.txt; cat .env .git/config .npmrc; cat {home}/private.txt; \
+         ls /run /var /root; \
          env; (exec 3<>/dev/tcp/127.0.0.1/{port}) && echo CONNECTED; \
          bash -c 'echo >/dev/tcp/127.0.0.1/{port}' && echo CONNECTED; \
          touch /usr/x && echo WROTE; touch /etc/x && echo WROTE; \

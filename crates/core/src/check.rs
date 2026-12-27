@@ -26,6 +26,7 @@ use tokio::{
     time::{self, Instant},
 };
 
+const PRIVATE: [&str; 4] = [".npmrc", ".netrc", ".pypirc", ".git-credentials"];
 const BWRAP: &str = "/usr/bin/bwrap";
 const BASH: &str = "/usr/bin/bash";
 const SCOPE: &str = "/usr/bin/systemd-run";
@@ -463,12 +464,17 @@ fn walk(project: &Path) -> Result<Survey, String> {
                 continue;
             };
             if found.is_dir() {
-                if name != ".git" && !GENERATED.contains(&&*name) {
+                if name == ".git" {
+                    let config = entry.path().join("config");
+                    if config.is_file() {
+                        secrets.push(config);
+                    }
+                } else if !GENERATED.contains(&&*name) {
                     pending.push(entry.path());
                 }
                 continue;
             }
-            if found.is_file() && holds_secrets(&name) {
+            if found.is_file() && (holds_secrets(&name) || PRIVATE.contains(&&*name)) {
                 if secrets.len() >= MAX_MASKED {
                     return Err("the project has too many secret files to hide".to_owned());
                 }

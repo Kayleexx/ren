@@ -117,7 +117,7 @@ The command runs in a closed box made with [bubblewrap](https://github.com/conta
 - No network, and no home folder.
 - It sees your project, but whatever it writes is thrown away afterwards.
 - It can use programs installed for the whole computer, and Rust from your home folder. Tools installed only in your home folder in other ways, such as with `nvm` or `pyenv`, are not there, and the result is **not checked**. Anything your tests download must already be on disk.
-- Files that look like they hold passwords or keys, such as `.env`, read as empty.
+- Files that usually hold passwords or keys, such as `.env`, `.npmrc` and Git's own settings file, read as empty. A secret written anywhere else in the project can be read by your tests, and what they print goes back to the model.
 - It stops after 10 minutes, after writing about 4 GB, and is limited to 512 processes. A 4 GB memory limit applies only when systemd can set one for your user; otherwise there is none.
 
 It needs **bubblewrap 0.11 or newer** and a system that lets ordinary users make sandboxes. Ubuntu 24.04 and Debian 12 ship an older version, and Ubuntu 24.04 also blocks such sandboxes by default. When the box cannot be made, Ren does not run your command at all and says **not checked**.
