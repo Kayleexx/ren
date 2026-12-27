@@ -225,7 +225,7 @@ fn list(
 }
 
 fn row(app: &App, theme: &Theme, run: &RunView, chosen: bool, width: usize) -> Line<'static> {
-    let (symbol, tone) = tasks::state_mark(app, theme, run);
+    let (symbol, tone) = super::sidebar::helper_mark(app, theme, run, 0);
     let who = format!("@{}", run.agent);
     let when = ago(elapsed(run.created_at))
         .replace(" ago", "")

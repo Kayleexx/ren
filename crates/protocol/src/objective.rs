@@ -183,7 +183,7 @@ impl Support {
         match self {
             Self::Claimed => "said done, nothing to show for it",
             Self::Evidenced => "shown by its work",
-            Self::Current => "shown by its work, still true",
+            Self::Current => "shown by its work, unchanged at the end",
             Self::Reviewed => "another agent agreed, not proof",
             Self::Disputed => "another agent disagreed",
             Self::Checked => "the file has the text it named",

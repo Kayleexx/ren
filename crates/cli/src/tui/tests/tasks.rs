@@ -487,7 +487,7 @@ fn each_answer_offers_to_be_kept_and_one_key_redoes_a_changed_one() -> TestResul
 
     app.runs[1].kept = Some(protocol::Holding::Holds);
     let shown = screen(&app, 80, 24)?;
-    assert!(shown.contains("Watching") && shown.contains("still true"));
+    assert!(shown.contains("Watching") && shown.contains("quotes unchanged"));
     assert!(press(&mut app, KeyCode::Enter).is_empty());
 
     app.runs[1].kept = Some(protocol::Holding::Broken);
@@ -580,6 +580,31 @@ fn a_goal_not_all_done_and_a_claim_that_nothing_backs_are_named() -> TestResult 
         let shown = screen(&app, 100, 30)?;
         assert!(shown.contains(answer), "{shown}");
         assert_eq!(shown.contains("ran nothing itself"), noticed, "{shown}");
+    }
+    Ok(())
+}
+
+#[test]
+fn home_never_ticks_work_that_is_not_working_or_not_checked() -> TestResult {
+    let mut app = app()?;
+    for (unmet, unshown, changed) in [
+        (true, false, 1),
+        (false, true, 0),
+        (false, false, 1),
+        (false, false, 0),
+    ] {
+        let mut run = task(1, "main", RunState::Completed)?;
+        (run.unmet, run.unshown, run.changed) = (unmet, unshown, changed);
+        app.runs = vec![run];
+        let ticked = !unmet && !unshown && changed == 0;
+        for view in [View::Work, View::Team] {
+            app.show(view);
+            let shown = screen(&app, 100, 40)?;
+            let lines: Vec<&str> = shown.lines().filter(|l| l.contains("job 1")).collect();
+            assert!(!lines.is_empty(), "{view:?}\n{shown}");
+            let marked = lines.iter().any(|line| line.contains("+ "));
+            assert_eq!(marked, ticked, "{view:?} {lines:?}");
+        }
     }
     Ok(())
 }

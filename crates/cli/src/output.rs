@@ -149,7 +149,7 @@ pub(crate) fn context_summary(view: &ContextView) -> String {
 
 pub(crate) fn holding_word(holding: Holding) -> &'static str {
     match holding {
-        Holding::Holds => "still true",
+        Holding::Holds => "quotes unchanged",
         Holding::Changed => "files changed since",
         Holding::Unproven => "nothing to compare",
         Holding::Broken => "no longer true",
@@ -161,7 +161,7 @@ pub(crate) fn by(item: &KeptItem) -> String {
     if names.is_empty() {
         String::new()
     } else {
-        format!(" by Ren ({})", names.join(", "))
+        format!(", including by Ren ({})", names.join(", "))
     }
 }
 
@@ -381,7 +381,9 @@ pub(crate) fn false_claim(answer: &str, changed_files: bool) -> Option<&'static 
             r"|\b(?:all|the|every|both) (?:[a-z0-9]+ ){0,3}tests? (?:now |all |suite )*pass(?:es)?\b",
             r"|\bnow pass(?:es)? (?:all|the|every|both)\b",
             r"|\btests? (?:are|is) (?:now |all )*(?:passing|green)\b",
-            r"|\b\d+ passed\b|\btest result: ok\b"
+            r"|\b\d+ passed\b|\btest result: ok\b",
+            r"|\brunning (?:the |your |all )?tests? (?:[a-z0-9_./`]+ ){0,4}",
+            r"(?:gives|shows|produces|yields)\b"
         ))
         .ok()
     });
@@ -487,6 +489,7 @@ mod tests {
             "All 12 tests now pass.",
             "```\ntest result: ok. 3 passed\n```",
             "I\u{2019}ve just created the file.",
+            "Running the tests in tests/test_shop.py now gives:",
         ] {
             assert!(false_claim(claim, false).is_some(), "{claim}");
         }
@@ -497,6 +500,7 @@ mod tests {
             "I read limits.toml; the limit is 250.",
             "If I run this in my head, it fails.",
             "`created` is set when the row is saved.",
+            "Running the tests would show whether it works.",
         ] {
             assert!(false_claim(plain, false).is_none(), "{plain}");
         }

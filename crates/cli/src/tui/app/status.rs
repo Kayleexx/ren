@@ -159,7 +159,12 @@ impl App {
         match latest {
             Some(run) if run.status == RunState::Failed => Mood::Failed,
             Some(run)
-                if run.status == RunState::Completed && elapsed(run.created_at) < DONE_FOR =>
+                if run.status == RunState::Completed
+                    && !matches!(
+                        run.ending(),
+                        Some(protocol::Ending::Stuck | protocol::Ending::NotWorking)
+                    )
+                    && elapsed(run.created_at) < DONE_FOR =>
             {
                 Mood::Done
             }

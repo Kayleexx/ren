@@ -25,6 +25,8 @@ enum Mark {
     Working,
     Needs,
     Stopped,
+    Short,
+    Unsure,
     Again,
     Learned,
 }
@@ -135,7 +137,12 @@ pub(super) fn entries(app: &App) -> Vec<Entry> {
         let task = quoted(&run.input);
         let (mark, what, link) = match run.status {
             RunState::Completed => (
-                Mark::Done,
+                match run.ending() {
+                    _ if super::tasks::undone(run) => Mark::Unsure,
+                    Some(Ending::NotWorking | Ending::Stuck) => Mark::Short,
+                    Some(Ending::NotChecked) => Mark::Unsure,
+                    _ => Mark::Done,
+                },
                 if super::tasks::undone(run) {
                     format!("made changes you undid, {task}{parent}")
                 } else {
@@ -220,6 +227,8 @@ fn glyph(theme: &Theme, mark: Mark) -> (&'static str, Style) {
         Mark::Working => (g.online, theme.accent),
         Mark::Needs => (g.alert, theme.attention),
         Mark::Stopped => (g.failed, theme.attention),
+        Mark::Short => (g.alert, theme.attention),
+        Mark::Unsure => (g.offline, theme.attention),
         Mark::Again => (if theme.unicode { "↻" } else { "~" }, theme.muted),
         Mark::Learned => (if theme.unicode { "◇" } else { "+" }, theme.attention),
     }

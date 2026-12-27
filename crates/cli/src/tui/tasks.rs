@@ -339,7 +339,7 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
             .collect()
     };
     let mut lines = plain(&run.input, theme.strong);
-    let (symbol, tone) = state_mark(app, theme, run);
+    let (symbol, tone) = super::sidebar::helper_mark(app, theme, run, 0);
     let mut head = vec![Span::styled(format!("{symbol} {}", state(run)), tone)];
     head.push(Span::styled(format!(" {} ", g.sep), theme.muted));
     if let Some(face) = app.face(theme, &run.agent) {
@@ -903,13 +903,4 @@ fn sections(theme: &Theme, page: &TaskPage) -> Line<'static> {
             [Span::styled(text, style), Span::raw(" ")]
         });
     Line::from(spans.collect::<Vec<_>>())
-}
-
-pub(super) fn state_mark(app: &App, theme: &Theme, run: &RunView) -> (&'static str, Style) {
-    match run.ending() {
-        Some(protocol::Ending::NotChecked) => (theme.glyphs.offline, theme.attention),
-        Some(protocol::Ending::Stuck) if run.unmet => (theme.glyphs.alert, theme.attention),
-        Some(protocol::Ending::NotWorking) => (theme.glyphs.alert, theme.attention),
-        _ => super::sidebar::helper_mark(app, theme, run, 0),
-    }
 }

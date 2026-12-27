@@ -3,7 +3,7 @@ use super::{
     attention, avatar, kit,
     memory::ago,
     permissions,
-    tasks::{self, state},
+    tasks::state,
     theme::{Background, Theme, ends, fit, window, wrap},
     view::{model_name, status},
 };
@@ -378,7 +378,7 @@ fn work(app: &App, theme: &Theme, agent: &AgentView, width: usize) -> Vec<Line<'
     let mut lines = Vec::new();
     if let Some(run) = app.current_run(&agent.name) {
         lines.push(kit::section(theme, "NOW"));
-        let (symbol, tone) = tasks::state_mark(app, theme, run);
+        let (symbol, tone) = super::sidebar::helper_mark(app, theme, run, 0);
         lines.push(Line::from(vec![
             Span::styled(format!("{symbol} "), tone),
             Span::raw(fit(&run.input, width.saturating_sub(2), g.ellipsis)),
@@ -392,7 +392,7 @@ fn work(app: &App, theme: &Theme, agent: &AgentView, width: usize) -> Vec<Line<'
         .filter(|r| r.agent == agent.name && !unfinished(r.status))
         .take(5)
         .map(|run| {
-            let (symbol, tone) = tasks::state_mark(app, theme, run);
+            let (symbol, tone) = super::sidebar::helper_mark(app, theme, run, 0);
             let when = format!("{} {} {}", state(run), g.sep, ago(elapsed(run.created_at)));
             let room = width.saturating_sub(when.chars().count() + 4);
             ends(

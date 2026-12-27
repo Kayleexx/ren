@@ -152,7 +152,7 @@ impl App {
         };
         if !matches!(view.holding, Holding::Changed | Holding::Broken) {
             self.notice = Some(match view.holding {
-                Holding::Holds => "still true; nothing to redo".to_owned(),
+                Holding::Holds => "quotes unchanged; nothing to redo".to_owned(),
                 _ => "the answer quotes nothing Ren can compare".to_owned(),
             });
             return Vec::new();

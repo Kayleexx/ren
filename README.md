@@ -130,11 +130,11 @@ Finished goals are kept for you. Under any other finished answer that read a fil
 
 Ren watches what the answer read: files right away, web pages about once an hour. It says one of three things:
 
-- **still true**: everything the answer read is unchanged, or every line it quotes is still in the same place.
+- **quotes unchanged**: everything the answer read is unchanged, or every line it quotes is still in the same place.
 - **no longer true**: a line it quotes is gone.
 - **can't verify**: Ren can't tell. The words are still in the file but somewhere else, the answer quotes nothing Ren can compare, or the file can't be read.
 
-An ordinary answer is compared by the lines it quotes in `code` or "quotes", or by the values in it if it is JSON. No model is called, so noticing costs nothing. **Still true** is about the quoted lines only: it does not mean the answer was right in the first place, or that a statement without a quote was checked.
+An ordinary answer is compared by the lines it quotes in `code` or "quotes", or by the values in it if it is JSON. No model is called, so noticing costs nothing. **Quotes unchanged** is about the quoted lines only: it does not mean the answer is still right, that it was right in the first place, or that a statement without a quote was checked.
 
 When a kept answer changes, **Check again** appears under it. With an empty message box, `enter` starts it for the newest one; it puts the question back in the message box, and nothing is sent until you press `enter` again.
 

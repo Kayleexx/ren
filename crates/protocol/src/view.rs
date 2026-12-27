@@ -170,7 +170,7 @@ impl Ending {
             Self::NotWorking => "not working yet",
             Self::NotChecked => "not checked",
             Self::Stuck => "stuck",
-            Self::NothingChanged => "nothing changed",
+            Self::NothingChanged => "no files changed",
         }
     }
 }
