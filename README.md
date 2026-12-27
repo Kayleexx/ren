@@ -63,7 +63,7 @@ Letters you type are always text. Shortcuts use `alt`, and the bottom of each sc
 
 Type `/goal` and what you want. A card shows the budget; pick a size and press `enter`. The task page shows what must be true, who is helping and how much is used. There you can pause (`alt+p`), double the budget (`alt+r`), change the goal (`alt+e`) or stop it (`alt+s`).
 
-**A goal writes its changes by itself** when it finishes and its test check passes, or when no test check is set. Deletes, moves, risky files such as settings and scripts, and 20 or more files still wait for you.
+**A goal started from that card writes its changes by itself** when it finishes with nothing on its list left undone, and its test check passes or none is set. Deletes, moves, risky files such as settings and scripts, and 20 or more files still wait for you. A goal started with `ren run --goal` leaves its changes for you to apply.
 
 It stops and asks you when it is done, out of budget or time, waiting for permission, or stuck. A budget counts words read and written, not money.
 
