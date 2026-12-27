@@ -308,3 +308,26 @@ async fn a_secret_a_command_prints_is_masked_like_one_that_is_read() -> TestResu
     assert_eq!(report.run.result.as_deref(), Some("safe"), "{report:?}");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_command_never_overwrites_what_you_saved_while_it_ran() -> TestResult {
+    if !boxed() {
+        return Ok(());
+    }
+    let line = "was=$(cat app.txt); sleep 2; printf '%s\\nagent\\n' \"$was\" > app.txt; echo ran";
+    let script = json!([
+        { "role": "tool", "contains": "ran", "reply": reply("done") },
+        { "role": "user", "reply": command("c1", line) }
+    ]);
+    let project = Project::new(script, &[("app.txt", "one\n")]).await?;
+    project
+        .client
+        .permit("main", "edit_files", Permission::Allow)
+        .await?;
+    let run = project.client.submit("main", "work on it").await?;
+    tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
+    std::fs::write(project.at("app.txt"), "one\nmine\n")?;
+    let report = project.client.finished(run).await?;
+    assert_eq!(project.text("app.txt")?, "one\nmine\n", "{report:?}");
+    Ok(())
+}

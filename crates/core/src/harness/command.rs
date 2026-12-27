@@ -6,7 +6,7 @@ use crate::{
     tool::{Sandbox, Taken, Took},
 };
 use protocol::{OperationId, ToolStatus, Update};
-use std::path::PathBuf;
+use std::{path::PathBuf, time::SystemTime};
 
 const LISTED: usize = 10;
 const UNREACHED: [&str; 7] = [
@@ -30,6 +30,7 @@ impl Harness<'_> {
         self.publish_tool(execution.run, &call.summary(), ToolStatus::Started);
         let limit = output_limit(&execution.config);
         let asked = call.arguments["packages"].as_bool() == Some(true);
+        let began = SystemTime::now();
         let line = call.arguments["command"]
             .as_str()
             .unwrap_or_default()
@@ -64,10 +65,11 @@ impl Harness<'_> {
                     .read(execution, |db, e| db.keeps_changes(e.run))
                     .await?;
                 let sandbox = self.sandbox.clone();
-                let (succeeded, mut said, files) =
-                    tokio::task::spawn_blocking(move || reported(&sandbox, done, keeps, limit))
-                        .await
-                        .map_err(|error| RunError::Failed(error.to_string()))?;
+                let (succeeded, mut said, files) = tokio::task::spawn_blocking(move || {
+                    reported(&sandbox, done, began, keeps, limit)
+                })
+                .await
+                .map_err(|error| RunError::Failed(error.to_string()))?;
                 if !succeeded && !asked && UNREACHED.iter().any(|sign| said.contains(sign)) {
                     said.push_str(
                         "\n[no network in the box; to download packages, run it again with \
@@ -100,6 +102,7 @@ impl Harness<'_> {
 fn reported(
     sandbox: &Sandbox,
     done: Commanded,
+    began: SystemTime,
     keeps: bool,
     room: usize,
 ) -> (bool, String, Vec<Taken>) {
@@ -114,6 +117,13 @@ fn reported(
         .map(|(path, why)| format!("{path} ({why})"))
         .collect();
     for made in done.made {
+        if sandbox.saved_since(&made.path, began) {
+            left.push(format!(
+                "{} (saved by someone else while the command ran; run it again)",
+                made.path
+            ));
+            continue;
+        }
         match sandbox.taken(&made.path, made.content, made.executable) {
             Ok(Took::Kept(file)) => files.push(*file),
             Ok(Took::Same | Took::Ignored) => {}

@@ -1,5 +1,9 @@
 use super::*;
 use crate::tool::GENERATED;
+use std::{
+    os::unix::fs::MetadataExt,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 #[derive(Clone, Debug)]
 pub(crate) struct Taken {
@@ -21,6 +25,20 @@ pub(crate) enum Took {
 }
 
 impl Sandbox {
+    pub(crate) fn saved_since(&self, path: &str, began: SystemTime) -> bool {
+        let Ok((relative, _)) = self.target(path) else {
+            return false;
+        };
+        if self.layer.get(&relative).is_some() {
+            return false;
+        }
+        let Ok(found) = std::fs::symlink_metadata(self.root.join(relative)) else {
+            return false;
+        };
+        let since = Duration::new(found.ctime().unsigned_abs(), found.ctime_nsec() as u32);
+        UNIX_EPOCH + since >= began
+    }
+
     pub(crate) fn taken(
         &self,
         path: &str,

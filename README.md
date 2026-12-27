@@ -194,6 +194,7 @@ A new version may upgrade the database, and older versions then refuse to open i
 
 - Helpers go two levels deep and can see each other's half-finished work.
 - A stopped task keeps what it had prepared. Look before you apply it.
+- A command's change to a file that is saved while it runs is dropped, so your edit stays. The agent is told to run it again.
 - A command's changes over 10 MB per file, 200 MB or 20,000 files are not kept, and it cannot make your files runnable.
 - A review over 2,000 files or 500 MB can only be looked at or discarded.
 - One test command per project. Package downloads are tested against a stand-in, not the real registries.
