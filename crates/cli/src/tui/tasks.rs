@@ -909,6 +909,7 @@ pub(super) fn state_mark(app: &App, theme: &Theme, run: &RunView) -> (&'static s
     match run.ending() {
         Some(protocol::Ending::NotChecked) => (theme.glyphs.offline, theme.attention),
         Some(protocol::Ending::Stuck) if run.unmet => (theme.glyphs.alert, theme.attention),
+        Some(protocol::Ending::NotWorking) => (theme.glyphs.alert, theme.attention),
         _ => super::sidebar::helper_mark(app, theme, run, 0),
     }
 }

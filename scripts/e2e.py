@@ -431,7 +431,7 @@ def creatures_and_editing():
 def greeting_name():
     send("/settings")
     shows("your name")
-    for _ in range(10):
+    for _ in range(11):
         keys("Down")
     enter()
     tmux("send-keys", "-t", "e", "-l", "Robin")
@@ -861,7 +861,7 @@ def plain_start():
     shows("appear here once you need them")
     send("/settings")
     shows("your name")
-    for _ in range(12):
+    for _ in range(13):
         keys("Down")
     enter()
     shows("always shown")

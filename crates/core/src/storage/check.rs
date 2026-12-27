@@ -1,0 +1,236 @@
+use super::{
+    Database, Execution, StorageError, Tx,
+    execution::{accept_response, owned},
+    policy::enforce_in,
+};
+use crate::{
+    check::{Edited, Ran},
+    model::ModelResponse,
+};
+use protocol::{CheckView, ErrorKind, InvocationId, RunId, WorkspaceId};
+use rusqlite::{OptionalExtension, params};
+
+const MAX_COMMAND: usize = 500;
+
+const SAME: &str = "WITH RECURSIVE same (id) AS (SELECT ?1 UNION
+        SELECT r.continues FROM runs r JOIN same s ON r.id = s.id WHERE r.continues IS NOT NULL)";
+
+const APPROVED: &str = "SELECT t.command FROM runs r JOIN sessions s ON s.id = r.session_id
+    JOIN agents a ON a.id = s.agent_id JOIN test_commands t ON t.workspace_id = a.workspace_id
+    WHERE r.id = ?1 AND r.parent_run IS NULL";
+
+#[derive(Debug)]
+pub(crate) struct Due {
+    pub command: String,
+    pub before: Option<Ran>,
+    pub edits: Vec<Edited>,
+    pub tries: u32,
+    pub written: i64,
+}
+
+fn approved(tx: &Tx<'_>, run: RunId) -> Result<Option<String>, StorageError> {
+    Ok(tx
+        .query_row(APPROVED, [run.to_string()], |row| row.get(0))
+        .optional()?)
+}
+
+fn record(
+    tx: &Tx<'_>,
+    run: RunId,
+    written: i64,
+    view: &CheckView,
+    ran: &Ran,
+    told: Option<(i64, &str)>,
+) -> Result<(), StorageError> {
+    tx.execute(
+        "INSERT INTO task_checks
+             (run_id, place, command, ran_json, view_json, written, after_seq, feedback)
+         VALUES (?1, (SELECT coalesce(max(place), 0) + 1 FROM task_checks WHERE run_id = ?1),
+             ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            run.to_string(),
+            view.command,
+            serde_json::to_string(ran)?,
+            serde_json::to_string(view)?,
+            written,
+            told.map(|(seq, _)| seq),
+            told.map(|(_, text)| text),
+        ],
+    )?;
+    Ok(())
+}
+
+pub(super) fn feedback(tx: &Tx<'_>, run: RunId) -> Result<Vec<(i64, String)>, StorageError> {
+    let mut statement = tx.prepare_cached(
+        "SELECT after_seq, feedback FROM task_checks
+         WHERE run_id = ?1 AND feedback IS NOT NULL ORDER BY place",
+    )?;
+    let found = statement
+        .query_map([run.to_string()], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    Ok(found)
+}
+
+impl Database {
+    pub fn set_test_command(
+        &mut self,
+        workspace: WorkspaceId,
+        command: Option<&str>,
+    ) -> Result<(), StorageError> {
+        let command = command.map(str::trim).filter(|command| !command.is_empty());
+        if command.is_some_and(|c| c.len() > MAX_COMMAND || c.contains(char::is_control)) {
+            return Err(StorageError::rejected(
+                ErrorKind::InvalidInput,
+                "a test command is one line of at most 500 bytes",
+            ));
+        }
+        self.write(|tx| {
+            tx.execute(
+                "DELETE FROM test_commands WHERE workspace_id = ?1",
+                [workspace.to_string()],
+            )?;
+            if let Some(command) = command {
+                tx.execute(
+                    "INSERT INTO test_commands VALUES (?1, ?2)",
+                    params![workspace.to_string(), command],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    pub(crate) fn baseline_due(
+        &mut self,
+        execution: &Execution,
+    ) -> Result<Option<String>, StorageError> {
+        self.write(|tx| {
+            owned(tx, execution)?;
+            let Some(command) = approved(tx, execution.run)? else {
+                return Ok(None);
+            };
+            let done: bool = tx.query_row(
+                &format!(
+                    "{SAME} SELECT EXISTS (SELECT 1 FROM edits e JOIN same ON same.id = e.run_id
+                             WHERE e.state IN ('writing', 'written', 'undoing', 'undone'))
+                         OR EXISTS (SELECT 1 FROM task_checks c JOIN same ON same.id = c.run_id
+                             WHERE c.place = 0 AND c.command = ?2)"
+                ),
+                params![execution.run.to_string(), command],
+                |row| row.get(0),
+            )?;
+            Ok((!done).then_some(command))
+        })
+    }
+
+    pub(crate) fn record_baseline(
+        &mut self,
+        execution: &Execution,
+        command: &str,
+        ran: &Ran,
+    ) -> Result<(), StorageError> {
+        self.write(|tx| {
+            owned(tx, execution)?;
+            tx.execute(
+                "INSERT OR REPLACE INTO task_checks (run_id, place, command, ran_json)
+                 VALUES (?1, 0, ?2, ?3)",
+                params![
+                    execution.run.to_string(),
+                    command,
+                    serde_json::to_string(ran)?
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub(crate) fn check_due(&mut self, execution: &Execution) -> Result<Option<Due>, StorageError> {
+        self.write(|tx| {
+            owned(tx, execution)?;
+            let run = execution.run.to_string();
+            let Some(command) = approved(tx, execution.run)? else {
+                return Ok(None);
+            };
+            let (written, checked, tries): (Option<i64>, Option<i64>, u32) = tx.query_row(
+                "SELECT (SELECT max(written) FROM edits WHERE run_id = ?1 AND state = 'written'),
+                     (SELECT max(written) FROM task_checks
+                          WHERE run_id = ?1 AND place > 0 AND command = ?2),
+                     (SELECT count(*) FROM task_checks
+                          WHERE run_id = ?1 AND feedback IS NOT NULL)",
+                params![run, command],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+            let Some(written) = written.filter(|at| checked.is_none_or(|was| *at > was)) else {
+                return Ok(None);
+            };
+            let before: Option<String> = tx
+                .query_row(
+                    &format!(
+                        "{SAME} SELECT c.ran_json FROM task_checks c JOIN same ON same.id = c.run_id
+                         WHERE c.place = 0 AND c.command = ?2 LIMIT 1"
+                    ),
+                    params![run, command],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let mut statement = tx.prepare_cached(&format!(
+                "{SAME} SELECT e.path, e.before_hash IS NULL, e.diff
+                 FROM edits e JOIN same ON same.id = e.run_id WHERE e.state = 'written'"
+            ))?;
+            let edits = statement
+                .query_map([&run], |row| {
+                    Ok(Edited {
+                        path: row.get(0)?,
+                        created: row.get(1)?,
+                        diff: row.get(2)?,
+                    })
+                })?
+                .collect::<Result<_, _>>()?;
+            Ok(Some(Due {
+                command,
+                before: before.and_then(|json| serde_json::from_str(&json).ok()),
+                edits,
+                tries,
+                written,
+            }))
+        })
+    }
+
+    pub(crate) fn record_task_check(
+        &mut self,
+        execution: &Execution,
+        written: i64,
+        view: &CheckView,
+        ran: &Ran,
+    ) -> Result<(), StorageError> {
+        self.write(|tx| {
+            owned(tx, execution)?;
+            record(tx, execution.run, written, view, ran, None)
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn check_failed(
+        &mut self,
+        execution: &Execution,
+        invocation: InvocationId,
+        response: &ModelResponse,
+        written: i64,
+        view: &CheckView,
+        ran: &Ran,
+        told: &str,
+    ) -> Result<(), StorageError> {
+        self.write(|tx| {
+            owned(tx, execution)?;
+            if enforce_in(tx, execution.run)? {
+                return Ok(());
+            }
+            accept_response(tx, execution, invocation, response)?;
+            let seq: i64 = tx.query_row(
+                "SELECT max(seq) FROM session_messages WHERE session_id = ?1",
+                [execution.session.to_string()],
+                |row| row.get(0),
+            )?;
+            record(tx, execution.run, written, view, ran, Some((seq, told)))
+        })
+    }
+}

@@ -42,6 +42,7 @@ fn questions_news_and_delegated_work_come_from_records_and_need_a_deliberate_ans
             repaired: false,
             unmet: false,
             unshown: false,
+            check: None,
             outdated: false,
             kept: None,
         })
@@ -351,6 +352,7 @@ fn quiet_hides_finished_work_but_never_what_needs_the_user() -> TestResult {
             repaired: false,
             unmet: false,
             unshown: false,
+            check: None,
             outdated: false,
             kept: None,
         },
@@ -430,6 +432,7 @@ fn something_put_off_stays_listed_survives_a_restart_and_is_never_answered() -> 
             repaired: false,
             unmet: false,
             unshown: false,
+            check: None,
             outdated: false,
             kept: None,
         },
@@ -501,6 +504,7 @@ fn a_goal_stopped_for_you_is_not_cancelled_by_clearing_a_draft_or_shown_as_worki
         repaired: false,
         unmet: false,
         unshown: false,
+        check: None,
         outdated: false,
         kept: None,
     }];

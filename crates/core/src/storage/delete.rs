@@ -70,6 +70,7 @@ fn statements() -> Vec<String> {
             "objectives",
             "kept",
             "auto_redos",
+            "task_checks",
         ]
         .map(|table| format!("DELETE FROM {table} WHERE run_id {gone}")),
     );

@@ -40,7 +40,9 @@ pub(super) const SELECT_RUN: &str =
             WHERE run_id = r.id AND state = 'written' ORDER BY path LIMIT 3)),
         (SELECT count(DISTINCT u.path) FROM edits u WHERE u.run_id = r.id AND u.state = 'undone'
             AND NOT EXISTS (SELECT 1 FROM edits w WHERE w.run_id = r.id AND w.path = u.path
-                AND w.state = 'written'))
+                AND w.state = 'written')),
+        (SELECT view_json FROM task_checks c WHERE c.run_id = r.id AND c.view_json IS NOT NULL
+            ORDER BY c.place DESC LIMIT 1)
     FROM runs r CROSS JOIN sessions s ON s.id = r.session_id
     CROSS JOIN agents a ON a.id = s.agent_id";
 
@@ -457,6 +459,7 @@ struct RawRun {
     changed: u32,
     files: String,
     undone: u32,
+    check: Option<String>,
 }
 
 fn raw_run(row: &Row<'_>) -> rusqlite::Result<RawRun> {
@@ -477,6 +480,7 @@ fn raw_run(row: &Row<'_>) -> rusqlite::Result<RawRun> {
         changed: row.get(13)?,
         files: row.get(14)?,
         undone: row.get(15)?,
+        check: row.get(16)?,
     })
 }
 
@@ -490,6 +494,7 @@ impl RawRun {
             changed: self.changed,
             files: serde_json::from_str(&self.files)?,
             undone: self.undone,
+            check: self.check.and_then(|json| serde_json::from_str(&json).ok()),
             kept: self
                 .kept
                 .and_then(|word| serde_json::from_value(serde_json::Value::String(word)).ok()),

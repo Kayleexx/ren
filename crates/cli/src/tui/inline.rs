@@ -729,6 +729,21 @@ fn refused_edit(app: &App, run: RunId, why: &str) -> bool {
     })
 }
 
+fn edited_tests(run: &RunView) -> String {
+    let Some(paths) = run.check.as_ref().map(|check| &check.tests_changed) else {
+        return String::new();
+    };
+    if paths.is_empty() {
+        return String::new();
+    }
+    let names: Vec<String> = paths.iter().take(3).map(|path| visible(path)).collect();
+    let more = match paths.len() - names.len() {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    format!(". Read the changed tests: {}{more}", names.join(", "))
+}
+
 fn ended(app: &App, theme: &Theme, run: &RunView) -> Option<(String, Style)> {
     let g = theme.glyphs;
     let changed = match run.files.as_slice() {
@@ -763,25 +778,44 @@ fn ended(app: &App, theme: &Theme, run: &RunView) -> Option<(String, Style)> {
                 }
                 _ => String::new(),
             };
+            let said = run.check.as_ref().map(|check| visible(&check.said));
+            let test = said
+                .as_ref()
+                .map_or(String::new(), |said| format!(". {said}"));
+            let edited = edited_tests(run);
             match run.ending() {
+                Some(Ending::Passed) => (
+                    format!(
+                        "{} Finished{took}{test}{changed}. Not checked: what these tests do not \
+                         cover{undone}",
+                        g.done
+                    ),
+                    theme.accent,
+                ),
+                Some(Ending::NotWorking) => (
+                    format!("{} Not working yet{test}{changed}{edited}{undone}", g.alert),
+                    theme.attention,
+                ),
                 Some(Ending::Stuck) => (
                     format!(
-                        "{} Stuck: some parts are not done{changed}{undone}",
+                        "{} Stuck: some parts are not done{test}{changed}{edited}{undone}",
                         g.alert
                     ),
                     theme.attention,
                 ),
                 _ if run.unshown => (
                     format!(
-                        "{} Finished{took}, but not all of it is checked{changed}{undone}",
+                        "{} Finished{took}, but not all of it is checked{test}{changed}{edited}\
+                         {undone}",
                         g.offline
                     ),
                     theme.attention,
                 ),
                 Some(Ending::NotChecked) => (
                     format!(
-                        "{} Finished{took}, not checked: no test was run{changed}{undone}",
-                        g.offline
+                        "{} Finished{took}, not checked: {}{changed}{edited}{undone}",
+                        g.offline,
+                        said.unwrap_or_else(|| "no test was run".to_owned())
                     ),
                     theme.attention,
                 ),

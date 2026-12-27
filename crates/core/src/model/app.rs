@@ -77,7 +77,7 @@ fn unprepared(error: io::Error) -> ModelError {
     ModelError::Terminal(format!("cannot prepare a private folder: {error}"))
 }
 
-struct Group(Child);
+pub(crate) struct Group(pub(crate) Child);
 
 impl Group {
     fn pid(&self) -> Option<Pid> {

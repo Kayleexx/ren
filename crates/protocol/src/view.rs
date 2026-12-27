@@ -26,6 +26,8 @@ pub struct WorkspaceView {
     pub is_default: bool,
     #[serde(default)]
     pub price: crate::Price,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,6 +126,8 @@ pub struct RunView {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unshown: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<Box<CheckView>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept: Option<crate::Holding>,
     #[serde(default)]
     pub changed: u32,
@@ -133,8 +137,27 @@ pub struct RunView {
     pub undone: u32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckResult {
+    Passed,
+    Failing,
+    NotChecked,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckView {
+    pub command: String,
+    pub result: CheckResult,
+    pub said: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tests_changed: Vec<String>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ending {
+    Passed,
+    NotWorking,
     NotChecked,
     Stuck,
     NothingChanged,
@@ -143,6 +166,8 @@ pub enum Ending {
 impl Ending {
     pub const fn label(self) -> &'static str {
         match self {
+            Self::Passed => "passed",
+            Self::NotWorking => "not working yet",
             Self::NotChecked => "not checked",
             Self::Stuck => "stuck",
             Self::NothingChanged => "nothing changed",
@@ -152,13 +177,23 @@ impl Ending {
 
 impl RunView {
     pub const fn ending(&self) -> Option<Ending> {
-        match self.status {
-            RunState::Failed => Some(Ending::Stuck),
-            RunState::Completed if self.unmet => Some(Ending::Stuck),
-            RunState::Completed if self.unshown || self.changed > 0 => Some(Ending::NotChecked),
-            RunState::Completed => Some(Ending::NothingChanged),
-            RunState::Queued | RunState::Running | RunState::Waiting | RunState::Cancelled => None,
-        }
+        let checked = match &self.check {
+            Some(check) => Some(check.result),
+            None => None,
+        };
+        Some(match (self.status, checked) {
+            (RunState::Failed, _) => Ending::Stuck,
+            (RunState::Completed, Some(CheckResult::Failing)) => Ending::NotWorking,
+            (RunState::Completed, _) if self.unmet => Ending::Stuck,
+            (RunState::Completed, _) if self.unshown => Ending::NotChecked,
+            (RunState::Completed, Some(CheckResult::Passed)) => Ending::Passed,
+            (RunState::Completed, Some(CheckResult::NotChecked)) => Ending::NotChecked,
+            (RunState::Completed, None) if self.changed > 0 => Ending::NotChecked,
+            (RunState::Completed, None) => Ending::NothingChanged,
+            (RunState::Queued | RunState::Running | RunState::Waiting | RunState::Cancelled, _) => {
+                return None;
+            }
+        })
     }
 }
 

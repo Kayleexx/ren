@@ -64,6 +64,7 @@ fn app() -> Result<App, &'static str> {
         },
         is_default: true,
         price: Price::Unknown,
+        test: None,
     });
     app.agents = vec![agent("main")?, agent("sora")?];
     app.prefs.everything = true;
@@ -161,6 +162,7 @@ fn report(run: protocol::RunView) -> Box<protocol::RunReport> {
 fn task(n: u128, agent: &str, status: RunState) -> Result<protocol::RunView, &'static str> {
     Ok(protocol::RunView {
         unshown: false,
+        check: None,
         id: RunId::new(Uuid::from_u128(n)),
         agent: AgentName::try_from(agent.to_owned())?,
         input: format!("job {n}"),

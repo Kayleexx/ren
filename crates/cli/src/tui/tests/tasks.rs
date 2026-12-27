@@ -19,6 +19,7 @@ fn history_opens_a_finished_task_and_status_is_a_screen() -> TestResult {
         repaired: false,
         unmet: false,
         unshown: false,
+        check: None,
         outdated: false,
         kept: None,
     };
@@ -395,6 +396,7 @@ fn the_task_list_says_which_work_was_redone_or_has_gone_stale() -> TestResult {
         repaired,
         unmet: false,
         unshown: false,
+        check: None,
         outdated,
         kept: None,
     };
@@ -429,6 +431,7 @@ fn a_task_page_passes_the_everyday_keys_through() -> TestResult {
         repaired: false,
         unmet: false,
         unshown: false,
+        check: None,
         outdated: false,
         kept: None,
     };
@@ -576,7 +579,7 @@ fn a_goal_not_all_done_and_a_claim_that_nothing_backs_are_named() -> TestResult 
         answered(&mut app, &[answer]);
         let shown = screen(&app, 100, 30)?;
         assert!(shown.contains(answer), "{shown}");
-        assert_eq!(shown.contains("nothing was run"), noticed, "{shown}");
+        assert_eq!(shown.contains("ran nothing itself"), noticed, "{shown}");
     }
     Ok(())
 }

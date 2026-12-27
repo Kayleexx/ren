@@ -14,6 +14,7 @@ fn renders_draft_memory_offline_and_sanitizes_output() -> TestResult {
         agents: app.agents.clone(),
         runs: vec![protocol::RunView {
             unshown: false,
+            check: None,
             id: run,
             agent: AgentName::main(),
             input: "q".into(),
@@ -128,7 +129,7 @@ fn menus_and_settings_stay_usable_on_a_tiny_terminal() -> TestResult {
     assert!(screen(&app, 30, 9)?.contains("new "));
     type_text(&mut app, "settings");
     press(&mut app, KeyCode::Enter);
-    for _ in 0..5 {
+    for _ in 0..6 {
         press(&mut app, KeyCode::Down);
     }
     let shown = screen(&app, 30, 9)?;

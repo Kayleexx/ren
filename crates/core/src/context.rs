@@ -381,6 +381,7 @@ pub(crate) fn build(
         .changes
         .iter()
         .map(|(_, n)| estimate(&n.text) + 8)
+        .chain(snapshot.checks.iter().map(|(_, told)| estimate(told) + 8))
         .sum();
     let status = snapshot.objective.take();
     let paused = snapshot.paused.take();
@@ -564,7 +565,7 @@ pub(crate) fn build(
         );
         (*after, text)
     });
-    let mut appended = Vec::new();
+    let mut appended = snapshot.checks.clone();
     if shape.appends {
         appended.extend(late);
     } else {

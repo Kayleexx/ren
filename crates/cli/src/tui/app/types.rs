@@ -60,6 +60,7 @@ pub(in crate::tui) enum Overlay {
     },
     NewAgent(NewAgent),
     YourName(String),
+    TestCommand(String),
     Setup(Box<Setup>),
     Goal {
         goal: String,

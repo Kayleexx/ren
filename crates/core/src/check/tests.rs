@@ -1,0 +1,216 @@
+use super::*;
+use std::{error::Error, net::TcpListener};
+
+type Outcome = Result<(), Box<dyn Error>>;
+
+struct Fixture {
+    home: tempfile::TempDir,
+    data: tempfile::TempDir,
+    project: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Result<Self, Box<dyn Error>> {
+        let home = tempfile::tempdir()?;
+        let project = home.path().join("project");
+        fs::create_dir(&project)?;
+        fs::write(home.path().join("private.txt"), "home-secret")?;
+        fs::write(project.join("app.txt"), "original")?;
+        fs::write(project.join(".env"), "TOKEN=env-secret")?;
+        Ok(Self {
+            home,
+            data: tempfile::tempdir()?,
+            project,
+        })
+    }
+
+    async fn run(&self, command: &str, limits: Limits) -> Ran {
+        let place = Place {
+            project: &self.project,
+            data_dir: self.data.path(),
+            home: Some(self.home.path()),
+        };
+        run(command, place, limits).await
+    }
+
+    fn leftovers(&self) -> usize {
+        fs::read_dir(self.data.path().join(FOLDERS)).map_or(0, Iterator::count)
+    }
+}
+
+async fn sandbox_works() -> Result<bool, Box<dyn Error>> {
+    let ran = Fixture::new()?.run("true", Limits::default()).await;
+    let Some(why) = ran.unrun else {
+        return Ok(true);
+    };
+    assert!(
+        std::env::var_os("REN_SANDBOX_REQUIRED").is_none(),
+        "the sandbox is required here: {why}"
+    );
+    eprintln!("skipped, no sandbox on this computer: {why}");
+    Ok(false)
+}
+
+fn quick() -> Limits {
+    Limits {
+        time: Duration::from_secs(20),
+        ..Limits::default()
+    }
+}
+
+#[tokio::test]
+async fn the_command_sees_the_project_and_nothing_it_writes_stays() -> Outcome {
+    if !sandbox_works().await? {
+        return Ok(());
+    }
+    let fixture = Fixture::new()?;
+    let ran = fixture
+        .run(
+            "cat app.txt; echo changed > app.txt; touch new.txt; mkdir -p d/e; chmod 000 d; \
+             rm -f .env; echo x > ../outside; echo done",
+            quick(),
+        )
+        .await;
+    assert!(ran.passed(), "{ran:?}");
+    assert!(ran.output.starts_with("original"), "{ran:?}");
+    assert!(!ran.disturbed);
+    assert_eq!(
+        fs::read_to_string(fixture.project.join("app.txt"))?,
+        "original"
+    );
+    assert!(!fixture.project.join("new.txt").exists());
+    assert!(!fixture.project.join("d").exists());
+    assert!(fixture.project.join(".env").exists());
+    assert!(!fixture.home.path().join("outside").exists());
+    assert_eq!(fixture.leftovers(), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn home_secrets_network_and_system_are_out_of_reach() -> Outcome {
+    if !sandbox_works().await? {
+        return Ok(());
+    }
+    let fixture = Fixture::new()?;
+    let server = TcpListener::bind("127.0.0.1:0")?;
+    let port = server.local_addr()?.port();
+    let command = format!(
+        "cat ../private.txt; cat .env; cat {home}/private.txt; ls /run /var /root; \
+         env; (exec 3<>/dev/tcp/127.0.0.1/{port}) && echo CONNECTED; \
+         bash -c 'echo >/dev/tcp/127.0.0.1/{port}' && echo CONNECTED; \
+         touch /usr/x && echo WROTE; touch /etc/x && echo WROTE; \
+         unshare -Ur true && echo NESTED; echo end",
+        home = fixture.home.path().display(),
+    );
+    let ran = fixture.run(&command, quick()).await;
+    assert!(ran.output.ends_with("end\n"), "{ran:?}");
+    for leaked in ["home-secret", "env-secret", "CONNECTED", "WROTE", "NESTED"] {
+        let said = ran
+            .output
+            .lines()
+            .any(|line| line == leaked || line.contains("-secret"));
+        assert!(!said, "{leaked}: {}", ran.output);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_fork_bomb_endless_output_and_a_hang_all_end() -> Outcome {
+    if !sandbox_works().await? {
+        return Ok(());
+    }
+    let fixture = Fixture::new()?;
+    let limits = Limits {
+        time: Duration::from_secs(4),
+        processes: 64,
+        ..Limits::default()
+    };
+    let started = Instant::now();
+    let bomb = fixture.run("f() { f | f & }; f; sleep 60", limits).await;
+    assert!(!bomb.passed(), "{bomb:?}");
+    let noisy = fixture.run("yes", limits).await;
+    assert_eq!(noisy.code, None, "{:?}", noisy.code);
+    assert!(noisy.output.len() <= KEPT_OUTPUT, "{}", noisy.output.len());
+    let hung = fixture.run("sleep 60", limits).await;
+    assert_eq!((hung.code, hung.unrun), (None, None));
+    let closed = fixture.run("exec >&- 2>&-; sleep 60", limits).await;
+    assert_eq!(closed.code, None);
+    assert!(
+        started.elapsed() < Duration::from_secs(40),
+        "{:?}",
+        started.elapsed()
+    );
+    let orphan = fixture.run("sleep 60 & echo left", limits).await;
+    assert!(orphan.passed(), "{orphan:?}");
+    assert_eq!(fixture.leftovers(), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn filling_the_disk_is_stopped_and_cleaned_up() -> Outcome {
+    if !sandbox_works().await? {
+        return Ok(());
+    }
+    let fixture = Fixture::new()?;
+    let limits = Limits {
+        written: 32 * 1024 * 1024,
+        ..quick()
+    };
+    let ran = fixture
+        .run(
+            "for i in $(seq 1 40); do head -c 20000000 /dev/urandom > f$i; sync; sleep 0.2; done",
+            limits,
+        )
+        .await;
+    assert!(
+        ran.unrun
+            .as_deref()
+            .is_some_and(|why| why.contains("too much")),
+        "{ran:?}"
+    );
+    assert_eq!(fixture.leftovers(), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_missing_program_or_a_project_that_is_your_home_is_not_run() -> Outcome {
+    if !sandbox_works().await? {
+        return Ok(());
+    }
+    let mut fixture = Fixture::new()?;
+    let missing = fixture.run("no-such-program --version", quick()).await;
+    assert!(
+        missing
+            .unrun
+            .as_deref()
+            .is_some_and(|why| why.contains("not inside")),
+        "{missing:?}"
+    );
+    fixture.project = fixture.home.path().to_path_buf();
+    let whole = fixture.run("true", quick()).await;
+    assert!(
+        whole
+            .unrun
+            .as_deref()
+            .is_some_and(|why| why.contains("home folder")),
+        "{whole:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_file_saved_while_it_runs_throws_the_result_away() -> Outcome {
+    if !sandbox_works().await? {
+        return Ok(());
+    }
+    let fixture = Fixture::new()?;
+    let path = fixture.project.join("app.txt");
+    let saver = tokio::spawn(async move {
+        time::sleep(Duration::from_millis(800)).await;
+        fs::write(path, "saved by the user meanwhile")
+    });
+    let ran = fixture.run("sleep 2", quick()).await;
+    saver.await??;
+    assert!(ran.disturbed, "{ran:?}");
+    Ok(())
+}

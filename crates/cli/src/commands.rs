@@ -608,17 +608,24 @@ pub(crate) async fn follow(
                             if let Some(told) = output::false_claim(&result, run.changed > 0) {
                                 eprintln!("{told}");
                             }
+                            if let Some(check) = &run.check {
+                                eprintln!("{}", output::clean(&check.said));
+                                if !check.tests_changed.is_empty() {
+                                    let names = check.tests_changed.join(", ");
+                                    eprintln!("read the changed tests: {}", output::clean(&names));
+                                }
+                            }
                             if run.unmet || run.unshown {
                                 let what = if run.unmet { "done" } else { "checked" };
                                 eprintln!(
                                     "not all of the goal was {what}; `ren goal {} show` lists it",
                                     run.id
                                 );
-                            } else if ending == Some(Ending::NotChecked) {
+                            } else if ending == Some(Ending::NotChecked) && run.check.is_none() {
                                 eprintln!("finished, not checked: no test was run");
                             }
                         }
-                        u8::from(run.unmet || run.unshown)
+                        u8::from(run.unmet || run.unshown || ending == Some(Ending::NotWorking))
                     }
                     RunState::Cancelled => {
                         eprintln!("\ntask cancelled");

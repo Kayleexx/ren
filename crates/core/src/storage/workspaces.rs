@@ -80,7 +80,9 @@ impl Database {
         let found = self
             .connection
             .query_row(
-                "SELECT w.root, w.is_default, m.model_json FROM workspaces w
+                "SELECT w.root, w.is_default, m.model_json,
+                     (SELECT command FROM test_commands WHERE workspace_id = w.id)
+                 FROM workspaces w
                  JOIN workspace_models m ON m.workspace_id = w.id
                  WHERE w.id = ?1 ORDER BY m.version DESC LIMIT 1",
                 [id.to_string()],
@@ -89,11 +91,12 @@ impl Database {
                         row.get::<_, String>(0)?,
                         row.get::<_, bool>(1)?,
                         row.get::<_, String>(2)?,
+                        row.get::<_, Option<String>>(3)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((root, is_default, model)) = found else {
+        let Some((root, is_default, model, test)) = found else {
             return Err(StorageError::rejected(
                 ErrorKind::NotSetUp,
                 "unknown workspace",
@@ -105,6 +108,7 @@ impl Database {
             model: serde_json::from_str(&model)?,
             is_default,
             price: protocol::Price::Unknown,
+            test,
         })
     }
 }

@@ -1,7 +1,7 @@
 //! Provider-neutral model types and the providers.
 
 mod anthropic;
-mod app;
+pub(crate) mod app;
 pub(crate) mod catalog;
 mod claude_code;
 pub mod local;

@@ -49,6 +49,7 @@ impl Harness<'_> {
         operation: OperationId,
         call: &ToolCall,
     ) -> Result<(), RunError> {
+        self.baseline(execution).await?;
         self.publish_tool(execution.run, &call.summary(), ToolStatus::Started);
         let (store, sandbox) = (self.store.clone(), self.sandbox.clone());
         let execution_ = execution.clone();

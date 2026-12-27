@@ -1,6 +1,8 @@
 use super::*;
 use crate::tui::changes;
 
+const TEST_COMMAND: usize = 500;
+
 impl App {
     pub(in crate::tui) fn keep_under(&mut self, page: TaskPage) {
         self.under = Some(Box::new(page));
@@ -35,6 +37,19 @@ impl App {
             agent,
             change: None,
         }]
+    }
+
+    fn save_test_command(&mut self, command: &str) -> Vec<Effect> {
+        self.overlay = Some(Overlay::Settings { index: 2 });
+        let Some(workspace) = &mut self.workspace else {
+            return vec![];
+        };
+        let command = command.trim();
+        workspace.test = (!command.is_empty()).then(|| command.to_owned());
+        vec![Effect::Send(Request::SetTestCommand {
+            workspace: workspace.id,
+            command: workspace.test.clone(),
+        })]
     }
 
     /// Handles a key while an overlay is open; the overlay is restored unless it closes.
@@ -226,12 +241,28 @@ impl App {
                     }
                     KeyCode::Enter => {
                         self.prefs.name = name.trim().to_owned();
-                        self.overlay = Some(Overlay::Settings { index: 10 });
+                        self.overlay = Some(Overlay::Settings { index: 11 });
                         return vec![Effect::SavePrefs];
                     }
                     _ => {}
                 }
                 self.overlay = Some(Overlay::YourName(name));
+                vec![]
+            }
+            Overlay::TestCommand(mut command) => {
+                match key.code {
+                    _ if cancel => {
+                        self.overlay = Some(Overlay::Settings { index: 2 });
+                        return vec![];
+                    }
+                    KeyCode::Char(c) if command.len() < TEST_COMMAND => command.push(c),
+                    KeyCode::Backspace => {
+                        command.pop();
+                    }
+                    KeyCode::Enter => return self.save_test_command(&command),
+                    _ => {}
+                }
+                self.overlay = Some(Overlay::TestCommand(command));
                 vec![]
             }
             Overlay::Goal {
@@ -527,22 +558,29 @@ impl App {
         match index {
             1 => return self.permissions(self.selected.clone()),
             2 => {
+                if let Some(workspace) = &self.workspace {
+                    let command = workspace.test.clone().unwrap_or_default();
+                    self.overlay = Some(Overlay::TestCommand(command));
+                }
+                return vec![];
+            }
+            3 => {
                 self.overlay = None;
                 return self.act("memory", "");
             }
-            3 => self.prefs.theme = self.prefs.theme.next(),
-            4 => self.prefs.mascot = !self.prefs.mascot,
-            5 => self.set_motion(!self.prefs.motion),
-            6 => self.prefs.vim = !self.prefs.vim,
-            7 => {
+            4 => self.prefs.theme = self.prefs.theme.next(),
+            5 => self.prefs.mascot = !self.prefs.mascot,
+            6 => self.set_motion(!self.prefs.motion),
+            7 => self.prefs.vim = !self.prefs.vim,
+            8 => {
                 self.overlay = Some(Overlay::Help(0));
                 return vec![];
             }
-            8 => self.prefs.mouse = !self.prefs.mouse,
-            11 => self.prefs.quiet = !self.prefs.quiet,
-            12 => self.prefs.everything = !self.prefs.everything,
-            9 => return self.act("status", ""),
-            10 => {
+            9 => self.prefs.mouse = !self.prefs.mouse,
+            12 => self.prefs.quiet = !self.prefs.quiet,
+            13 => self.prefs.everything = !self.prefs.everything,
+            10 => return self.act("status", ""),
+            11 => {
                 self.overlay = Some(Overlay::YourName(self.prefs.name.clone()));
                 return vec![];
             }

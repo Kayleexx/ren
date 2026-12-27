@@ -13,7 +13,9 @@ use crate::{
     storage::{Database, Execution, LEASE, Next, StorageError, backup},
     tool::Sandbox,
 };
-use protocol::{AgentId, Erased, ModelSettings, RunId, ServerKind, Update, state::RunState};
+use protocol::{
+    AgentId, Erased, ErrorKind, ModelSettings, RunId, ServerKind, Update, state::RunState,
+};
 use std::{
     collections::HashMap,
     sync::{
@@ -365,15 +367,25 @@ impl Inner {
     pub(crate) async fn settle(self: &Arc<Self>) -> Result<(), StorageError> {
         self.hub.save(&self.store).await;
         let live = self.hub.runs();
-        let changed = self
+        let (changed, gone) = self
             .store
             .call(move |db: &mut Database| {
-                let mut changed = Vec::new();
+                let (mut changed, mut gone) = (Vec::new(), Vec::new());
                 for run in live {
                     if db.is_busy(run)? {
                         continue;
                     }
-                    let view = db.run(run)?;
+                    let view = match db.run(run) {
+                        Ok(view) => view,
+                        Err(StorageError::Rejected {
+                            kind: ErrorKind::NotFound,
+                            ..
+                        }) => {
+                            gone.push(run);
+                            continue;
+                        }
+                        Err(error) => return Err(error),
+                    };
                     if crate::storage::is_terminal(view.status) {
                         changed.push((view, None));
                     } else if view.status == RunState::Waiting && db.needs_user(run)? {
@@ -384,9 +396,10 @@ impl Inner {
                         changed.push((view, Some(stopped)));
                     }
                 }
-                Ok(changed)
+                Ok((changed, gone))
             })
             .await?;
+        gone.into_iter().for_each(|run| self.hub.forget(run));
         for (view, blocked) in changed {
             if let Some(stopped) = blocked {
                 let reason = match stopped {

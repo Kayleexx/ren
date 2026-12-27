@@ -38,7 +38,7 @@ pub(super) fn secret_settings(lower: &str) -> bool {
         || lower.contains("secret") && SETTINGS.iter().any(|end| lower.ends_with(end))
 }
 
-pub(super) fn holds_secrets(name: &str) -> bool {
+pub(crate) fn holds_secrets(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     let settings = name.strip_prefix("credentials").is_some_and(|rest| {
         ["", ".json", ".toml", ".yml", ".yaml", ".ini", ".env"].contains(&rest)

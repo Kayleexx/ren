@@ -6,6 +6,7 @@
 mod edit;
 mod ignore;
 mod known;
+pub(crate) use known::holds_secrets;
 mod mask;
 mod references;
 mod stream;
@@ -43,7 +44,7 @@ const SKIMMED_WHOLE: u64 = 1024 * 1024;
 const MAX_DEPTH: usize = 12;
 const MAX_HITS: usize = 30;
 pub(crate) const MAX_REFERENCES: usize = 5;
-const GENERATED: [&str; 6] = [
+pub(crate) const GENERATED: [&str; 6] = [
     "target",
     "node_modules",
     "dist",
@@ -177,6 +178,10 @@ pub struct Sandbox {
 }
 
 impl Sandbox {
+    pub(crate) fn data_dir(&self) -> &Path {
+        &self.excluded
+    }
+
     pub fn new(root: PathBuf, excluded: PathBuf) -> Self {
         Self {
             root,

@@ -275,6 +275,14 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
                     "what each agent may do".to_owned(),
                 ),
                 (
+                    "PERMISSIONS",
+                    "test check",
+                    app.workspace
+                        .as_ref()
+                        .and_then(|w| w.test.clone())
+                        .unwrap_or_else(|| "off".to_owned()),
+                ),
+                (
                     "MEMORY AND LEARNING",
                     "memory",
                     "notes and automatic learning".to_owned(),
@@ -394,6 +402,25 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
                 rows.muted("leave it empty for no name    enter save    esc back"),
             ],
         ),
+        Overlay::TestCommand(command) => {
+            let room = rows.width.saturating_sub(4);
+            let skip = command.chars().count().saturating_sub(room);
+            let tail: String = command.chars().skip(skip).collect();
+            let mut lines = vec![rows.row(true, &tail), Line::default()];
+            lines.extend(rows.prose(
+                "When a task changes files here, Ren runs this command to check them, for \
+                 example `python3 -m unittest` or `cargo test`.",
+                theme.muted,
+            ));
+            lines.extend(rows.prose(
+                "It runs in a closed box: no network, no home folder, and nothing it writes \
+                 reaches your project. The agent cannot change it.",
+                theme.muted,
+            ));
+            lines.push(Line::default());
+            lines.push(rows.muted("empty turns it off    enter save    esc back"));
+            ("test check", lines)
+        }
         Overlay::Goal {
             goal,
             preset,

@@ -37,6 +37,7 @@ pub struct Snapshot {
     pub objective: Option<String>,
     pub paused: Option<String>,
     pub folded: Vec<String>,
+    pub checks: Vec<(i64, String)>,
 }
 
 #[derive(Debug)]
@@ -351,6 +352,7 @@ fn gather(
             None => unfinished(tx, execution)?,
         },
         folded: folded(tx, run)?,
+        checks: super::check::feedback(tx, run)?,
     }))))
 }
 

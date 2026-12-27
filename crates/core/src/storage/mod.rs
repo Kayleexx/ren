@@ -7,6 +7,7 @@ mod attach;
 pub mod backup;
 mod browse;
 mod budget;
+mod check;
 mod claim;
 mod continuation;
 #[cfg(debug_assertions)]

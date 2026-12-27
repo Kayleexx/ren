@@ -126,6 +126,7 @@ impl Runtime {
         let shutdown = CancellationToken::new();
         let client = local::client()?;
         clear_app_folders(&data_dir);
+        crate::check::clear(&data_dir);
         let plan = Arc::new(ChatGpt::new(client.clone()).map_err(StartError::Plan)?);
         let runtime = Self {
             inner: Arc::new(Inner {
@@ -516,6 +517,13 @@ impl Runtime {
             Request::Auto { run, on } => {
                 store
                     .call(move |db| db.set_auto(run, on))
+                    .await
+                    .map_err(storage_error)?;
+                Response::Done
+            }
+            Request::SetTestCommand { workspace, command } => {
+                store
+                    .call(move |db| db.set_test_command(workspace, command.as_deref()))
                     .await
                     .map_err(storage_error)?;
                 Response::Done

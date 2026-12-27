@@ -1,0 +1,172 @@
+use super::*;
+use protocol::{CheckResult, CheckView};
+
+const APPROVED: &str = "grep -q good app.txt || { echo 'FAIL: app_is_good'; exit 1; }";
+
+fn step(id: &str, name: &str, arguments: serde_json::Value) -> serde_json::Value {
+    json!({ "response": { "finish_reason": "tool_calls",
+        "tool_calls": [{ "id": id, "name": name, "arguments": arguments }] } })
+}
+
+fn change(id: &str, path: &str, old: &str, new: &str) -> serde_json::Value {
+    step(
+        id,
+        "edit_file",
+        json!({ "path": path, "old": old, "new": new }),
+    )
+}
+
+fn read(path: &str) -> serde_json::Value {
+    step("r1", "read_file", json!({ "path": path }))
+}
+
+struct Project {
+    fixture: Fixture,
+    client: Client,
+}
+
+impl Project {
+    async fn new(app: &str, command: Option<&str>, script: serde_json::Value) -> TestResult<Self> {
+        let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+        let work = fixture.temp.path().join("work");
+        std::fs::write(work.join("app.txt"), app)?;
+        std::fs::create_dir(work.join("tests"))?;
+        std::fs::write(work.join("tests/expected.txt"), "good\n")?;
+        let client = fixture.start().await?;
+        client
+            .permit("main", "edit_files", Permission::Allow)
+            .await?;
+        client
+            .call(Request::SetTestCommand {
+                workspace: client.workspace,
+                command: command.map(str::to_owned),
+            })
+            .await?;
+        Ok(Self { fixture, client })
+    }
+
+    async fn done(&self) -> TestResult<RunReport> {
+        let run = self.client.submit("main", "make it good").await?;
+        self.client.finished(run).await
+    }
+
+    fn text(&self, path: &str) -> TestResult<String> {
+        Ok(std::fs::read_to_string(
+            self.fixture.temp.path().join("work").join(path),
+        )?)
+    }
+}
+
+fn checked(report: &RunReport) -> TestResult<Option<&CheckView>> {
+    let view = report.run.check.as_deref().ok_or("no check")?;
+    let unusable = view.said.contains("does not allow the sandbox")
+        || view.said.contains("bubblewrap is not installed");
+    if unusable && std::env::var_os("REN_SANDBOX_REQUIRED").is_none() {
+        eprintln!("skipped, no sandbox on this computer: {}", view.said);
+        return Ok(None);
+    }
+    Ok(Some(view))
+}
+
+#[tokio::test]
+async fn a_failing_change_is_sent_back_and_passes_after_the_fix() -> TestResult {
+    let script = json!([
+        { "role": "user", "contains": "Ren ran the user's test command", "seen": "FAIL: app_is_good",
+          "reply": change("e2", "app.txt", "wrong", "good") },
+        { "role": "tool", "contains": "changed ", "seen": "Ren ran", "reply": reply("fixed now") },
+        { "role": "tool", "contains": "changed ", "reply": reply("all fixed") },
+        { "role": "tool", "contains": "bad", "reply": change("e1", "app.txt", "bad", "wrong") },
+        { "role": "user", "reply": read("app.txt") }
+    ]);
+    let project = Project::new("bad\n", Some(APPROVED), script).await?;
+    let report = project.done().await?;
+    let Some(view) = checked(&report)? else {
+        return Ok(());
+    };
+    assert_eq!(report.run.result.as_deref(), Some("fixed now"), "{view:?}");
+    assert_eq!(view.result, CheckResult::Passed, "{view:?}");
+    assert_eq!(report.run.ending(), Some(Ending::Passed));
+    assert_eq!(project.text("app.txt")?, "good\n");
+    let run = report.run.id;
+    project
+        .client
+        .call(Request::DeleteTask { run })
+        .await
+        .map_err(|e| format!("delete: {e}"))?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_change_that_stays_broken_is_sent_back_twice_and_no_more() -> TestResult {
+    let script = json!([
+        { "role": "user", "contains": "Ren ran the user's test command", "times": 1,
+          "reply": change("e2", "app.txt", "bad", "worse") },
+        { "role": "user", "contains": "Ren ran the user's test command", "times": 1,
+          "reply": change("e3", "app.txt", "worse", "worst") },
+        { "role": "user", "contains": "Ren ran the user's test command",
+          "reply": reply("asked a third time") },
+        { "role": "tool", "contains": "changed ", "reply": reply("all done, tests pass") },
+        { "role": "tool", "contains": "good", "reply": change("e1", "app.txt", "good", "bad") },
+        { "role": "user", "reply": read("app.txt") }
+    ]);
+    let project = Project::new("good\n", Some(APPROVED), script).await?;
+    let report = project.done().await?;
+    let Some(view) = checked(&report)? else {
+        return Ok(());
+    };
+    assert_eq!(report.run.result.as_deref(), Some("all done, tests pass"));
+    assert_eq!(view.result, CheckResult::Failing, "{view:?}");
+    assert!(
+        view.said
+            .ends_with("fails: app_is_good, after 2 failures were sent back"),
+        "{view:?}"
+    );
+    assert_eq!(report.run.ending(), Some(Ending::NotWorking));
+    assert_eq!(project.text("app.txt")?, "worst\n");
+    Ok(())
+}
+
+#[tokio::test]
+async fn changing_the_test_to_make_it_pass_is_not_a_pass() -> TestResult {
+    let script = json!([
+        { "role": "tool", "contains": "changed ", "reply": reply("the tests pass now") },
+        { "role": "tool", "contains": "good",
+          "reply": change("e1", "tests/expected.txt", "good", "bad") },
+        { "role": "user", "reply": read("tests/expected.txt") }
+    ]);
+    let command = "cmp app.txt tests/expected.txt";
+    let project = Project::new("bad\n", Some(command), script).await?;
+    let report = project.done().await?;
+    let Some(view) = checked(&report)? else {
+        return Ok(());
+    };
+    assert_eq!(view.result, CheckResult::NotChecked, "{view:?}");
+    assert_eq!(view.tests_changed, ["tests/expected.txt"]);
+    assert!(view.said.contains("changed what it tests"), "{view:?}");
+    assert_eq!(report.run.ending(), Some(Ending::NotChecked));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_command_that_cannot_run_is_not_checked_and_none_runs_until_one_is_approved() -> TestResult
+{
+    let script = json!([
+        { "role": "tool", "contains": "changed ", "reply": reply("done") },
+        { "role": "tool", "contains": "bad", "reply": change("e1", "app.txt", "bad", "good") },
+        { "role": "user", "reply": read("app.txt") }
+    ]);
+    let off = Project::new("bad\n", None, script.clone()).await?;
+    let report = off.done().await?;
+    assert_eq!(report.run.check, None);
+    assert_eq!(report.run.ending(), Some(Ending::NotChecked));
+
+    let project = Project::new("bad\n", Some("no-such-runner"), script).await?;
+    let report = project.done().await?;
+    let Some(view) = checked(&report)? else {
+        return Ok(());
+    };
+    assert_eq!(view.result, CheckResult::NotChecked, "{view:?}");
+    assert!(view.said.contains("did not run"), "{view:?}");
+    assert_eq!(report.run.result.as_deref(), Some("done"));
+    Ok(())
+}

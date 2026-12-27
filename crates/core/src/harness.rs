@@ -106,6 +106,7 @@ pub(crate) struct Harness<'a> {
     pub bypass: Arc<Bypass>,
 }
 
+mod check;
 mod edits;
 mod model_call;
 mod objectives;
@@ -178,6 +179,9 @@ impl Harness<'_> {
                     continue;
                 }
                 self.check_requirements(execution).await?;
+                if self.test(execution, invocation, &response).await? {
+                    continue;
+                }
                 let committed = self
                     .read(execution, move |db, e| {
                         db.complete(e, invocation, &response)

@@ -738,7 +738,7 @@ pub(super) fn record_response(
     super::budget::charge(tx, &invocation.to_string())
 }
 
-fn accept_response(
+pub(super) fn accept_response(
     tx: &Tx<'_>,
     execution: &Execution,
     invocation: InvocationId,

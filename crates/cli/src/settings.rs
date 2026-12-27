@@ -21,6 +21,13 @@ pub(crate) struct Args {
     search: Option<String>,
     #[arg(
         long,
+        value_name = "COMMAND",
+        help = "Run this to check a task that changed files, or `off`; it runs in a sandbox \
+                with no network and cannot change the project"
+    )]
+    test: Option<String>,
+    #[arg(
+        long,
         hide = true,
         help = "List running local model servers and their models"
     )]
@@ -110,6 +117,15 @@ pub(crate) async fn run(context: &Context, args: Args) -> Result<(), ClientError
         return Ok(());
     }
     let directory = context.directory()?;
+    if let Some(command) = &args.test {
+        let workspace = context.resolve().await?.id;
+        let command = (command != "off").then(|| command.clone());
+        let saved = if command.is_some() { "saved" } else { "off" };
+        let request = Request::SetTestCommand { workspace, command };
+        context.client.call(request).await?;
+        println!("test check {saved}");
+        return Ok(());
+    }
     if args.inherit {
         return own_model(context, &args, None).await;
     }
@@ -126,6 +142,8 @@ pub(crate) async fn run(context: &Context, args: Args) -> Result<(), ClientError
                 println!("workspace  {}", workspace.root.display());
                 println!("model      {}", workspace.model.describe());
                 println!("access     inside this folder only");
+                let test = workspace.test.as_deref().unwrap_or("off");
+                println!("test check {}", output::clean(test));
             }
             return Ok(());
         }

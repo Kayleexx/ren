@@ -332,7 +332,7 @@ fn a_name_is_only_used_once_the_person_gives_one() -> TestResult {
     let mut app = app()?;
     assert!(screen(&app, 120, 36)?.contains("what are we working on?"));
     app.act("settings", "");
-    for _ in 0..10 {
+    for _ in 0..11 {
         press(&mut app, KeyCode::Down);
     }
     press(&mut app, KeyCode::Enter);
@@ -366,6 +366,7 @@ fn only_agents_that_are_really_busy_are_counted_as_working() -> TestResult {
         repaired: false,
         unmet: false,
         unshown: false,
+        check: None,
         outdated: false,
         kept: None,
     };

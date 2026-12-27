@@ -179,6 +179,10 @@ pub enum Request {
     SetWebSearch {
         service: Option<String>,
     },
+    SetTestCommand {
+        workspace: WorkspaceId,
+        command: Option<String>,
+    },
     Permissions {
         workspace: WorkspaceId,
         agent: AgentName,

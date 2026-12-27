@@ -1,0 +1,488 @@
+mod parse;
+mod verdict;
+
+#[cfg(test)]
+mod tests;
+
+pub(crate) use verdict::{Edited, changed_tests, feedback, retries, verdict};
+
+use crate::{
+    model::app::Group,
+    tool::{GENERATED, holds_secrets},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    ffi::OsString,
+    fs,
+    hash::{DefaultHasher, Hash, Hasher},
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
+use tokio::{
+    io::AsyncReadExt,
+    process::Command,
+    time::{self, Instant},
+};
+
+const BWRAP: &str = "/usr/bin/bwrap";
+const BASH: &str = "/usr/bin/bash";
+const SCOPE: &str = "/usr/bin/systemd-run";
+const FOLDERS: &str = "checks";
+const STARTED: &str = "ren: the sandbox started\n";
+const KEPT_OUTPUT: usize = 64 * 1024;
+const KEPT_LINE: usize = 4 * 1024;
+const MAX_ENTRIES: usize = 100_000;
+const MAX_MASKED: usize = 500;
+const WATCH: Duration = Duration::from_millis(500);
+const GIB: u64 = 1024 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Limits {
+    pub time: Duration,
+    pub processes: u32,
+    pub written: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            time: Duration::from_secs(10 * 60),
+            processes: 512,
+            written: 4 * GIB,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Ran {
+    pub unrun: Option<String>,
+    pub code: Option<i32>,
+    pub tests: Option<u32>,
+    pub failed: Vec<String>,
+    pub disturbed: bool,
+    pub output: String,
+}
+
+impl Ran {
+    pub(crate) fn unrun(why: impl Into<String>) -> Self {
+        Self {
+            unrun: Some(why.into()),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn passed(&self) -> bool {
+        self.unrun.is_none() && self.code == Some(0)
+    }
+}
+
+pub(crate) struct Place<'a> {
+    pub project: &'a Path,
+    pub data_dir: &'a Path,
+    pub home: Option<&'a Path>,
+}
+
+pub(crate) fn clear(data_dir: &Path) {
+    remove(&data_dir.join(FOLDERS));
+}
+
+pub(crate) async fn run(command: &str, place: Place<'_>, limits: Limits) -> Ran {
+    attempt(command, place, limits)
+        .await
+        .unwrap_or_else(Ran::unrun)
+}
+
+async fn attempt(command: &str, place: Place<'_>, limits: Limits) -> Result<Ran, String> {
+    if !Path::new(BWRAP).exists() {
+        return Err("bubblewrap is not installed".to_owned());
+    }
+    let project = place
+        .project
+        .canonicalize()
+        .map_err(|_| "the project folder cannot be opened".to_owned())?;
+    let data = place
+        .data_dir
+        .canonicalize()
+        .map_err(|_| "Ren's own folder cannot be opened".to_owned())?;
+    let home = place.home.and_then(|home| home.canonicalize().ok());
+    if project.parent().is_none() || home.as_ref().is_some_and(|h| h.starts_with(&project)) {
+        return Err("the project is your whole home folder or more".to_owned());
+    }
+    if data.starts_with(&project) || project.starts_with(&data) {
+        return Err("Ren's own folder is inside the project".to_owned());
+    }
+    let scratch = Scratch::new(&data)?;
+    let before = survey(&project).await?;
+    let mut arguments = limiter().await;
+    arguments.push(BWRAP.into());
+    arguments.extend(sandbox(
+        &project,
+        &scratch,
+        home.as_deref(),
+        &before.secrets,
+    ));
+    let script = format!(
+        "ulimit -u {} -c 0 -f {} || exit 125\nprintf '{}'\nexec /bin/sh -c \"$1\" 2>&1",
+        limits.processes,
+        limits.written / 1024,
+        STARTED.replace('\n', "\\n"),
+    );
+    arguments.extend(["--", BASH, "-c", &script, "bash", command].map(OsString::from));
+    let mut ran = drive(arguments, &scratch.0, limits).await?;
+    ran.disturbed = survey(&project).await?.mark != before.mark;
+    Ok(ran)
+}
+
+async fn limiter() -> Vec<OsString> {
+    let flags = [
+        "--user",
+        "--scope",
+        "--quiet",
+        "--collect",
+        "-p",
+        "MemoryMax=4G",
+        "-p",
+        "MemorySwapMax=0",
+        "--",
+    ];
+    let works = time::timeout(
+        Duration::from_secs(10),
+        Command::new(SCOPE)
+            .args(flags)
+            .arg("/usr/bin/true")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .status(),
+    )
+    .await;
+    if !matches!(works, Ok(Ok(status)) if status.success()) {
+        return Vec::new();
+    }
+    [SCOPE].iter().chain(&flags).map(OsString::from).collect()
+}
+
+fn sandbox(
+    project: &Path,
+    scratch: &Scratch,
+    home: Option<&Path>,
+    secrets: &[PathBuf],
+) -> Vec<OsString> {
+    let mut arguments: Vec<OsString> = Vec::new();
+    let mut add = |parts: &[&std::ffi::OsStr]| {
+        arguments.extend(parts.iter().map(|part| part.to_os_string()));
+    };
+    let inside = home.unwrap_or(Path::new("/tmp/home"));
+    for flag in [
+        "--unshare-all",
+        "--unshare-user",
+        "--disable-userns",
+        "--die-with-parent",
+        "--new-session",
+        "--clearenv",
+    ] {
+        add(&[flag.as_ref()]);
+    }
+    add(&["--cap-drop".as_ref(), "ALL".as_ref()]);
+    let set = "--setenv".as_ref();
+    add(&[set, "HOME".as_ref(), inside.as_os_str()]);
+    add(&[set, "LANG".as_ref(), "C.UTF-8".as_ref()]);
+    add(&["--ro-bind".as_ref(), "/usr".as_ref(), "/usr".as_ref()]);
+    add(&["--ro-bind".as_ref(), "/etc".as_ref(), "/etc".as_ref()]);
+    for name in ["bin", "sbin", "lib", "lib64"] {
+        let target = format!("usr/{name}");
+        if Path::new("/").join(&target).exists() {
+            add(&[
+                "--symlink".as_ref(),
+                target.as_ref(),
+                format!("/{name}").as_ref(),
+            ]);
+        }
+    }
+    add(&["--proc".as_ref(), "/proc".as_ref()]);
+    add(&["--dev".as_ref(), "/dev".as_ref()]);
+    let size = "--size".as_ref();
+    let tmpfs = "--tmpfs".as_ref();
+    add(&[size, GIB.to_string().as_ref(), tmpfs, "/tmp".as_ref()]);
+    add(&[
+        size,
+        (GIB / 4).to_string().as_ref(),
+        tmpfs,
+        inside.as_os_str(),
+    ]);
+    let mut path = OsString::from("/usr/local/bin:/usr/bin");
+    if let Some(home) = home {
+        let cargo = home.join(".cargo");
+        let rustup = home.join(".rustup");
+        let programs = cargo.join("bin");
+        if programs.is_dir() {
+            add(&[
+                "--ro-bind".as_ref(),
+                programs.as_os_str(),
+                programs.as_os_str(),
+            ]);
+            path.push(":");
+            path.push(&programs);
+            add(&[set, "CARGO_HOME".as_ref(), cargo.as_os_str()]);
+            add(&[set, "CARGO_NET_OFFLINE".as_ref(), "true".as_ref()]);
+            for kept in [cargo.join("registry"), cargo.join("git")] {
+                if kept.is_dir() {
+                    add(&["--overlay-src".as_ref(), kept.as_os_str()]);
+                    add(&["--tmp-overlay".as_ref(), kept.as_os_str()]);
+                }
+            }
+        }
+        if rustup.is_dir() {
+            add(&["--ro-bind".as_ref(), rustup.as_os_str(), rustup.as_os_str()]);
+            add(&[set, "RUSTUP_HOME".as_ref(), rustup.as_os_str()]);
+        }
+    }
+    add(&[set, "PATH".as_ref(), path.as_os_str()]);
+    add(&["--overlay-src".as_ref(), project.as_os_str()]);
+    add(&[
+        "--overlay".as_ref(),
+        scratch.0.join("upper").as_os_str(),
+        scratch.0.join("work").as_os_str(),
+        project.as_os_str(),
+    ]);
+    let empty = scratch.0.join("empty");
+    for secret in secrets {
+        add(&["--ro-bind".as_ref(), empty.as_os_str(), secret.as_os_str()]);
+    }
+    add(&["--chdir".as_ref(), project.as_os_str()]);
+    arguments
+}
+
+fn free(folder: &Path) -> Option<u64> {
+    let found = rustix::fs::statvfs(folder).ok()?;
+    Some(found.f_bavail.saturating_mul(found.f_frsize))
+}
+
+async fn drive(arguments: Vec<OsString>, scratch: &Path, limits: Limits) -> Result<Ran, String> {
+    let (program, rest) = arguments
+        .split_first()
+        .ok_or_else(|| "there is nothing to run".to_owned())?;
+    let mut child = Command::new(program)
+        .args(rest)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|error| format!("the sandbox did not start: {error}"))?;
+    let (Some(mut output), Some(mut errors)) = (child.stdout.take(), child.stderr.take()) else {
+        return Err("the sandbox output cannot be read".to_owned());
+    };
+    let mut group = Group(child);
+    let complaint = tokio::spawn(async move {
+        let mut said = Vec::new();
+        let mut chunk = [0; KEPT_LINE];
+        while let Ok(read @ 1..) = errors.read(&mut chunk).await {
+            let room = KEPT_LINE.saturating_sub(said.len());
+            said.extend_from_slice(&chunk[..read.min(room)]);
+        }
+        String::from_utf8_lossy(&said).into_owned()
+    });
+    let started = free(scratch);
+    let deadline = Instant::now() + limits.time;
+    let mut tail = Tail::default();
+    let mut chunk = vec![0; 16 * 1024];
+    let mut watch = time::interval(WATCH);
+    let mut late = false;
+    loop {
+        tokio::select! {
+            read = output.read(&mut chunk) => match read {
+                Ok(0) | Err(_) => break,
+                Ok(read) => tail.feed(&chunk[..read]),
+            },
+            () = time::sleep_until(deadline) => {
+                late = true;
+                break;
+            }
+            _ = watch.tick() => {
+                let used = started.zip(free(scratch)).map(|(was, is)| was.saturating_sub(is));
+                if used.is_some_and(|used| used > limits.written) {
+                    return Err("it wrote too much to disk".to_owned());
+                }
+            }
+        }
+    }
+    let status = if late {
+        None
+    } else {
+        time::timeout_at(deadline, group.0.wait()).await.ok()
+    };
+    let code = match status {
+        Some(status) => status.ok().and_then(|status| status.code()),
+        None => None,
+    };
+    drop(group);
+    let (mut output, tally) = tail.finish();
+    let Some(begun) = output
+        .find(STARTED)
+        .map(|at| at + STARTED.len())
+        .or_else(|| tally.started.then_some(0))
+    else {
+        let said = time::timeout(Duration::from_secs(1), complaint).await;
+        let said = said.ok().and_then(Result::ok).unwrap_or_default();
+        let why = said.lines().next().unwrap_or("no reason was given");
+        return Err(format!("this computer does not allow the sandbox ({why})"));
+    };
+    output.drain(..begun);
+    if matches!(code, Some(125..=127)) {
+        return Err(format!(
+            "the command, or a program it needs, is not inside the sandbox ({})",
+            output.lines().last().unwrap_or("no message").trim()
+        ));
+    }
+    Ok(Ran {
+        unrun: None,
+        code,
+        tests: tally.tests,
+        failed: tally.failed,
+        disturbed: false,
+        output,
+    })
+}
+
+#[derive(Default)]
+struct Tail {
+    kept: Vec<u8>,
+    line: Vec<u8>,
+    tally: parse::Tally,
+}
+
+impl Tail {
+    fn feed(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            if *byte == b'\n' {
+                self.tally.line(&String::from_utf8_lossy(&self.line));
+                self.line.clear();
+            } else if self.line.len() < KEPT_LINE {
+                self.line.push(*byte);
+            }
+        }
+        self.kept.extend_from_slice(bytes);
+        if self.kept.len() > 2 * KEPT_OUTPUT {
+            self.kept.drain(..self.kept.len() - KEPT_OUTPUT);
+        }
+    }
+
+    fn finish(mut self) -> (String, parse::Tally) {
+        if !self.line.is_empty() {
+            self.tally.line(&String::from_utf8_lossy(&self.line));
+        }
+        let from = self.kept.len().saturating_sub(KEPT_OUTPUT);
+        (
+            String::from_utf8_lossy(&self.kept[from..]).into_owned(),
+            self.tally,
+        )
+    }
+}
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(data: &Path) -> Result<Self, String> {
+        let folder = data.join(FOLDERS).join(uuid::Uuid::now_v7().to_string());
+        let scratch = Self(folder);
+        let made = |part: &str| {
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(scratch.0.join(part))
+        };
+        made("upper")
+            .and_then(|()| made("work"))
+            .and_then(|()| fs::write(scratch.0.join("empty"), []))
+            .map_err(|error| format!("Ren could not prepare the sandbox: {error}"))?;
+        Ok(scratch)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        remove(&self.0);
+    }
+}
+
+fn remove(folder: &Path) {
+    let mut pending = vec![folder.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        let _ = fs::set_permissions(&next, fs::Permissions::from_mode(0o700));
+        let Ok(entries) = fs::read_dir(&next) else {
+            continue;
+        };
+        pending.extend(
+            entries
+                .flatten()
+                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+                .map(|entry| entry.path()),
+        );
+    }
+    if let Err(error) = fs::remove_dir_all(folder)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(%error, "could not remove a sandbox folder");
+    }
+}
+
+struct Survey {
+    secrets: Vec<PathBuf>,
+    mark: u64,
+}
+
+async fn survey(project: &Path) -> Result<Survey, String> {
+    let project = project.to_path_buf();
+    tokio::task::spawn_blocking(move || walk(&project))
+        .await
+        .map_err(|_| "the project could not be looked through".to_owned())?
+}
+
+fn walk(project: &Path) -> Result<Survey, String> {
+    let mut pending = vec![project.to_path_buf()];
+    let mut secrets = Vec::new();
+    let mut seen = Vec::new();
+    let mut visited = 0;
+    while let Some(folder) = pending.pop() {
+        let Ok(entries) = fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            visited += 1;
+            if visited > MAX_ENTRIES {
+                return Err("the project has too many files to watch".to_owned());
+            }
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let Ok(found) = entry.metadata() else {
+                continue;
+            };
+            if found.is_dir() {
+                if name != ".git" && !GENERATED.contains(&&*name) {
+                    pending.push(entry.path());
+                }
+                continue;
+            }
+            if found.is_file() && holds_secrets(&name) {
+                if secrets.len() >= MAX_MASKED {
+                    return Err("the project has too many secret files to hide".to_owned());
+                }
+                secrets.push(entry.path());
+            }
+            seen.push((entry.path(), found.len(), found.modified().ok()));
+        }
+    }
+    seen.sort();
+    secrets.sort();
+    let mut hasher = DefaultHasher::new();
+    seen.hash(&mut hasher);
+    Ok(Survey {
+        secrets,
+        mark: hasher.finish(),
+    })
+}

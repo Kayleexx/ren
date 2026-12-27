@@ -395,7 +395,7 @@ pub(crate) fn false_claim(answer: &str, changed_files: bool) -> Option<&'static 
     let answer = answer.replace('\u{2019}', "'");
     let says = |claim: &Option<Regex>| claim.as_ref().is_some_and(|c| c.is_match(&answer));
     if says(&RAN) {
-        Some("Ren can't run commands: nothing was run for this answer.")
+        Some("The agent cannot run commands: it ran nothing itself for this answer.")
     } else if !changed_files && says(&CHANGED) {
         Some("No file was changed for this answer.")
     } else {

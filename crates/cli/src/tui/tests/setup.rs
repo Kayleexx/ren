@@ -130,7 +130,7 @@ fn settings_change_appearance_and_play_never_reaches_the_daemon() -> TestResult 
     ] {
         assert!(shown.contains(expected), "{expected}\n{shown}");
     }
-    for _ in 0..3 {
+    for _ in 0..4 {
         press(&mut app, KeyCode::Down);
     }
     assert!(matches!(
@@ -336,6 +336,7 @@ fn a_local_model_that_cannot_keep_up_is_pointed_out_but_never_replaced() -> Test
         repaired: false,
         unmet: false,
         unshown: false,
+        check: None,
         outdated: false,
         kept: None,
     }];

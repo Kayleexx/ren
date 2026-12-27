@@ -3,6 +3,7 @@
 pub mod agent;
 mod align;
 mod chatgpt;
+mod check;
 pub mod clock;
 pub mod config;
 mod context;
