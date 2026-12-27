@@ -10,6 +10,7 @@ fn staged(path: &str) -> Staged {
     Staged {
         change: Change {
             path: path.to_owned(),
+            from: None,
             at: 0,
             old: String::new(),
             new: "x\n".to_owned(),
@@ -28,7 +29,6 @@ fn ask(
     db: &mut Database,
     execution: &Execution,
     path: &str,
-    bypass: bool,
 ) -> Result<Gate, Box<dyn std::error::Error>> {
     let mut asked = call("create_file", serde_json::json!({ "path": path }));
     asked.id = path.to_owned();
@@ -40,7 +40,6 @@ fn ask(
         effect: Effect::ReadOnly,
         refusal: None,
         edit: Some(Box::new(staged(path))),
-        bypass,
     };
     let gates = db.admit(execution, invocation, vec![request], 4)?;
     Ok(*gates.first().ok_or("no gate")?)
@@ -77,59 +76,65 @@ fn a_check_that_runs_by_itself_never_changes_files_in_any_mode() -> Outcome {
         [execution.run.to_string()],
     )?;
     assert!(!db.offered(&execution)?.0.iter().any(|tool| tool.edits()));
-    assert_eq!(ask(&mut db, &execution, "a.rs", true)?, Gate::Refused);
+    assert_eq!(ask(&mut db, &execution, "a.rs")?, Gate::Refused);
     assert!(why(&db, &execution)?.contains("only reads"));
     Ok(())
 }
 
 #[test]
-fn auto_asks_again_once_the_task_has_read_web_pages() -> Outcome {
+fn a_change_after_reading_web_pages_is_left_for_review() -> Outcome {
     let (_temp, _lock, mut db, workspace) = configured()?;
     auto(&mut db, workspace)?;
     let execution = started(&mut db, workspace, 1)?;
-    let Gate::Run(_) = ask(&mut db, &execution, "a.rs", false)? else {
-        return Err("auto asked".into());
+    let Gate::Run(first) = ask(&mut db, &execution, "a.rs")? else {
+        return Err("refused".into());
     };
+    assert_eq!(db.diff(first)?.edit.risk, None);
     db.connection.execute(
         "INSERT INTO tool_operations (id, task_id, tool, arguments_json, status, created_at, effect)
          VALUES ('w', ?1, 'web_fetch', '{}', 'succeeded', 1, 'read_only')",
         [execution.task.to_string()],
     )?;
-    assert_eq!(ask(&mut db, &execution, "b.rs", false)?, Gate::Asked);
-    let question = db.inspect_run(execution.run)?.approvals.remove(0);
-    let risk = question.edit.and_then(|edit| edit.risk);
+    let Gate::Run(next) = ask(&mut db, &execution, "b.rs")? else {
+        return Err("refused".into());
+    };
+    let risk = db.diff(next)?.edit.risk;
     assert_eq!(risk.as_deref(), Some("this task has read web pages"));
     Ok(())
 }
 
 #[test]
-fn auto_asks_again_after_twenty_files_in_one_task() -> Outcome {
+fn the_twenty_first_file_of_a_task_is_left_for_review() -> Outcome {
     let (_temp, _lock, mut db, workspace) = configured()?;
     auto(&mut db, workspace)?;
     let execution = started(&mut db, workspace, 1)?;
     for n in 0..20 {
-        let Gate::Run(operation) = ask(&mut db, &execution, &format!("f{n}.rs"), false)? else {
-            return Err("auto asked".into());
+        let Gate::Run(operation) = ask(&mut db, &execution, &format!("f{n}.rs"))? else {
+            return Err("refused".into());
         };
         db.start_edit(&execution, operation)?;
         db.settle_edit(operation, Ok(()))?;
     }
-    let again = ask(&mut db, &execution, "f3.rs", false)?;
-    assert!(matches!(again, Gate::Run(_)), "one of the same files");
-    assert_eq!(ask(&mut db, &execution, "f20.rs", false)?, Gate::Asked);
+    let Gate::Run(again) = ask(&mut db, &execution, "f3.rs")? else {
+        return Err("refused".into());
+    };
+    assert_eq!(db.diff(again)?.edit.risk, None, "one of the same files");
+    let Gate::Run(over) = ask(&mut db, &execution, "f20.rs")? else {
+        return Err("refused".into());
+    };
+    assert!(db.diff(over)?.edit.risk.is_some());
     Ok(())
 }
 
 #[test]
-fn a_continued_task_asks_even_while_bypass_is_on() -> Outcome {
+fn a_continued_task_does_not_apply_by_itself_even_while_bypass_is_on() -> Outcome {
     let (_temp, _lock, mut db, workspace) = configured()?;
     let first = started(&mut db, workspace, 1)?;
-    let gate = ask(&mut db, &first, "Cargo.toml", true)?;
-    assert!(matches!(gate, Gate::Run(_)));
+    assert!(db.applies_itself(first.run, true)?);
+    assert!(!db.applies_itself(first.run, false)?);
     db.cancel(first.run)?;
     let (next, _) = db.continue_run(first.run, request(2))?;
-    let next = db.claim(next)?.ok_or("not claimed")?;
-    assert_eq!(ask(&mut db, &next, "Cargo.toml", true)?, Gate::Asked);
+    assert!(!db.applies_itself(next, true)?);
     Ok(())
 }
 
@@ -137,7 +142,7 @@ fn a_continued_task_asks_even_while_bypass_is_on() -> Outcome {
 fn a_change_written_as_the_task_was_stopped_can_still_be_undone() -> Outcome {
     let (_temp, _lock, mut db, workspace) = configured()?;
     let execution = started(&mut db, workspace, 1)?;
-    let Gate::Run(operation) = ask(&mut db, &execution, "a.rs", true)? else {
+    let Gate::Run(operation) = ask(&mut db, &execution, "a.rs")? else {
         return Err("asked".into());
     };
     db.start_edit(&execution, operation)?;
@@ -154,12 +159,10 @@ fn a_change_written_as_the_task_was_stopped_can_still_be_undone() -> Outcome {
 fn an_unclear_change_after_a_crash_is_left_for_the_user_to_say() -> Outcome {
     let (_temp, _lock, mut db, workspace, clock) = timed()?;
     let execution = started(&mut db, workspace, 1)?;
-    assert_eq!(ask(&mut db, &execution, "a.rs", false)?, Gate::Asked);
-    assert!(db.suspend(&execution)?);
-    let question = db.inspect_run(execution.run)?.approvals.remove(0);
-    db.decide(question.operation, Decision::AllowOnce)?;
-    let execution = db.claim(execution.run)?.ok_or("not claimed")?;
-    db.start_edit(&execution, question.operation)?;
+    let Gate::Run(operation) = ask(&mut db, &execution, "a.rs")? else {
+        return Err("refused".into());
+    };
+    db.start_edit(&execution, operation)?;
     clock.set(Timestamp(10_000_000));
     assert!(db.claim(execution.run)?.is_none(), "it waits for the user");
     let question = db.inspect_run(execution.run)?.approvals.remove(0);
@@ -171,7 +174,7 @@ fn an_unclear_change_after_a_crash_is_left_for_the_user_to_say() -> Outcome {
 }
 
 #[test]
-fn a_goal_approved_with_its_edits_asks_only_about_risky_ones() -> Outcome {
+fn a_goal_approved_with_its_edits_applies_them_by_itself() -> Outcome {
     let (_temp, _lock, mut db, workspace) = configured()?;
     let approve = |db: &mut Database,
                    edits: bool,
@@ -196,22 +199,7 @@ fn a_goal_approved_with_its_edits_asks_only_about_risky_ones() -> Outcome {
         Ok(db.claim(run)?.ok_or("not claimed")?)
     };
     let covered = approve(&mut db, true, 1)?;
-    assert!(matches!(
-        ask(&mut db, &covered, "a.rs", false)?,
-        Gate::Run(_)
-    ));
-    assert!(matches!(
-        ask(&mut db, &covered, "b.rs", false)?,
-        Gate::Run(_)
-    ));
-    for n in 0..20 {
-        let Gate::Run(operation) = ask(&mut db, &covered, &format!("f{n}.rs"), false)? else {
-            return Err("asked too early".into());
-        };
-        db.start_edit(&covered, operation)?;
-        db.settle_edit(operation, Ok(()))?;
-    }
-    assert_eq!(ask(&mut db, &covered, "last.rs", false)?, Gate::Asked);
+    assert!(db.applies_itself(covered.run, false)?);
     Ok(())
 }
 
@@ -233,7 +221,6 @@ fn a_failed_edit_keeps_its_reason_and_its_file_name() -> Outcome {
         effect: Effect::ReadOnly,
         refusal: None,
         edit: Some(Box::new(staged("a.rs"))),
-        bypass: true,
     };
     let gates = db.admit(&execution, invocation, vec![request], 4)?;
     let Some(Gate::Run(operation)) = gates.first() else {
@@ -267,7 +254,7 @@ fn a_failed_edit_keeps_its_reason_and_its_file_name() -> Outcome {
 fn an_undone_task_says_so_and_a_changed_one_names_its_files() -> Outcome {
     let (_temp, _lock, mut db, workspace) = configured()?;
     let execution = started(&mut db, workspace, 1)?;
-    let Gate::Run(operation) = ask(&mut db, &execution, "a.rs", true)? else {
+    let Gate::Run(operation) = ask(&mut db, &execution, "a.rs")? else {
         return Err("asked".into());
     };
     db.start_edit(&execution, operation)?;
@@ -289,7 +276,7 @@ fn an_undone_task_says_so_and_a_changed_one_names_its_files() -> Outcome {
 fn an_undo_is_told_to_the_agent_and_ends_what_was_remembered_and_watched() -> Outcome {
     let (_temp, _lock, mut db, workspace) = configured()?;
     let execution = started(&mut db, workspace, 1)?;
-    let Gate::Run(operation) = ask(&mut db, &execution, "a.rs", true)? else {
+    let Gate::Run(operation) = ask(&mut db, &execution, "a.rs")? else {
         return Err("asked".into());
     };
     db.start_edit(&execution, operation)?;

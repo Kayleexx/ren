@@ -6,7 +6,7 @@ use super::{
     avatar::Mood,
     changes, creatures, inline,
     layout::{introduction, readable, split},
-    permissions,
+    permissions, review,
     theme::{Figure, Theme, fit, window, wrap},
 };
 use ratatui::{
@@ -469,6 +469,12 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
         Overlay::Bypass(chosen) => ("bypass", changes::warning(&rows, app, *chosen)),
         Overlay::Undo(asked) => ("undo", changes::undoing(&rows, asked)),
         Overlay::Undone(view) => ("undo", changes::undone(&rows, view)),
+        Overlay::Applied(view) => ("apply", review::carried(theme, view, rows.width)),
+        Overlay::Review(open) => {
+            let (lines, found) = review::draw(app, theme, open, rows.width, room);
+            answers = found;
+            ("changes", lines)
+        }
         Overlay::Sure(sure) => ("are you sure?", super::sure::draw(&rows, sure)),
         Overlay::Question(operation, skip) => {
             let mut lines = attention::question(app, theme, rows.width, *operation);

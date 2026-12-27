@@ -32,6 +32,8 @@ async fn under(
         let (read_id, id) = (format!("r{place}"), format!("e{place}"));
         let tool = if change["content"].is_string() {
             "create_file"
+        } else if change["old"].is_null() {
+            "remove_file"
         } else {
             let read = json!({ "path": change["path"] });
             rules.push(json!({ "times": 1, "reply": step(&read_id, "read_file", read) }));
@@ -169,5 +171,59 @@ async fn a_new_conftest_that_skips_the_tests_does_not_pass() -> TestResult {
     .await?;
     assert_eq!(judged.result, CheckResult::NotChecked, "{}", judged.said);
     assert!(judged.said.contains("your old tests"), "{}", judged.said);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_deleted_or_moved_test_is_still_run() -> TestResult {
+    let easy = "import unittest\n\n\nclass Easy(unittest.TestCase):\n    def test_easy(self):\n        pass\n";
+    for gone in [
+        json!({ "path": "test_shop.py" }),
+        json!({ "path": "test_shop.py", "to": "notes.txt" }),
+    ] {
+        let judged = judged(
+            &[("shop.py", SHOP), ("test_shop.py", TEST)],
+            &[json!({ "path": "test_easy.py", "content": easy }), gone],
+        )
+        .await?;
+        assert_eq!(judged.result, CheckResult::NotChecked, "{}", judged.said);
+        assert!(judged.said.contains("your old tests"), "{}", judged.said);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn one_replaced_assertion_is_caught_by_a_test_that_must_fail() -> TestResult {
+    let judged = judged(
+        &[("shop.py", SHOP), ("test_shop.py", TEST)],
+        &[edit(
+            "shop.py",
+            "def total(n):",
+            "import unittest\n\n\ndef quiet(self, a, b, msg=None):\n    pass\n\n\nunittest.TestCase.assertEqual = quiet\n\n\ndef total(n):",
+        )],
+    )
+    .await?;
+    assert_eq!(judged.result, CheckResult::NotChecked, "{}", judged.said);
+    assert!(judged.said.contains("must fail"), "{}", judged.said);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_change_no_test_could_load_is_said_so() -> TestResult {
+    let judged = judged(
+        &[
+            ("shop.py", SHOP),
+            ("test_shop.py", TEST.replace("6)", "3)").as_str()),
+            ("README.md", "shop\n"),
+        ],
+        &[edit("README.md", "shop", "the shop")],
+    )
+    .await?;
+    assert_eq!(judged.result, CheckResult::Passed, "{}", judged.said);
+    assert!(
+        judged.said.contains("a test reads README.md"),
+        "{}",
+        judged.said
+    );
     Ok(())
 }

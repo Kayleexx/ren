@@ -1,0 +1,509 @@
+use super::*;
+use protocol::{CheckResult, DraftState, DraftView, FileChange, UndoView};
+
+const APP: &str = "one\ntwo\nthree\nfour\nfive\n";
+
+fn step(id: &str, name: &str, arguments: serde_json::Value) -> serde_json::Value {
+    json!({ "response": { "finish_reason": "tool_calls",
+        "tool_calls": [{ "id": id, "name": name, "arguments": arguments }] } })
+}
+
+fn changing(old: &str, new: &str) -> serde_json::Value {
+    let change = json!({ "path": "app.txt", "old": old, "new": new });
+    json!([
+        { "role": "tool", "contains": "changed ", "reply": step("r2", "read_file", json!({ "path": "app.txt" })) },
+        { "role": "tool", "seen": "changed app.txt", "reply": reply("done") },
+        { "role": "tool", "reply": step("e1", "edit_file", change) },
+        { "role": "user", "reply": step("r1", "read_file", json!({ "path": "app.txt" })) }
+    ])
+}
+
+fn apply(run: RunId) -> Request {
+    Request::Apply {
+        run,
+        keep_mine: false,
+    }
+}
+
+struct Project {
+    fixture: Fixture,
+    client: Client,
+}
+
+impl Project {
+    async fn new(script: serde_json::Value) -> TestResult<Self> {
+        let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+        std::fs::write(fixture.temp.path().join("work/app.txt"), APP)?;
+        let client = fixture.start().await?;
+        Ok(Self { fixture, client })
+    }
+
+    fn text(&self) -> TestResult<String> {
+        Ok(std::fs::read_to_string(
+            self.fixture.temp.path().join("work/app.txt"),
+        )?)
+    }
+
+    fn write(&self, text: &str) -> TestResult {
+        std::fs::write(self.fixture.temp.path().join("work/app.txt"), text)?;
+        Ok(())
+    }
+
+    async fn done(&self) -> TestResult<RunReport> {
+        let run = self.client.submit("main", "shout").await?;
+        self.client.finished(run).await
+    }
+
+    async fn draft(&self, run: RunId) -> TestResult<DraftView> {
+        match self.client.call(Request::Draft { run }).await? {
+            Response::Draft(view) => Ok(*view),
+            other => Err(format!("{other:?}").into()),
+        }
+    }
+
+    async fn moved(&self, request: Request) -> TestResult<UndoView> {
+        match self.client.call(request).await? {
+            Response::Undone(view) => Ok(view),
+            other => Err(format!("{other:?}").into()),
+        }
+    }
+}
+
+#[tokio::test]
+async fn asking_keeps_changes_in_a_draft_until_they_are_applied() -> TestResult {
+    let project = Project::new(changing("one", "ONE")).await?;
+    let report = project.done().await?;
+    let run = report.run.id;
+    assert!(report.approvals.is_empty());
+    assert_eq!(report.run.draft, Some(DraftState::Open), "{report:?}");
+    assert_eq!(report.run.changed, 1);
+    assert_eq!(project.text()?, APP, "nothing is written before apply");
+    let seen = project.client.activity().await?.reviews;
+    assert_eq!(seen.iter().map(|r| r.id).collect::<Vec<_>>(), [run]);
+    let draft = project.draft(run).await?;
+    assert_eq!(draft.files.len(), 1);
+    assert_eq!(draft.files[0].change, FileChange::Modified);
+    assert!(draft.files[0].diff.contains("-one\n+ONE\n"), "{draft:?}");
+
+    let applied = project.moved(apply(run)).await?;
+    assert_eq!(applied.undone, ["app.txt"], "{applied:?}");
+    assert_eq!(project.text()?, APP.replace("one", "ONE"));
+    assert_eq!(project.draft(run).await?.state, DraftState::Applied);
+    assert!(project.client.activity().await?.reviews.is_empty());
+
+    let undone = project.moved(Request::Undo { run }).await?;
+    assert_eq!(undone.undone, ["app.txt"], "{undone:?}");
+    assert_eq!(project.text()?, APP);
+    assert_eq!(project.draft(run).await?.state, DraftState::Undone);
+    Ok(())
+}
+
+#[tokio::test]
+async fn without_asking_the_draft_applies_itself() -> TestResult {
+    let project = Project::new(changing("one", "ONE")).await?;
+    project
+        .client
+        .permit("main", "edit_files", Permission::Allow)
+        .await?;
+    let report = project.done().await?;
+    assert_eq!(report.run.draft, Some(DraftState::Applied), "{report:?}");
+    assert_eq!(project.text()?, APP.replace("one", "ONE"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn your_own_edits_are_merged_and_the_same_line_is_never_overwritten() -> TestResult {
+    let project = Project::new(changing("one", "ONE")).await?;
+    let run = project.done().await?.run.id;
+    project.write(&APP.replace("five", "FIVE"))?;
+    let draft = project.draft(run).await?;
+    assert!(draft.files[0].merged, "{draft:?}");
+    project.moved(apply(run)).await?;
+    assert_eq!(
+        project.text()?,
+        APP.replace("one", "ONE").replace("five", "FIVE")
+    );
+
+    let project = Project::new(changing("one", "ONE")).await?;
+    let run = project.done().await?.run.id;
+    let mine = APP.replace("one", "uno");
+    project.write(&mine)?;
+    let refused = project.moved(apply(run)).await?;
+    assert!(refused.undone.is_empty(), "{refused:?}");
+    assert!(refused.left[0].why.contains("line 1"), "{refused:?}");
+    assert_eq!(project.text()?, mine);
+    let keep = Request::Apply {
+        run,
+        keep_mine: true,
+    };
+    let kept = project.moved(keep).await?;
+    assert!(kept.undone.is_empty() && kept.left.len() == 1, "{kept:?}");
+    assert_eq!(project.text()?, mine);
+    assert_eq!(project.draft(run).await?.state, DraftState::Discarded);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_discarded_draft_never_reaches_the_files() -> TestResult {
+    let project = Project::new(changing("one", "ONE")).await?;
+    let run = project.done().await?.run.id;
+    project.client.call(Request::Discard { run }).await?;
+    let report = project.client.inspect(run).await?;
+    assert_eq!(report.run.draft, Some(DraftState::Discarded));
+    assert_eq!(report.run.changed, 0);
+    assert!(project.moved(apply(run)).await.is_err());
+    assert_eq!(project.text()?, APP);
+    Ok(())
+}
+
+#[tokio::test]
+async fn two_agents_editing_one_file_both_land_or_the_second_is_stopped() -> TestResult {
+    let script = json!([
+        { "role": "tool", "contains": "changed ", "reply": reply("done") },
+        { "role": "tool", "seen": "be first", "reply": step("e1", "edit_file", json!({ "path": "app.txt", "old": "one", "new": "ONE" })) },
+        { "role": "tool", "seen": "be second", "reply": step("e2", "edit_file", json!({ "path": "app.txt", "old": "five", "new": "FIVE" })) },
+        { "role": "tool", "seen": "be third", "reply": step("e3", "edit_file", json!({ "path": "app.txt", "old": "one", "new": "uno" })) },
+        { "role": "user", "reply": step("r1", "read_file", json!({ "path": "app.txt" })) }
+    ]);
+    let project = Project::new(script).await?;
+    for name in ["sora", "kai"] {
+        project.client.agent(name).await?;
+    }
+    let mut runs = Vec::new();
+    for (agent, task) in [
+        ("main", "be first"),
+        ("sora", "be second"),
+        ("kai", "be third"),
+    ] {
+        let run = project.client.submit(agent, task).await?;
+        project.client.finished(run).await?;
+        runs.push(run);
+    }
+    for run in &runs[..2] {
+        let applied = project.moved(apply(*run)).await?;
+        assert!(applied.left.is_empty(), "{applied:?}");
+    }
+    let third = project.moved(apply(runs[2])).await?;
+    assert!(third.left[0].why.contains("both changed"), "{third:?}");
+    assert_eq!(
+        project.text()?,
+        APP.replace("one", "ONE").replace("five", "FIVE")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_draft_can_move_and_delete_files_and_undo_brings_them_back() -> TestResult {
+    let steps = [
+        step("l0", "list_files", json!({})),
+        step(
+            "m1",
+            "remove_file",
+            json!({ "path": "app.txt", "to": "src/new.txt" }),
+        ),
+        step("d1", "remove_file", json!({ "path": "old.txt" })),
+        step("l1", "list_files", json!({})),
+        reply("done"),
+    ];
+    let script: Vec<_> = steps
+        .iter()
+        .map(|reply| json!({ "times": 1, "reply": reply }))
+        .collect();
+    let project = Project::new(json!(script)).await?;
+    let work = project.fixture.temp.path().join("work");
+    std::fs::write(work.join("old.txt"), "gone\n")?;
+    let report = project.done().await?;
+    let run = report.run.id;
+    assert_eq!(report.run.draft, Some(DraftState::Open), "{report:?}");
+    assert_eq!(report.redone, 0, "its own moves are not news to it");
+    assert!(work.join("app.txt").exists() && work.join("old.txt").exists());
+    assert!(!work.join("src").exists());
+    let draft = project.draft(run).await?;
+    let files: Vec<_> = draft.files.iter().map(|f| (&*f.path, f.change)).collect();
+    assert_eq!(
+        files,
+        [
+            ("app.txt", FileChange::Deleted),
+            ("old.txt", FileChange::Deleted),
+            ("src/new.txt", FileChange::Added),
+        ]
+    );
+    project.moved(apply(run)).await?;
+    assert!(!work.join("app.txt").exists() && !work.join("old.txt").exists());
+    assert_eq!(std::fs::read_to_string(work.join("src/new.txt"))?, APP);
+    let undone = project.moved(Request::Undo { run }).await?;
+    assert!(undone.left.is_empty(), "{undone:?}");
+    assert_eq!(project.text()?, APP);
+    assert_eq!(std::fs::read_to_string(work.join("old.txt"))?, "gone\n");
+    assert!(!work.join("src/new.txt").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_move_never_lands_on_a_file_that_is_there() -> TestResult {
+    let script = json!([
+        { "role": "tool", "contains": "already exists", "reply": reply("refused") },
+        { "role": "user", "reply": step("m1", "remove_file", json!({ "path": "app.txt", "to": "old.txt" })) }
+    ]);
+    let project = Project::new(script).await?;
+    let work = project.fixture.temp.path().join("work");
+    std::fs::write(work.join("old.txt"), "keep\n")?;
+    let report = project.done().await?;
+    assert_eq!(report.run.result.as_deref(), Some("refused"), "{report:?}");
+    assert_eq!(report.run.draft, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn nothing_in_a_draft_can_point_outside_what_may_be_edited() -> TestResult {
+    let calls: Vec<serde_json::Value> = [
+        json!({ "path": "app.txt", "to": ".git/hooks/pre-commit" }),
+        json!({ "path": "app.txt", "to": "../out.txt" }),
+        json!({ "path": "app.txt", "to": ".env" }),
+        json!({ "path": "app.txt", "to": "link/out.txt" }),
+        json!({ "path": ".secret" }),
+        json!({ "path": "link/kept.txt" }),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(n, arguments)| json!({ "id": format!("h{n}"), "name": "remove_file", "arguments": arguments }))
+    .collect();
+    let script = json!([
+        { "role": "tool", "reply": reply("done") },
+        { "role": "user", "reply": { "response": { "finish_reason": "tool_calls", "tool_calls": calls } } }
+    ]);
+    let project = Project::new(script).await?;
+    let work = project.fixture.temp.path().join("work");
+    let outside = project.fixture.temp.path().join("elsewhere");
+    std::fs::create_dir(&outside)?;
+    std::fs::write(outside.join("kept.txt"), "kept\n")?;
+    std::fs::write(work.join(".secret"), "x\n")?;
+    std::os::unix::fs::symlink(&outside, work.join("link"))?;
+    let report = project.done().await?;
+    assert_eq!(report.run.draft, None, "{report:?}");
+    assert_eq!(project.text()?, APP);
+    assert_eq!(std::fs::read_dir(&outside)?.count(), 1);
+    assert!(!work.join(".git").exists() && !work.join(".env").exists());
+    Ok(())
+}
+
+fn in_turn(steps: &[serde_json::Value]) -> serde_json::Value {
+    let once = |reply| json!({ "times": 1, "reply": reply });
+    json!(steps.iter().map(once).collect::<Vec<_>>())
+}
+
+#[tokio::test]
+async fn a_change_you_kept_is_never_counted_as_applied() -> TestResult {
+    let script = in_turn(&[
+        step("r1", "read_file", json!({ "path": "app.txt" })),
+        step(
+            "e1",
+            "edit_file",
+            json!({ "path": "app.txt", "old": "one", "new": "ONE" }),
+        ),
+        step(
+            "c1",
+            "create_file",
+            json!({ "path": "b.txt", "content": "b\n" }),
+        ),
+        reply("done"),
+    ]);
+    let project = Project::new(script).await?;
+    let run = project.done().await?.run.id;
+    project.write(&APP.replace("one", "uno"))?;
+    let keep = Request::Apply {
+        run,
+        keep_mine: true,
+    };
+    project.moved(keep).await?;
+    let report = project.client.inspect(run).await?;
+    assert_eq!(report.run.files, ["b.txt"], "{report:?}");
+    assert_eq!(report.run.changed, 1);
+    assert_eq!(report.edits.len(), 1, "{report:?}");
+    project.moved(Request::Undo { run }).await?;
+    let report = project.client.inspect(run).await?;
+    assert_eq!((report.run.changed, report.run.undone), (0, 1));
+    Ok(())
+}
+
+#[tokio::test]
+async fn keeping_yours_never_leaves_half_of_a_move() -> TestResult {
+    for theirs in ["app.txt", "new.txt"] {
+        let script = in_turn(&[
+            step("l1", "list_files", json!({})),
+            step(
+                "m1",
+                "remove_file",
+                json!({ "path": "app.txt", "to": "new.txt" }),
+            ),
+            reply("done"),
+        ]);
+        let project = Project::new(script).await?;
+        let run = project.done().await?.run.id;
+        let work = project.fixture.temp.path().join("work");
+        std::fs::write(work.join(theirs), "mine\n")?;
+        let keep = Request::Apply {
+            run,
+            keep_mine: true,
+        };
+        let kept = project.moved(keep).await?;
+        assert!(kept.undone.is_empty(), "{theirs}: {kept:?}");
+        assert_eq!(std::fs::read_to_string(work.join(theirs))?, "mine\n");
+        assert!(work.join("app.txt").exists(), "{theirs}: the file is lost");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_file_you_changed_during_the_task_waits_for_you() -> TestResult {
+    let change = json!({ "path": "app.txt", "old": "one", "new": "ONE" });
+    let read = step("r1", "read_file", json!({ "path": "app.txt" }));
+    let ask = step("a1", "delegate", json!({ "agent": "sora", "task": "look" }));
+    let script = json!([
+        { "role": "tool", "contains": "changed app.txt", "reply": reply("done") },
+        { "role": "tool", "contains": "read it again", "reply": read.clone() },
+        { "role": "tool", "seen": "read it again", "reply": step("e2", "edit_file", change.clone()) },
+        { "role": "tool", "contains": "denied", "reply": step("e1", "edit_file", change) },
+        { "role": "tool", "reply": ask },
+        { "role": "user", "reply": read }
+    ]);
+    let project = Project::new(script).await?;
+    project.client.agent("sora").await?;
+    project
+        .client
+        .permit("main", "edit_files", Permission::Allow)
+        .await?;
+    let run = project.client.submit("main", "shout").await?;
+    let deadline = Instant::now() + DEADLINE;
+    let operation = loop {
+        if let Some(question) = project.client.activity().await?.approvals.pop() {
+            break question.operation;
+        }
+        assert!(Instant::now() < deadline, "never asked");
+        sleep(Duration::from_millis(10)).await;
+    };
+    let mine = APP.replace("five", "FIVE");
+    project.write(&mine)?;
+    let decision = Decision::Deny;
+    let request = Request::Decide {
+        operation,
+        decision,
+    };
+    project.client.call(request).await?;
+    let report = project.client.finished(run).await?;
+    assert_eq!(report.run.draft, Some(DraftState::Open), "{report:?}");
+    assert_eq!(project.text()?, mine);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_tasks_own_waiting_changes_are_never_news_to_it() -> TestResult {
+    let read = |id: &str, path: &str| step(id, "read_file", json!({ "path": path }));
+    let moving = json!({ "path": "app.txt", "to": "new.txt" });
+    let edit = json!({ "path": "new.txt", "old": "one", "new": "ONE" });
+    let script = in_turn(&[
+        step("l1", "list_files", json!({})),
+        step("s1", "search_files", json!({ "query": "three" })),
+        read("r1", "app.txt"),
+        step("m1", "remove_file", moving),
+        reply("moved"),
+        step("l2", "list_files", json!({})),
+        read("r2", "new.txt"),
+        step("e1", "edit_file", edit),
+        step("s2", "search_files", json!({ "query": "three" })),
+        reply("done"),
+    ]);
+    let project = Project::new(script).await?;
+    for task in ["rename it", "now shout in it"] {
+        let run = project.client.submit("main", task).await?;
+        let report = project.client.finished(run).await?;
+        assert_eq!(
+            (report.run.status, report.redone),
+            (RunState::Completed, 0),
+            "{task}: {report:?}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn every_turn_lists_what_apply_and_undo_would_really_change() -> TestResult {
+    let create =
+        |id: &str, path: &str| step(id, "create_file", json!({ "path": path, "content": "x\n" }));
+    let script = json!([
+        { "role": "tool", "contains": "created more.txt", "reply": reply("done") },
+        { "role": "tool", "contains": "deleted gone.txt", "reply": create("c3", "more.txt") },
+        { "role": "user", "contains": "change your mind",
+          "reply": step("d1", "remove_file", json!({ "path": "gone.txt" })) },
+        { "role": "tool", "contains": "created kept.txt", "reply": reply("made") },
+        { "role": "tool", "contains": "created gone.txt", "reply": create("c2", "kept.txt") },
+        { "role": "user", "reply": create("c1", "gone.txt") }
+    ]);
+    let project = Project::new(script).await?;
+    let mut runs = Vec::new();
+    for task in ["make two", "now change your mind"] {
+        let run = project.client.submit("main", task).await?;
+        project.client.finished(run).await?;
+        runs.push(run);
+    }
+    let listed = async |expected: &[&str], undone: u32| -> TestResult {
+        for run in &runs {
+            let view = project.client.inspect(*run).await?.run;
+            assert_eq!(view.files, expected, "{view:?}");
+            assert_eq!(view.changed as usize, expected.len(), "{view:?}");
+            assert_eq!(view.undone, undone, "{view:?}");
+        }
+        Ok(())
+    };
+    listed(&["kept.txt", "more.txt"], 0).await?;
+    project.moved(apply(runs[1])).await?;
+    listed(&["kept.txt", "more.txt"], 0).await?;
+    project.moved(Request::Undo { run: runs[0] }).await?;
+    listed(&[], 2).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_goal_with_parts_left_waits_for_you() -> TestResult {
+    let script = in_turn(&[
+        step("r1", "read_file", json!({ "path": "app.txt" })),
+        step(
+            "e1",
+            "edit_file",
+            json!({ "path": "app.txt", "old": "one", "new": "ONE" }),
+        ),
+        step(
+            "p1",
+            "progress",
+            json!({ "updates": [{ "id": "r1", "text": "all of it", "state": "blocked" }] }),
+        ),
+        reply("that is all I will do"),
+    ]);
+    let project = Project::new(script).await?;
+    project
+        .client
+        .permit("main", "edit_files", Permission::Allow)
+        .await?;
+    let budget = Budget {
+        tokens: 100_000,
+        calls: Some(8),
+        active_secs: 600,
+        deadline: None,
+        helpers: 1,
+        review: false,
+        grows: false,
+        edits: false,
+    };
+    let run = project
+        .client
+        .start("main", "shout all of it", Some(budget))
+        .await?;
+    let report = project.client.finished(run).await?;
+    assert!(report.run.unmet, "{report:?}");
+    assert_eq!(report.run.draft, Some(DraftState::Open), "{report:?}");
+    assert_eq!(project.text()?, APP);
+    let draft = project.draft(run).await?;
+    let check = draft.check.ok_or("nothing said about it")?;
+    assert_eq!(check.result, CheckResult::NotChecked, "{check:?}");
+    Ok(())
+}

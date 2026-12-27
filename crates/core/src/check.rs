@@ -91,7 +91,7 @@ pub(crate) struct Place<'a> {
     pub project: &'a Path,
     pub data_dir: &'a Path,
     pub home: Option<&'a Path>,
-    pub overrides: &'a [(String, Vec<u8>)],
+    pub overrides: &'a [(String, Option<Vec<u8>>)],
 }
 
 pub(crate) fn clear(data_dir: &Path) {
@@ -125,7 +125,8 @@ async fn attempt(command: &str, place: Place<'_>, limits: Limits) -> Result<Ran,
     }
     let scratch = Scratch::new(&data)?;
     let before = survey(&project).await?;
-    let copy = limits.copy || !overlays().await;
+    let removes = place.overrides.iter().any(|(_, content)| content.is_none());
+    let copy = limits.copy || removes || !overlays().await;
     let shown = if copy {
         let shown = scratch.0.join("copy");
         duplicate(&project, &shown, limits.time).await?;
@@ -147,7 +148,17 @@ async fn attempt(command: &str, place: Place<'_>, limits: Limits) -> Result<Ran,
                 held
             }
         };
-        fs::write(written, content).map_err(|_| "a file could not be set up".to_owned())?;
+        let set = match content {
+            Some(content) => written
+                .parent()
+                .map_or(Ok(()), fs::create_dir_all)
+                .and_then(|()| fs::write(&written, content)),
+            None => fs::remove_file(&written).or_else(|error| match error.kind() {
+                std::io::ErrorKind::NotFound => Ok(()),
+                _ => Err(error),
+            }),
+        };
+        set.map_err(|_| "a file could not be set up".to_owned())?;
     }
     let mut arguments = limiter().await;
     arguments.push(BWRAP.into());

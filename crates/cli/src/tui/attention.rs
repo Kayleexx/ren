@@ -107,6 +107,7 @@ impl Attention {
                     stop.map_or(("", 0), |held| (briefly(held.stop), held.episode));
                 format!("{run} {episode} {stop}")
             }
+            Needed::Review(run) => format!("{run} review"),
             Needed::Broke(run) => {
                 let held = self.broken().iter().find(|held| held.run == run);
                 format!("{run} broke {}", held.map_or(0, |held| held.broken))
@@ -131,7 +132,15 @@ impl Attention {
             .broken()
             .iter()
             .map(|held| (held.agent.clone(), Needed::Broke(held.run)));
-        approvals.chain(stopped).chain(broken).collect()
+        let reviews = self
+            .reviews()
+            .iter()
+            .map(|run| (run.agent.clone(), Needed::Review(run.id)));
+        approvals
+            .chain(stopped)
+            .chain(broken)
+            .chain(reviews)
+            .collect()
     }
 
     fn pressing(&self) -> Vec<(protocol::AgentName, Needed)> {
@@ -142,6 +151,10 @@ impl Attention {
 
     pub(super) fn approvals(&self) -> &[ApprovalView] {
         self.activity.as_ref().map_or(&[], |a| &a.approvals)
+    }
+
+    pub(super) fn reviews(&self) -> &[protocol::RunView] {
+        self.activity.as_ref().map_or(&[], |a| &a.reviews)
     }
 
     pub(super) fn approval(&self, operation: OperationId) -> Option<&ApprovalView> {
@@ -197,6 +210,9 @@ impl Attention {
             [(agent, Needed::Decide(_))] => Some(format!("@{agent}'s goal stopped {sep} ctrl+a")),
             [(agent, Needed::Broke(_))] => {
                 Some(format!("@{agent}'s answer is no longer true {sep} ctrl+a"))
+            }
+            [(agent, Needed::Review(_))] => {
+                Some(format!("@{agent} has changes to review {sep} ctrl+a"))
             }
             several => Some(format!("{} things need you {sep} /activity", several.len())),
         }
@@ -381,7 +397,16 @@ fn listed(app: &App) -> Vec<(String, Needed)> {
         let label = format!("@{} no longer true: {}", held.agent, held.input);
         (label, Needed::Broke(held.run))
     });
-    approvals.chain(stopped).chain(broken).collect()
+    let reviews = app.attention.reviews().iter().map(|run| {
+        let task = run.input.lines().next().unwrap_or_default();
+        let label = format!("@{} changes to review: {task}", run.agent);
+        (label, Needed::Review(run.id))
+    });
+    approvals
+        .chain(stopped)
+        .chain(broken)
+        .chain(reviews)
+        .collect()
 }
 
 pub(super) const fn briefly(stop: ObjectiveStop) -> &'static str {
@@ -399,6 +424,7 @@ pub(super) enum Needed {
     Answer(OperationId),
     Decide(RunId),
     Broke(RunId),
+    Review(RunId),
 }
 
 pub(super) struct News {

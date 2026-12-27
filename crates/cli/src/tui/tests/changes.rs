@@ -57,6 +57,7 @@ fn asked(app: &mut App, risk: Option<&str>) -> Result<Vec<Effect>, Box<dyn std::
         runs: vec![run],
         conversation: Some(conversation),
         activity: Some(protocol::ActivityView {
+            reviews: Vec::new(),
             broken: Vec::new(),
             stopped: Vec::new(),
             proposals: 0,
@@ -261,6 +262,7 @@ fn a_finished_task_offers_undo_and_says_what_was_left_alone() -> TestResult {
         }),
     ));
     let shown = screen(&app, 80, 30)?;
+    assert!(shown.contains("GO BACK AS THEY WERE"), "{shown}");
     assert!(shown.contains("WILL BE LEFT ALONE"), "{shown}");
     assert!(shown.contains("b.rs: you changed it"), "{shown}");
     assert!(press(&mut app, KeyCode::Enter).is_empty());
@@ -393,5 +395,107 @@ fn undo_offers_nothing_when_every_file_would_be_left_alone() -> TestResult {
     assert!(!shown.contains("Undo them"), "{shown}");
     assert!(press(&mut app, KeyCode::Enter).is_empty());
     assert!(app.overlay.is_none());
+    Ok(())
+}
+
+#[test]
+fn a_move_or_delete_reads_like_the_other_finished_steps() {
+    use super::super::tasks::{Told, told};
+    let moved = r#"remove_file {"path":"a.md","to":"b.md"}"#;
+    let gone = r#"remove_file {"path":"a.md","to":""}"#;
+    assert_eq!(told(moved, Told::Done), "moved a.md to b.md");
+    assert_eq!(told(gone, Told::Done), "deleted a.md");
+    assert_eq!(told(gone, Told::Failed), "could not delete a.md");
+}
+
+#[test]
+fn a_discarded_task_says_so_and_not_that_it_answered() -> TestResult {
+    let mut app = app()?;
+    let mut run = task(0, "main", RunState::Completed)?;
+    run.draft = Some(protocol::DraftState::Discarded);
+    app.runs = vec![run];
+    answered(&mut app, &["raised it"]);
+    let shown = screen(&app, 100, 30)?;
+    assert!(
+        shown.contains("Discarded; your files are as they were") && !shown.contains("Answered"),
+        "{shown}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_change_no_check_stands_behind_is_not_called_ready_or_broken() -> TestResult {
+    let mut app = app()?;
+    let mut run = task(0, "main", RunState::Cancelled)?;
+    run.draft = Some(protocol::DraftState::Open);
+    run.files = vec!["a.rs".into()];
+    run.changed = 1;
+    app.runs = vec![run.clone()];
+    answered(&mut app, &["raised it"]);
+    app.review(run.id);
+    app.update(Msg::Drafted(
+        run.id,
+        Ok(protocol::DraftView {
+            state: protocol::DraftState::Open,
+            task: "raise it".into(),
+            large: false,
+            files: Vec::new(),
+            check: Some(Box::new(protocol::CheckView {
+                command: String::new(),
+                result: protocol::CheckResult::NotChecked,
+                said: "the task did not finish, so look before you apply".into(),
+                tests_changed: Vec::new(),
+            })),
+            output: None,
+        }),
+    ));
+    let shown = screen(&app, 100, 30)?;
+    assert!(
+        shown.contains("Not checked") && !shown.contains("Not working yet"),
+        "{shown}"
+    );
+    Ok(())
+}
+
+#[test]
+fn undo_from_the_task_page_lists_everything_the_draft_will_take_back() -> TestResult {
+    let mut app = app()?;
+    let mut run = task(0, "main", RunState::Completed)?;
+    run.draft = Some(protocol::DraftState::Applied);
+    run.changed = 2;
+    app.runs = vec![run.clone()];
+    let mut page = report(run.clone());
+    page.edits = vec![edit(None)];
+    page.edits[0].path = "src/later.rs".into();
+    page.edits[0].creates = true;
+    app.open(run.id, false);
+    app.update(Msg::Opened(Ok(page)));
+    alt(&mut app, 'z');
+    app.update(Msg::UndoSeen(
+        run.id,
+        Ok(protocol::UndoView {
+            undone: vec!["src/first.rs".into(), "src/second.rs".into()],
+            left: Vec::new(),
+        }),
+    ));
+    let shown = screen(&app, 80, 30)?;
+    assert!(
+        shown.contains("src/first.rs")
+            && shown.contains("src/second.rs")
+            && !shown.contains("WILL BE DELETED"),
+        "{shown}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_stopped_task_whose_changes_were_discarded_says_so() -> TestResult {
+    let mut app = app()?;
+    let mut run = task(0, "main", RunState::Cancelled)?;
+    run.draft = Some(protocol::DraftState::Discarded);
+    app.runs = vec![run];
+    answered(&mut app, &["raised it"]);
+    let shown = screen(&app, 100, 30)?;
+    assert!(shown.contains("changes discarded"), "{shown}");
     Ok(())
 }

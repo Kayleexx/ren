@@ -104,6 +104,20 @@ pub(super) fn entries(app: &App) -> Vec<Entry> {
             click: Click::Run(held.run),
         });
     }
+    for run in app.attention.reviews() {
+        told.insert(run.id);
+        if app.attention.postponed(Needed::Review(run.id)) {
+            continue;
+        }
+        found.push(Entry {
+            mark: Mark::Needs,
+            age: None,
+            who: format!("@{}", run.agent),
+            what: format!("changes to review: {}", quoted(&run.input)),
+            link: "review",
+            click: Click::Review(run.id),
+        });
+    }
     for item in app.attention.items() {
         let (mark, what, link) = match item.kind {
             ActivityKind::Recovered => (Mark::Again, "carried on after an interruption", "open"),
@@ -368,6 +382,8 @@ impl App {
             Click::Follow(run, at) => self.inline_click(Asked::Report(run), at),
             Click::Busy(run, at) => self.inline_click(Asked::Busy(run), at),
             Click::Keep(run, at) => self.after_task(run, at),
+            Click::Review(run) => self.review(run),
+            Click::Choose(at) => self.review_choose(at),
             Click::Answer(operation) => {
                 self.overlay = Some(Overlay::Question(operation, 0));
                 Vec::new()

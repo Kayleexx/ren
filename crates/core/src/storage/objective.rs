@@ -698,7 +698,6 @@ impl Database {
                 | ObjectiveAction::Reword { .. }
                 | ObjectiveAction::Remove { .. } => {
                     edits::edit(tx, root, action)?;
-                    super::edits::asked_again(tx, root)?;
                 }
             }
             if !finished {

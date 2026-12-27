@@ -204,6 +204,17 @@ impl App {
                 };
                 vec![]
             }
+            Overlay::Review(review) => {
+                let code = if cancel { KeyCode::Esc } else { key.code };
+                self.review_key(review, code)
+            }
+            Overlay::Applied(view) => {
+                match cancel || key.code == KeyCode::Enter {
+                    true => self.uncover(),
+                    false => self.overlay = Some(Overlay::Applied(view)),
+                }
+                vec![]
+            }
             Overlay::Undone(_) if cancel || key.code == KeyCode::Enter => match self.under.take() {
                 Some(page) => self.open(page.report.run.id, false),
                 None => vec![],

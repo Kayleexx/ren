@@ -441,6 +441,7 @@ fn slash_now_alone_moves_the_waiting_message_ahead() -> TestResult {
         undone: 0,
         ran: Vec::new(),
         web: Vec::new(),
+        draft: None,
         repaired: false,
         unmet: false,
         outdated: false,

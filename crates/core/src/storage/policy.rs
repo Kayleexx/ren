@@ -126,7 +126,6 @@ pub(super) fn authorize_in(
     execution: &Execution,
     operation: OperationId,
     tool: &str,
-    bypass: bool,
 ) -> Result<Authorization, StorageError> {
     // Before any tool: whatever the run relied on earlier must still hold.
     if enforce_in(tx, execution.run)? {
@@ -154,7 +153,7 @@ pub(super) fn authorize_in(
     }
     let agent = agent_of(tx, execution.run)?;
     if Tool::named(tool).is_some_and(Tool::edits) {
-        return edits::authorize(tx, execution, operation, &agent, bypass);
+        return edits::authorize(tx, execution, operation, &agent);
     }
     let permission = permission_of(tx, &agent, tool)?;
     if permission == Permission::Deny {
@@ -236,7 +235,7 @@ impl Database {
     ) -> Result<Authorization, StorageError> {
         self.write(|tx| {
             owned(tx, execution)?;
-            authorize_in(tx, execution, operation, tool, false)
+            authorize_in(tx, execution, operation, tool)
         })
     }
 
@@ -429,10 +428,7 @@ impl Database {
             // The answer handed to the model, or none if the tool should now run.
             let (status, told) = match (kind, decision) {
                 (ApprovalKind::Permission, Decision::AllowOnce) => ("allowed", None),
-                (ApprovalKind::Permission, Decision::AllowTask) if edits => {
-                    edits::allow_for_task(tx, operation)?;
-                    ("allowed", None)
-                }
+                (ApprovalKind::Permission, Decision::AllowTask) if edits => ("allowed", None),
                 (ApprovalKind::Permission, Decision::AllowTask | Decision::AllowAlways)
                     if site.is_some() =>
                 {
@@ -457,12 +453,6 @@ impl Database {
                         grant(tx, parse_id(agent)?, &granted, Permission::Allow)?;
                     }
                     ("allowed", None)
-                }
-                (ApprovalKind::Permission, Decision::Deny) if edits => {
-                    edits::refuse_for_task(tx, operation)?;
-                    let told = "error: the user denied this action, so this task may not change \
-                                any more files; answer without changing files";
-                    ("denied", Some((false, told)))
                 }
                 (ApprovalKind::Permission, Decision::Deny) => (
                     "denied",

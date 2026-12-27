@@ -29,6 +29,7 @@ fn renders_draft_memory_offline_and_sanitizes_output() -> TestResult {
             undone: 0,
             ran: Vec::new(),
             web: Vec::new(),
+            draft: None,
             repaired: false,
             unmet: false,
             outdated: false,

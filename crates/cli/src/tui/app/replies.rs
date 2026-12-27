@@ -352,6 +352,25 @@ impl App {
                 self.failed(&error);
                 self.refresh().into_iter().collect()
             }
+            Msg::Drafted(run, Ok(view)) => {
+                self.drafted(run, view);
+                vec![]
+            }
+            Msg::Applied(run, Ok(view)) => {
+                self.applied(run, view);
+                self.refresh().into_iter().collect()
+            }
+            Msg::Discarded(again, Ok(_)) => {
+                let mut effects = self.discarded(again);
+                effects.extend(self.refresh());
+                effects
+            }
+            Msg::Drafted(_, Err(error))
+            | Msg::Applied(_, Err(error))
+            | Msg::Discarded(_, Err(error)) => {
+                self.failed(&error);
+                self.refresh().into_iter().collect()
+            }
             Msg::Deleted(run, Ok(erased)) => self.deleted(run, &erased),
             Msg::Deleted(_, Err(error)) => {
                 self.failed(&error);

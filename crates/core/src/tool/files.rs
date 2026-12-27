@@ -6,6 +6,7 @@
 mod edit;
 mod ignore;
 mod known;
+mod layer;
 pub(crate) use known::holds_secrets;
 mod mask;
 mod references;
@@ -13,6 +14,7 @@ mod stream;
 
 pub(crate) use edit::{CHANGED, CHANGED_SINCE, Standing, temporary};
 pub use edit::{Change, Staged};
+pub(crate) use layer::{Layer, Overrides};
 use protocol::FileHit;
 pub use references::{Reference, references};
 use regex::bytes::{Regex, RegexBuilder};
@@ -175,6 +177,7 @@ pub struct Sandbox {
     excluded: PathBuf,
     known: Arc<OnceLock<Option<Regex>>>,
     allowed: Arc<Allowed>,
+    layer: Layer,
 }
 
 impl Sandbox {
@@ -188,7 +191,26 @@ impl Sandbox {
             excluded,
             allowed: Arc::default(),
             known: Arc::default(),
+            layer: Layer::default(),
         }
+    }
+
+    pub(crate) fn layer(&self) -> &Layer {
+        &self.layer
+    }
+
+    pub(crate) fn current_bytes(&self, path: &str) -> Option<Vec<u8>> {
+        match self.layer.get(Path::new(path)) {
+            Some(held) => held.map(|bytes| bytes.to_vec()),
+            None => std::fs::read(self.root.join(path)).ok(),
+        }
+    }
+
+    pub(crate) fn layered(self, files: Overrides) -> Self {
+        for (path, content) in files {
+            self.layer.put(&path, content);
+        }
+        self
     }
 
     pub(crate) fn hides(&self, text: &str) -> bool {
@@ -319,6 +341,15 @@ impl Sandbox {
     }
 
     fn open(&self, relative: &Path) -> Result<File, String> {
+        match self.layer.get(relative) {
+            Some(Some(content)) => return Layer::open(&content),
+            Some(None) => return Err(MISSING.to_owned()),
+            None => {}
+        }
+        self.open_disk(relative)
+    }
+
+    fn open_disk(&self, relative: &Path) -> Result<File, String> {
         let root = openat2(
             CWD,
             &self.root,
@@ -355,8 +386,14 @@ impl Sandbox {
     /// The requested path, or the only readable one that differs from it in capitals alone.
     fn locate(&self, path: &str) -> Result<(PathBuf, Option<String>), String> {
         let requested = self.relative(path)?;
+        let drafted = || {
+            self.layer
+                .under(&requested)
+                .iter()
+                .any(|(_, _, present)| *present)
+        };
         match self.open(&requested) {
-            Err(error) if error == MISSING => {}
+            Err(error) if error == MISSING && !drafted() => {}
             _ => return Ok((requested, None)),
         }
         let mut found = PathBuf::new();
@@ -460,9 +497,28 @@ impl Sandbox {
 
     /// Readable entries of a directory as `(name, is_directory)`, sorted.
     fn entries(&self, relative: &Path) -> Result<Vec<(String, bool)>, String> {
-        let directory = self.open(relative)?;
+        let held = self.layer.under(relative);
+        let found = match self.open(relative) {
+            Ok(directory) => self.listed(relative, &directory)?,
+            Err(error) if error == MISSING && held.iter().any(|(_, _, present)| *present) => {
+                Vec::new()
+            }
+            Err(error) => return Err(error),
+        };
+        let mut entries: BTreeMap<String, bool> = found.into_iter().collect();
+        for (name, deeper, present) in held {
+            if present {
+                entries.entry(name).or_insert(deeper);
+            } else if !deeper {
+                entries.remove(&name);
+            }
+        }
+        Ok(entries.into_iter().collect())
+    }
+
+    fn listed(&self, relative: &Path, directory: &File) -> Result<Vec<(String, bool)>, String> {
         let mut entries = Vec::new();
-        for entry in Dir::read_from(&directory).map_err(|_| "not a directory".to_owned())? {
+        for entry in Dir::read_from(directory).map_err(|_| "not a directory".to_owned())? {
             let entry = entry.map_err(|e| e.to_string())?;
             let Ok(name) = entry.file_name().to_str() else {
                 continue;
@@ -482,7 +538,6 @@ impl Sandbox {
                 entries.push((name.to_owned(), is_directory));
             }
         }
-        entries.sort();
         Ok(entries)
     }
 

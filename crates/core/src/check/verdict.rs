@@ -142,6 +142,7 @@ pub(crate) struct Extra {
     pub old: Old,
     pub caught: Option<bool>,
     pub unloaded: Vec<String>,
+    pub unprobed: Vec<String>,
 }
 
 pub(crate) fn hardened(mut view: CheckView, extra: &Extra) -> CheckView {
@@ -182,6 +183,13 @@ pub(crate) fn hardened(mut view: CheckView, extra: &Extra) -> CheckView {
     }
     if extra.caught.is_none() {
         view.said.push_str(" · not checked against tampering");
+    }
+    if !extra.unprobed.is_empty() {
+        let text = format!(
+            " · not checked that a test reads {}",
+            listed(&extra.unprobed)
+        );
+        view.said.push_str(&text);
     }
     if !extra.unloaded.is_empty() {
         let text = format!(" · no test loads {}", listed(&extra.unloaded));
@@ -224,8 +232,16 @@ fn tests(count: u32) -> String {
 
 fn old_only(before: Option<&Ran>, after: &Ran) -> bool {
     before.is_some_and(|before| {
-        before.unrun.is_none() && !before.passed() && broken(before, after).is_empty()
+        before.unrun.is_none()
+            && !before.passed()
+            && broken(before, after).is_empty()
+            && fewer(before, after).is_none()
     })
+}
+
+fn fewer(before: &Ran, after: &Ran) -> Option<(u32, u32)> {
+    let (was, is) = (before.tests?, after.tests.unwrap_or(0));
+    (is < was).then_some((is, was))
 }
 
 pub(crate) fn verdict(
@@ -290,6 +306,12 @@ fn failure(named: &str, before: Option<&Ran>, after: &Ran) -> String {
     };
     match before {
         Some(before) if !before.passed() => {
+            if let Some((is, was)) = fewer(before, after) {
+                return format!(
+                    "{named} fails, and runs {} where it ran {was} before",
+                    tests(is)
+                );
+            }
             let new = broken(before, after);
             if new.is_empty() {
                 format!("{named} still fails, as it did before this task")
@@ -400,6 +422,21 @@ mod tests {
             assert_eq!((result, tries), (CheckResult::NotChecked, 0), "{said}");
             assert!(said.contains(why), "{said}");
         }
+    }
+
+    #[test]
+    fn a_change_that_stops_tests_running_is_not_as_before() {
+        let old = ran(1, 3, &["a"]);
+        let none = Ran {
+            code: Some(1),
+            ..Ran::default()
+        };
+        let (_, said, tries) = judged(Some(&old), &none, &[]);
+        assert!(
+            said.contains("runs 0 tests where it ran 3 before"),
+            "{said}"
+        );
+        assert_eq!(tries, 2);
     }
 
     #[test]

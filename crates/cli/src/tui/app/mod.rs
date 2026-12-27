@@ -418,6 +418,7 @@ impl App {
                 vec![]
             }
             attention::Needed::Decide(run) | attention::Needed::Broke(run) => self.open(run, false),
+            attention::Needed::Review(run) => self.review(run),
         }
     }
 

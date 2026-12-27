@@ -180,6 +180,7 @@ fn task(n: u128, agent: &str, status: RunState) -> Result<protocol::RunView, &'s
         undone: 0,
         ran: Vec::new(),
         web: Vec::new(),
+        draft: None,
         repaired: false,
         unmet: false,
         outdated: false,
@@ -368,6 +369,7 @@ fn file_found(app: &mut App, query: &str, path: &str) {
 
 fn asked(app: &mut App) -> TestResult {
     app.attention.apply(Some(protocol::ActivityView {
+        reviews: Vec::new(),
         broken: Vec::new(),
         stopped: Vec::new(),
         proposals: 0,

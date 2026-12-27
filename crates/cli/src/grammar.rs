@@ -4,7 +4,7 @@ use protocol::RunId;
 use std::ffi::OsString;
 
 /// First words that are always commands, never tasks.
-const RESERVED: [&str; 19] = [
+const RESERVED: [&str; 21] = [
     "run",
     "goal",
     "continue",
@@ -18,6 +18,8 @@ const RESERVED: [&str; 19] = [
     "memory",
     "stop",
     "inspect",
+    "apply",
+    "discard",
     "shutdown",
     "approve",
     "deny",

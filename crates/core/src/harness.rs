@@ -183,6 +183,9 @@ impl Harness<'_> {
                 if self.test(execution, invocation, &response).await? {
                     continue;
                 }
+                let bypass = self.bypass.is_on(execution.session);
+                let data = self.sandbox.data_dir();
+                crate::draft::settle(&self.store, data, execution.run, bypass).await?;
                 let committed = self
                     .read(execution, move |db, e| {
                         db.complete(e, invocation, &response)
@@ -272,19 +275,15 @@ impl Harness<'_> {
                 effect: known.map_or(Effect::Pure, Tool::effect),
                 refusal: pending.excess.then(excess),
                 edit: None,
-                bypass: false,
             };
             if !pending.excess && known.is_some_and(Tool::edits) {
                 self.propose(execution, invocation, &mut request).await?;
             }
             requests.push(request);
         }
-        let bypass = Arc::clone(&self.bypass);
         let gates = self
             .read(execution, move |db, e| {
-                let on = bypass.is_on(e.session);
                 for request in &mut requests {
-                    request.bypass = on;
                     if request.refusal.is_none() && request.tool == Some(Tool::Delegate.name()) {
                         request.refusal = db.unaskable(e, &request.call)?;
                     }
@@ -308,7 +307,7 @@ impl Harness<'_> {
             }
         }
         match ready.first().map(|(_, call)| Tool::named(&call.name)) {
-            Some(Some(Tool::EditFile | Tool::CreateFile)) => {
+            Some(Some(Tool::EditFile | Tool::CreateFile | Tool::RemoveFile)) => {
                 for (operation, call) in ready {
                     self.edit(execution, operation, &call).await?;
                 }
@@ -868,6 +867,7 @@ fn independent(pending: &Pending) -> bool {
                     | Tool::StopHelper
                     | Tool::EditFile
                     | Tool::CreateFile
+                    | Tool::RemoveFile
             )
         )
 }

@@ -33,6 +33,7 @@ mod backups;
 mod cheats;
 mod checks;
 mod continuity;
+mod drafts;
 mod edits;
 mod indexing;
 mod learning;

@@ -4,7 +4,7 @@
 mod calc;
 pub(crate) mod evidence;
 mod files;
-pub(crate) use files::{GENERATED, hidden, holds_secrets};
+pub(crate) use files::{GENERATED, Overrides, hidden, holds_secrets};
 
 pub(crate) use files::{
     Allowed, CHANGED, CHANGED_SINCE, MAX_REFERENCES, MISSING, Place, Standing, full, outside,
@@ -62,6 +62,7 @@ pub enum Tool {
     WebFetch,
     EditFile,
     CreateFile,
+    RemoveFile,
     EditFiles,
 }
 
@@ -95,6 +96,7 @@ impl Tool {
             Self::WebFetch => "web_fetch",
             Self::EditFile => "edit_file",
             Self::CreateFile => "create_file",
+            Self::RemoveFile => "remove_file",
             Self::EditFiles => "edit_files",
         }
     }
@@ -110,7 +112,9 @@ impl Tool {
             | Self::WebFetch => Effect::ReadOnly,
             Self::Calculate | Self::Sha256 => Effect::Pure,
             Self::Delegate | Self::Remember | Self::Progress | Self::StopHelper => Effect::Internal,
-            Self::EditFile | Self::CreateFile | Self::EditFiles => Effect::External,
+            Self::EditFile | Self::CreateFile | Self::RemoveFile | Self::EditFiles => {
+                Effect::External
+            }
         }
     }
 
@@ -118,7 +122,11 @@ impl Tool {
     /// asked about first, and shared notes are closed until the user opens them.
     pub const fn default_permission(self) -> Permission {
         match self {
-            Self::Delegate | Self::EditFile | Self::CreateFile | Self::EditFiles => Permission::Ask,
+            Self::Delegate
+            | Self::EditFile
+            | Self::CreateFile
+            | Self::RemoveFile
+            | Self::EditFiles => Permission::Ask,
             Self::SharedMemory => Permission::Deny,
             _ => Permission::Allow,
         }
@@ -189,7 +197,7 @@ impl Tool {
             ),
             Self::SharedMemory | Self::EditFiles => ("", json!({}), json!([])),
             Self::EditFile => (
-                "Replace text in a project file you have read. The user may be asked first.",
+                "Replace text in a project file you have read.",
                 json!({ "path": path,
                         "old": { "type": "string",
                                  "description": "exact current text, found once, no line numbers" },
@@ -197,9 +205,14 @@ impl Tool {
                 json!(["path", "old", "new"]),
             ),
             Self::CreateFile => (
-                "Make a new project file. The user may be asked first.",
+                "Make a new project file.",
                 json!({ "path": path, "content": { "type": "string" } }),
                 json!(["path", "content"]),
+            ),
+            Self::RemoveFile => (
+                "Delete a file, or move it to `to`.",
+                json!({ "path": path, "to": path }),
+                json!(["path"]),
             ),
             Self::Progress => (
                 "Record requirements, several at once; mark each done with evidence, or blocked or \
@@ -238,10 +251,10 @@ impl Tool {
 
     pub const WEB: [Self; 2] = [Self::WebSearch, Self::WebFetch];
 
-    pub const EDIT: [Self; 2] = [Self::EditFile, Self::CreateFile];
+    pub const EDIT: [Self; 3] = [Self::EditFile, Self::CreateFile, Self::RemoveFile];
 
     pub const fn edits(self) -> bool {
-        matches!(self, Self::EditFile | Self::CreateFile)
+        matches!(self, Self::EditFile | Self::CreateFile | Self::RemoveFile)
     }
 
     pub fn named(name: &str) -> Option<Self> {
@@ -360,6 +373,13 @@ struct Create {
     content: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Remove {
+    path: String,
+    to: Option<String>,
+}
+
 pub(crate) fn stage(
     sandbox: &Sandbox,
     call: &ToolCall,
@@ -368,6 +388,11 @@ pub(crate) fn stage(
     if call.name == Tool::CreateFile.name() {
         let args: Create = arguments(call)?;
         return sandbox.stage_create(&args.path, &args.content);
+    }
+    if call.name == Tool::RemoveFile.name() {
+        let args: Remove = arguments(call)?;
+        let to = args.to.as_deref().filter(|to| !to.is_empty());
+        return sandbox.stage_remove(&args.path, to);
     }
     let args: Edit = arguments(call)?;
     let path = sandbox.editable(&args.path)?;
@@ -427,6 +452,7 @@ pub fn execute(sandbox: &Sandbox, call: &ToolCall, limit: usize) -> Result<Strin
         | Tool::WebFetch
         | Tool::EditFile
         | Tool::CreateFile
+        | Tool::RemoveFile
         | Tool::EditFiles => {
             return Err(format!("`{}` is not run here", call.name));
         }

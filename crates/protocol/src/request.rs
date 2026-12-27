@@ -168,6 +168,17 @@ pub enum Request {
     UndoPreview {
         run: RunId,
     },
+    Draft {
+        run: RunId,
+    },
+    Apply {
+        run: RunId,
+        #[serde(default)]
+        keep_mine: bool,
+    },
+    Discard {
+        run: RunId,
+    },
     DeleteTask {
         run: RunId,
     },
@@ -309,6 +320,7 @@ pub enum Response {
     Forgotten(Erased),
     Diff(Box<crate::DiffView>),
     Undone(crate::UndoView),
+    Draft(Box<crate::DraftView>),
     Done,
 }
 

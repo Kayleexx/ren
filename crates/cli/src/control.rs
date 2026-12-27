@@ -41,6 +41,49 @@ pub(crate) async fn latest_unfinished(context: &Context) -> Result<Option<RunId>
         .map(|run| run.id))
 }
 
+pub(crate) async fn apply(
+    context: &Context,
+    run: String,
+    keep_mine: bool,
+) -> Result<u8, ClientError> {
+    let run = run_id(&run)?;
+    let request = Request::Apply { run, keep_mine };
+    let view = expect_reply!(context.client.call(request).await, Undone)?;
+    if context.cli.json {
+        output::json("applied", &view);
+    } else {
+        for path in &view.undone {
+            println!("applied {}", output::clean(path));
+        }
+        let said = if keep_mine {
+            "kept yours"
+        } else {
+            "not applied"
+        };
+        for left in &view.left {
+            let why = output::clean(&left.why);
+            println!("{said}: {}: {why}", output::clean(&left.path));
+        }
+        if !view.left.is_empty() && keep_mine {
+            println!("the task's changes to those files were dropped");
+        } else if !view.left.is_empty() && view.undone.is_empty() {
+            println!("nothing was written; --keep-mine writes the rest and keeps your files");
+        }
+    }
+    Ok(u8::from(!view.left.is_empty() && !keep_mine))
+}
+
+pub(crate) async fn discard(context: &Context, run: String) -> Result<(), ClientError> {
+    let run = run_id(&run)?;
+    let view = expect_reply!(context.client.call(Request::Discard { run }).await, Draft)?;
+    if context.cli.json {
+        output::json("discarded", &view);
+    } else {
+        println!("discarded; your files are as they were");
+    }
+    Ok(())
+}
+
 pub(crate) async fn stop(context: &Context, run: String) -> Result<(), ClientError> {
     let run = run_id(&run)?;
     expect_reply!(context.client.call(Request::Cancel { run }).await, Run)?;

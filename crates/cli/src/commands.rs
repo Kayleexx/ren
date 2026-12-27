@@ -243,6 +243,10 @@ async fn run(cli: Cli) -> Result<u8, ClientError> {
             )
             .await;
         }
+        Some(Command::Apply { run, keep_mine }) => {
+            return control::apply(&context, run, keep_mine).await;
+        }
+        Some(Command::Discard { run }) => control::discard(&context, run).await?,
         Some(Command::Stop { run }) => control::stop(&context, run).await?,
         Some(Command::Inspect {
             run,
@@ -606,6 +610,15 @@ pub(crate) async fn follow(
                                 eprintln!("— accepted —");
                             }
                             eprintln!("{}", output::clean(&run.ran_line()));
+                            if run.draft == Some(protocol::DraftState::Open) {
+                                eprintln!(
+                                    "not in your files yet: {}\n`ren apply {}` writes them, \
+                                     `ren discard {}` drops them",
+                                    output::clean(&run.files.join(", ")),
+                                    run.id,
+                                    run.id
+                                );
+                            }
                             if let Some(check) = &run.check {
                                 eprintln!("{}", output::clean(&check.said));
                                 if !check.tests_changed.is_empty() {

@@ -3,7 +3,7 @@ use crate::{
     check::{self, Extra, Limits, Old, Place, Ran},
     model::ModelResponse,
     storage::{Due, Execution},
-    tool::{self, Change},
+    tool,
 };
 use protocol::{CheckView, InvocationId, ToolStatus, Update};
 use std::{path::PathBuf, time::Duration};
@@ -17,7 +17,7 @@ impl Harness<'_> {
         execution: &Execution,
         command: &str,
         why: &str,
-        overrides: &[(String, Vec<u8>)],
+        overrides: &[(String, Option<Vec<u8>>)],
         time: Duration,
     ) -> Ran {
         let status = |reason| {
@@ -25,11 +25,14 @@ impl Harness<'_> {
         };
         status(Some(why.to_owned()));
         let home = std::env::var_os("HOME").map(PathBuf::from);
+        let mut drafted = self.sandbox.layer().all();
+        drafted.retain(|(path, _)| !overrides.iter().any(|(over, _)| over == path));
+        drafted.extend_from_slice(overrides);
         let place = Place {
             project: &execution.config.root,
             data_dir: self.sandbox.data_dir(),
             home: home.as_deref(),
-            overrides,
+            overrides: &drafted,
         };
         let limits = Limits {
             time,
@@ -39,28 +42,6 @@ impl Harness<'_> {
         ran.output = self.clean(&tool::hidden(&ran.output));
         status(None);
         ran
-    }
-
-    async fn originals(
-        root: PathBuf,
-        paths: Vec<String>,
-        changes: Vec<Change>,
-    ) -> Option<Vec<(String, Vec<u8>)>> {
-        tokio::task::spawn_blocking(move || {
-            paths
-                .into_iter()
-                .map(|path| {
-                    let mut content = Some(std::fs::read(root.join(&path)).ok()?);
-                    for change in changes.iter().rev().filter(|c| c.path == path) {
-                        content = change.undone(&content?).ok()?;
-                    }
-                    Some((path, content.unwrap_or_default()))
-                })
-                .collect()
-        })
-        .await
-        .ok()
-        .flatten()
     }
 
     async fn probe(
@@ -80,12 +61,12 @@ impl Harness<'_> {
             if started.elapsed() > PROBING {
                 break;
             }
-            let Ok(mut content) = std::fs::read(execution.config.root.join(path)) else {
+            let Some(mut content) = self.sandbox.current_bytes(path) else {
                 continue;
             };
             content.extend_from_slice(breaking.as_bytes());
             let why = "checking that your tests load what changed";
-            let broken = [(path.clone(), content)];
+            let broken = [(path.clone(), Some(content))];
             let ran = self.run_check(execution, command, why, &broken, each).await;
             if ran.passed() && !ran.disturbed {
                 unloaded.push(path.clone());
@@ -125,8 +106,12 @@ impl Harness<'_> {
         let mut extra = Extra::default();
         let root = execution.config.root.clone();
         if !changed.restore.is_empty() {
-            let restore = changed.restore.clone();
-            extra.old = match Self::originals(root.clone(), restore, due.changes.clone()).await {
+            let old: Option<tool::Overrides> = changed
+                .restore
+                .iter()
+                .map(|path| due.base.iter().find(|(held, _)| held == path).cloned())
+                .collect();
+            extra.old = match old {
                 Some(old) => {
                     let why = "running your old tests on the new code";
                     let old = self.run_check(execution, command, why, &old, time).await;
@@ -144,10 +129,16 @@ impl Harness<'_> {
             };
         }
         if let Some(framework) = check::framework(command) {
-            let walked = tokio::task::spawn_blocking(move || check::canaries(&root, framework));
+            let drafted = self.sandbox.layer().all();
+            let walked =
+                tokio::task::spawn_blocking(move || check::canaries(&root, &drafted, framework));
             let canaries = walked.await.unwrap_or_default();
             if !canaries.is_empty() {
                 let why = "checking that a failing test is noticed";
+                let canaries: Vec<_> = canaries
+                    .into_iter()
+                    .map(|(path, content)| (path, Some(content)))
+                    .collect();
                 let run = self
                     .run_check(execution, command, why, &canaries, time)
                     .await;
@@ -155,6 +146,10 @@ impl Harness<'_> {
             }
         }
         extra.unloaded = self.probe(execution, command, &changed.sources, took).await;
+        let code = |path: &String| check::breaking(path).is_some();
+        if !changed.sources.iter().any(code) {
+            extra.unprobed.clone_from(&changed.sources);
+        }
         let mut unrestored = changed.inline.clone();
         if extra.caught.is_none() {
             unrestored.extend(changed.hooked.iter().cloned());

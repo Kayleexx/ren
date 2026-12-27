@@ -139,6 +139,14 @@ impl App {
         effects
     }
 
+    pub(in crate::tui) fn send_again(&mut self, agent: AgentName, task: &str) -> Vec<Effect> {
+        let effects = self.send(agent, None, task, None);
+        if let Some(sent) = &mut self.pending {
+            sent.draft = String::new();
+        }
+        effects
+    }
+
     pub(super) fn acknowledged(&mut self) {
         let Some(sent) = self.pending.take() else {
             return;

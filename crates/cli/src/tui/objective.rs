@@ -455,9 +455,9 @@ fn changes_files(app: &App) -> String {
             app.selected
         ),
         _ => format!(
-            "If you start this, @{} can make and change files in this project without asking \
-             again. It still stops and asks for risky files, such as settings and scripts, and \
-             after 20 files. You can undo it all afterwards.",
+            "If you start this, @{}'s changes are written to your files when it finishes and \
+             its test check passes, without asking again. Deletes, risky files such as settings \
+             and scripts, and more than 20 files wait for you. You can undo it all afterwards.",
             app.selected
         ),
     }

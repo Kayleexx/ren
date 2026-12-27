@@ -66,15 +66,21 @@ impl App {
     }
 
     pub(super) fn undoable(&self, run: RunId) -> bool {
-        self.runs
-            .iter()
-            .any(|r| r.id == run && r.parent.is_none() && r.changed > 0 && !unfinished(r.status))
+        self.runs.iter().any(|r| {
+            r.id == run
+                && r.parent.is_none()
+                && r.changed > 0
+                && !unfinished(r.status)
+                && r.draft != Some(protocol::DraftState::Open)
+        })
     }
 
     pub(super) fn ask_undo(&mut self, run: RunId) -> Vec<Effect> {
         let (mut made, mut changed) = (Vec::new(), Vec::new());
         if let Some(Overlay::Task(page)) = self.overlay.take() {
-            for edit in page.report.edits.iter().filter(|edit| !edit.undone) {
+            let drafted = page.report.run.draft.is_some();
+            let own = page.report.edits.iter().filter(|_| !drafted);
+            for edit in own.filter(|edit| !edit.undone) {
                 let paths = if edit.creates {
                     &mut made
                 } else {
@@ -311,9 +317,13 @@ pub(super) fn undoing(rows: &Rows<'_>, asked: &Undoing) -> Vec<Line<'static>> {
     lines.push(Line::default());
     let left = asked.seen.as_ref().map_or(&[][..], |seen| &seen.left);
     let kept = |path: &&String| !left.iter().any(|left| left.path == **path);
+    let changed = match &asked.seen {
+        Some(seen) if asked.made.is_empty() && asked.changed.is_empty() => &seen.undone,
+        _ => &asked.changed,
+    };
     let named = [
         ("WILL BE DELETED", &asked.made, theme.error),
-        ("GO BACK AS THEY WERE", &asked.changed, theme.accent),
+        ("GO BACK AS THEY WERE", changed, theme.accent),
     ];
     for (title, paths, style) in named {
         let mut paths = paths.iter().filter(kept).peekable();
@@ -415,14 +425,26 @@ pub(super) fn undone(rows: &Rows<'_>, view: &UndoView) -> Vec<Line<'static>> {
     lines
 }
 
-pub(super) fn made(theme: &Theme, edits: &[EditView], width: usize) -> Vec<Line<'static>> {
+pub(super) fn made(
+    theme: &Theme,
+    edits: &[EditView],
+    waiting: bool,
+    width: usize,
+) -> Vec<Line<'static>> {
     if edits.is_empty() {
         return Vec::new();
     }
     let sep = theme.glyphs.sep;
     let mut lines = vec![
         Line::default(),
-        Line::styled("FILES IT CHANGED", theme.muted),
+        Line::styled(
+            if waiting {
+                "CHANGES WAITING FOR YOU"
+            } else {
+                "FILES IT CHANGED"
+            },
+            theme.muted,
+        ),
     ];
     for edit in edits {
         let new = if edit.creates { " new" } else { "" };

@@ -36,12 +36,22 @@ pub(super) const SELECT_RUN: &str =
             FROM kept k WHERE k.run_id = r.id),
         CASE WHEN r.status = 'completed'
             THEN coalesce((SELECT unmet FROM objectives WHERE run_id = r.id), 0) ELSE 0 END,
-        (SELECT count(DISTINCT path) FROM edits WHERE run_id = r.id AND state = 'written'),
-        (SELECT json_group_array(path) FROM (SELECT DISTINCT path FROM edits
-            WHERE run_id = r.id AND state = 'written' ORDER BY path LIMIT 3)),
-        (SELECT count(DISTINCT u.path) FROM edits u WHERE u.run_id = r.id AND u.state = 'undone'
-            AND NOT EXISTS (SELECT 1 FROM edits w WHERE w.run_id = r.id AND w.path = u.path
-                AND w.state = 'written')),
+        CASE WHEN d.id IS NULL
+            THEN (SELECT count(DISTINCT path) FROM edits WHERE run_id = r.id AND state = 'written')
+            ELSE (SELECT count(*) FROM draft_files f WHERE f.draft_id = d.id AND (d.state = 'open' AND f.base IS NOT f.content
+                OR d.state IN ('applying', 'applied', 'undoing') AND f.step IN ('pending', 'done'))) END,
+        CASE WHEN d.id IS NULL
+            THEN (SELECT json_group_array(path) FROM (SELECT DISTINCT path FROM edits
+                WHERE run_id = r.id AND state = 'written' ORDER BY path LIMIT 3))
+            ELSE (SELECT json_group_array(path) FROM (SELECT f.path FROM draft_files f
+                WHERE f.draft_id = d.id AND (d.state = 'open' AND f.base IS NOT f.content
+                OR d.state IN ('applying', 'applied', 'undoing') AND f.step IN ('pending', 'done')) ORDER BY f.path LIMIT 3)) END,
+        CASE WHEN d.id IS NULL
+            THEN (SELECT count(DISTINCT u.path) FROM edits u
+                WHERE u.run_id = r.id AND u.state = 'undone' AND NOT EXISTS (SELECT 1 FROM edits w
+                    WHERE w.run_id = r.id AND w.path = u.path AND w.state = 'written'))
+            ELSE (SELECT count(*) FROM draft_files f WHERE f.draft_id = d.id
+                AND d.state IN ('applied', 'undone') AND f.step IS NULL AND f.was IS NOT f.put) END,
         (SELECT view_json FROM task_checks c WHERE c.run_id = r.id AND c.view_json IS NOT NULL
             ORDER BY c.place DESC LIMIT 1),
         (SELECT json_group_array(command) FROM task_checks WHERE run_id = r.id
@@ -54,9 +64,11 @@ pub(super) const SELECT_RUN: &str =
                     o.status, substr(o.outcome_json, 1, 40)))
          FROM under JOIN tasks k ON k.run_id = under.id
          JOIN tool_operations o ON o.task_id = k.id
-         WHERE o.tool IN ('web_search', 'web_fetch') AND o.outcome_json IS NOT NULL)
+         WHERE o.tool IN ('web_search', 'web_fetch') AND o.outcome_json IS NOT NULL),
+        d.state
     FROM runs r CROSS JOIN sessions s ON s.id = r.session_id
-    CROSS JOIN agents a ON a.id = s.agent_id";
+    CROSS JOIN agents a ON a.id = s.agent_id
+    LEFT JOIN draft_runs x ON x.run_id = r.id LEFT JOIN drafts d ON d.id = x.draft_id";
 
 pub(super) fn submit_in(
     tx: &Tx<'_>,
@@ -511,6 +523,7 @@ struct RawRun {
     check: Option<String>,
     ran: String,
     web: String,
+    draft: Option<String>,
 }
 
 fn raw_run(row: &Row<'_>) -> rusqlite::Result<RawRun> {
@@ -534,6 +547,7 @@ fn raw_run(row: &Row<'_>) -> rusqlite::Result<RawRun> {
         check: row.get(16)?,
         ran: row.get(17)?,
         web: row.get(18)?,
+        draft: row.get(19)?,
     })
 }
 
@@ -550,6 +564,7 @@ impl RawRun {
             check: self.check.and_then(|json| serde_json::from_str(&json).ok()),
             ran: counted(serde_json::from_str(&self.ran)?),
             web: sent(serde_json::from_str(&self.web)?),
+            draft: self.draft.as_deref().map(super::draft::state),
             kept: self
                 .kept
                 .and_then(|word| serde_json::from_value(serde_json::Value::String(word)).ok()),

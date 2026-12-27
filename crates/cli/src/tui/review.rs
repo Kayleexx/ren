@@ -1,0 +1,401 @@
+use super::{
+    app::{App, Click, Effect, Overlay},
+    changes::PICK,
+    inline::{self, Hit},
+    theme::{Theme, wrap},
+};
+use crate::output::visible;
+use protocol::{
+    AgentName, CheckResult, DraftFile, DraftState, DraftView, FileChange, RunId, RunView, UndoView,
+};
+use ratatui::{
+    crossterm::event::KeyCode,
+    style::Style,
+    text::{Line, Span},
+};
+
+pub(super) const REVIEW: &str = "Review changes";
+
+#[derive(Debug)]
+pub(super) struct Review {
+    run: RunId,
+    view: Option<Box<DraftView>>,
+    chosen: Option<usize>,
+    page: Option<usize>,
+    skip: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Button {
+    Apply,
+    Anyway,
+    Look,
+    Ask,
+    Discard,
+    Redo,
+    Keep,
+}
+
+fn warned(view: &DraftView) -> bool {
+    view.check
+        .as_ref()
+        .is_some_and(|check| check.result != CheckResult::Passed)
+}
+
+fn unchecked(view: &DraftView) -> bool {
+    view.check
+        .as_ref()
+        .is_some_and(|check| check.result == CheckResult::NotChecked)
+}
+
+fn conflicted(view: &DraftView) -> bool {
+    view.files.iter().any(|file| file.conflict.is_some())
+}
+
+fn offered(view: &DraftView) -> &'static [Button] {
+    use Button::{Anyway, Apply, Ask, Discard, Keep, Look, Redo};
+    match view.state {
+        DraftState::Open if view.large => &[Look, Discard],
+        DraftState::Open if conflicted(view) => &[Redo, Keep, Look, Discard],
+        DraftState::Open if warned(view) => &[Look, Ask, Anyway, Discard],
+        DraftState::Open => &[Apply, Look, Ask, Discard],
+        DraftState::Applied | DraftState::Undone | DraftState::Discarded => &[Look],
+    }
+}
+
+fn label(button: Button, agent: &AgentName) -> String {
+    match button {
+        Button::Apply => "Apply".to_owned(),
+        Button::Anyway => "Apply anyway".to_owned(),
+        Button::Look => "Look".to_owned(),
+        Button::Ask => "Ask for changes".to_owned(),
+        Button::Discard => "Discard".to_owned(),
+        Button::Redo => format!("Let @{agent} redo it"),
+        Button::Keep => "Keep mine".to_owned(),
+    }
+}
+
+impl App {
+    fn known(&self, run: RunId) -> Option<&RunView> {
+        self.runs
+            .iter()
+            .chain(self.attention.reviews())
+            .find(|known| known.id == run)
+    }
+
+    pub(super) fn review(&mut self, run: RunId) -> Vec<Effect> {
+        if let Some(Overlay::Task(page)) = self.overlay.take() {
+            self.keep_under(page);
+        }
+        self.overlay = Some(Overlay::Review(Box::new(Review {
+            run,
+            view: None,
+            chosen: None,
+            page: None,
+            skip: 0,
+        })));
+        vec![Effect::Draft(run)]
+    }
+
+    pub(super) fn drafted(&mut self, run: RunId, view: DraftView) {
+        if let Some(Overlay::Review(review)) = &mut self.overlay
+            && review.run == run
+        {
+            review.view = Some(Box::new(view));
+        }
+    }
+
+    pub(super) fn review_choose(&mut self, at: usize) -> Vec<Effect> {
+        match self.overlay.take() {
+            Some(Overlay::Review(mut review)) => {
+                review.chosen = Some(at);
+                self.review_key(review, KeyCode::Enter)
+            }
+            other => {
+                self.overlay = other;
+                Vec::new()
+            }
+        }
+    }
+
+    pub(super) fn review_key(&mut self, mut review: Box<Review>, code: KeyCode) -> Vec<Effect> {
+        let Some(view) = &review.view else {
+            match code {
+                KeyCode::Esc => self.uncover(),
+                _ => self.overlay = Some(Overlay::Review(review)),
+            }
+            return Vec::new();
+        };
+        let (files, buttons) = (view.files.len(), offered(view));
+        let output = view.output.is_some();
+        if let Some(page) = review.page {
+            let last = files.saturating_sub(usize::from(!output));
+            match code {
+                KeyCode::Esc => review.page = None,
+                KeyCode::Left => (review.page, review.skip) = (Some(page.saturating_sub(1)), 0),
+                KeyCode::Right => (review.page, review.skip) = (Some((page + 1).min(last)), 0),
+                KeyCode::Char('o') if output => (review.page, review.skip) = (Some(files), 0),
+                KeyCode::Up => review.skip = review.skip.saturating_sub(1),
+                KeyCode::PageUp => review.skip = review.skip.saturating_sub(8),
+                KeyCode::Down => review.skip = (review.skip + 1).min(self.furthest.get()),
+                KeyCode::PageDown => review.skip = (review.skip + 8).min(self.furthest.get()),
+                _ => {}
+            }
+            self.overlay = Some(Overlay::Review(review));
+            return Vec::new();
+        }
+        let next = buttons.len().saturating_sub(1);
+        match code {
+            KeyCode::Esc => {
+                self.uncover();
+                return Vec::new();
+            }
+            KeyCode::Left => {
+                review.chosen = Some(review.chosen.map_or(0, |at| at.saturating_sub(1)));
+            }
+            KeyCode::Right => {
+                review.chosen = Some(review.chosen.map_or(0, |at| (at + 1).min(next)));
+            }
+            KeyCode::Enter => match review.chosen.and_then(|at| buttons.get(at)) {
+                Some(button) => return self.decide_review(review, *button),
+                None => self.notice = Some(PICK.to_owned()),
+            },
+            _ => {}
+        }
+        self.overlay = Some(Overlay::Review(review));
+        Vec::new()
+    }
+
+    fn decide_review(&mut self, mut review: Box<Review>, button: Button) -> Vec<Effect> {
+        let run = review.run;
+        if button == Button::Look {
+            (review.page, review.skip) = (Some(0), 0);
+            self.overlay = Some(Overlay::Review(review));
+            return Vec::new();
+        }
+        self.uncover();
+        match button {
+            Button::Apply | Button::Anyway => vec![Effect::Apply(run, false)],
+            Button::Keep => vec![Effect::Apply(run, true)],
+            Button::Discard => vec![Effect::Discard(run, None)],
+            Button::Redo => {
+                let task = review.view.as_ref().map(|view| view.task.clone());
+                let again = self.known(run).map(|known| known.agent.clone()).zip(task);
+                vec![Effect::Discard(run, again)]
+            }
+            Button::Ask => {
+                self.notice = Some(
+                    "type what to change; these changes wait until you apply or discard them"
+                        .to_owned(),
+                );
+                Vec::new()
+            }
+            Button::Look => Vec::new(),
+        }
+    }
+
+    pub(super) fn applied(&mut self, run: RunId, view: UndoView) {
+        if view.left.is_empty() {
+            let files = match view.undone.len() {
+                1 => "1 file".to_owned(),
+                n => format!("{n} files"),
+            };
+            let check = self.known(run).and_then(|known| known.check.as_ref());
+            let passed = match check {
+                Some(check) if check.result == CheckResult::Passed => " · check passed",
+                _ => "",
+            };
+            self.notice = Some(format!("applied {files}{passed}"));
+        } else {
+            self.overlay = Some(Overlay::Applied(Box::new(view)));
+        }
+    }
+
+    pub(super) fn discarded(&mut self, again: Option<(AgentName, String)>) -> Vec<Effect> {
+        let Some((agent, task)) = again else {
+            self.notice = Some("discarded; your files are as they were".to_owned());
+            return Vec::new();
+        };
+        self.send_again(agent, &task)
+    }
+}
+
+fn mark(file: &DraftFile) -> &'static str {
+    match file.change {
+        FileChange::Added => "A",
+        FileChange::Modified => "M",
+        FileChange::Deleted => "D",
+    }
+}
+
+fn size(theme: &Theme, file: &DraftFile) -> String {
+    let minus = if theme.unicode { "−" } else { "-" };
+    match (file.added, file.removed) {
+        (0, 0) => String::new(),
+        (added, 0) => format!("+{added}"),
+        (0, removed) => format!("{minus}{removed}"),
+        (added, removed) => format!("+{added} {minus}{removed}"),
+    }
+}
+
+fn standing(view: &DraftView) -> &'static str {
+    match view.state {
+        DraftState::Applied => "Applied",
+        DraftState::Undone => "Undone",
+        DraftState::Discarded => "Discarded",
+        DraftState::Open if view.large => "Too large to apply",
+        DraftState::Open if conflicted(view) => "You changed the same lines",
+        DraftState::Open if unchecked(view) => "Not checked",
+        DraftState::Open if warned(view) => "Not working yet",
+        DraftState::Open => "Ready to apply",
+    }
+}
+
+fn filled(text: &str, width: usize, style: Style) -> impl Iterator<Item = Line<'static>> {
+    wrap(&visible(text), width)
+        .into_iter()
+        .map(move |line| Line::styled(line, style))
+}
+
+fn summary(
+    theme: &Theme,
+    view: &DraftView,
+    known: Option<&RunView>,
+    width: usize,
+    room: usize,
+) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    if let Some(known) = known {
+        let task = view.task.lines().next().unwrap_or_default();
+        lines.extend(filled(
+            &format!("@{} {} {task}", known.agent, theme.glyphs.sep),
+            width,
+            theme.accent,
+        ));
+    }
+    let ready = standing(view) == "Ready to apply";
+    let style = if ready { theme.accent } else { theme.attention };
+    lines.push(Line::styled(standing(view), style));
+    if let Some(check) = view.check.as_ref().filter(|_| warned(view)) {
+        let said = format!("{} {}", theme.glyphs.alert, check.said);
+        lines.extend(filled(&said, width, theme.attention));
+    }
+    lines.push(Line::default());
+    let listed = room.saturating_sub(lines.len() + 8).max(3);
+    for file in view.files.iter().take(listed) {
+        let row = format!("  {}  {}   {}", mark(file), file.path, size(theme, file));
+        lines.extend(filled(&row, width, Style::new()));
+    }
+    if view.files.len() > listed {
+        let more = format!("  and {} more", view.files.len() - listed);
+        lines.push(Line::styled(more, theme.muted));
+    }
+    for file in &view.files {
+        if let Some(why) = &file.conflict {
+            let said = format!("{}: {why}", file.path);
+            lines.extend(filled(&said, width, theme.attention));
+        } else if file.merged {
+            let said = format!("{}: you changed it too; both are kept", file.path);
+            lines.extend(filled(&said, width, theme.muted));
+        }
+        if let Some(risk) = &file.risk {
+            let said = format!("{}: look closely, {risk}", file.path);
+            lines.extend(filled(&said, width, theme.error));
+        }
+    }
+    lines.push(Line::default());
+    let check = match &view.check {
+        Some(check) if !warned(view) => check.said.clone(),
+        Some(_) => String::new(),
+        None => "none ran".to_owned(),
+    };
+    if !check.is_empty() {
+        lines.extend(filled(&format!("Check  {check}"), width, theme.muted));
+    }
+    if let Some(known) = known {
+        lines.extend(filled(&known.ran_line(), width, theme.muted));
+    }
+    lines
+}
+
+fn looked(theme: &Theme, view: &DraftView, page: usize, width: usize) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    let Some(file) = view.files.get(page) else {
+        lines.push(Line::styled("LAST TEST RUN", theme.muted));
+        for line in view.output.as_deref().unwrap_or_default().lines() {
+            lines.extend(filled(line, width, Style::new()));
+        }
+        return lines;
+    };
+    let title = format!("{}  ({} of {})", file.path, page + 1, view.files.len());
+    lines.extend(filled(&title, width, theme.accent));
+    for line in file.diff.lines() {
+        let style = match line.chars().next() {
+            Some('+') => theme.accent,
+            Some('-') => theme.error,
+            _ => theme.muted,
+        };
+        lines.extend(filled(line, width, style));
+    }
+    lines
+}
+
+pub(super) fn draw(
+    app: &App,
+    theme: &Theme,
+    review: &Review,
+    width: usize,
+    room: usize,
+) -> (Vec<Line<'static>>, Vec<Hit>) {
+    let Some(view) = &review.view else {
+        let waiting = Line::styled("Checking your files...", theme.muted);
+        return (vec![waiting], Vec::new());
+    };
+    let known = app.known(review.run);
+    if let Some(page) = review.page {
+        let mut lines = looked(theme, view, page, width);
+        let shown = room.saturating_sub(3).max(1);
+        let furthest = lines.len().saturating_sub(shown);
+        app.furthest.set(furthest);
+        lines.drain(..review.skip.min(furthest));
+        lines.truncate(shown);
+        lines.push(Line::default());
+        let output = if view.output.is_some() {
+            "    o output"
+        } else {
+            ""
+        };
+        let keys = format!("left/right files{output}    up/down scroll    esc back");
+        lines.push(Line::styled(keys, theme.muted));
+        return (lines, Vec::new());
+    }
+    let mut lines = summary(theme, view, known, width, room);
+    lines.push(Line::default());
+    let agent = known.map_or(&app.selected, |known| &known.agent);
+    let names: Vec<String> = offered(view).iter().map(|b| label(*b, agent)).collect();
+    let keys = "left/right choose    enter    esc later";
+    lines.push(Line::styled(keys, theme.muted));
+    let (row, hits) = inline::buttons(theme, &names, review.chosen, usize::MAX, Click::Choose);
+    lines.extend(row);
+    (lines, hits)
+}
+
+pub(super) fn carried(theme: &Theme, view: &UndoView, width: usize) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    if !view.undone.is_empty() {
+        lines.push(Line::styled("APPLIED", theme.muted));
+        for path in &view.undone {
+            let text = format!("{} {path}", theme.glyphs.done);
+            lines.extend(filled(&text, width, theme.accent));
+        }
+        lines.push(Line::default());
+    }
+    lines.push(Line::styled("NOT APPLIED", theme.muted));
+    for left in &view.left {
+        let text = format!("{} {}: {}", theme.glyphs.alert, left.path, left.why);
+        lines.extend(filled(&text, width, theme.attention));
+    }
+    lines.push(Line::default());
+    lines.push(Line::from(Span::styled("esc back", theme.muted)));
+    lines
+}

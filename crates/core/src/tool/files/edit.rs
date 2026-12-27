@@ -90,11 +90,14 @@ const INSTRUCTIONS: [&str; 5] = [
     "copilot-instructions.md",
 ];
 
+mod remove;
+
 static WRITING: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Change {
     pub path: String,
+    pub from: Option<String>,
     pub at: u32,
     pub old: String,
     pub new: String,
@@ -232,6 +235,22 @@ fn hunk(was: &str, at: usize, old: &str, new: &str) -> Hunk {
 }
 
 impl Change {
+    pub(crate) fn onto(&self, now: Option<&[u8]>) -> Result<Option<Vec<u8>>, String> {
+        if now.map(digest) != self.before {
+            return Err(match self.before {
+                Some(_) => CHANGED.to_owned(),
+                None => "a file with that name exists now; read it first".to_owned(),
+            });
+        }
+        if self.after.is_empty() {
+            return Ok(None);
+        }
+        self.forward(now)
+            .filter(|bytes| digest(bytes) == self.after)
+            .map(Some)
+            .ok_or_else(|| "the stored change does not fit the file".to_owned())
+    }
+
     fn forward(&self, was: Option<&[u8]>) -> Option<Vec<u8>> {
         let was = was.unwrap_or_default();
         self.splice(was, &self.old, &self.new)
@@ -305,7 +324,8 @@ impl Sandbox {
     }
 
     pub(crate) fn names(&self, path: &str) -> Option<String> {
-        let (found, _) = self.locate(path).ok()?;
+        let found = self.locate(path).map(|(found, _)| found);
+        let found = found.or_else(|_| self.relative(path)).ok()?;
         found.to_str().map(str::to_owned)
     }
 
@@ -370,9 +390,8 @@ impl Sandbox {
         if old.len().max(new.len()) > MAX_CHANGE {
             return Err("change at most 32 KB at a time".to_owned());
         }
-        let place = self.place(path, false)?;
-        let found = place
-            .read(&place.name)?
+        let found = self
+            .current(&relative, path)?
             .ok_or_else(|| format!("{MISSING}; create_file makes a new one"))?;
         found.editable()?;
         let was = String::from_utf8(found.bytes)
@@ -403,6 +422,7 @@ impl Sandbox {
         }
         let change = Change {
             path: shown,
+            from: None,
             at: at as u32,
             before: Some(digest(was.as_bytes())),
             after: digest(becomes.as_bytes()),
@@ -412,31 +432,42 @@ impl Sandbox {
         self.staged(&relative, change, &was, &becomes, found.mode)
     }
 
+    fn current(&self, relative: &Path, path: &str) -> Result<Option<Found>, String> {
+        let disk = match self.place(path, false) {
+            Ok(place) => place.read(&place.name)?,
+            Err(error) if self.layer.get(relative).is_none() => return Err(error),
+            Err(_) => None,
+        };
+        Ok(match self.layer.get(relative) {
+            Some(held) => held.map(|bytes| Found {
+                bytes: bytes.to_vec(),
+                mode: disk.as_ref().map_or(0o644, |found| found.mode),
+                owner: disk.map_or((0, 0), |found| found.owner),
+            }),
+            None => disk,
+        })
+    }
+
+    pub(crate) fn disk(&self, path: &str) -> Result<Option<Vec<u8>>, String> {
+        let (relative, _) = self.target(path)?;
+        let folder = relative.parent().unwrap_or(Path::new(""));
+        if matches!(self.folder(folder), Err(Errno::NOENT)) {
+            return Ok(None);
+        }
+        let place = self.place(path, false)?;
+        Ok(place.read(&place.name)?.map(|found| found.bytes))
+    }
+
     pub(crate) fn stage_create(&self, path: &str, content: &str) -> Result<Staged, String> {
         let (relative, shown) = self.target(path)?;
         if content.len() > MAX_CHANGE {
             return Err("a new file can start with at most 32 KB; add the rest after".to_owned());
         }
         plain(content)?;
-        match self.open(&relative) {
-            Err(error) if error == MISSING => {}
-            Err(error) => return Err(error),
-            Ok(_) => return Err("the file already exists; use edit_file".to_owned()),
-        }
-        let mut near = relative.as_path();
-        while let Some(parent) = near.parent() {
-            near = parent;
-            match self.folder(near) {
-                Ok(_) => break,
-                Err(Errno::NOENT) => {}
-                Err(error) => return Err(refused(error)),
-            }
-        }
-        if crate::watch::remote(&self.root.join(near)) {
-            return Err(NETWORK.to_owned());
-        }
+        self.free(&relative)?;
         let change = Change {
             path: shown,
+            from: None,
             at: 0,
             old: String::new(),
             new: content.to_owned(),
@@ -558,12 +589,6 @@ impl Sandbox {
         false
     }
 
-    pub(crate) fn apply(&self, change: &Change, temporary: &str) -> Result<(), String> {
-        let (before, after) = (change.before.as_deref(), Some(&*change.after));
-        let written = self.write(change, temporary);
-        self.outcome(written, &change.path, (before, after), temporary)
-    }
-
     pub(crate) fn revert(&self, change: &Change, temporary: &str) -> Result<(), String> {
         let (before, after) = (change.before.as_deref(), Some(&*change.after));
         let undone = self.undo(change, temporary);
@@ -587,24 +612,19 @@ impl Sandbox {
         }
     }
 
+    #[cfg(test)]
     fn write(&self, change: &Change, temporary: &str) -> Result<Written, String> {
         let _one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
         let place = self.place(&change.path, change.before.is_none())?;
         let found = place.read(&place.name)?;
-        if found.as_ref().map(|found| digest(&found.bytes)) != change.before {
-            return Ok(Written::Left(match change.before {
-                Some(_) => CHANGED.to_owned(),
-                None => "a file with that name exists now; read it first".to_owned(),
-            }));
-        }
+        let becomes = match change.onto(found.as_ref().map(|found| &found.bytes[..])) {
+            Ok(becomes) => becomes,
+            Err(why) => return Ok(Written::Left(why)),
+        };
         if let Some(found) = &found {
             found.editable()?;
         }
-        let becomes = change.forward(found.as_ref().map(|found| &found.bytes[..]));
-        let becomes = becomes
-            .filter(|bytes| digest(bytes) == change.after)
-            .ok_or("the stored change does not fit the file")?;
-        place.swap(found.as_ref(), Some(&becomes), temporary)
+        place.swap(found.as_ref(), becomes.as_deref(), temporary)
     }
 
     fn undo(&self, change: &Change, temporary: &str) -> Result<Written, String> {
@@ -640,11 +660,50 @@ impl Sandbox {
     }
 
     pub(crate) fn holds(&self, path: &str, hash: &str) -> bool {
-        self.place(path, false)
-            .and_then(|place| place.read(&place.name))
-            .ok()
-            .flatten()
-            .is_some_and(|found| digest(&found.bytes) == hash)
+        let found = self
+            .target(path)
+            .and_then(|(relative, _)| self.current(&relative, path));
+        match found {
+            Ok(Some(found)) => digest(&found.bytes) == hash,
+            Ok(None) => hash.is_empty(),
+            Err(_) => false,
+        }
+    }
+
+    pub(crate) fn standing_of(
+        &self,
+        path: &str,
+        was: Option<&[u8]>,
+        put: Option<&[u8]>,
+        temporary: &str,
+    ) -> Result<Standing, String> {
+        let (was, put) = (was.map(digest), put.map(digest));
+        self.standing(path, was.as_deref(), put.as_deref(), temporary)
+    }
+
+    pub(crate) fn transfer(
+        &self,
+        path: &str,
+        was: Option<&[u8]>,
+        put: Option<&[u8]>,
+        temporary: &str,
+    ) -> Result<(), String> {
+        let _one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+        let place = self.place(path, was.is_none())?;
+        let found = place.read(&place.name)?;
+        if found.as_ref().map(|found| &found.bytes[..]) != was {
+            return Err(CHANGED_SINCE.to_owned());
+        }
+        if found.is_none() && put.is_none() {
+            return Ok(());
+        }
+        if let Some(found) = &found {
+            found.editable()?;
+        }
+        match place.swap(found.as_ref(), put, temporary)? {
+            Written::Done => Ok(()),
+            Written::Left(why) => Err(why),
+        }
     }
 
     pub(crate) fn standing(

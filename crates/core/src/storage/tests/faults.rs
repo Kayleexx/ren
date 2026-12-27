@@ -249,7 +249,6 @@ fn reading(n: usize) -> ToolRequest {
         effect: Effect::ReadOnly,
         refusal: None,
         edit: None,
-        bypass: false,
     }
 }
 

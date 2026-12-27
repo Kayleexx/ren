@@ -1,0 +1,292 @@
+use super::*;
+use crate::{
+    check::{self, Limits, Place},
+    draft::{self, Plan},
+    storage::{Draft, DraftStep, Drafted},
+};
+use protocol::{CheckResult, CheckView, DraftState, DraftView, state::RunState};
+
+impl Runtime {
+    async fn drafted(&self, run: RunId) -> Result<Option<(Draft, Vec<Drafted>)>, ErrorBody> {
+        self.inner
+            .store
+            .call(move |db| {
+                let Some(draft) = db.draft_of(run)? else {
+                    return Ok(None);
+                };
+                let files = db.draft_files(&draft.id)?;
+                Ok(Some((draft, files)))
+            })
+            .await
+            .map_err(storage_error)
+    }
+
+    async fn planned(&self, draft: &Draft, files: Vec<Drafted>) -> Result<Plan, ErrorBody> {
+        let sandbox = Sandbox::new(draft.root.clone(), self.inner.data_dir.clone());
+        tokio::task::spawn_blocking(move || draft::plan(&sandbox, &files))
+            .await
+            .map_err(|error| refuse(ErrorKind::Storage, error))
+    }
+
+    async fn open_draft(&self, run: RunId) -> Result<(Draft, Vec<Drafted>), ErrorBody> {
+        let (draft, files) = self
+            .drafted(run)
+            .await?
+            .filter(|(draft, _)| draft.state == DraftState::Open)
+            .ok_or_else(|| refuse(ErrorKind::InvalidInput, "there is nothing waiting here"))?;
+        let id = draft.id.clone();
+        let busy = self.inner.store.call(move |db| db.draft_busy(&id)).await;
+        if busy.map_err(storage_error)? {
+            return Err(refuse(
+                ErrorKind::InvalidInput,
+                "this agent is still working; try again when it finishes",
+            ));
+        }
+        Ok((draft, files))
+    }
+
+    pub(super) async fn draft_view(&self, run: RunId) -> Result<DraftView, ErrorBody> {
+        let (draft, files) = self
+            .drafted(run)
+            .await?
+            .ok_or_else(|| refuse(ErrorKind::NotFound, "this task changed no files"))?;
+        let root = draft.root.clone();
+        let large = draft::large(&files);
+        let mut plan = self.planned(&draft, files).await?;
+        if draft.state != DraftState::Open {
+            for file in &mut plan.files {
+                file.merged = false;
+                file.conflict = None;
+            }
+            plan.steps.clear();
+        }
+        let report = self
+            .inner
+            .store
+            .call(move |db| db.inspect_run(run))
+            .await
+            .map_err(storage_error)?;
+        let (mut check, mut output) = (report.run.check, report.test_output);
+        let stopped = report.run.status != RunState::Completed;
+        if draft.state == DraftState::Open && (stopped || report.run.unmet && check.is_none()) {
+            check = Some(Box::new(CheckView {
+                command: String::new(),
+                result: CheckResult::NotChecked,
+                said: "the task did not finish, so look before you apply".to_owned(),
+                tests_changed: Vec::new(),
+            }));
+            output = None;
+        }
+        let merged = plan.files.iter().any(|file| file.merged);
+        if let Some(command) = check.as_ref().map(|check| check.command.clone())
+            && merged
+            && plan.conflicts().is_empty()
+        {
+            let ran = self.rechecked(&command, &root, &plan.steps).await;
+            let (result, said) = match (&ran.unrun, ran.passed()) {
+                (Some(why), _) => (
+                    CheckResult::NotChecked,
+                    format!("`{command}` did not run on the merged result: {why}"),
+                ),
+                (None, true) => (
+                    CheckResult::Passed,
+                    format!("`{command}` passed on the merged result"),
+                ),
+                (None, false) => (
+                    CheckResult::Failing,
+                    format!("`{command}` fails on the merged result"),
+                ),
+            };
+            check = Some(Box::new(CheckView {
+                command,
+                result,
+                said,
+                tests_changed: Vec::new(),
+            }));
+            output = Some(crate::tool::hidden(&ran.output));
+        }
+        Ok(DraftView {
+            state: draft.state,
+            task: report.run.input,
+            large,
+            files: plan.files,
+            check,
+            output,
+        })
+    }
+
+    async fn rechecked(
+        &self,
+        command: &str,
+        root: &std::path::Path,
+        steps: &[DraftStep],
+    ) -> check::Ran {
+        let overrides: crate::tool::Overrides = steps
+            .iter()
+            .map(|step| (step.path.clone(), step.put.clone()))
+            .collect();
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let place = Place {
+            project: root,
+            data_dir: &self.inner.data_dir,
+            home: home.as_deref(),
+            overrides: &overrides,
+        };
+        check::run(command, place, Limits::default()).await
+    }
+
+    pub(super) async fn apply(&self, run: RunId, keep_mine: bool) -> Result<UndoView, ErrorBody> {
+        let _one = self.inner.undoing.lock().await;
+        let (draft, files) = self.open_draft(run).await?;
+        if draft::large(&files) {
+            return Err(refuse(
+                ErrorKind::InvalidInput,
+                "this is too large to apply; look at it, then discard it",
+            ));
+        }
+        let plan = self.planned(&draft, files).await?;
+        let conflicts = plan.conflicts();
+        if !conflicts.is_empty() && !keep_mine {
+            return Ok(UndoView {
+                undone: Vec::new(),
+                left: conflicts,
+            });
+        }
+        if !conflicts.is_empty() && plan.steps.is_empty() {
+            let id = draft.id.clone();
+            let dropped = self.inner.store.call(move |db| db.discard_draft(&id)).await;
+            dropped.map_err(storage_error)?;
+            return Ok(UndoView {
+                undone: Vec::new(),
+                left: conflicts,
+            });
+        }
+        let mut view = self.carried(draft, false, plan.steps).await?;
+        view.left.extend(conflicts);
+        Ok(view)
+    }
+
+    async fn carried(
+        &self,
+        draft: Draft,
+        undoing: bool,
+        steps: Vec<DraftStep>,
+    ) -> Result<UndoView, ErrorBody> {
+        let inner = Arc::clone(&self.inner);
+        let carrying = tokio::spawn(async move {
+            let id = draft.id.clone();
+            let started = inner
+                .store
+                .call(move |db| db.journal(&id, undoing, &steps))
+                .await?;
+            if !started {
+                return Ok(UndoView::default());
+            }
+            draft::carry(&inner.store, &inner.data_dir, draft).await
+        });
+        carrying
+            .await
+            .map_err(|error| refuse(ErrorKind::Storage, error))?
+            .map_err(storage_error)
+    }
+
+    pub(super) async fn discard(&self, run: RunId) -> Result<DraftView, ErrorBody> {
+        {
+            let _one = self.inner.undoing.lock().await;
+            let (draft, _) = self.open_draft(run).await?;
+            self.inner
+                .store
+                .call(move |db| db.discard_draft(&draft.id))
+                .await
+                .map_err(storage_error)?;
+        }
+        self.draft_view(run).await
+    }
+
+    pub(super) async fn unapply(
+        &self,
+        run: RunId,
+        preview: bool,
+    ) -> Result<Option<UndoView>, ErrorBody> {
+        let _one = self.inner.undoing.lock().await;
+        let Some((draft, files)) = self.drafted(run).await? else {
+            return Ok(None);
+        };
+        match draft.state {
+            DraftState::Applied => {}
+            DraftState::Open => {
+                return Err(refuse(
+                    ErrorKind::InvalidInput,
+                    "these changes are not in your files yet; discard them instead",
+                ));
+            }
+            DraftState::Undone | DraftState::Discarded => {
+                return Err(refuse(
+                    ErrorKind::InvalidInput,
+                    "this task has no file changes to undo",
+                ));
+            }
+        }
+        let steps: Vec<DraftStep> = files
+            .into_iter()
+            .filter(|file| file.step.as_deref() == Some("done"))
+            .map(|file| DraftStep {
+                path: file.path,
+                was: file.put,
+                put: file.was,
+            })
+            .collect();
+        let id = draft.id.clone();
+        if !preview {
+            let mut view = self.carried(draft, true, steps).await?;
+            self.named(&id, &mut view).await?;
+            return Ok(Some(view));
+        }
+        let sandbox = Sandbox::new(draft.root.clone(), self.inner.data_dir.clone());
+        let looked = tokio::task::spawn_blocking(move || {
+            let mut view = UndoView::default();
+            for step in steps {
+                match sandbox.disk(&step.path) {
+                    Ok(disk) if disk == step.was => view.undone.push(step.path),
+                    _ => view.left.push(LeftView {
+                        path: step.path,
+                        why: crate::tool::CHANGED_SINCE.to_owned(),
+                    }),
+                }
+            }
+            view
+        });
+        let mut view = looked
+            .await
+            .map_err(|error| refuse(ErrorKind::Storage, error))?;
+        self.named(&id, &mut view).await?;
+        Ok(Some(view))
+    }
+
+    async fn named(&self, draft: &str, view: &mut UndoView) -> Result<(), ErrorBody> {
+        for left in &mut view.left {
+            let (id, path) = (draft.to_owned(), left.path.clone());
+            let later = self
+                .inner
+                .store
+                .call(move |db| db.later_draft(&id, &path))
+                .await
+                .map_err(storage_error)?;
+            if let Some(task) = later {
+                let asked: String = task.chars().take(super::service::NAMED_CHARS).collect();
+                let asked = asked.lines().next().unwrap_or_default();
+                left.why =
+                    format!("a newer task changed it too (\"{asked}\"); undo that one first");
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) async fn reconcile_drafts(&self) -> Result<(), StorageError> {
+        let unfinished = self.inner.store.call(|db| db.unfinished_drafts()).await?;
+        for draft in unfinished {
+            draft::carry(&self.inner.store, &self.inner.data_dir, draft).await?;
+        }
+        Ok(())
+    }
+}

@@ -6,7 +6,7 @@ use super::{
 use crate::{
     check::{Edited, Ran},
     model::ModelResponse,
-    tool::Change,
+    tool::Overrides,
 };
 use protocol::{CheckView, ErrorKind, InvocationId, RunId, WorkspaceId};
 use rusqlite::{OptionalExtension, params};
@@ -25,7 +25,7 @@ pub(crate) struct Due {
     pub command: String,
     pub before: Option<Ran>,
     pub edits: Vec<Edited>,
-    pub changes: Vec<Change>,
+    pub base: Overrides,
     pub tries: u32,
     pub written: i64,
 }
@@ -194,36 +194,41 @@ impl Database {
                     |row| row.get(0),
                 )
                 .optional()?;
+            let draft = "(SELECT d.id FROM drafts d JOIN draft_runs x ON x.draft_id = d.id
+                 WHERE x.run_id IN same AND d.state = 'open'
+                 UNION SELECT d.id FROM drafts d JOIN runs r ON r.session_id = d.session_id
+                 WHERE r.id = ?1 AND d.state = 'open')";
             let mut statement = tx.prepare_cached(&format!(
-                "{SAME} SELECT e.path, e.before_hash IS NULL, e.diff, e.at, e.old, e.new,
-                     e.before_hash, e.after_hash
-                 FROM edits e JOIN same ON same.id = e.run_id WHERE e.state = 'written'
-                 ORDER BY e.written, e.rowid"
+                "{SAME}
+                 SELECT e.path, e.before_hash IS NULL OR e.moved_from IS NOT NULL, e.diff,
+                     e.written, e.rowid AS at
+                 FROM edits e WHERE e.state = 'written'
+                     AND (e.run_id IN same OR e.draft_id IN {draft})
+                 UNION ALL SELECT e.moved_from, 0, '', e.written, e.rowid
+                 FROM edits e WHERE e.state = 'written' AND e.moved_from IS NOT NULL
+                     AND (e.run_id IN same OR e.draft_id IN {draft})
+                 ORDER BY 4, 5"
             ))?;
-            let found = statement
+            let edits = statement
                 .query_map([&run], |row| {
-                    let edited = Edited {
+                    Ok(Edited {
                         path: row.get(0)?,
                         created: row.get(1)?,
                         diff: row.get(2)?,
-                    };
-                    let change = Change {
-                        path: row.get(0)?,
-                        at: row.get(3)?,
-                        old: row.get(4)?,
-                        new: row.get(5)?,
-                        before: row.get(6)?,
-                        after: row.get(7)?,
-                    };
-                    Ok((edited, change))
+                    })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
-            let (edits, changes) = found.into_iter().unzip();
+            let mut statement = tx.prepare_cached(&format!(
+                "{SAME} SELECT f.path, f.base FROM draft_files f WHERE f.draft_id IN {draft}"
+            ))?;
+            let base = statement
+                .query_map([&run], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<Result<_, _>>()?;
             Ok(Some(Due {
                 command,
                 before: before.and_then(|json| serde_json::from_str(&json).ok()),
                 edits,
-                changes,
+                base,
                 tries,
                 written,
             }))

@@ -31,6 +31,7 @@ mod pet;
 mod picker;
 mod pixel;
 mod prefs;
+mod review;
 mod runs;
 mod setup;
 mod setup_presets;
@@ -528,6 +529,18 @@ fn perform(
                 client.call(Request::Undo { run }).await,
                 Undone
             )),
+            Effect::Draft(run) => Msg::Drafted(
+                run,
+                expect_reply!(client.call(Request::Draft { run }).await, Draft).map(|view| *view),
+            ),
+            Effect::Apply(run, keep_mine) => Msg::Applied(
+                run,
+                expect_reply!(client.call(Request::Apply { run, keep_mine }).await, Undone),
+            ),
+            Effect::Discard(run, again) => Msg::Discarded(
+                again,
+                expect_reply!(client.call(Request::Discard { run }).await, Draft).map(|view| *view),
+            ),
             Effect::Bypass(id, agent) => {
                 let Some(workspace) = workspace else { return };
                 let ended = client.bypass(workspace, agent).await;

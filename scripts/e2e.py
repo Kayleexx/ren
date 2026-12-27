@@ -92,15 +92,13 @@ def permissions():
     start()
     switch("main")
     shows("Always yes")
-    keys("Right")
-    enter()
+    keys("Right", "Enter")
     shows("wrapped up after help")
     helped = [r for r in runs() if r["agent"] == "mori"]
     assert len(helped) == 1 and helped[0]["status"] == "completed", helped
     send("needs-help twice")
     shows("Always yes")
-    keys("Right", "Right", "Right")
-    enter()
+    keys("Right", "Right", "Right", "Enter")
     finished("needs-help twice")
     assert len([r for r in runs() if r["agent"] == "mori"]) == 1, runs()
 
@@ -109,20 +107,22 @@ def file_changes():
     paint = work / "paint.txt"
     paint.write_text("heliotrope\nstays\n")
     send("repaint the wall")
-    shows("@main wants to edit paint.txt")
-    shows("Yes to all for this task")
-    assert paint.read_text() == "heliotrope\nstays\n"
-    keys("Right")
-    enter()
     shows("painted it")
+    shows("has changes to review")
+    assert paint.read_text() == "heliotrope\nstays\n"
+    keys("C-a")
+    shows("Ready to apply")
+    enter()
+    time.sleep(0.3)
+    assert paint.read_text() == "heliotrope\nstays\n", "enter alone must not apply"
+    keys("Right", "Enter")
+    shows("applied 1 file")
     assert paint.read_text() == "indigo\nstays\n"
     shows("Undo its changes")
-    keys("Right", "Right")
-    enter()
+    keys("Right", "Right", "Enter")
     shows("There is no redo")
     assert paint.read_text() == "indigo\nstays\n"
-    keys("Right", "Right")
-    enter()
+    keys("Right", "Right", "Enter")
     shows("UNDONE")
     keys("Escape")
     shows("↩ Undone")
@@ -137,8 +137,7 @@ def file_changes():
     shows("Turn on BYPASS for @main?")
     enter()
     assert "BYPASS ON" not in screen()
-    keys("Right", "Right")
-    enter()
+    keys("Right", "Right", "Enter")
     shows("BYPASS ON")
     send("repaint the door")
     wait(lambda _: paint.read_text() == "indigo\nstays\n", "an edit without a question")
@@ -148,11 +147,12 @@ def file_changes():
     start()
     assert "BYPASS ON" not in screen()
     send("repaint the roof")
-    shows("Yes to all for this task")
+    shows("has changes to review")
     assert paint.read_text() == "heliotrope\nstays\n"
-    keys("Right", "Right", "Right")
-    enter()
-    finished("repaint the roof")
+    keys("C-a")
+    shows("Ready to apply")
+    keys("Right", "Right", "Right", "Right", "Enter")
+    shows("your files are as they were")
     assert paint.read_text() == "heliotrope\nstays\n"
     paint.unlink()
 
@@ -883,10 +883,11 @@ def deleting_a_task():
     paint.write_text("vermilion\nstays\n")
     start("@main")
     send("repaint the shed")
-    shows("Yes to all for this task")
-    keys("Right")
-    enter()
-    finished("repaint the shed")
+    shows("has changes to review")
+    keys("C-a")
+    shows("Ready to apply")
+    keys("Right", "Enter")
+    shows("applied 1 file")
     copies = lambda: [p for p in (base / "data").rglob("*") if p.is_file() and b"vermilion" in p.read_bytes()]
     assert stored("repaint the shed") and copies(), "the task and its saved copy must be there first"
     click_on("activity")

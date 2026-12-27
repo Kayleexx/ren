@@ -61,7 +61,12 @@ impl Database {
             [workspace.to_string()],
             |row| row.get(0),
         )?;
+        let mut reviews = Vec::new();
+        for run in self.reviews(workspace)? {
+            reviews.push(self.run(run)?);
+        }
         Ok(ActivityView {
+            reviews,
             cursor,
             approvals,
             stopped: self.stopped(workspace)?,

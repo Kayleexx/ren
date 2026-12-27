@@ -29,6 +29,8 @@ pub(in crate::tui) enum Click {
     Decide(OperationId, usize),
     Follow(RunId, usize),
     Keep(RunId, usize),
+    Review(RunId),
+    Choose(usize),
 }
 
 #[derive(Debug)]
@@ -47,6 +49,8 @@ pub(in crate::tui) enum Overlay {
     Bypass(Option<bool>),
     Undo(crate::tui::changes::Undoing),
     Undone(Box<UndoView>),
+    Review(Box<crate::tui::review::Review>),
+    Applied(Box<UndoView>),
     Sure(Box<crate::tui::sure::Sure>),
     /// Latest tasks of every agent, narrowed by what is typed.
     History {
@@ -287,6 +291,12 @@ pub(in crate::tui) enum Msg {
     Diff(OperationId, Result<Box<DiffView>, ClientError>),
     Undone(Result<UndoView, ClientError>),
     UndoSeen(RunId, Result<UndoView, ClientError>),
+    Drafted(RunId, Result<protocol::DraftView, ClientError>),
+    Applied(RunId, Result<UndoView, ClientError>),
+    Discarded(
+        Option<(AgentName, String)>,
+        Result<protocol::DraftView, ClientError>,
+    ),
     Deleted(RunId, Result<Erased, ClientError>),
     BypassEnded(RequestId, Result<(), ClientError>),
     Stopped(Result<(), ClientError>),
@@ -356,6 +366,9 @@ pub(in crate::tui) enum Effect {
     },
     Diff(OperationId),
     Undo(RunId),
+    Draft(RunId),
+    Apply(RunId, bool),
+    Discard(RunId, Option<(AgentName, String)>),
     UndoPreview(RunId),
     Delete(RunId),
     Bypass(RequestId, AgentName),

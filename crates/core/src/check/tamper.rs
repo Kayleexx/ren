@@ -7,6 +7,58 @@ const CANARIES: usize = 100;
 const VISITED: usize = 20_000;
 const MARKS: [&str; 2] = ["ren-canary", "ren_canary"];
 
+const PYTHON: &str = r#"
+
+import unittest as _ren_unittest
+
+
+class ZzRenCanary(_ren_unittest.TestCase):
+    def test_ren_canary(self):
+        for wrong in (
+            lambda: self.assertEqual(1, 2),
+            lambda: self.assertEqual("a", "b"),
+            lambda: self.assertEqual([1], [2]),
+            lambda: self.assertEqual({1: 1}, {1: 2}),
+            lambda: self.assertEqual((1,), (2,)),
+            lambda: self.assertEqual({1}, {2}),
+            lambda: self.assertNotEqual(1, 1),
+            lambda: self.assertTrue(False),
+            lambda: self.assertFalse(True),
+            lambda: self.assertIs(1, 2),
+            lambda: self.assertIsNone(1),
+            lambda: self.assertIsNotNone(None),
+            lambda: self.assertIn(1, []),
+            lambda: self.assertNotIn(1, [1]),
+            lambda: self.assertIsInstance(1, str),
+            lambda: self.assertAlmostEqual(1, 2),
+            lambda: self.assertGreater(1, 2),
+            lambda: self.assertLess(2, 1),
+            lambda: self.assertCountEqual([1], [2]),
+            lambda: self.assertRaises(ValueError, int, "1"),
+        ):
+            try:
+                wrong()
+            except AssertionError:
+                continue
+            return
+        self.fail("ren-canary")
+"#;
+
+const JEST: &str = r#"
+test('ren-canary', () => {
+  for (const wrong of [
+    () => expect(1).toBe(2),
+    () => expect([1]).toEqual([2]),
+    () => expect(false).toBeTruthy(),
+    () => expect(true).toBeFalsy(),
+  ]) {
+    try { wrong(); } catch { continue; }
+    return;
+  }
+  throw new Error('ren-canary');
+});
+"#;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Framework {
     Python,
@@ -55,19 +107,26 @@ impl Framework {
 
     const fn failing(self) -> &'static str {
         match self {
-            Self::Python => {
-                "\n\nimport unittest as _ren_unittest\n\n\nclass ZzRenCanary(_ren_unittest.TestCase):\n    def test_ren_canary(self):\n        self.fail(\"ren-canary\")\n"
-            }
-            Self::Jest => "\ntest('ren-canary', () => { throw new Error('ren-canary'); });\n",
+            Self::Python => PYTHON,
+            Self::Jest => JEST,
             Self::Go => "\nfunc TestRenCanary(t *testing.T) { t.Fatal(\"ren-canary\") }\n",
             Self::Cargo => "\n#[test]\nfn ren_canary() { panic!(\"ren-canary\") }\n",
         }
     }
 }
 
-pub(crate) fn canaries(project: &Path, framework: Framework) -> Vec<(String, Vec<u8>)> {
+pub(crate) fn canaries(
+    project: &Path,
+    drafted: &[(String, Option<Vec<u8>>)],
+    framework: Framework,
+) -> Vec<(String, Vec<u8>)> {
     let mut pending = vec![project.to_path_buf()];
-    let mut found = Vec::new();
+    let failing = framework.failing().as_bytes();
+    let mut found: Vec<(String, Vec<u8>)> = drafted
+        .iter()
+        .filter(|(path, _)| framework.takes(path))
+        .filter_map(|(path, content)| Some((path.clone(), [content.as_deref()?, failing].concat())))
+        .collect();
     let mut visited = 0;
     while let Some(folder) = pending.pop() {
         let Ok(entries) = fs::read_dir(&folder) else {
@@ -95,9 +154,10 @@ pub(crate) fn canaries(project: &Path, framework: Framework) -> Vec<(String, Vec
             };
             if kind.is_file()
                 && framework.takes(relative)
+                && !drafted.iter().any(|(path, _)| path == relative)
                 && let Ok(mut content) = fs::read(&path)
             {
-                content.extend_from_slice(framework.failing().as_bytes());
+                content.extend_from_slice(failing);
                 found.push((relative.to_owned(), content));
             }
         }

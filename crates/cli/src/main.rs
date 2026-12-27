@@ -162,6 +162,18 @@ pub(crate) enum Command {
         #[command(subcommand)]
         command: Option<memory::MemoryCommand>,
     },
+    #[command(about = "Write a finished task's changes into your files")]
+    Apply {
+        #[arg(help = "Task id from `ren work`")]
+        run: String,
+        #[arg(long, help = "Skip the files you changed in the same place")]
+        keep_mine: bool,
+    },
+    #[command(about = "Throw away a finished task's changes")]
+    Discard {
+        #[arg(help = "Task id from `ren work`")]
+        run: String,
+    },
     /// Cancel a task and anything it delegated
     Stop {
         #[arg(help = "Task id from `ren work`")]

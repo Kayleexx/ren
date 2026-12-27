@@ -141,6 +141,53 @@ pub struct RunView {
     pub ran: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub web: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<DraftState>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DraftState {
+    Open,
+    Applied,
+    Undone,
+    Discarded,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileChange {
+    Added,
+    Modified,
+    Deleted,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftFile {
+    pub path: String,
+    pub change: FileChange,
+    pub added: u32,
+    pub removed: u32,
+    pub diff: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub merged: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftView {
+    pub state: DraftState,
+    pub task: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub large: bool,
+    pub files: Vec<DraftFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<Box<CheckView>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -445,6 +492,8 @@ pub struct ActivityView {
     pub items: Vec<ActivityItem>,
     #[serde(default)]
     pub proposals: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reviews: Vec<RunView>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

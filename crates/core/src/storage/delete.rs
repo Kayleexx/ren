@@ -71,6 +71,7 @@ fn statements() -> Vec<String> {
             "kept",
             "auto_redos",
             "task_checks",
+            "draft_runs",
         ]
         .map(|table| format!("DELETE FROM {table} WHERE run_id {gone}")),
     );
@@ -100,6 +101,11 @@ fn statements() -> Vec<String> {
                  WHERE r.session_id = sessions.id AND r.id NOT {gone})"
     ));
     all.push(format!("DELETE FROM runs WHERE id {gone}"));
+    all.push(
+        "DELETE FROM drafts WHERE state NOT IN ('applying', 'undoing')
+             AND NOT EXISTS (SELECT 1 FROM draft_runs r WHERE r.draft_id = drafts.id)"
+            .to_owned(),
+    );
     all.push(
         "UPDATE learn_jobs SET
              upto_seq = min(upto_seq, (SELECT coalesce(max(seq), 0) FROM session_messages m

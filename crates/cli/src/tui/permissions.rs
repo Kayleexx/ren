@@ -136,13 +136,13 @@ fn editing(permission: Permission, bypass: Option<bool>, chosen: bool) -> &'stat
         (_, Some(true), true) => "BYPASS ON: nothing is asked. Press alt+b to turn it off.",
         (_, Some(true), false) => "BYPASS ON: nothing is asked.",
         (Permission::Ask, Some(_), true) => {
-            "Shows you each change and asks first. alt+b: bypass, never ask"
+            "Changes wait until you apply them. alt+b: bypass, never ask"
         }
-        (Permission::Ask, ..) => "Shows you each change and asks first.",
+        (Permission::Ask, ..) => "Changes wait until you apply them.",
         (Permission::Allow, Some(_), true) => {
-            "Edits without asking; stops at risky ones. alt+b: bypass, never ask"
+            "Applies by itself; deletes and risky files wait. alt+b: bypass"
         }
-        (Permission::Allow, ..) => "Edits without asking; stops at risky ones.",
+        (Permission::Allow, ..) => "Applies by itself; deletes and risky files wait.",
         (Permission::Deny, ..) => "Never changes files.",
     }
 }
@@ -159,7 +159,10 @@ pub(super) fn explained(tool: &str) -> (&str, &'static str) {
             "Text files inside this project; never hidden or credential files.",
         ),
         "search_files" => ("Search files", "Find text inside this project's files."),
-        EDITS | "edit_file" | "create_file" => ("Edit files", "Create and change project files."),
+        EDITS | "edit_file" | "create_file" | "remove_file" => (
+            "Edit files",
+            "Create, change, move and delete project files.",
+        ),
         "calculate" => ("Calculate", "Arithmetic only; touches no files."),
         "sha256" => ("Fingerprint text", "Works on text only; touches no files."),
         "delegate" => (
@@ -272,7 +275,7 @@ pub(super) fn lines(
     let notes = if roomy {
         format!(
             "For @{} here, running tasks included. No ends a running task that \
-             already used the tool. Agents cannot delete files or run commands.\n\
+             already used the tool. Agents cannot run commands.\n\
              {} choose {} left/right change",
             page.agent, g.arrows, g.sep
         )

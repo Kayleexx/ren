@@ -1,0 +1,448 @@
+use super::{
+    Database, Execution, RunConfig, StorageError, Tx, edits, execution::owned,
+    objective::PARTS_LEFT, parse_id, policy::permission_of,
+};
+use crate::tool::{CHANGED, Change, Overrides, Tool};
+use protocol::{CheckResult, DraftState, OperationId, Permission, RunId, WorkspaceId};
+use rusqlite::{Connection, OptionalExtension, params};
+use std::path::PathBuf;
+
+#[derive(Clone, Debug)]
+pub struct Drafted {
+    pub path: String,
+    pub base: Option<Vec<u8>>,
+    pub content: Option<Vec<u8>>,
+    pub risk: Option<String>,
+    pub was: Option<Vec<u8>>,
+    pub put: Option<Vec<u8>>,
+    pub step: Option<String>,
+    pub from: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Draft {
+    pub id: String,
+    pub state: DraftState,
+    pub root: PathBuf,
+    pub held: bool,
+    pub undoing: bool,
+}
+
+#[derive(Debug)]
+pub struct DraftStep {
+    pub path: String,
+    pub was: Option<Vec<u8>>,
+    pub put: Option<Vec<u8>>,
+}
+
+const ROOT_SESSION: &str = "WITH RECURSIVE up (id, parent, session) AS (
+         SELECT id, parent_run, session_id FROM runs WHERE id = ?1
+         UNION ALL SELECT r.id, r.parent_run, r.session_id FROM runs r JOIN up u ON r.id = u.parent)
+     SELECT session FROM up WHERE parent IS NULL";
+
+pub(super) fn state(name: &str) -> DraftState {
+    match name {
+        "applied" | "undoing" => DraftState::Applied,
+        "undone" => DraftState::Undone,
+        "discarded" => DraftState::Discarded,
+        _ => DraftState::Open,
+    }
+}
+
+fn read(connection: &Connection, id: &str) -> Result<Draft, StorageError> {
+    Ok(connection.query_row(
+        "SELECT state, root, held FROM drafts WHERE id = ?1",
+        [id],
+        |row| {
+            let named: String = row.get(0)?;
+            Ok(Draft {
+                id: id.to_owned(),
+                state: state(&named),
+                undoing: named == "undoing",
+                root: PathBuf::from(row.get::<_, String>(1)?),
+                held: row.get(2)?,
+            })
+        },
+    )?)
+}
+
+fn open_of(connection: &Connection, run: RunId) -> Result<Option<String>, StorageError> {
+    Ok(connection
+        .query_row(
+            &format!(
+                "SELECT id FROM drafts WHERE state = 'open' AND session_id = ({ROOT_SESSION})"
+            ),
+            [run.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+impl Database {
+    pub fn draft_of(&self, run: RunId) -> Result<Option<Draft>, StorageError> {
+        let id: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT draft_id FROM draft_runs WHERE run_id = ?1",
+                [run.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        id.map(|id| read(&self.connection, &id)).transpose()
+    }
+
+    pub fn draft_files(&self, draft: &str) -> Result<Vec<Drafted>, StorageError> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT path, base, content, risk, was, put, step,
+                 (SELECT moved_from FROM edits e WHERE e.draft_id = f.draft_id AND e.path = f.path
+                     AND e.moved_from IS NOT NULL ORDER BY e.rowid DESC LIMIT 1)
+             FROM draft_files f WHERE draft_id = ?1 ORDER BY path",
+        )?;
+        let found = statement
+            .query_map([draft], |row| {
+                Ok(Drafted {
+                    path: row.get(0)?,
+                    base: row.get(1)?,
+                    content: row.get(2)?,
+                    risk: row.get(3)?,
+                    was: row.get(4)?,
+                    put: row.get(5)?,
+                    step: row.get(6)?,
+                    from: row.get(7)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(found)
+    }
+
+    pub fn draft_layer(&self, run: RunId) -> Result<Overrides, StorageError> {
+        let Some(draft) = open_of(&self.connection, run)? else {
+            return Ok(Vec::new());
+        };
+        Ok(self
+            .draft_files(&draft)?
+            .into_iter()
+            .map(|file| (file.path, file.content))
+            .collect())
+    }
+
+    pub fn draft_edit(
+        &mut self,
+        execution: &Execution,
+        operation: OperationId,
+        disk: Option<Vec<u8>>,
+        moved: Option<Vec<u8>>,
+    ) -> Result<Option<Overrides>, StorageError> {
+        self.write(|tx| {
+            owned(tx, execution)?;
+            let change = edits::begin(tx, operation)?;
+            let session: String =
+                tx.query_row(ROOT_SESSION, [execution.run.to_string()], |row| row.get(0))?;
+            let draft = match open_of(tx, execution.run)? {
+                Some(draft) => draft,
+                None => {
+                    let id = operation.to_string();
+                    let config: RunConfig = execution.config.clone();
+                    let root = config.root.to_string_lossy().into_owned();
+                    tx.execute(
+                        "INSERT INTO drafts (id, session_id, root) VALUES (?1, ?2, ?3)",
+                        params![id, session, root],
+                    )?;
+                    id
+                }
+            };
+            let outcome = put_change(tx, &draft, operation, &change, (disk, moved))?;
+            if outcome.is_ok() {
+                tx.execute(
+                    "INSERT OR IGNORE INTO draft_runs (run_id, draft_id) VALUES (?1, ?2)",
+                    params![execution.run.to_string(), draft],
+                )?;
+            }
+            let made = outcome.as_ref().ok().cloned();
+            edits::settle(tx, operation, &outcome.map(drop))?;
+            Ok(made)
+        })
+    }
+
+    pub fn hold_draft(&mut self, draft: &str) -> Result<(), StorageError> {
+        self.write(|tx| {
+            tx.execute("UPDATE drafts SET held = 1 WHERE id = ?1", [draft])?;
+            Ok(())
+        })
+    }
+
+    pub fn applies_itself(&mut self, run: RunId, bypass: bool) -> Result<bool, StorageError> {
+        let yours: bool = self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM tool_operations o JOIN tasks t ON t.id = o.task_id
+                 WHERE t.run_id = ?1 AND instr(o.outcome_json, ?2) > 0)",
+            params![run.to_string(), CHANGED],
+            |row| row.get(0),
+        )?;
+        let (agent, goal, continued): (String, Option<bool>, bool) = self.connection.query_row(
+            "SELECT s.agent_id, (SELECT edits FROM objectives WHERE run_id = r.id),
+                 r.continues IS NOT NULL
+             FROM runs r JOIN sessions s ON s.id = r.session_id WHERE r.id = ?1",
+            [run.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        let permission = permission_of(&self.connection, &agent, Tool::EditFiles.name())?;
+        let allowed = (bypass && !continued)
+            || (!yours && (permission == Permission::Allow || goal == Some(true)));
+        let checked = goal.is_none()
+            || self
+                .run(run)?
+                .check
+                .is_none_or(|check| check.result == CheckResult::Passed)
+                && self.write(|tx| super::objective::unmet(tx, run))? != PARTS_LEFT;
+        Ok(permission != Permission::Deny && allowed && checked)
+    }
+
+    pub fn draft_busy(&self, draft: &str) -> Result<bool, StorageError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM runs r JOIN drafts d ON d.session_id = r.session_id
+                 WHERE d.id = ?1 AND r.status IN ('queued', 'running', 'waiting'))",
+            [draft],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub fn journal(
+        &mut self,
+        draft: &str,
+        undoing: bool,
+        steps: &[DraftStep],
+    ) -> Result<bool, StorageError> {
+        self.write(|tx| {
+            let (from, to) = match undoing {
+                true => ("applied", "undoing"),
+                false => ("open", "applying"),
+            };
+            let moved = tx.execute(
+                "UPDATE drafts SET state = ?3 WHERE id = ?1 AND state = ?2",
+                params![draft, from, to],
+            )?;
+            if moved != 1 {
+                return Ok(false);
+            }
+            tx.execute(
+                "UPDATE draft_files SET step = NULL WHERE draft_id = ?1",
+                [draft],
+            )?;
+            for step in steps {
+                tx.execute(
+                    "UPDATE draft_files SET was = ?3, put = ?4, step = 'pending'
+                     WHERE draft_id = ?1 AND path = ?2",
+                    params![draft, step.path, step.was, step.put],
+                )?;
+            }
+            Ok(true)
+        })
+    }
+
+    pub fn stepped(&mut self, draft: &str, path: &str, done: bool) -> Result<(), StorageError> {
+        self.write(|tx| {
+            tx.execute(
+                "UPDATE draft_files SET step = ?3 WHERE draft_id = ?1 AND path = ?2",
+                params![draft, path, if done { "done" } else { "left" }],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn finish_journal(&mut self, draft: &str) -> Result<(), StorageError> {
+        self.write(|tx| {
+            let undoing: bool = tx.query_row(
+                "SELECT state = 'undoing' FROM drafts WHERE id = ?1",
+                [draft],
+                |row| row.get(0),
+            )?;
+            if undoing {
+                tx.execute(
+                    "UPDATE edits SET state = 'undone' WHERE state = 'written' AND draft_id = ?1
+                         AND path IN (SELECT path FROM draft_files
+                             WHERE draft_id = ?1 AND step = 'done')",
+                    [draft],
+                )?;
+                tx.execute(
+                    "UPDATE draft_files SET step = NULL WHERE draft_id = ?1 AND step = 'done'",
+                    [draft],
+                )?;
+                tx.execute(
+                    "UPDATE draft_files SET was = put, put = was, step = 'done'
+                     WHERE draft_id = ?1 AND step = 'left'",
+                    [draft],
+                )?;
+                for run in runs_of(tx, draft)? {
+                    super::recall::take_back(tx, &run)?;
+                    if tx.execute("DELETE FROM kept WHERE run_id = ?1", [&run])? > 0 {
+                        tx.event(protocol::EventKind::KeptChanged {
+                            run: parse_id(run)?,
+                        })?;
+                    }
+                }
+            }
+            let (done, left): (bool, bool) = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM draft_files WHERE draft_id = ?1 AND step = 'done'),
+                     EXISTS (SELECT 1 FROM draft_files WHERE draft_id = ?1 AND step = 'left')",
+                [draft],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            let to = match (undoing, done) {
+                (true, true) => "applied",
+                (true, false) => "undone",
+                (false, false) if left => "open",
+                (false, _) => "applied",
+            };
+            if !undoing && to == "applied" {
+                tx.execute(
+                    "UPDATE edits SET moved_from = NULL WHERE draft_id = ?1 AND moved_from IN
+                         (SELECT path FROM draft_files WHERE draft_id = ?1 AND step = 'left')",
+                    [draft],
+                )?;
+                tx.execute(
+                    "WITH done AS (SELECT path FROM draft_files
+                         WHERE draft_id = ?1 AND step = 'done')
+                     UPDATE edits SET state = 'dropped' WHERE draft_id = ?1 AND state = 'written'
+                         AND path NOT IN done AND coalesce(moved_from, '') NOT IN done",
+                    [draft],
+                )?;
+            }
+            tx.execute(
+                "UPDATE drafts SET state = ?2 WHERE id = ?1",
+                params![draft, to],
+            )?;
+            drafted(tx, draft)
+        })
+    }
+
+    pub fn later_draft(&self, draft: &str, path: &str) -> Result<Option<String>, StorageError> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT r.input FROM drafts d JOIN draft_files f ON f.draft_id = d.id
+                 JOIN draft_runs x ON x.draft_id = d.id JOIN runs r ON r.id = x.run_id
+                 WHERE d.state = 'applied' AND f.path = ?2 AND f.step = 'done'
+                     AND d.rowid > (SELECT rowid FROM drafts WHERE id = ?1)
+                 ORDER BY d.rowid DESC, x.rowid DESC LIMIT 1",
+                [draft, path],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn discard_draft(&mut self, draft: &str) -> Result<bool, StorageError> {
+        self.write(|tx| {
+            let discarded = tx.execute(
+                "UPDATE drafts SET state = 'discarded' WHERE id = ?1 AND state = 'open'",
+                [draft],
+            )?;
+            if discarded == 1 {
+                tx.execute(
+                    "UPDATE edits SET state = 'dropped' WHERE draft_id = ?1 AND state = 'written'",
+                    [draft],
+                )?;
+                drafted(tx, draft)?;
+            }
+            Ok(discarded == 1)
+        })
+    }
+
+    pub fn unfinished_drafts(&self) -> Result<Vec<Draft>, StorageError> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT id FROM drafts WHERE state IN ('applying', 'undoing')")?;
+        let ids = statement
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        ids.iter().map(|id| read(&self.connection, id)).collect()
+    }
+
+    pub(super) fn reviews(&self, workspace: WorkspaceId) -> Result<Vec<RunId>, StorageError> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT (SELECT r.run_id FROM draft_runs r WHERE r.draft_id = d.id
+                     ORDER BY r.rowid DESC LIMIT 1)
+             FROM drafts d JOIN sessions s ON s.id = d.session_id JOIN agents a ON a.id = s.agent_id
+             WHERE d.state = 'open' AND a.workspace_id = ?1
+                 AND NOT EXISTS (SELECT 1 FROM runs b WHERE b.session_id = d.session_id
+                     AND b.status IN ('queued', 'running', 'waiting'))",
+        )?;
+        let rows = statement
+            .query_map([workspace.to_string()], |row| {
+                row.get::<_, Option<String>>(0)
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter().flatten().map(parse_id).collect()
+    }
+}
+
+fn runs_of(tx: &Tx<'_>, draft: &str) -> Result<Vec<String>, StorageError> {
+    let mut statement = tx.prepare_cached("SELECT run_id FROM draft_runs WHERE draft_id = ?1")?;
+    let found = statement
+        .query_map([draft], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    Ok(found)
+}
+
+fn drafted(tx: &Tx<'_>, draft: &str) -> Result<(), StorageError> {
+    for run in runs_of(tx, draft)? {
+        tx.event(protocol::EventKind::KeptChanged {
+            run: parse_id(run)?,
+        })?;
+    }
+    Ok(())
+}
+
+fn put_change(
+    tx: &Tx<'_>,
+    draft: &str,
+    operation: OperationId,
+    change: &Change,
+    (disk, moved): (Option<Vec<u8>>, Option<Vec<u8>>),
+) -> Result<Result<Overrides, String>, StorageError> {
+    let held = |path: &str| -> Result<Option<Option<Vec<u8>>>, StorageError> {
+        Ok(tx
+            .query_row(
+                "SELECT content FROM draft_files WHERE draft_id = ?1 AND path = ?2",
+                params![draft, path],
+                |row| row.get(0),
+            )
+            .optional()?)
+    };
+    let there = held(&change.path)?.unwrap_or_else(|| disk.clone());
+    let writes = match &change.from {
+        None => match change.onto(there.as_deref()) {
+            Ok(content) => vec![(change.path.clone(), disk, content)],
+            Err(why) => return Ok(Err(why)),
+        },
+        Some(from) => {
+            if there.is_some() {
+                return Ok(Err("a file with that name exists now".to_owned()));
+            }
+            let source = held(from)?.unwrap_or_else(|| moved.clone());
+            match change.onto(source.as_deref()) {
+                Ok(content) => vec![
+                    (from.clone(), moved, None),
+                    (change.path.clone(), disk, content),
+                ],
+                Err(why) => return Ok(Err(why)),
+            }
+        }
+    };
+    for (path, base, content) in &writes {
+        tx.execute(
+            "INSERT INTO draft_files (draft_id, path, base, content, risk)
+             VALUES (?1, ?2, ?3, ?4, (SELECT risk FROM edits WHERE operation_id = ?5))
+             ON CONFLICT (draft_id, path) DO UPDATE SET content = excluded.content,
+                 risk = coalesce(draft_files.risk, excluded.risk)",
+            params![draft, path, base, content, operation.to_string()],
+        )?;
+    }
+    tx.execute(
+        "UPDATE edits SET draft_id = ?2 WHERE operation_id = ?1",
+        params![operation.to_string(), draft],
+    )?;
+    Ok(Ok(writes
+        .into_iter()
+        .map(|(path, _, content)| (path, content))
+        .collect()))
+}

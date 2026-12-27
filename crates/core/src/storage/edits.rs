@@ -15,6 +15,8 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::path::PathBuf;
 
 const MANY_FILES: u32 = 20;
+const ON_DISK: &str =
+    "(e.draft_id IS NULL OR e.draft_id IN (SELECT id FROM drafts WHERE state = 'applied'))";
 const RECENT: u32 = 2000;
 
 const SHOWN_DIFFS: usize = 96 * 1024;
@@ -67,6 +69,7 @@ pub struct Latest {
 fn change(row: &Row<'_>) -> Result<Change, rusqlite::Error> {
     Ok(Change {
         path: row.get("path")?,
+        from: row.get("moved_from")?,
         at: row.get("at")?,
         old: row.get("old")?,
         new: row.get("new")?,
@@ -98,8 +101,8 @@ pub(super) fn propose(
     let change = &staged.change;
     tx.execute(
         "INSERT OR IGNORE INTO edits (operation_id, run_id, path, at, old, new, before_hash,
-             after_hash, first, diff, added, removed, risk)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+             after_hash, first, diff, added, removed, risk, moved_from)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             operation.to_string(),
             run.to_string(),
@@ -113,7 +116,8 @@ pub(super) fn propose(
             staged.diff,
             staged.added,
             staged.removed,
-            staged.risk
+            staged.risk,
+            change.from
         ],
     )?;
     Ok(())
@@ -121,8 +125,11 @@ pub(super) fn propose(
 
 pub(super) fn own(connection: &Connection, run: RunId) -> Result<Vec<OwnEdit>, StorageError> {
     let mut statement = connection.prepare_cached(
-        "SELECT path, after_hash, before_hash IS NULL, written FROM edits
-         WHERE run_id = ?1 AND state = 'written' ORDER BY written, rowid",
+        "SELECT path, after_hash, before_hash IS NULL, written, rowid AS at FROM edits
+         WHERE run_id = ?1 AND state = 'written'
+         UNION ALL SELECT moved_from, '', 0, written, rowid FROM edits
+         WHERE run_id = ?1 AND state = 'written' AND moved_from IS NOT NULL
+         ORDER BY written, at",
     )?;
     let found = statement
         .query_map([run.to_string()], |row| {
@@ -155,23 +162,17 @@ pub(super) fn closed(
     connection: &Connection,
     run: RunId,
 ) -> Result<Option<&'static str>, StorageError> {
-    let (helper, redo, refused): (bool, bool, bool) = connection.query_row(
-        "WITH RECURSIVE same (id) AS (SELECT ?1 UNION
-             SELECT r.continues FROM runs r JOIN same s ON r.id = s.id
-             WHERE r.continues IS NOT NULL)
-         SELECT r.parent_run IS NOT NULL OR s.delegated != 0,
-                EXISTS (SELECT 1 FROM auto_redos WHERE run_id = r.id),
-                EXISTS (SELECT 1 FROM edits e JOIN same ON same.id = e.run_id WHERE e.refused = 1)
+    let (helper, redo): (bool, bool) = connection.query_row(
+        "SELECT r.parent_run IS NOT NULL OR s.delegated != 0,
+                EXISTS (SELECT 1 FROM auto_redos WHERE run_id = r.id)
          FROM runs r JOIN sessions s ON s.id = r.session_id WHERE r.id = ?1",
         [run.to_string()],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     Ok(if redo {
         Some("a check that runs by itself only reads; it never changes files")
     } else if helper {
         Some("a helper only reads; say what to change in your answer instead")
-    } else if refused {
-        Some("the user said no to a change in this task; no file changes until the user asks again")
     } else {
         None
     })
@@ -207,18 +208,14 @@ pub(super) fn authorize(
     execution: &Execution,
     operation: OperationId,
     agent: &str,
-    bypass: bool,
 ) -> Result<Authorization, StorageError> {
     let run = execution.run;
     let permission = permission_of(tx, agent, Tool::EditFiles.name())?;
     let id = operation.to_string();
-    let (risk, for_task, continued): (Option<String>, bool, bool) = tx.query_row(
-        "SELECT e.risk, EXISTS (SELECT 1 FROM edits t WHERE t.run_id = ?2 AND t.for_task = 1)
-                    OR EXISTS (SELECT 1 FROM objectives g WHERE g.run_id = ?2 AND g.edits = 1),
-                r.continues IS NOT NULL
-         FROM edits e JOIN runs r ON r.id = e.run_id WHERE e.operation_id = ?1",
-        params![id, run.to_string()],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    let risk: Option<String> = tx.query_row(
+        "SELECT risk FROM edits WHERE operation_id = ?1",
+        [&id],
+        |row| row.get(0),
     )?;
     let approved = tx
         .query_row(
@@ -232,55 +229,15 @@ pub(super) fn authorize(
     if permission == Permission::Deny || (!approved && closed(tx, run)?.is_some()) {
         return Ok(Authorization::Denied);
     }
-    let mut may = approved || (bypass && !continued);
-    if !may {
-        let risk = match risk {
-            Some(risk) => Some(risk),
-            None => grown_risky(tx, run, operation)?,
-        };
+    if risk.is_none() {
+        let risk = grown_risky(tx, run, operation)?;
         tx.execute(
             "UPDATE edits SET risk = ?2 WHERE operation_id = ?1",
             params![id, risk],
         )?;
-        may = risk.is_none() && (permission == Permission::Allow || for_task);
-    }
-    if !may {
-        tx.execute(
-            "INSERT OR IGNORE INTO approvals (operation_id, run_id, kind, status, created_at)
-             VALUES (?1, ?2, 'permission', 'pending', ?3)",
-            params![id, run.to_string(), tx.now().0],
-        )?;
-        return Ok(Authorization::Asked);
     }
     notice::depend(tx, run, &grant_key(agent, Tool::EditFiles.name()))?;
     Ok(Authorization::Allowed)
-}
-
-pub(super) fn allow_for_task(tx: &Tx<'_>, operation: OperationId) -> Result<(), StorageError> {
-    tx.execute(
-        "UPDATE edits SET for_task = 1 WHERE operation_id = ?1",
-        [operation.to_string()],
-    )?;
-    Ok(())
-}
-
-pub(super) fn refuse_for_task(tx: &Tx<'_>, operation: OperationId) -> Result<(), StorageError> {
-    tx.execute(
-        "UPDATE edits SET refused = 1 WHERE operation_id = ?1",
-        [operation.to_string()],
-    )?;
-    Ok(())
-}
-
-pub(super) fn asked_again(tx: &Tx<'_>, run: RunId) -> Result<(), StorageError> {
-    tx.execute(
-        "UPDATE edits SET refused = 0 WHERE refused = 1 AND run_id IN
-             (WITH RECURSIVE same (id) AS (SELECT ?1 UNION
-                  SELECT r.continues FROM runs r JOIN same s ON r.id = s.id
-                  WHERE r.continues IS NOT NULL) SELECT id FROM same)",
-        [run.to_string()],
-    )?;
-    Ok(())
 }
 
 pub(super) fn explained_by_user(
@@ -351,6 +308,7 @@ impl Database {
         })
     }
 
+    #[cfg(test)]
     pub fn start_edit(
         &mut self,
         execution: &Execution,
@@ -358,23 +316,12 @@ impl Database {
     ) -> Result<Change, StorageError> {
         self.write(|tx| {
             owned(tx, execution)?;
-            let id = operation.to_string();
-            let started = tx.execute(
-                "UPDATE edits SET state = 'writing',
-                     written = (SELECT max(rowid) FROM tool_operations)
-                 WHERE operation_id = ?1 AND state = 'proposed' AND EXISTS
-                     (SELECT 1 FROM tool_operations WHERE id = ?1 AND status = 'intent'
-                          AND superseded = 0)",
-                [&id],
-            )?;
-            if started != 1 {
-                return Err(StorageError::Superseded);
-            }
+            let found = begin(tx, operation)?;
             tx.execute(
                 "UPDATE tool_operations SET effect = 'external' WHERE id = ?1",
-                [&id],
+                [operation.to_string()],
             )?;
-            Ok(tx.query_row("SELECT * FROM edits WHERE operation_id = ?1", [&id], change)?)
+            Ok(found)
         })
     }
 
@@ -516,15 +463,17 @@ impl Database {
 
     pub fn changed_later(&self, operation: OperationId) -> Result<Option<String>, StorageError> {
         let newer = self.connection.query_row(
-            "SELECT r.input FROM edits mine
+            &format!(
+                "SELECT r.input FROM edits mine
              JOIN runs m ON m.id = mine.run_id JOIN sessions s ON s.id = m.session_id
              JOIN agents a ON a.id = s.agent_id
              JOIN edits e ON e.path = mine.path AND e.run_id != mine.run_id
                  AND e.state = 'written' AND e.written > mine.written
              JOIN runs r ON r.id = e.run_id JOIN sessions t ON t.id = r.session_id
              JOIN agents b ON b.id = t.agent_id
-             WHERE mine.operation_id = ?1 AND a.workspace_id = b.workspace_id
-             ORDER BY e.written DESC LIMIT 1",
+             WHERE mine.operation_id = ?1 AND a.workspace_id = b.workspace_id AND {ON_DISK}
+             ORDER BY e.written DESC LIMIT 1"
+            ),
             [operation.to_string()],
             |row| row.get(0),
         );
@@ -568,13 +517,13 @@ impl Database {
     }
 
     pub fn latest_edits(&self, workspace: WorkspaceId) -> Result<Vec<Latest>, StorageError> {
-        let mut statement = self.connection.prepare_cached(
+        let mut statement = self.connection.prepare_cached(&format!(
             "SELECT e.path, e.after_hash, a.name, max(e.written) FROM edits e
              JOIN runs r ON r.id = e.run_id JOIN sessions s ON s.id = r.session_id
              JOIN agents a ON a.id = s.agent_id
-             WHERE e.state = 'written' AND a.workspace_id = ?1
-             GROUP BY e.path ORDER BY max(e.written) DESC LIMIT ?2",
-        )?;
+             WHERE e.state = 'written' AND a.workspace_id = ?1 AND {ON_DISK}
+             GROUP BY e.path ORDER BY max(e.written) DESC LIMIT ?2"
+        ))?;
         let rows = statement.query_map(params![workspace.to_string(), RECENT], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?))
         })?;
@@ -593,7 +542,23 @@ impl Database {
     }
 }
 
-fn settle(
+pub(super) fn begin(tx: &Tx<'_>, operation: OperationId) -> Result<Change, StorageError> {
+    let id = operation.to_string();
+    let started = tx.execute(
+        "UPDATE edits SET state = 'writing',
+             written = (SELECT max(rowid) FROM tool_operations)
+         WHERE operation_id = ?1 AND state = 'proposed' AND EXISTS
+             (SELECT 1 FROM tool_operations WHERE id = ?1 AND status = 'intent'
+                  AND superseded = 0)",
+        [&id],
+    )?;
+    if started != 1 {
+        return Err(StorageError::Superseded);
+    }
+    Ok(tx.query_row("SELECT * FROM edits WHERE operation_id = ?1", [&id], change)?)
+}
+
+pub(super) fn settle(
     tx: &Tx<'_>,
     operation: OperationId,
     outcome: &Result<(), String>,
@@ -602,7 +567,7 @@ fn settle(
     let found = tx
         .query_row(
             "SELECT e.run_id, r.session_id, o.call_id, o.superseded, e.path, e.first, e.added,
-                    e.removed, e.before_hash IS NULL, substr(e.after_hash, 1, 8)
+                    e.removed, e.before_hash IS NULL, substr(e.after_hash, 1, 8), e.moved_from
              FROM edits e JOIN tool_operations o ON o.id = e.operation_id
              JOIN runs r ON r.id = e.run_id
              WHERE e.operation_id = ?1 AND e.state = 'writing'",
@@ -612,12 +577,19 @@ fn settle(
                 let (added, removed): (i64, i64) = (row.get(6)?, row.get(7)?);
                 let did = if row.get(8)? { "created" } else { "changed" };
                 let version: String = row.get(9)?;
+                let from: Option<String> = row.get(10)?;
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
                     row.get::<_, bool>(3)?,
-                    format!("{did} {path} near line {first}: +{added} -{removed}, now {version}"),
+                    match from {
+                        Some(from) => format!("moved {from} to {path}"),
+                        None if version.is_empty() => format!("deleted {path}"),
+                        None => format!(
+                            "{did} {path} near line {first}: +{added} -{removed}, now {version}"
+                        ),
+                    },
                 ))
             },
         )

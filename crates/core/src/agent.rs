@@ -1,5 +1,6 @@
 //! The request service the daemon exposes. Execution itself belongs to the scheduler.
 
+mod drafts;
 mod inner;
 mod service;
 
@@ -152,6 +153,7 @@ impl Runtime {
             }),
         };
         runtime.inner.reconcile_edits().await?;
+        runtime.reconcile_drafts().await?;
         for agent in runtime.inner.store.call(Database::recover).await? {
             runtime.inner.wake(agent);
         }
@@ -507,8 +509,21 @@ impl Runtime {
                     .await
                     .map_err(storage_error)?,
             )),
-            Request::Undo { run } => Response::Undone(self.undo(run).await?),
-            Request::UndoPreview { run } => Response::Undone(self.undo_preview(run).await?),
+            Request::Draft { run } => Response::Draft(Box::new(self.draft_view(run).await?)),
+            Request::Apply { run, keep_mine } => {
+                Response::Undone(self.apply(run, keep_mine).await?)
+            }
+            Request::Discard { run } => Response::Draft(Box::new(self.discard(run).await?)),
+            Request::Undo { run } => Response::Undone(match self.unapply(run, false).await? {
+                Some(view) => view,
+                None => self.undo(run).await?,
+            }),
+            Request::UndoPreview { run } => {
+                Response::Undone(match self.unapply(run, true).await? {
+                    Some(view) => view,
+                    None => self.undo_preview(run).await?,
+                })
+            }
             Request::DeleteTask { run } => Response::Forgotten(
                 self.inner
                     .erase(move |db| db.delete_task(run))

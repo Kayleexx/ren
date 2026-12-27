@@ -81,7 +81,6 @@ pub struct ToolRequest {
     pub effect: Effect,
     pub refusal: Option<String>,
     pub edit: Option<Box<Staged>>,
-    pub bypass: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -351,7 +350,7 @@ impl Database {
                     refuse(tx, execution, record.id, &request.call.id, &refusal)?;
                     Gate::Refused
                 } else if let Some(tool) = request.tool {
-                    match authorize_in(tx, execution, record.id, tool, request.bypass)? {
+                    match authorize_in(tx, execution, record.id, tool)? {
                         Authorization::Allowed => Gate::Run(record.id),
                         Authorization::Asked => Gate::Asked,
                         Authorization::Outdated(reason) => Gate::Outdated(reason),

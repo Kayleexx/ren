@@ -1,0 +1,349 @@
+use crate::{
+    storage::{Draft, DraftStep, Drafted, StorageError, Store},
+    tool::{Sandbox, Standing, temporary},
+};
+use protocol::{DraftFile, DraftState, FileChange, LeftView, RunId, UndoView};
+use std::{collections::BTreeSet, path::Path};
+
+const TOGETHER: &str = "it moves together with a file that cannot change";
+const FILES: usize = 2000;
+const BYTES: usize = 500 * 1024 * 1024;
+
+pub(crate) fn large(files: &[Drafted]) -> bool {
+    let bytes: usize = files
+        .iter()
+        .flat_map(|file| &file.content)
+        .map(Vec::len)
+        .sum();
+    files.len() > FILES || bytes > BYTES
+}
+
+pub(crate) struct Plan {
+    pub files: Vec<DraftFile>,
+    pub steps: Vec<DraftStep>,
+}
+
+impl Plan {
+    pub(crate) fn conflicts(&self) -> Vec<LeftView> {
+        self.files
+            .iter()
+            .filter_map(|file| {
+                Some(LeftView {
+                    path: file.path.clone(),
+                    why: file.conflict.clone()?,
+                })
+            })
+            .collect()
+    }
+}
+
+pub(crate) fn plan(sandbox: &Sandbox, files: &[Drafted]) -> Plan {
+    let mut plan = Plan {
+        files: Vec::new(),
+        steps: Vec::new(),
+    };
+    for file in files {
+        if file.base == file.content {
+            continue;
+        }
+        let (diff, added, removed) = diff(file.base.as_deref(), file.content.as_deref());
+        let mut shown = DraftFile {
+            path: file.path.clone(),
+            change: match (&file.base, &file.content) {
+                (None, _) => FileChange::Added,
+                (_, None) => FileChange::Deleted,
+                _ => FileChange::Modified,
+            },
+            added,
+            removed,
+            diff,
+            risk: file.risk.clone(),
+            merged: false,
+            conflict: None,
+        };
+        match sandbox.disk(&file.path) {
+            Ok(disk) if disk == file.content => {}
+            Ok(disk) => match becomes(file, disk.as_deref()) {
+                Ok((put, merged)) => {
+                    shown.merged = merged;
+                    plan.steps.push(DraftStep {
+                        path: file.path.clone(),
+                        was: disk,
+                        put,
+                    });
+                }
+                Err(why) => shown.conflict = Some(why),
+            },
+            Err(why) => shown.conflict = Some(why),
+        }
+        plan.files.push(shown);
+    }
+    keep_moves_whole(&mut plan, files);
+    plan
+}
+
+fn keep_moves_whole(plan: &mut Plan, files: &[Drafted]) {
+    let mut stay: BTreeSet<&str> = files
+        .iter()
+        .map(|file| file.path.as_str())
+        .filter(|path| {
+            let shown = plan.files.iter().find(|shown| shown.path == *path);
+            shown.is_some_and(|shown| shown.conflict.is_some())
+        })
+        .collect();
+    let mut grew = !stay.is_empty();
+    while grew {
+        grew = false;
+        for file in files {
+            if let Some(from) = &file.from
+                && stay.contains(file.path.as_str()) != stay.contains(from.as_str())
+            {
+                stay.extend([file.path.as_str(), from.as_str()]);
+                grew = true;
+            }
+        }
+    }
+    for shown in &mut plan.files {
+        if shown.conflict.is_none() && stay.contains(shown.path.as_str()) {
+            shown.conflict = Some(TOGETHER.to_owned());
+        }
+    }
+    plan.steps.retain(|step| !stay.contains(step.path.as_str()));
+}
+
+fn becomes(file: &Drafted, disk: Option<&[u8]>) -> Result<(Option<Vec<u8>>, bool), String> {
+    if disk == file.base.as_deref() {
+        return Ok((file.content.clone(), false));
+    }
+    match (file.base.as_deref(), disk, file.content.as_deref()) {
+        (Some(base), Some(disk), Some(content)) => diffy::merge_bytes(base, content, disk)
+            .map(|merged| (Some(merged), true))
+            .map_err(|marked| {
+                let line = marked
+                    .split(|byte| *byte == b'\n')
+                    .position(|line| line.starts_with(b"<<<<<<<"));
+                format!(
+                    "you and the task both changed line {}",
+                    line.unwrap_or(0) + 1
+                )
+            }),
+        (None, ..) => Err("a file with this name exists now".to_owned()),
+        (_, None, _) => Err("you deleted it after the task changed it".to_owned()),
+        (_, _, None) => Err("you changed it, and the task deletes it".to_owned()),
+    }
+}
+
+fn diff(base: Option<&[u8]>, content: Option<&[u8]>) -> (String, u32, u32) {
+    let (base, content) = (base.unwrap_or_default(), content.unwrap_or_default());
+    let (Ok(base), Ok(content)) = (std::str::from_utf8(base), std::str::from_utf8(content)) else {
+        return ("(not text)\n".to_owned(), 0, 0);
+    };
+    let patch = diffy::create_patch(base, content);
+    let (mut out, mut added, mut removed) = (String::new(), 0, 0);
+    for (place, hunk) in patch.hunks().iter().enumerate() {
+        if place > 0 {
+            out.push_str("\u{2026}\n");
+        }
+        for line in hunk.lines() {
+            let (mark, text) = match line {
+                diffy::Line::Context(text) => (' ', text),
+                diffy::Line::Delete(text) => {
+                    removed += 1;
+                    ('-', text)
+                }
+                diffy::Line::Insert(text) => {
+                    added += 1;
+                    ('+', text)
+                }
+            };
+            out.push(mark);
+            out.push_str(text);
+            if !text.ends_with('\n') {
+                out.push('\n');
+            }
+        }
+    }
+    (crate::tool::hidden(&out), added, removed)
+}
+
+fn spare(draft: &str, place: usize) -> String {
+    temporary(&format!("{draft}-{place}"))
+}
+
+fn step(sandbox: &Sandbox, file: &Drafted, temporary: &str) -> Result<(), String> {
+    let (was, put) = (file.was.as_deref(), file.put.as_deref());
+    match sandbox.standing_of(&file.path, was, put, temporary)? {
+        Standing::After => Ok(()),
+        Standing::Before => sandbox.transfer(&file.path, was, put, temporary),
+        Standing::Changed | Standing::Unknown => {
+            Err("it was changed at the same moment".to_owned())
+        }
+    }
+}
+
+pub(crate) async fn settle(
+    store: &Store,
+    data_dir: &Path,
+    run: RunId,
+    bypass: bool,
+) -> Result<(), StorageError> {
+    let found = store
+        .call(move |db| {
+            let draft = db.draft_of(run)?;
+            let Some(draft) = draft.filter(|draft| draft.state == DraftState::Open) else {
+                return Ok(None);
+            };
+            let files = db.draft_files(&draft.id)?;
+            let applies = !draft.held && db.applies_itself(run, bypass)?;
+            Ok(Some((draft, files, applies)))
+        })
+        .await?;
+    let Some((draft, files, applies)) = found else {
+        return Ok(());
+    };
+    let safe = bypass
+        || files
+            .iter()
+            .all(|file| file.risk.is_none() && file.content.is_some());
+    if applies && safe {
+        let sandbox = Sandbox::new(draft.root.clone(), data_dir.to_owned());
+        let planned = tokio::task::spawn_blocking(move || plan(&sandbox, &files))
+            .await
+            .map_err(|_| StorageError::Closed)?;
+        if planned
+            .files
+            .iter()
+            .all(|file| file.conflict.is_none() && !file.merged)
+        {
+            let (id, steps) = (draft.id.clone(), planned.steps);
+            if store.call(move |db| db.journal(&id, false, &steps)).await? {
+                carry(store, data_dir, draft).await?;
+            }
+            return Ok(());
+        }
+    }
+    let id = draft.id;
+    store.call(move |db| db.hold_draft(&id)).await
+}
+
+pub(crate) async fn carry(
+    store: &Store,
+    data_dir: &Path,
+    draft: Draft,
+) -> Result<UndoView, StorageError> {
+    let id = draft.id.clone();
+    let undoing = draft.undoing || draft.state == DraftState::Applied;
+    let files = store.call(move |db| db.draft_files(&id)).await?;
+    let mut view = UndoView::default();
+    let mut stay: BTreeSet<String> = files
+        .iter()
+        .filter(|file| file.step.as_deref() == Some("left"))
+        .flat_map(|file| [Some(file.path.clone()), file.from.clone()])
+        .flatten()
+        .collect();
+    let mut ordered: Vec<(usize, Drafted)> = files.into_iter().enumerate().collect();
+    ordered.sort_by_key(|(_, file)| file.put.is_none());
+    for (place, file) in ordered {
+        match file.step.as_deref() {
+            Some("done") => view.undone.push(file.path),
+            Some("pending") => {
+                let sandbox = Sandbox::new(draft.root.clone(), data_dir.to_owned());
+                let temporary = spare(&draft.id, place);
+                let (path, from) = (file.path.clone(), file.from.clone());
+                let held = file.put.is_none()
+                    && (stay.contains(&path) || from.as_ref().is_some_and(|p| stay.contains(p)));
+                let done = if held {
+                    Err(TOGETHER.to_owned())
+                } else {
+                    tokio::task::spawn_blocking(move || step(&sandbox, &file, &temporary))
+                        .await
+                        .map_err(|_| StorageError::Closed)?
+                };
+                if done.is_err() {
+                    stay.extend([Some(path.clone()), from].into_iter().flatten());
+                }
+                let (id, moved) = (draft.id.clone(), path.clone());
+                let succeeded = done.is_ok();
+                store
+                    .call(move |db| db.stepped(&id, &moved, succeeded))
+                    .await?;
+                match done {
+                    Ok(()) => view.undone.push(path),
+                    Err(_) if undoing => view.left.push(LeftView {
+                        path,
+                        why: crate::tool::CHANGED_SINCE.to_owned(),
+                    }),
+                    Err(why) => view.left.push(LeftView { path, why }),
+                }
+            }
+            _ => {}
+        }
+    }
+    view.undone.sort();
+    view.left.sort_by(|a, b| a.path.cmp(&b.path));
+    let id = draft.id;
+    store.call(move |db| db.finish_journal(&id)).await?;
+    Ok(view)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn drafted(base: Option<&str>, content: Option<&str>) -> Drafted {
+        let bytes = |text: Option<&str>| text.map(|text| text.as_bytes().to_vec());
+        Drafted {
+            path: "a.txt".to_owned(),
+            base: bytes(base),
+            content: bytes(content),
+            risk: None,
+            was: None,
+            put: None,
+            step: None,
+            from: None,
+        }
+    }
+
+    #[test]
+    fn changes_in_different_places_merge_and_the_same_line_does_not() {
+        let base = "one\ntwo\nthree\nfour\nfive\n";
+        let mine = "ONE\ntwo\nthree\nfour\nfive\n";
+        let file = drafted(Some(base), Some(mine));
+        let theirs = "one\ntwo\nthree\nfour\nFIVE\n";
+        let (put, merged) = becomes(&file, Some(theirs.as_bytes())).unwrap_or_default();
+        assert!(merged);
+        assert_eq!(put.as_deref(), Some(&b"ONE\ntwo\nthree\nfour\nFIVE\n"[..]));
+        let clash = becomes(&file, Some(b"uno\ntwo\nthree\nfour\nfive\n"));
+        assert_eq!(
+            clash.err().as_deref(),
+            Some("you and the task both changed line 1")
+        );
+        assert!(becomes(&file, None).is_err());
+        assert!(becomes(&drafted(Some(base), None), Some(theirs.as_bytes())).is_err());
+    }
+
+    #[test]
+    fn a_review_of_two_thousand_files_opens_within_a_second()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let project = temp.path().join("project");
+        std::fs::create_dir(&project)?;
+        let text: String = (0..100)
+            .map(|n| format!("line {n} of the file\n"))
+            .collect();
+        let mut files = Vec::new();
+        for n in 0..2000 {
+            std::fs::write(project.join(format!("f{n}.txt")), &text)?;
+            let mut file = drafted(Some(&text), Some(&text.replace("line 50 ", "row 50 ")));
+            file.path = format!("f{n}.txt");
+            files.push(file);
+        }
+        let sandbox = Sandbox::new(project, temp.path().join("data"));
+        let started = std::time::Instant::now();
+        let planned = plan(&sandbox, &files);
+        let took = started.elapsed();
+        assert_eq!(planned.steps.len(), 2000);
+        assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+        Ok(())
+    }
+}

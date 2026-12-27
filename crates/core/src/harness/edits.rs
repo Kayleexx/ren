@@ -2,7 +2,7 @@ use super::{Harness, RunError, changed, output_limit};
 use crate::{
     model::ToolCall,
     storage::{Execution, KnownFiles, Observed, Owner, StorageError, ToolRequest},
-    tool::{self, CHANGED, Effect, Sandbox, Tool, temporary},
+    tool::{self, CHANGED, Effect, Sandbox, Tool},
 };
 use protocol::{InvocationId, OperationId, ToolStatus};
 
@@ -53,18 +53,28 @@ impl Harness<'_> {
         self.publish_tool(execution.run, &call.summary(), ToolStatus::Started);
         let (store, sandbox) = (self.store.clone(), self.sandbox.clone());
         let execution_ = execution.clone();
+        let argument = |name: &str| call.arguments[name].as_str().unwrap_or_default();
+        let (path, to) = (argument("path").to_owned(), argument("to").to_owned());
         let written = tokio::spawn(async move {
-            let change = store
-                .call(move |db| db.start_edit(&execution_, operation))
+            let named = |path: String| sandbox.editable(&path).unwrap_or(path);
+            let (at, source) = match to.is_empty() {
+                true => (named(path), None),
+                false => (named(to), Some(named(path))),
+            };
+            let layer = sandbox.clone();
+            let (disk, moved) = tokio::task::spawn_blocking(move || {
+                let moved = source.and_then(|source| layer.disk(&source).ok().flatten());
+                (layer.disk(&at).ok().flatten(), moved)
+            })
+            .await
+            .map_err(|_| StorageError::Superseded)?;
+            let made = store
+                .call(move |db| db.draft_edit(&execution_, operation, disk, moved))
                 .await?;
-            let spare = temporary(&operation.to_string());
-            let outcome = tokio::task::spawn_blocking(move || sandbox.apply(&change, &spare))
-                .await
-                .map_err(|_| StorageError::Superseded)?;
-            let succeeded = outcome.is_ok();
-            store
-                .call(move |db| db.settle_edit(operation, outcome))
-                .await?;
+            let succeeded = made.is_some();
+            for (path, content) in made.into_iter().flatten() {
+                sandbox.layer().put(&path, content);
+            }
             Ok::<_, StorageError>(succeeded)
         })
         .await

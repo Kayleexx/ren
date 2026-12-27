@@ -89,7 +89,10 @@ pub(super) struct Group {
 
 fn file(label: &str) -> Option<String> {
     let (tool, arguments) = label.split_once(' ')?;
-    if !matches!(tool, "read_file" | "edit_file" | "create_file") {
+    if !matches!(
+        tool,
+        "read_file" | "edit_file" | "create_file" | "remove_file"
+    ) {
         return None;
     }
     let arguments: serde_json::Value = serde_json::from_str(arguments).ok()?;

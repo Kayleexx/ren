@@ -34,6 +34,13 @@ pub(super) fn finish(
             params![run.to_string(), unmet],
         )?;
     }
+    if outcome != RunState::Completed {
+        tx.execute(
+            "UPDATE drafts SET held = 1 WHERE state = 'open'
+                 AND id IN (SELECT draft_id FROM draft_runs WHERE run_id = ?1)",
+            [run.to_string()],
+        )?;
+    }
     let (task, agent): (String, String) = tx.query_row(
         "SELECT t.id, s.agent_id FROM runs r JOIN sessions s ON s.id = r.session_id
          JOIN tasks t ON t.run_id = r.id WHERE r.id = ?1",

@@ -22,7 +22,7 @@ Ren is written in Rust. It runs on Linux. It is early software: useful today, an
 
 ### What it cannot do yet
 
-Agents can read your project and web pages, and create or edit files in your project after you agree. They **cannot** delete or rename files, run commands, log in to sites or fill in forms. The one command Ren runs for a task is the test command you chose yourself. There is no HTTP API or SDK yet.
+Agents can read your project and web pages, and prepare changes to your project's files: edits, new files, moves and deletes. They **cannot** run commands, log in to sites or fill in forms. The one command Ren runs for a task is the test command you chose yourself. There is no HTTP API or SDK yet.
 
 ## Install
 
@@ -87,7 +87,7 @@ If you send a message while a task is working, it waits its turn. To get an answ
 ### Give it a big job
 
 1. Type `/goal` and what you want.
-2. Read the card: it says how much the goal may use, and that it may edit files in the project without asking each time. Risky files are still asked about. Pick a size with `left` and `right`, then press `enter`.
+2. Read the card: it says how much the goal may use, and that its changes are written when it finishes and its test check passes. Deletes and risky files still wait for you. Pick a size with `left` and `right`, then press `enter`.
 3. Watch it on the task page. It lists what must be true, who is helping, and how much budget is used.
 
 On the task page, `alt+p` pauses or resumes, `alt+r` doubles the budget, `alt+e` changes the goal, `alt+s` stops it and `alt+y` confirms the result. Changing one part keeps the work done on the others.
@@ -98,7 +98,7 @@ It stops and asks you when it is finished, out of budget or time, waiting for pe
 
 Open `/settings`, choose **test check** and type the one command that tests this project, such as `python3 -m unittest` or `cargo test`. It is off until you do, and only you can change it.
 
-From then on, a task that changes files works like this:
+From then on, a task that changes files works like this, before you apply anything:
 
 1. Before the first change, Ren runs your command once, so tests that were already failing are not blamed on the agent.
 2. When the agent says it has finished, Ren runs it again.
@@ -111,7 +111,7 @@ The task then ends with one of these:
 - **Not working yet**: the command still fails.
 - **Finished, not checked**: the command could not run, ran no tests or fewer than before, your old tests fail on the new code, or a test that must fail passed. Ren names the changed test files so you can read them.
 
-You also see which files changed, and **Undo its changes**.
+The review and the result line show what the command said.
 
 The command runs in a closed box made with [bubblewrap](https://github.com/containers/bubblewrap):
 
@@ -175,20 +175,32 @@ jobs:
 Ren tells you at the bottom of the screen. Press `ctrl+a` to answer.
 
 - Pick **Yes**, **Always yes** or **No** with `←` `→` and press `enter`, or click one. `esc` decides later.
-- When an agent wants to change a file, you see the change first. The choices are **Yes**, **Yes to all for this task** and **No**.
 - `/activity` lists what needs you, what is running and what finished. Type to search. `alt+l` puts something off.
 - `/permissions` shows and changes what each agent may do. On a folder outside the project, `alt+a` goes back to asking you.
 
-Nothing is approved for you unless you choose it. In `/permissions`, **Edit files** has these settings for each agent:
+### Review changes
 
-- **ask me** (the default) shows you every change first.
-- **without asking** edits right away, but stops for risky changes: build files, settings, scripts, anything that looks like a secret, very large changes, or a task that has read web pages.
-- **never** means the agent does not change files.
-- `alt+b` turns on **BYPASS**, which asks about nothing. It shows a warning first and a red label the whole time. It ends when you close the window, switch agent or start a new conversation, and Ren never remembers it.
+A task never writes straight into your files. It works on a copy of what it changes, and you see one review at the end. Your editor and your own test runs do not see the changes until you apply them.
 
-Whatever you choose, Ren never edits files outside the project, inside `.git`, or that it recognises as holding passwords or keys. It cannot recognise every one. If a file changed after the agent read it, the change is refused and the agent must read it again.
+When it is done, choose **Review changes** under the answer, or press `ctrl+a`. You see the files, the test result and what ran, with:
 
-A finished or stopped task that changed files has an **Undo its changes** button (`alt+z` when the task is open). Ren shows what will change and asks first. Before you say yes, it lists what will go back and what will be left alone because you changed it. If a newer task changed the same file, it names that task so you can undo it first.
+- **Apply** writes the changes. **Undo its changes** takes them back.
+- **Look** shows each file's change (`←` `→`), and `o` shows the test output.
+- **Ask for changes** leaves them waiting while you tell the agent what to fix.
+- **Discard** drops them. Your files stay as they were.
+
+Nothing is chosen for you; `esc` decides later. If you changed the same file meanwhile, both changes are kept when they are on different lines, and the tests run again on the result. When you both changed the same line, pick **Let the agent redo it** or **Keep mine**.
+
+In `/permissions`, **Edit files** has these settings for each agent:
+
+- **ask me** (the default): you review everything.
+- **without asking**: changes are written when the task ends. Deletes, moves and risky changes (build files, settings, scripts, anything that looks like a secret, very large changes, or a task that has read web pages) still wait for you. So does a task during which you edited a file it was working on.
+- **never**: the agent does not change files.
+- `alt+b` turns on **BYPASS**, which writes everything by itself. It shows a warning first and a red label the whole time. It ends when you close the window, switch agent or start a new conversation, and Ren never remembers it.
+
+Whatever you choose, Ren never edits files outside the project, inside `.git`, or that it recognises as holding passwords or keys. It cannot recognise every one.
+
+**Undo its changes** (`alt+z` when the task is open) shows what will go back and what will be left alone because you changed it, and asks first. If a newer task changed the same file, it names that task so you can undo it first.
 
 ### Look at past work
 
@@ -235,7 +247,7 @@ You can use `uses`, `depends_on`, `verifies_with`, `part_of`, `replaces`, `conne
 
 - `/model` changes the model. The one you use now comes first, then the ones you used before, then those that can read files and act. **Show more** lists the rest. Type to search all of them, or type a model's exact name. Prices are shown only when the provider publishes them. If a goal needs a price Ren does not have yet, it looks it up by itself in the background. A key you type is kept in your computer's password store (the desktop keyring; needs `secret-tool`). Ren never writes a key to its own files.
 - **Beta:** to use your ChatGPT subscription instead of a key, choose **Connect a provider**, then **ChatGPT plan**, on the first screen or later with `/model`. This needs a running desktop keyring. You sign in on OpenAI's own page. At your plan's limit Ren stops and says so; it never switches to a paid key. It has only been tested with a stand-in server so far.
-- **Beta:** to use your Claude plan, install Claude Code, run `claude auth login`, then choose **Connect a provider** and **Claude Code**. Ren starts the app you installed and never sees its sign-in. If the app would use a paid API key instead of your plan, Ren says so and asks first. Only Ren's own tools can be used, so approvals and undo work as usual. It has not been tried with a real plan yet.
+- **Beta:** to use your Claude plan, install Claude Code, run `claude auth login`, then choose **Connect a provider** and **Claude Code**. Ren starts the app you installed and never sees its sign-in. If the app would use a paid API key instead of your plan, Ren says so and asks first. Only Ren's own tools can be used, so review and undo work as usual. It has not been tried with a real plan yet.
 - `/settings` changes the look, the cat, the keys and the mouse.
 - Web pages: paste a link and the agent can read it. To let it search too, open `/settings`, choose **web search**, and type `tavily` (with `TAVILY_API_KEY` set) or your SearXNG address. Agents then search by themselves, and every search is listed under the task. Search words leave your computer. `/permissions` turns web access off per agent.
 - `/status` shows what is running and how much memory it uses; `alt+u` there hides or shows the live gauge. `/shutdown` stops the background program.
@@ -252,6 +264,8 @@ ren @sora "compare the options in docs/"      # ask another agent
 ren run main "survey the docs" --detach       # start it and get your shell back
 ren work                                      # recent tasks
 ren inspect <id>                              # what a task did
+ren apply <id>                                # write a task's changes (--keep-mine)
+ren discard <id>                              # or drop them
 ren continue <id>                             # watch a task, or carry on a failed one
 ren goal <id> show                            # a goal's parts and budget
 ren check --keep <id>                         # keep a finished result checked (--off to stop)
@@ -291,6 +305,7 @@ Once an hour, if something changed, Ren also saves a backup there. It checks eac
 ## Limits
 
 - Linux only.
+- A review with more than 2,000 files or 500 MB can only be looked at or discarded.
 - A web page is judged by its text; pages that need a browser or a login cannot be read.
 - Folders on network drives are checked only when you ask.
 - Helpers can go two levels deep.
@@ -298,11 +313,13 @@ Once an hour, if something changed, Ren also saves a backup there. It checks eac
 - Memory search matches words, not meaning.
 - Ren does not check facts. Answers are only as good as the model.
 - The test check runs one command per project. It cannot install anything.
+- A test you rename counts as a new one, so it may be reported as newly failing.
+- A task you stop keeps what it had prepared. Look before you apply it.
 - A note in your own words is not proven true, and a reworded copy of a rejected note can be suggested again.
 - Files read by searching are not rechecked for notes, only files read directly.
 - A rule is an instruction the model can ignore. Use permissions for anything that must not happen.
 - Power cuts are tested only on **ext4** and **btrfs**, in a virtual machine, not on real drives. On any other kind of disk, `ren doctor` warns you.
-- Ren trusts the drive when it says something is saved. Some drives say so too early. If the power fails then, the last work, or an undo, can be lost or half done.
+- Ren trusts the drive when it says something is saved. Some drives say so too early. If the power fails then, the last work, an apply or an undo can be lost or half done.
 
 ## Working on Ren
 

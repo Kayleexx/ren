@@ -372,3 +372,53 @@ fn a_file_change_cut_off_by_a_crash_is_finished_or_never_half_done() -> TestResu
     }
     Ok(())
 }
+
+#[test]
+fn an_apply_cut_off_by_a_crash_finishes_every_file() -> TestResult {
+    let step = |id: &str, name: &str, arguments: Value| {
+        json!({ "response": { "finish_reason": "tool_calls",
+            "tool_calls": [{ "id": id, "name": name, "arguments": arguments }] } })
+    };
+    for moment in ["filled", "swapped", "cleared"] {
+        let ren = Ren::new()?;
+        let script = ren.temp.path().join("script.json");
+        let edit = json!({ "path": "note.txt", "old": "one", "new": "two" });
+        let make = json!({ "path": "other.txt", "content": "new\n" });
+        fs::write(
+            &script,
+            json!([
+                { "role": "tool", "contains": "created other.txt", "reply":
+                    { "response": { "content": "done", "finish_reason": "stop" } } },
+                { "role": "tool", "contains": "changed note.txt", "reply": step("e2", "create_file", make) },
+                { "role": "tool", "contains": "one", "reply": step("e1", "edit_file", edit) },
+                { "role": "user", "reply": step("r1", "read_file", json!({ "path": "note.txt" })) }
+            ])
+            .to_string(),
+        )?;
+        fs::write(ren.work().join("note.txt"), "one\nstays\n")?;
+        let script = script.to_str().ok_or("path")?.to_owned();
+        ren.ok(&["settings", "--script", &script, "--no-verify"])?;
+        let finished = ren.json(&["--json", "run", "main", "change it"])?;
+        let run = finished["run"]["id"].as_str().ok_or("no task")?.to_owned();
+        assert_eq!(finished["run"]["draft"], "open", "{finished}");
+        assert!(!ren.work().join("other.txt").exists());
+        ren.ok(&["shutdown"])?;
+        let cut = ren
+            .command(&["apply", &run])
+            .env("REN_CRASH_EDIT", moment)
+            .output()?;
+        assert!(!cut.status.success(), "{moment}: it never crashed");
+
+        let report = ren.json(&["--json", "inspect", &run])?["report"].clone();
+        assert_eq!(report["run"]["draft"], "applied", "{moment}: {report}");
+        let now = fs::read_to_string(ren.work().join("note.txt"))?;
+        assert_eq!(now, "two\nstays\n", "{moment}");
+        let made = fs::read_to_string(ren.work().join("other.txt"))?;
+        assert_eq!(made, "new\n", "{moment}");
+        let spare = fs::read_dir(ren.work())?
+            .filter_map(Result::ok)
+            .any(|entry| entry.file_name().to_string_lossy().starts_with(".ren-"));
+        assert!(!spare, "{moment}: a spare file was left behind");
+    }
+    Ok(())
+}

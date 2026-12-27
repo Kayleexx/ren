@@ -512,12 +512,19 @@ impl Inner {
             .provider(&execution.config.model)
             .await
             .map_err(RunError::Failed)?;
+        let run = execution.run;
+        let drafted = self
+            .store
+            .call(move |db| db.draft_layer(run))
+            .await
+            .map_err(|error| RunError::Failed(error.to_string()))?;
         let harness = Harness {
             store: self.store.clone(),
             hub: Arc::clone(&self.hub),
             provider: connected.provider,
             key: connected.key,
-            sandbox: Sandbox::new(execution.config.root.clone(), self.data_dir.clone()),
+            sandbox: Sandbox::new(execution.config.root.clone(), self.data_dir.clone())
+                .layered(drafted),
             gate: connected.gate,
             use_tools: connected.use_tools,
             governor: Arc::clone(&self.governor),

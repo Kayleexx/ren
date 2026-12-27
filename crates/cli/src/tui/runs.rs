@@ -79,7 +79,7 @@ impl Listed<'_> {
             Self::Run(run) => Some(run.id),
             Self::Need { needed, .. } => match *needed {
                 Needed::Answer(operation) => app.attention.approval(operation).map(|a| a.run),
-                Needed::Decide(run) | Needed::Broke(run) => Some(run),
+                Needed::Decide(run) | Needed::Broke(run) | Needed::Review(run) => Some(run),
             },
         }
     }

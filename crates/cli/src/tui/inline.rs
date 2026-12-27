@@ -3,6 +3,7 @@ use super::{
     attention::{readable, under},
     changes::{self, ANSWERS, UNDO},
     permissions::explained,
+    review::REVIEW,
     runs,
     sure::deletable,
     tasks,
@@ -11,8 +12,8 @@ use super::{
 use crate::output::{holding_word, visible};
 use percent_encoding::percent_decode_str;
 use protocol::{
-    ApprovalKind, ApprovalView, Decision, Ending, Holding, KeptView, OperationId, ReportView,
-    Request, Role, RunId, RunView, state::RunState,
+    ApprovalKind, ApprovalView, Decision, DraftState, Ending, Holding, KeptView, OperationId,
+    ReportView, Request, Role, RunId, RunView, state::RunState,
 };
 use ratatui::{
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
@@ -126,15 +127,21 @@ impl App {
     fn after_names(&self, run: RunId) -> Vec<String> {
         let kept = self.kept_offer(run).and_then(|(_, button)| button);
         let undo = self.undoable(run).then_some(UNDO);
+        let review = self.reviewable(run).then_some(REVIEW);
         let known = self.runs.iter().find(|r| r.id == run);
         let more = known.is_some_and(deletable).then_some(MORE);
-        let names = kept.into_iter().chain(undo).chain(more);
+        let names = review.into_iter().chain(kept).chain(undo).chain(more);
         names.map(str::to_owned).collect()
+    }
+
+    fn reviewable(&self, run: RunId) -> bool {
+        self.attention.reviews().iter().any(|held| held.id == run)
     }
 
     pub(super) fn after_task(&mut self, run: RunId, at: usize) -> Vec<Effect> {
         match self.after_names(run).get(at) {
             Some(name) if name == UNDO => self.ask_undo(run),
+            Some(name) if name == REVIEW => self.review(run),
             Some(name) if name == MORE => self.open(run, false),
             Some(_) => self.keep_or_redo(run),
             None => Vec::new(),
@@ -726,7 +733,7 @@ pub(super) fn kept_rows(
     }
     let last = app.conversation.last().is_some_and(|m| m.run == run);
     let stale = kept.is_some() && button.is_some();
-    if !last && !stale && !app.undoable(run) {
+    if !last && !stale && !app.undoable(run) && !app.reviewable(run) {
         return (lines, Vec::new());
     }
     let names = app.after_names(run);
@@ -762,9 +769,10 @@ fn refused_edit(app: &App, run: RunId, why: &str) -> bool {
     messages.into_iter().any(|m| {
         let refused = m.failed.iter().filter(|call| call.why.contains(why));
         let failed = refused.filter_map(|call| m.tools.get(call.at));
-        failed
-            .into_iter()
-            .any(|tool| tool.starts_with("edit_file") || tool.starts_with("create_file"))
+        failed.into_iter().any(|tool| {
+            let name = tool.split(' ').next().unwrap_or_default();
+            matches!(name, "edit_file" | "create_file" | "remove_file")
+        })
     })
 }
 
@@ -795,14 +803,20 @@ pub(super) fn ended(app: &App, theme: &Theme, run: &RunView) -> Option<(String, 
 fn outcome(app: &App, theme: &Theme, run: &RunView) -> Option<(String, Style)> {
     let g = theme.glyphs;
     let changed = match run.files.as_slice() {
+        [] if run.draft == Some(DraftState::Discarded) => "; changes discarded".to_owned(),
         [] => String::new(),
         files => {
+            let did = match run.draft {
+                Some(DraftState::Open) => "Not applied yet:",
+                Some(DraftState::Applied) => "Applied",
+                _ => "Changed",
+            };
             let names: Vec<String> = files.iter().map(|path| visible(path)).collect();
             let more = match run.changed as usize {
                 n if n > names.len() => format!(" and {} more", n - names.len()),
                 _ => String::new(),
             };
-            format!(". Changed {}{more}", names.join(", "))
+            format!(". {did} {}{more}", names.join(", "))
         }
     };
     let back = match run.undone {
@@ -819,6 +833,10 @@ fn outcome(app: &App, theme: &Theme, run: &RunView) -> Option<(String, Style)> {
             let mark = super::sidebar::undo_mark(theme);
             (format!("{mark} Undone. {back}"), theme.attention)
         }
+        RunState::Completed if run.draft == Some(DraftState::Discarded) => (
+            format!("{} Discarded; your files are as they were", g.offline),
+            theme.attention,
+        ),
         RunState::Completed => {
             let took = match app.finished {
                 Some((done, took, _)) if done == run.id => {
@@ -834,8 +852,8 @@ fn outcome(app: &App, theme: &Theme, run: &RunView) -> Option<(String, Style)> {
             match run.ending() {
                 Some(Ending::Passed) => (
                     format!(
-                        "{} Finished{took}{test}{changed}. Not checked: what these tests do not \
-                         cover{undone}",
+                        "{} Finished{took}{test}{changed}{edited}. Not checked: what these tests \
+                         do not cover{undone}",
                         g.done
                     ),
                     theme.accent,

@@ -234,6 +234,7 @@ fn resumable(run: &RunView) -> bool {
 fn undoable(report: &RunReport) -> bool {
     report.run.parent.is_none()
         && !unfinished(report.run.status)
+        && report.run.draft != Some(protocol::DraftState::Open)
         && report.edits.iter().any(|edit| !edit.undone)
 }
 
@@ -265,6 +266,8 @@ pub(super) fn told(label: &str, how: Told) -> String {
         "read" => ("read", "read"),
         "edit" => ("edit", "edited"),
         "create" => ("create", "created"),
+        "delete" => ("delete", "deleted"),
+        "move" => ("move", "moved"),
         "listed" => ("list", "listed"),
         "searched" => ("search", "searched"),
         "calculated" => ("calculate", "calculated"),
@@ -295,6 +298,8 @@ pub(super) fn described(label: &str) -> String {
         "read_file" => format!("read {}", of("path")),
         "edit_file" => format!("edit {}", of("path")),
         "create_file" => format!("create {}", of("path")),
+        "remove_file" if of("to") == "." => format!("delete {}", of("path")),
+        "remove_file" => format!("move {} to {}", of("path"), of("to")),
         "list_files" if of("path") == "." => "listed this folder".to_owned(),
         "list_files" => format!("listed {}", of("path")),
         "search_files" => format!("searched files for \"{}\"", of("query")),
@@ -433,7 +438,12 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
                     lines.extend_from_slice(&part.lines[..part.len]);
                 }
             }
-            lines.extend(changes::made(theme, &report.edits, width));
+            lines.extend(changes::made(
+                theme,
+                &report.edits,
+                run.draft == Some(protocol::DraftState::Open),
+                width,
+            ));
             lines.extend(changes::shown(theme, report, width));
             for step in tools.iter().filter(|s| s.status == "needs_resolution") {
                 let text = format!("May already have happened: {}", described(&step.label));
