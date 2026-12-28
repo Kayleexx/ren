@@ -190,6 +190,8 @@ pub struct DraftView {
     pub check: Option<Box<CheckView>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
+    #[serde(default)]
+    pub receipt: Box<crate::Receipt>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

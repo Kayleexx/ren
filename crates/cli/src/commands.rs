@@ -252,9 +252,13 @@ async fn run(cli: Cli) -> Result<u8, ClientError> {
             run,
             context: lens,
             call,
+            markdown,
+            quotes,
         }) => {
             if lens {
                 control::lens(&context, run, call).await?
+            } else if markdown {
+                control::exported(&context, run, quotes).await?
             } else {
                 control::inspect(&context, run).await?
             }

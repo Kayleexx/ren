@@ -1,4 +1,5 @@
 use super::*;
+use protocol::{Basis, Mark, ProofView, Receipt, RunId};
 use rusqlite::Connection;
 
 const APP: &str = "one\n";
@@ -189,6 +190,64 @@ async fn a_command_proof_names_the_draft_it_started_on() -> TestResult {
     );
     client.call(Request::DeleteTask { run }).await?;
     assert_eq!(rows(&fixture, "SELECT command FROM proofs")?, [""; 0]);
+    Ok(())
+}
+
+async fn receipt(client: &Client, run: RunId) -> TestResult<Receipt> {
+    match client.call(Request::Draft { run }).await? {
+        Response::Draft(view) => Ok(*view.receipt),
+        other => Err(format!("no review: {other:?}").into()),
+    }
+}
+
+#[tokio::test]
+async fn the_review_says_what_was_chosen_seen_proved_and_spent() -> TestResult {
+    if !std::path::Path::new("/usr/bin/bwrap").exists()
+        && std::env::var_os("REN_SANDBOX_REQUIRED").is_none()
+    {
+        return Ok(());
+    }
+    let noted = json!({ "choices": [{ "choice": "retries 5 times", "unclear": true,
+        "why": "no number was given", "files": ["requirements.txt"] }] });
+    let file = json!({ "path": "requirements.txt", "content": "tenacity\n" });
+    let script = json!([
+        { "role": "tool", "contains": "ran", "reply": reply("done") },
+        { "role": "tool", "contains": "noted",
+          "reply": step("c1", "create_file", file) },
+        { "role": "tool", "contains": "requirements.txt",
+          "reply": step("c2", "run_command", json!({ "command": "echo ran" })) },
+        { "role": "user", "reply": step("n1", "note_decision", noted) }
+    ]);
+    let (fixture, client) = started(script).await?;
+    let run = done(&client, "retry the upload").await?.run.id;
+    let found = receipt(&client, run).await?;
+    let items: Vec<_> = found
+        .items
+        .iter()
+        .map(|item| (item.text.as_str(), item.mark, item.basis))
+        .collect();
+    assert_eq!(
+        items,
+        [
+            ("new dependency: tenacity", Some(Mark::Risk), Basis::Seen),
+            ("retries 5 times", Some(Mark::Unclear), Basis::Agent),
+        ]
+    );
+    assert!(found.noted);
+    assert_eq!(
+        found.proofs,
+        [ProofView {
+            command: "echo ran".to_owned(),
+            passed: true,
+            current: true,
+            changed: 0,
+            project_changed: false,
+        }]
+    );
+    assert_eq!(found.cost.calls, 4);
+    std::fs::write(work(&fixture, "app.txt"), "changed by you\n")?;
+    let found = receipt(&client, run).await?;
+    assert!(found.proofs[0].project_changed, "{found:?}");
     Ok(())
 }
 

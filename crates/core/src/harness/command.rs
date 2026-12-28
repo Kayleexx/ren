@@ -65,6 +65,7 @@ impl Harness<'_> {
             .ok()
             .filter(|done| done.ran.unrun.is_none())
             .and_then(|done| Some((done.ran.code, done.ran.mark?)));
+        let mut unkept = None;
         let (succeeded, output, files) = match done {
             Err(reason) => (false, format!("error: {reason}"), Vec::new()),
             Ok(done) => {
@@ -72,7 +73,7 @@ impl Harness<'_> {
                     .read(execution, |db, e| db.keeps_changes(e.run))
                     .await?;
                 let sandbox = self.sandbox.clone();
-                let (succeeded, mut said, files) = tokio::task::spawn_blocking(move || {
+                let (succeeded, mut said, files, left) = tokio::task::spawn_blocking(move || {
                     reported(&sandbox, done, began, keeps, limit)
                 })
                 .await
@@ -83,6 +84,7 @@ impl Harness<'_> {
                          packages set to true]",
                     );
                 }
+                unkept = left;
                 (succeeded, said, files)
             }
         };
@@ -94,6 +96,7 @@ impl Harness<'_> {
             ran_on,
             changed: files.len(),
             project_mark,
+            unkept,
         });
         let made = self
             .read(execution, move |db, e| {
@@ -126,10 +129,10 @@ fn reported(
     began: SystemTime,
     keeps: bool,
     room: usize,
-) -> (bool, String, Vec<Taken>) {
+) -> (bool, String, Vec<Taken>, Option<String>) {
     let ran = done.ran;
     if let Some(reason) = ran.unrun {
-        return (false, format!("error: {reason}"), Vec::new());
+        return (false, format!("error: {reason}"), Vec::new(), None);
     }
     let mut files = Vec::new();
     let mut left: Vec<String> = done
@@ -173,11 +176,14 @@ fn reported(
         let changed: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
         said.push_str(&format!("\n[waiting for review: {}]", listed(&changed)));
     }
-    if !left.is_empty() {
+    let unkept = (!left.is_empty()).then(|| {
         let left: Vec<&str> = left.iter().map(String::as_str).collect();
-        said.push_str(&format!("\n[not kept: {}]", listed(&left)));
+        listed(&left)
+    });
+    if let Some(unkept) = &unkept {
+        said.push_str(&format!("\n[not kept: {unkept}]"));
     }
-    (ran.code == Some(0), said, files)
+    (ran.code == Some(0), said, files, unkept)
 }
 
 fn listed(names: &[&str]) -> String {

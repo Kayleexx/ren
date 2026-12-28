@@ -30,6 +30,7 @@ CREATE TABLE proofs (
     code         INTEGER,
     ran_on       TEXT    NOT NULL,
     changed      INTEGER NOT NULL,
-    project_mark TEXT    NOT NULL
+    project_mark TEXT    NOT NULL,
+    unkept       TEXT
 ) STRICT;
 CREATE INDEX proofs_by_run ON proofs (run_id);

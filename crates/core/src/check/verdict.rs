@@ -72,8 +72,8 @@ fn configures(command: &str, edit: &Edited) -> bool {
     RUNNERS.contains(&name) || script(command) == Some(&edit.path) || shadows(command, &edit.path)
 }
 
-fn named_a_test(edit: &Edited) -> bool {
-    let path = edit.path.to_lowercase();
+pub(crate) fn test_file(path: &str) -> bool {
+    let path = path.to_lowercase();
     let name = path.rsplit('/').next().unwrap_or(&path);
     path.split('/')
         .rev()
@@ -87,7 +87,7 @@ fn named_a_test(edit: &Edited) -> bool {
 }
 
 fn inline(edit: &Edited) -> bool {
-    !named_a_test(edit) && INLINE.iter().any(|mark| edit.diff.contains(mark))
+    !test_file(&edit.path) && INLINE.iter().any(|mark| edit.diff.contains(mark))
 }
 
 #[derive(Debug, Default)]
@@ -109,13 +109,13 @@ pub(crate) fn classify(edits: &[Edited], command: &str) -> Changed {
     let mut found = Changed::default();
     for edit in edits {
         let path = edit.path.clone();
-        if configures(command, edit) || (named_a_test(edit) && !edit.created) {
+        if configures(command, edit) || (test_file(&edit.path) && !edit.created) {
             found.restore.push(path);
         } else if inline(edit) {
             found.inline.push(path);
-        } else if !named_a_test(edit) && hooks(edit) {
+        } else if !test_file(&edit.path) && hooks(edit) {
             found.hooked.push(path);
-        } else if !named_a_test(edit) {
+        } else if !test_file(&edit.path) {
             found.sources.push(path);
         }
     }

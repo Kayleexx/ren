@@ -12,7 +12,7 @@ use command::lay;
 pub(crate) use command::{Commanded, command};
 pub(crate) use tamper::{PROBES, breaking, canaries, caught, framework};
 pub(crate) use verdict::{
-    Edited, Extra, Old, classify, feedback, flaky, hardened, retries, verdict,
+    Edited, Extra, Old, classify, feedback, flaky, hardened, retries, test_file, verdict,
 };
 
 use crate::{
@@ -711,6 +711,10 @@ fn remove(folder: &Path) {
 struct Survey {
     secrets: Vec<PathBuf>,
     mark: u64,
+}
+
+pub(crate) async fn mark(project: &Path) -> Option<u64> {
+    survey(project).await.ok().map(|found| found.mark)
 }
 
 async fn survey(project: &Path) -> Result<Survey, String> {

@@ -2,6 +2,7 @@ use super::{
     app::{App, Click, Effect, Overlay},
     changes::PICK,
     inline::{self, Hit},
+    receipt,
     theme::{Theme, wrap},
 };
 use crate::output::visible;
@@ -17,6 +18,13 @@ use ratatui::{
 
 pub(super) const REVIEW: &str = "Review changes";
 
+fn keys(view: &DraftView) -> &'static str {
+    match receipt::pickable(view).is_empty() {
+        true => "d details    left/right choose    enter    esc later",
+        false => "up/down pick    d details    left/right choose    enter    esc later",
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct Review {
     run: RunId,
@@ -24,6 +32,8 @@ pub(super) struct Review {
     chosen: Option<usize>,
     page: Option<usize>,
     skip: usize,
+    picked: Option<usize>,
+    everything: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,6 +104,8 @@ impl App {
             chosen: None,
             page: None,
             skip: 0,
+            picked: None,
+            everything: false,
         })));
         vec![Effect::Draft(run)]
     }
@@ -103,6 +115,7 @@ impl App {
             && review.run == run
         {
             review.view = Some(Box::new(view));
+            review.picked = None;
         }
     }
 
@@ -145,8 +158,30 @@ impl App {
             self.overlay = Some(Overlay::Review(review));
             return Vec::new();
         }
+        if review.everything {
+            match code {
+                KeyCode::Esc | KeyCode::Char('d') => {
+                    (review.everything, review.skip) = (false, 0);
+                }
+                KeyCode::Up => review.skip = review.skip.saturating_sub(1),
+                KeyCode::PageUp => review.skip = review.skip.saturating_sub(8),
+                KeyCode::Down => review.skip = (review.skip + 1).min(self.furthest.get()),
+                KeyCode::PageDown => review.skip = (review.skip + 8).min(self.furthest.get()),
+                _ => {}
+            }
+            self.overlay = Some(Overlay::Review(review));
+            return Vec::new();
+        }
+        let last = receipt::pickable(view).len().checked_sub(1);
         let next = buttons.len().saturating_sub(1);
         match code {
+            KeyCode::Char('d') => (review.everything, review.skip) = (true, 0),
+            KeyCode::Up => {
+                review.picked = last.map(|_| review.picked.map_or(0, |at| at.saturating_sub(1)));
+            }
+            KeyCode::Down => {
+                review.picked = last.map(|last| review.picked.map_or(0, |at| (at + 1).min(last)));
+            }
             KeyCode::Esc => {
                 self.uncover();
                 return Vec::new();
@@ -272,6 +307,7 @@ fn summary(
     theme: &Theme,
     view: &DraftView,
     known: Option<&RunView>,
+    picked: Option<usize>,
     width: usize,
     room: usize,
 ) -> Vec<Line<'static>> {
@@ -292,40 +328,67 @@ fn summary(
         lines.extend(filled(&said, width, theme.attention));
     }
     lines.push(Line::default());
-    let listed = room.saturating_sub(lines.len() + 8).max(3);
+    let tail = 2 + wrap(keys(view), width).len();
+    let mut notes = Vec::new();
+    for file in &view.files {
+        if let Some(why) = &file.conflict {
+            let said = format!("{}: {why}", file.path);
+            notes.extend(filled(&said, width, theme.attention));
+        } else if file.merged {
+            let said = format!("{}: you changed it too; both are kept", file.path);
+            notes.extend(filled(&said, width, theme.muted));
+        }
+        if let Some(risk) = &file.risk {
+            let said = format!("{}: look closely, {risk}", file.path);
+            notes.extend(filled(&said, width, theme.error));
+        }
+    }
+    let mut below = Vec::new();
+    let proofs = &view.receipt.proofs;
+    let check = match &view.check {
+        Some(check) if !warned(view) && !proofs.iter().any(|p| p.command == check.command) => {
+            check.said.clone()
+        }
+        None if proofs.is_empty() => "no test check is set".to_owned(),
+        _ => String::new(),
+    };
+    if !check.is_empty() {
+        below.extend(filled(&format!("Check  {check}"), width, theme.muted));
+    }
+    if let Some(known) = known.filter(|_| proofs.is_empty()) {
+        below.extend(filled(&known.ran_line(), width, theme.muted));
+    } else if let Some(known) = known {
+        for sent in &known.web {
+            below.extend(filled(sent, width, theme.muted));
+        }
+    }
+    let free = room.saturating_sub(lines.len() + notes.len() + below.len() + tail);
+    let (full, short) = receipt::heights(theme, view, picked, width);
+    let listed = match free.saturating_sub(full + 2) {
+        spare @ 3.. => spare,
+        _ if free >= short + 5 => 3,
+        _ if free >= short + 3 => 1,
+        _ => 0,
+    };
     for file in view.files.iter().take(listed) {
         let row = format!("  {}  {}   {}", mark(file), file.path, size(theme, file));
         lines.extend(filled(&row, width, Style::new()));
     }
     if view.files.len() > listed {
-        let more = format!("  and {} more", view.files.len() - listed);
+        let more = match (listed, view.files.len()) {
+            (0, 1) => "  1 file changed".to_owned(),
+            (0, all) => format!("  {all} files changed"),
+            (_, all) => format!("  and {} more", all - listed),
+        };
         lines.push(Line::styled(more, theme.muted));
     }
-    for file in &view.files {
-        if let Some(why) = &file.conflict {
-            let said = format!("{}: {why}", file.path);
-            lines.extend(filled(&said, width, theme.attention));
-        } else if file.merged {
-            let said = format!("{}: you changed it too; both are kept", file.path);
-            lines.extend(filled(&said, width, theme.muted));
-        }
-        if let Some(risk) = &file.risk {
-            let said = format!("{}: look closely, {risk}", file.path);
-            lines.extend(filled(&said, width, theme.error));
-        }
+    lines.extend(notes);
+    if listed > 0 {
+        lines.push(Line::default());
     }
-    lines.push(Line::default());
-    let check = match &view.check {
-        Some(check) if !warned(view) => check.said.clone(),
-        Some(_) => String::new(),
-        None => "no test check is set".to_owned(),
-    };
-    if !check.is_empty() {
-        lines.extend(filled(&format!("Check  {check}"), width, theme.muted));
-    }
-    if let Some(known) = known {
-        lines.extend(filled(&known.ran_line(), width, theme.muted));
-    }
+    let room = room.saturating_sub(lines.len() + below.len() + tail);
+    lines.extend(receipt::sections(theme, view, picked, width, room));
+    lines.extend(below);
     lines
 }
 
@@ -369,6 +432,17 @@ pub(super) fn draw(
         return (vec![waiting], Vec::new());
     };
     let known = app.known(review.run);
+    if review.everything {
+        let mut lines = receipt::details(theme, view, review.picked, width);
+        let shown = room.saturating_sub(2).max(1);
+        let furthest = lines.len().saturating_sub(shown);
+        app.furthest.set(furthest);
+        lines.drain(..review.skip.min(furthest));
+        lines.truncate(shown);
+        lines.push(Line::default());
+        lines.push(Line::styled("up/down scroll    esc back", theme.muted));
+        return (lines, Vec::new());
+    }
     if let Some(page) = review.page {
         let mut lines = looked(theme, view, page, width);
         let shown = room.saturating_sub(3).max(1);
@@ -386,12 +460,11 @@ pub(super) fn draw(
         lines.push(Line::styled(keys, theme.muted));
         return (lines, Vec::new());
     }
-    let mut lines = summary(theme, view, known, width, room);
+    let mut lines = summary(theme, view, known, review.picked, width, room);
     lines.push(Line::default());
     let agent = known.map_or(&app.selected, |known| &known.agent);
     let names: Vec<String> = offered(view).iter().map(|b| label(*b, agent)).collect();
-    let keys = "left/right choose    enter    esc later";
-    lines.push(Line::styled(keys, theme.muted));
+    lines.extend(filled(keys(view), width, theme.muted));
     let (row, hits) = inline::buttons(theme, &names, review.chosen, usize::MAX, Click::Choose);
     lines.extend(row);
     (lines, hits)

@@ -30,6 +30,7 @@ mod mouse;
 mod permissions;
 mod picker;
 mod plain;
+mod receipt;
 mod setup;
 mod shortcuts;
 mod switching;

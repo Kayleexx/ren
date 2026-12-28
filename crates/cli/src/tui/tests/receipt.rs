@@ -1,0 +1,195 @@
+use super::*;
+use protocol::{
+    Basis, CheckResult, CheckView, Cost, DraftFile, DraftState, DraftView, FileChange, Mark,
+    ProofView, Receipt, ReceiptItem,
+};
+
+fn item(text: &str, mark: Option<Mark>, basis: Basis, skipped: bool) -> ReceiptItem {
+    ReceiptItem {
+        mark,
+        skipped,
+        text: text.into(),
+        details: vec![format!("why: {text} because")],
+        basis,
+        quote: (basis == Basis::You).then(|| "with three attempts please".into()),
+        source: None,
+    }
+}
+
+fn view() -> DraftView {
+    let file = |path: &str| DraftFile {
+        path: path.into(),
+        change: FileChange::Modified,
+        added: 38,
+        removed: 4,
+        diff: "+x\n".into(),
+        risk: None,
+        merged: false,
+        conflict: None,
+    };
+    DraftView {
+        state: DraftState::Open,
+        task: "add retry to the uploader".into(),
+        large: false,
+        files: vec![
+            file("upload.py"),
+            file("tests/test_upload.py"),
+            file("requirements.txt"),
+        ],
+        check: Some(Box::new(CheckView {
+            command: "python3 -m unittest".into(),
+            result: CheckResult::Passed,
+            said: "`python3 -m unittest` passed".into(),
+            tests_changed: Vec::new(),
+        })),
+        output: None,
+        receipt: Box::new(Receipt {
+            items: vec![
+                item(
+                    "removed test test_gives_up",
+                    Some(Mark::Risk),
+                    Basis::Seen,
+                    false,
+                ),
+                item(
+                    "new dependency: tenacity",
+                    Some(Mark::Risk),
+                    Basis::Seen,
+                    false,
+                ),
+                item("retries 5 times", Some(Mark::Unclear), Basis::Agent, false),
+                item("logs each retry", None, Basis::You, false),
+                item("keeps the old name", None, Basis::Agent, false),
+                item("partial uploads are not handled", None, Basis::Agent, true),
+            ],
+            noted: true,
+            proofs: vec![
+                ProofView {
+                    command: "python3 -m unittest".into(),
+                    passed: true,
+                    current: true,
+                    changed: 0,
+                    project_changed: false,
+                },
+                ProofView {
+                    command: "ruff format".into(),
+                    passed: true,
+                    current: false,
+                    changed: 2,
+                    project_changed: false,
+                },
+            ],
+            cost: Cost {
+                calls: 14,
+                reported: 21_000,
+                estimated: 0,
+                cached: 0,
+                seconds: 180,
+                price: None,
+            },
+        }),
+    }
+}
+
+fn reviewing(view: DraftView) -> Result<App, Box<dyn std::error::Error>> {
+    let mut app = app()?;
+    let mut run = task(0, "main", RunState::Completed)?;
+    run.draft = Some(DraftState::Open);
+    run.changed = 3;
+    app.runs = vec![run.clone()];
+    answered(&mut app, &["raised it"]);
+    app.review(run.id);
+    app.update(Msg::Drafted(run.id, Ok(view)));
+    Ok(app)
+}
+
+#[test]
+fn the_review_lists_what_to_look_at_what_was_proved_and_the_cost() -> TestResult {
+    let app = reviewing(view())?;
+    let shown = screen(&app, 100, 40)?;
+    for wanted in [
+        "LOOK AT THESE",
+        "! removed test test_gives_up",
+        "Ren saw",
+        "? retries 5 times",
+        "agent says",
+        "1 you asked for, 1 more",
+        "SKIPPED",
+        "partial uploads are not handled",
+        "PROVED   `python3 -m unittest` passed",
+        "on your project + these 3 files",
+        "ruff format passed",
+        "it changed 2 files itself, so it proves nothing about them",
+        "14 calls - 15k words - 3 min - price unknown",
+        "Apply",
+    ] {
+        assert!(shown.contains(wanted), "{wanted}\n{shown}");
+    }
+    assert!(!shown.contains("Check  "), "{shown}");
+    Ok(())
+}
+
+#[test]
+fn a_small_screen_keeps_what_needs_a_look_and_the_buttons() -> TestResult {
+    let mut risky = view();
+    risky.files[2].risk = Some("it is a build file".into());
+    let app = reviewing(risky)?;
+    let shown = screen(&app, 80, 24)?;
+    for wanted in [
+        "! removed test",
+        "! new dependency: tenacity",
+        "? retries 5 times",
+        "1 you asked for, 1 more, 1 skipped, 1 more run    d: all",
+        "requirements.txt: look closely",
+        "on your project + these 3 files",
+        "COST",
+        "Apply",
+        "Discard",
+    ] {
+        assert!(shown.contains(wanted), "{wanted}\n{shown}");
+    }
+    let tiny = screen(&app, 60, 18)?;
+    for wanted in ["! removed test", "Apply", "Discard"] {
+        assert!(tiny.contains(wanted), "{wanted}\n{tiny}");
+    }
+    Ok(())
+}
+
+#[test]
+fn picking_and_details_never_choose_a_button() -> TestResult {
+    let mut app = reviewing(view())?;
+    assert!(press(&mut app, KeyCode::Down).is_empty());
+    assert!(press(&mut app, KeyCode::Down).is_empty());
+    assert!(press(&mut app, KeyCode::Enter).is_empty());
+    press(&mut app, KeyCode::Char('d'));
+    let shown = screen(&app, 100, 30)?;
+    assert!(
+        shown.contains("why: new dependency: tenacity because") && !shown.contains("test_gives_up"),
+        "{shown}"
+    );
+    press(&mut app, KeyCode::Esc);
+    let shown = screen(&app, 100, 30)?;
+    assert!(shown.contains("LOOK AT THESE"), "{shown}");
+    let mut app = reviewing(view())?;
+    press(&mut app, KeyCode::Char('d'));
+    let shown = screen(&app, 100, 40)?;
+    assert!(
+        shown.contains("your words: \"with three attempts please\"")
+            && shown.contains("keeps the old name"),
+        "{shown}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_task_that_noted_nothing_says_so() -> TestResult {
+    let mut empty = view();
+    empty.receipt = Box::default();
+    empty.check = None;
+    let shown = screen(&reviewing(empty)?, 100, 30)?;
+    assert!(
+        shown.contains("the agent noted no choices") && shown.contains("no test check is set"),
+        "{shown}"
+    );
+    Ok(())
+}

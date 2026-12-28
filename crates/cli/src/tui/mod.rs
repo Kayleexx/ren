@@ -32,6 +32,7 @@ mod pet;
 mod picker;
 mod pixel;
 mod prefs;
+mod receipt;
 mod review;
 mod runs;
 mod setup;
@@ -66,6 +67,7 @@ use crossterm::{
 };
 use futures_util::StreamExt;
 pub(crate) use memory::ago;
+pub(crate) use objective::grouped;
 use protocol::{
     AgentName, Endpoint, EnvVarName, ErrorBody, ErrorKind, EventCursor, HostedProvider, KeptView,
     ModelList, Permission, PermissionView, Request, Response, RunId, SessionChange, SessionId,

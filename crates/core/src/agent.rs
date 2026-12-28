@@ -2,6 +2,7 @@
 
 mod drafts;
 mod inner;
+mod receipt;
 mod service;
 
 pub use service::{Bypassing, Follow};

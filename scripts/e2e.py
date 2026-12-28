@@ -112,6 +112,12 @@ def file_changes():
     assert paint.read_text() == "heliotrope\nstays\n"
     keys("C-a")
     shows("Ready to apply")
+    shows("? indigo, not violet")
+    shows("COST")
+    keys("Down", "d")
+    shows("why: no shade was given")
+    keys("Escape")
+    shows("LOOK AT THESE")
     enter()
     time.sleep(0.3)
     assert paint.read_text() == "heliotrope\nstays\n", "enter alone must not apply"

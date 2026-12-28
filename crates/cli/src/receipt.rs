@@ -1,0 +1,189 @@
+use crate::tui::{grouped, words};
+use protocol::{Basis, Cost, DraftView, Mark, ProofView, ReceiptItem};
+
+pub(crate) fn said_by(basis: Basis) -> &'static str {
+    match basis {
+        Basis::You => "you asked",
+        Basis::Rule => "your rule",
+        Basis::Agent => "agent says",
+        Basis::Seen => "Ren saw",
+    }
+}
+
+pub(crate) fn mark(item: &ReceiptItem) -> &'static str {
+    match item.mark {
+        Some(Mark::Risk) => "!",
+        Some(Mark::Unclear) => "?",
+        None => " ",
+    }
+}
+
+pub(crate) fn details(item: &ReceiptItem) -> Vec<String> {
+    let mut lines = item.details.clone();
+    if let Some(quote) = &item.quote {
+        lines.push(match &item.source {
+            Some(file) => format!("from {file}: \"{quote}\""),
+            None => format!("your words: \"{quote}\""),
+        });
+    }
+    lines
+}
+
+fn counted(n: usize, one: &str, many: &str) -> String {
+    match n {
+        1 => format!("1 {one}"),
+        n => format!("{n} {many}"),
+    }
+}
+
+/// Proofs, the ones about the changes under review first.
+pub(crate) fn proofs(view: &DraftView) -> Vec<(&ProofView, Vec<String>)> {
+    let mut ordered: Vec<&ProofView> = view.receipt.proofs.iter().collect();
+    ordered.sort_by_key(|proof| (!proved(proof), !proof.current));
+    ordered
+        .into_iter()
+        .map(|proof| {
+            let check = view.check.as_ref().filter(|c| c.command == proof.command);
+            let ended = if proof.passed { "passed" } else { "failed" };
+            let mut lines = vec![match check {
+                Some(check) => check.said.clone(),
+                None => format!("{} {ended}", proof.command),
+            }];
+            if proof.changed > 0 {
+                let files = counted(proof.changed as usize, "file", "files");
+                lines.push(format!(
+                    "it changed {files} itself, so it proves nothing about them"
+                ));
+            } else if proof.current {
+                let files = counted(view.files.len(), "file", "files");
+                lines.push(format!("on your project + these {files}"));
+            } else {
+                lines.push("on an earlier draft, not the changes here".to_owned());
+            }
+            if proof.project_changed {
+                lines.push("your project changed since".to_owned());
+            }
+            (proof, lines)
+        })
+        .collect()
+}
+
+pub(crate) fn proved(proof: &ProofView) -> bool {
+    proof.passed && proof.current && !proof.project_changed
+}
+
+fn duration(seconds: u64) -> String {
+    match seconds {
+        0..=89 => format!("{seconds} s"),
+        90..=5399 => format!("{} min", (seconds + 30) / 60),
+        _ => format!("{} h", (seconds + 1800) / 3600),
+    }
+}
+
+fn price(price: Option<u64>) -> String {
+    match price {
+        None => "price unknown".to_owned(),
+        Some(0) => "no per-use price".to_owned(),
+        Some(micro) if micro < 1000 => "under $0.001".to_owned(),
+        Some(micro) => format!("about ${:.3}", micro as f64 / 1e6),
+    }
+}
+
+pub(crate) fn cost(cost: &Cost, tokens: bool) -> String {
+    let amount = |n: u64| {
+        if tokens {
+            format!("{} tokens", grouped(n))
+        } else {
+            words(n)
+        }
+    };
+    let mut parts = Vec::new();
+    if cost.reported > 0 || cost.estimated == 0 {
+        parts.push(amount(cost.reported));
+    }
+    if cost.cached > 0 {
+        parts.push(format!("({} cached)", amount(cost.cached)));
+    }
+    if cost.estimated > 0 {
+        parts.push(format!("{} estimated", amount(cost.estimated)));
+    }
+    let used = parts.join(" ");
+    format!(
+        "{} · {used} · {} · {}",
+        counted(cost.calls as usize, "call", "calls"),
+        duration(cost.seconds),
+        price(cost.price)
+    )
+}
+
+pub(crate) const NOTHING_NOTED: &str = "the agent noted no choices";
+
+fn heading(title: &str, markdown: bool) -> String {
+    match markdown {
+        true => format!("\n## {title}\n"),
+        false => format!("{}:\n", title.to_uppercase()),
+    }
+}
+
+/// The sections as text or Markdown. Your own words are left out unless asked for.
+pub(crate) fn text(view: &DraftView, quotes: bool, markdown: bool) -> String {
+    let mut text = String::new();
+    if markdown {
+        if quotes && let Some(task) = view.task.lines().next() {
+            text.push_str(&format!("# {task}\n"));
+        }
+        text.push_str(&heading("Changed", markdown));
+        for file in &view.files {
+            text.push_str(&format!(
+                "- `{}` +{} -{}\n",
+                file.path, file.added, file.removed
+            ));
+        }
+    }
+    for (title, skipped) in [("Decisions", false), ("Skipped", true)] {
+        let items: Vec<&ReceiptItem> = view
+            .receipt
+            .items
+            .iter()
+            .filter(|item| item.skipped == skipped)
+            .collect();
+        if items.is_empty() {
+            continue;
+        }
+        text.push_str(&heading(title, markdown));
+        for item in items {
+            let flag = match mark(item) {
+                " " => String::new(),
+                mark if markdown => format!("**{mark}** "),
+                mark => format!("{mark} "),
+            };
+            let by = said_by(item.basis);
+            text.push_str(&match markdown {
+                true => format!("- {flag}{} _({by})_\n", item.text),
+                false => format!("- {flag}{} ({by})\n", item.text),
+            });
+            let shown = if quotes {
+                details(item)
+            } else {
+                item.details.clone()
+            };
+            for line in shown {
+                text.push_str(&format!("  - {line}\n"));
+            }
+        }
+    }
+    if !view.receipt.noted {
+        text.push_str(&format!("{NOTHING_NOTED}\n"));
+    }
+    text.push_str(&heading("Proved", markdown));
+    let proofs = proofs(view);
+    if proofs.is_empty() {
+        text.push_str("- nothing: no command or check ran\n");
+    }
+    for (_, lines) in proofs {
+        text.push_str(&format!("- {}\n", lines.join("; ")));
+    }
+    text.push_str(&heading("Cost", markdown));
+    text.push_str(&format!("{}\n", cost(&view.receipt.cost, markdown)));
+    text
+}

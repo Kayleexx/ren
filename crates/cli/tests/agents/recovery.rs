@@ -462,3 +462,66 @@ fn inspect_shows_everything_apply_would_write() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn the_receipt_prints_and_exports_without_your_words_or_folders() -> TestResult {
+    let step = |id: &str, name: &str, arguments: Value| {
+        json!({ "response": { "finish_reason": "tool_calls",
+            "tool_calls": [{ "id": id, "name": name, "arguments": arguments }] } })
+    };
+    let ren = Ren::new()?;
+    let script = ren.temp.path().join("script.json");
+    let made = ren.work().join("other.txt");
+    let noted = json!({ "choices": [
+        { "choice": format!("put it in {}", made.display()), "quote": "add the second file" } ] });
+    let make = json!({ "path": "other.txt", "content": "new\n" });
+    fs::write(
+        &script,
+        json!([
+            { "role": "tool", "contains": "created other.txt", "reply":
+                { "response": { "content": "done", "finish_reason": "stop" } } },
+            { "role": "tool", "contains": "noted", "reply": step("e1", "create_file", make) },
+            { "role": "user", "reply": step("n1", "note_decision", noted) }
+        ])
+        .to_string(),
+    )?;
+    let script = script.to_str().ok_or("path")?.to_owned();
+    ren.ok(&["settings", "--script", &script, "--no-verify"])?;
+    let finished = ren.json(&["--json", "run", "main", "please add the second file"])?;
+    let run = finished["run"]["id"].as_str().ok_or("no task")?.to_owned();
+    let printed = |args: &[&str]| -> Result<String, Box<dyn std::error::Error>> {
+        Ok(String::from_utf8(ren.command(args).output()?.stdout)?)
+    };
+    let told = printed(&["inspect", &run])?;
+    for shown in [
+        "DECISIONS:",
+        "(you asked)",
+        "your words",
+        "PROVED:",
+        "COST:",
+        "+new",
+    ] {
+        assert!(told.contains(shown), "{shown}: {told}");
+    }
+    let plain = printed(&["inspect", &run, "--markdown"])?;
+    for shown in [
+        "## Changed",
+        "`other.txt`",
+        "## Decisions",
+        "put it in ./other.txt",
+        "## Cost",
+    ] {
+        assert!(plain.contains(shown), "{shown}: {plain}");
+    }
+    let folder = ren.work().display().to_string();
+    assert!(
+        !plain.contains("add the second file") && !plain.contains(&folder),
+        "{plain}"
+    );
+    let quoted = printed(&["inspect", &run, "--markdown", "--quotes"])?;
+    assert!(
+        quoted.contains("your words: \"add the second file\""),
+        "{quoted}"
+    );
+    Ok(())
+}

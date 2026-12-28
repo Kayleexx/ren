@@ -23,6 +23,7 @@ mod grammar;
 mod memory;
 mod objective;
 mod output;
+mod receipt;
 mod settings;
 mod tui;
 mod when;
@@ -191,6 +192,18 @@ pub(crate) enum Command {
             help = "Which model call, counting from 1 [default: the latest]"
         )]
         call: Option<u32>,
+        #[arg(
+            long,
+            conflicts_with = "context",
+            help = "Only what was chosen, proved and spent, as Markdown for a pull request"
+        )]
+        markdown: bool,
+        #[arg(
+            long,
+            requires = "markdown",
+            help = "Include the words of yours that choices were based on"
+        )]
+        quotes: bool,
     },
     /// Allow an action an agent asked for
     Approve {

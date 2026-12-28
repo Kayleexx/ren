@@ -10,6 +10,7 @@ mod local;
 mod memory;
 mod model;
 mod objective;
+mod receipt;
 mod request;
 pub mod state;
 mod view;
@@ -49,6 +50,7 @@ pub use objective::{
     Budget, HelperView, ModelSpend, ObjectiveAction, ObjectiveStop, ObjectiveView, Preset,
     RequirementState, RequirementView, Spent, Support,
 };
+pub use receipt::{Basis, Cost, Mark, ProofView, Receipt, ReceiptItem};
 pub use request::{Erased, Request, Response};
 pub use view::{
     ActivityItem, ActivityKind, ActivityView, AgentView, ApprovalKind, ApprovalView, Avatar,

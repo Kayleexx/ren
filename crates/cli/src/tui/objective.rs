@@ -560,7 +560,7 @@ pub(super) fn card(
     lines
 }
 
-pub(super) fn grouped(n: u64) -> String {
+pub(crate) fn grouped(n: u64) -> String {
     match n {
         n if n >= 1_000_000 => format!("{:.1}M", n as f64 / 1e6),
         n if n >= 1_000 => format!("{}k", n / 1_000),

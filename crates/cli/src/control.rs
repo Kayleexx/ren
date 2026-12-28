@@ -4,17 +4,41 @@ use crate::tui::{many, words};
 use crate::{
     client::{ClientError, expect_reply},
     commands::{Context, usage},
-    output,
+    output, receipt,
 };
 use protocol::{
-    AgentName, ApprovalKind, ApprovalView, Decision, DiffView, Holding, KeptView, OperationId,
-    Permission, Request, RunId, RunReport, state::RunState,
+    AgentName, ApprovalKind, ApprovalView, Decision, DiffView, DraftView, Holding, KeptView,
+    OperationId, Permission, Request, RunId, RunReport, state::RunState,
 };
 use runtime::storage::MAX_KEPT;
 
 pub(crate) fn run_id(text: &str) -> Result<RunId, ClientError> {
     text.parse()
         .map_err(|_| usage(format!("`{text}` is not a task id; see `ren work`")))
+}
+
+async fn reviewed(context: &Context, run: RunId) -> Result<DraftView, ClientError> {
+    let reply = context.client.call(Request::Draft { run }).await;
+    Ok(*expect_reply!(reply, Draft)?)
+}
+
+/// The receipt as Markdown, with no path that names your folders.
+pub(crate) async fn exported(
+    context: &Context,
+    run: String,
+    quotes: bool,
+) -> Result<(), ClientError> {
+    let view = reviewed(context, run_id(&run)?).await?;
+    let mut text = receipt::text(&view, quotes, true);
+    let root = context.workspace().await?.root;
+    let home = std::env::var("HOME").unwrap_or_default();
+    for (folder, shown) in [(root.display().to_string(), "."), (home, "~")] {
+        if folder.len() > 1 {
+            text = text.replace(&folder, shown);
+        }
+    }
+    println!("{}", output::clean(text.trim_end()));
+    Ok(())
 }
 
 async fn report(context: &Context, run: RunId) -> Result<RunReport, ClientError> {
@@ -123,9 +147,18 @@ pub(crate) async fn inspect(context: &Context, run: String) -> Result<(), Client
     }
     println!("{}", output::clean(&report.run.ran_line()));
     let id = report.run.id;
-    if report.run.draft == Some(protocol::DraftState::Open) {
-        let reply = context.client.call(Request::Draft { run: id }).await;
-        for file in expect_reply!(reply, Draft)?.files {
+    let view = match report.run.draft {
+        Some(_) => Some(reviewed(context, id).await?),
+        None => None,
+    };
+    if let Some(view) = &view {
+        println!(
+            "{}",
+            output::clean(receipt::text(view, true, false).trim_end())
+        );
+    }
+    if let Some(view) = view.filter(|_| report.run.draft == Some(protocol::DraftState::Open)) {
+        for file in view.files {
             println!("changed {}:", output::visible(&file.path));
             if let Some(why) = file.conflict {
                 println!("  conflict: {why}");

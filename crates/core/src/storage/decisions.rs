@@ -2,10 +2,13 @@ use super::{
     Database, Execution, StorageError, Tx,
     edits::ABOVE,
     execution::{owned, settle_tool},
-    parse_id, recall, trust,
+    parse_id, recall,
+    repair::TOKENS,
+    trust,
 };
-use protocol::{OperationId, RunId};
-use rusqlite::params;
+use crate::check::Ran;
+use protocol::{Basis, Cost, Mark, ModelSettings, OperationId, ReceiptItem, RunId};
+use rusqlite::{Connection, OptionalExtension, params};
 
 const MOST: i64 = 20;
 const LONG: usize = 300;
@@ -28,6 +31,7 @@ pub(crate) struct Named {
 }
 
 pub(crate) struct Proof {
+    pub unkept: Option<String>,
     pub command: String,
     pub code: Option<i32>,
     pub ran_on: String,
@@ -35,7 +39,7 @@ pub(crate) struct Proof {
     pub project_mark: u64,
 }
 
-struct Basis {
+struct Ground {
     name: &'static str,
     quote: Option<String>,
     source: Option<String>,
@@ -55,8 +59,8 @@ fn basis(
     root: &str,
     quote: Option<&str>,
     rule_files: &[(&str, String)],
-) -> Result<Basis, StorageError> {
-    let agent = Basis {
+) -> Result<Ground, StorageError> {
+    let agent = Ground {
         name: "agent",
         quote: None,
         source: None,
@@ -79,7 +83,7 @@ fn basis(
         })?
         .collect::<Result<Vec<_>, _>>()?;
     if let Some((id, _)) = typed.into_iter().find(|(_, input)| says(input, &wanted)) {
-        return Ok(Basis {
+        return Ok(Ground {
             name: "user",
             quote: Some(short(quote)),
             source: Some(id),
@@ -87,14 +91,14 @@ fn basis(
     }
     let saved = recall::rules_for(tx, run)?;
     if let Some((id, _)) = saved.into_iter().find(|(_, text)| says(text, &wanted)) {
-        return Ok(Basis {
+        return Ok(Ground {
             name: "rule",
             quote: None,
             source: Some(id),
         });
     }
     let file = rule_files.iter().find(|(_, text)| says(text, &wanted));
-    Ok(file.map_or(agent, |(name, _)| Basis {
+    Ok(file.map_or(agent, |(name, _)| Ground {
         name: "rule",
         quote: Some(short(quote)),
         source: Some((*name).to_owned()),
@@ -188,6 +192,200 @@ impl Database {
     }
 }
 
+const TREE: &str = "WITH RECURSIVE t (id) AS (
+         SELECT run_id FROM draft_runs
+         WHERE draft_id = (SELECT draft_id FROM draft_runs WHERE run_id = ?1)
+         UNION SELECT r.id FROM runs r JOIN t ON r.parent_run = t.id)";
+
+pub(crate) struct Command {
+    pub command: String,
+    pub passed: bool,
+    pub ran_on: String,
+    pub changed: u32,
+    pub project_mark: String,
+    pub unkept: Option<String>,
+}
+
+pub(crate) struct Recorded {
+    pub items: Vec<ReceiptItem>,
+    pub noted: bool,
+    pub commands: Vec<Command>,
+    pub check: Option<Ran>,
+    pub downloaded: bool,
+    pub helper_failed: bool,
+    pub cost: Cost,
+    pub models: Vec<(ModelSettings, u64, u64)>,
+    pub unreported: bool,
+}
+
+fn noted(connection: &Connection, run: &str) -> Result<Vec<ReceiptItem>, StorageError> {
+    let mut statement = connection.prepare_cached(&format!(
+        "{TREE} SELECT d.operation_id, d.place, d.kind, d.choice, d.alternatives, d.reason,
+             d.unclear, d.basis, d.quote, d.source
+         FROM decisions d JOIN t ON t.id = d.run_id
+         JOIN tool_operations o ON o.id = d.operation_id
+         WHERE o.superseded = 0 ORDER BY d.rowid"
+    ))?;
+    let mut files = connection.prepare_cached(
+        "SELECT path, covers FROM decision_files
+         WHERE operation_id = ?1 AND place = ?2 ORDER BY path",
+    )?;
+    let mut rows = statement.query([run])?;
+    let mut items = Vec::new();
+    while let Some(row) = rows.next()? {
+        let (operation, place): (String, i64) = (row.get(0)?, row.get(1)?);
+        let kind: String = row.get(2)?;
+        let (instead, why): (String, String) = (row.get(4)?, row.get(5)?);
+        let basis = match row.get::<_, String>(7)?.as_str() {
+            "user" => Basis::You,
+            "rule" => Basis::Rule,
+            _ => Basis::Agent,
+        };
+        let quote: Option<String> = row.get(8)?;
+        let source = match (&quote, basis) {
+            (Some(_), Basis::Rule) => row.get(9)?,
+            _ => None,
+        };
+        let mut details = Vec::new();
+        if !instead.is_empty() {
+            details.push(format!("instead of {instead}"));
+        }
+        if !why.is_empty() {
+            details.push(format!("why: {why}"));
+        }
+        let named = files
+            .query_map(params![operation, place], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        for (label, covers) in [("covers", true), ("relied on", false)] {
+            let paths: Vec<&str> = named
+                .iter()
+                .filter(|(_, of)| *of == covers)
+                .map(|(path, _)| path.as_str())
+                .collect();
+            if !paths.is_empty() {
+                details.push(format!("{label}: {}", paths.join(", ")));
+            }
+        }
+        items.push(ReceiptItem {
+            mark: row.get::<_, bool>(6)?.then_some(Mark::Unclear),
+            skipped: kind == "skipped",
+            text: row.get(3)?,
+            details,
+            basis,
+            quote,
+            source,
+        });
+    }
+    Ok(items)
+}
+
+impl Database {
+    pub(crate) fn receipt(&self, run: RunId) -> Result<Recorded, StorageError> {
+        let connection = &self.connection;
+        let run = run.to_string();
+        let items = noted(connection, &run)?;
+        let mut statement = connection.prepare_cached(&format!(
+            "{TREE} SELECT p.command, p.code, p.ran_on, p.changed, p.project_mark, p.unkept
+             FROM proofs p JOIN t ON t.id = p.run_id
+             JOIN tool_operations o ON o.id = p.operation_id
+             WHERE o.superseded = 0 ORDER BY p.rowid"
+        ))?;
+        let mut commands: Vec<Command> = Vec::new();
+        let mut rows = statement.query([&run])?;
+        while let Some(row) = rows.next()? {
+            let command = Command {
+                command: row.get(0)?,
+                passed: row.get::<_, Option<i32>>(1)? == Some(0),
+                ran_on: row.get(2)?,
+                changed: row.get(3)?,
+                project_mark: row.get(4)?,
+                unkept: row.get(5)?,
+            };
+            commands.retain(|earlier| earlier.command != command.command);
+            commands.push(command);
+        }
+        let check: Option<String> = connection
+            .query_row(
+                &format!(
+                    "{TREE} SELECT c.ran_json FROM task_checks c JOIN t ON t.id = c.run_id
+                     WHERE c.place > 0 AND c.view_json IS NOT NULL ORDER BY c.rowid DESC LIMIT 1"
+                ),
+                [&run],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let (downloaded, helper_failed, seconds): (bool, bool, i64) = connection.query_row(
+            &format!(
+                "{TREE} SELECT
+                     EXISTS (SELECT 1 FROM tool_operations o
+                         JOIN tasks k ON k.id = o.task_id JOIN t ON t.id = k.run_id
+                         WHERE o.tool = 'run_command' AND o.superseded = 0
+                             AND o.status = 'succeeded'
+                             AND json_extract(o.arguments_json, '$.packages') IN (1, 'true')
+                             AND NOT EXISTS
+                                 (SELECT 1 FROM approvals a WHERE a.operation_id = o.id)),
+                     EXISTS (SELECT 1 FROM runs r JOIN t ON t.id = r.id
+                         WHERE r.parent_run IS NOT NULL AND r.status = 'failed'),
+                     (SELECT coalesce(sum(max(0, coalesce((SELECT max(m.created_at)
+                             FROM session_messages m WHERE m.run_id = r.id), r.created_at)
+                         - r.created_at)), 0) / 1000
+                         FROM runs r JOIN t ON t.id = r.id WHERE r.parent_run IS NULL)"
+            ),
+            [&run],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        let mut statement = connection.prepare_cached(&format!(
+            "{TREE} SELECT json_extract(r.config_json, '$.model'), count(*),
+                 sum({TOKENS}),
+                 sum(CASE WHEN {TOKENS} = 0
+                     THEN coalesce(json_extract(i.request_json, '$.used'), 0) ELSE 0 END),
+                 sum(coalesce(json_extract(i.response_json, '$.usage.cached_input_tokens'), 0)),
+                 sum(coalesce(json_extract(i.response_json, '$.usage.output_tokens'),
+                     json_extract(i.request_json, '$.rejected.output_tokens'), 0)),
+                 sum({TOKENS} = 0)
+             FROM t JOIN runs r ON r.id = t.id JOIN tasks k ON k.run_id = r.id
+             JOIN attempts a ON a.task_id = k.id
+             JOIN model_invocations i ON i.attempt_id = a.id
+             WHERE i.status IN ('completed', 'failed', 'interrupted') GROUP BY 1"
+        ))?;
+        let mut cost = Cost {
+            seconds: seconds.unsigned_abs(),
+            ..Cost::default()
+        };
+        let mut models = Vec::new();
+        let mut unreported = false;
+        let mut rows = statement.query([&run])?;
+        while let Some(row) = rows.next()? {
+            let number = |at| row.get::<_, i64>(at).map(i64::unsigned_abs);
+            let (calls, tokens, output) = (number(1)?, number(2)?, number(5)?);
+            cost.calls = cost
+                .calls
+                .saturating_add(u32::try_from(calls).unwrap_or(u32::MAX));
+            cost.reported += tokens;
+            cost.estimated += number(3)?;
+            cost.cached += number(4)?;
+            unreported |= number(6)? > 0;
+            if let Some(model) = row.get::<_, Option<String>>(0)? {
+                let model = serde_json::from_str(&model)?;
+                models.push((model, tokens.saturating_sub(output), output));
+            }
+        }
+        Ok(Recorded {
+            noted: !items.is_empty(),
+            items,
+            commands,
+            check: check.map(|json| serde_json::from_str(&json)).transpose()?,
+            downloaded,
+            helper_failed,
+            cost,
+            models,
+            unreported,
+        })
+    }
+}
+
 pub(super) fn prove(
     tx: &Tx<'_>,
     run: RunId,
@@ -196,8 +394,8 @@ pub(super) fn prove(
 ) -> Result<(), StorageError> {
     tx.execute(
         "INSERT INTO proofs
-             (operation_id, run_id, command, code, ran_on, changed, project_mark)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+             (operation_id, run_id, command, code, ran_on, changed, project_mark, unkept)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             operation.to_string(),
             run.to_string(),
@@ -206,6 +404,7 @@ pub(super) fn prove(
             proof.ran_on,
             proof.changed as i64,
             format!("{:016x}", proof.project_mark),
+            proof.unkept,
         ],
     )?;
     Ok(())

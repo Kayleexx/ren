@@ -1,4 +1,4 @@
-use super::*;
+use super::{receipt::Reviewed, *};
 use crate::{
     check::{self, Limits, Place},
     draft::{self, Plan},
@@ -81,6 +81,7 @@ impl Runtime {
             .map(|file| (file.path.clone(), file.content.clone()))
             .collect();
         let reviewed = crate::receipt::draft_hash(&held);
+        let kept = files.clone();
         let mut plan = self.planned(&draft, files).await?;
         if draft.state != DraftState::Open {
             for file in &mut plan.files {
@@ -119,7 +120,7 @@ impl Runtime {
             && plan.conflicts().is_empty()
         {
             let mut ran = self.rechecked(&command, &root, &plan.steps).await;
-            ran.draft = Some(reviewed);
+            ran.draft = Some(reviewed.clone());
             let (result, said) = match (&ran.unrun, ran.passed()) {
                 (Some(why), _) => (
                     CheckResult::NotChecked,
@@ -144,6 +145,19 @@ impl Runtime {
             rerun = Some((view.clone(), ran));
             check = Some(Box::new(view));
         }
+        let receipt = self
+            .receipt(
+                run,
+                Reviewed {
+                    root: &root,
+                    state: draft.state,
+                    files: &kept,
+                    hash: &reviewed,
+                    check: check.as_deref(),
+                    rerun: rerun.as_ref().map(|(_, ran)| ran),
+                },
+            )
+            .await?;
         if draft.state == DraftState::Open {
             let seen = Seen {
                 steps: fingerprint(&plan.steps),
@@ -158,6 +172,7 @@ impl Runtime {
             files: plan.files,
             check,
             output,
+            receipt: Box::new(receipt),
         })
     }
 
