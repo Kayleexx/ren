@@ -187,6 +187,10 @@ impl Attention {
         std::fs::write(data.join(FILE), serde_json::to_vec(&seen)?)
     }
 
+    pub(super) fn only_review(&self, run: RunId) -> bool {
+        matches!(self.pressing().as_slice(), [(_, Needed::Review(held))] if *held == run)
+    }
+
     /// One line for the status row, most urgent first.
     pub(super) fn headline(&self, sep: &str, quiet: bool) -> Option<String> {
         match self.pressing().as_slice() {

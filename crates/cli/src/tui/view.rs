@@ -313,7 +313,13 @@ fn notice(app: &App, theme: &Theme, width: u16) -> Option<Line<'static>> {
         (format!("saving{}", theme.glyphs.ellipsis), theme.muted)
     } else if let Some(notice) = &app.notice {
         (notice.clone(), theme.attention)
-    } else if let Some(headline) = app.attention.headline(theme.glyphs.sep, app.prefs.quiet) {
+    } else if let Some(headline) = app
+        .attention
+        .headline(theme.glyphs.sep, app.prefs.quiet)
+        .filter(|_| {
+            !matches!(&app.overlay, Some(Overlay::Review(open)) if app.attention.only_review(open.run()))
+        })
+    {
         (headline, theme.attention)
     } else {
         // Only advice: the model changes when the user chooses one, never by itself.

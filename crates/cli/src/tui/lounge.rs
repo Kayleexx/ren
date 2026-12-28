@@ -4,7 +4,7 @@ use super::{
     theme::{Figure, Theme, fit, window},
     view,
 };
-use protocol::{AgentView, state::RunState};
+use protocol::{AgentView, DraftState, state::RunState};
 use ratatui::{
     Frame,
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
@@ -77,15 +77,12 @@ fn action(app: &App, agent: &AgentView) -> &'static str {
         "answer"
     } else if app.current_run(&agent.name).is_some() {
         "watch"
-    } else if app
-        .runs
-        .iter()
-        .find(|r| r.agent == agent.name)
-        .is_some_and(|r| r.status == RunState::Completed)
-    {
-        "read the answer"
     } else {
-        "talk"
+        match app.runs.iter().find(|r| r.agent == agent.name) {
+            Some(run) if run.draft == Some(DraftState::Open) => "see the changes",
+            Some(run) if run.status == RunState::Completed => "read the answer",
+            _ => "talk",
+        }
     }
 }
 

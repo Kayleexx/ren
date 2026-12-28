@@ -36,6 +36,12 @@ pub(super) struct Review {
     everything: bool,
 }
 
+impl Review {
+    pub(super) fn run(&self) -> RunId {
+        self.run
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Button {
     Apply,

@@ -278,3 +278,44 @@ fn a_small_screen_keeps_both_serious_items_and_the_cost() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn a_waiting_review_is_not_announced_on_itself_and_home_offers_the_changes() -> TestResult {
+    let mut app = app()?;
+    let mut run = task(0, "main", RunState::Completed)?;
+    run.draft = Some(DraftState::Open);
+    app.runs = vec![run.clone()];
+    answered(&mut app, &["raised it"]);
+    app.attention.apply(Some(protocol::ActivityView {
+        reviews: vec![run.clone()],
+        broken: Vec::new(),
+        cursor: protocol::EventCursor(1),
+        approvals: Vec::new(),
+        stopped: Vec::new(),
+        items: Vec::new(),
+        proposals: 0,
+    }));
+    let home = screen(&app, 80, 24)?;
+    assert!(home.contains("has changes to review"), "{home}");
+    app.home = true;
+    let lounge = screen(&app, 120, 36)?;
+    assert!(lounge.contains("see the changes"), "{lounge}");
+    app.home = false;
+    app.review(run.id);
+    app.update(Msg::Drafted(run.id, Ok(view())));
+    let shown = screen(&app, 80, 24)?;
+    assert!(!shown.contains("has changes to review"), "{shown}");
+    Ok(())
+}
+
+#[test]
+fn help_names_the_bigger_job() -> TestResult {
+    let mut app = app()?;
+    app.overlay = Some(Overlay::Help(0));
+    let shown = screen(&app, 80, 24)?;
+    assert!(
+        shown.contains("/goal") && shown.contains("a bigger job"),
+        "{shown}"
+    );
+    Ok(())
+}

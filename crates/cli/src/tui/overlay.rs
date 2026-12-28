@@ -17,11 +17,12 @@ use ratatui::{
     widgets::{Clear, Paragraph},
 };
 
-const KEYS: [(&str, &str); 25] = [
+const KEYS: [(&str, &str); 26] = [
     ("enter", "send or open"),
     ("alt+enter", "new line (also ctrl+j)"),
     ("@", "mention an agent or attach a file (path#10-40)"),
     ("/  ctrl+k", "actions, shortcuts and search"),
+    ("/goal", "a bigger job: you say yes once and it keeps going"),
     ("ctrl+left", "move by word; shift selects"),
     ("ctrl+w ctrl+u", "delete a word or to the line start"),
     ("ctrl+p ctrl+n", "earlier and later messages you sent"),
