@@ -14,9 +14,9 @@ fn a_command_downloads_through_the_daemon_and_from_nowhere_else() -> TestResult 
         }
     });
     let line = format!(
-        "ask() {{ exec 3<>/dev/tcp/127.0.0.1/3128; \
-         printf 'CONNECT %s HTTP/1.1\\r\\n\\r\\nget\\n' \"$1\" >&3; timeout 5 cat <&3; }}; \
-         ask example.com:443; ask {address}; echo \"proxy=$HTTPS_PROXY\""
+        "bash -c 'ask() {{ exec 3<>/dev/tcp/127.0.0.1/3128; \
+         printf \"CONNECT %s HTTP/1.1\\r\\n\\r\\nget\\n\" \"$1\" >&3; timeout 5 cat <&3; }}; \
+         ask example.com:443; ask {address}; echo \"proxy=$HTTPS_PROXY\"'"
     );
     let asked = |id: &str, command: &str| {
         json!({ "response": { "finish_reason": "tool_calls", "tool_calls": [{ "id": id,

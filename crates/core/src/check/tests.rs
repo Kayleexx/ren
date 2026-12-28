@@ -268,7 +268,7 @@ async fn a_command_is_boxed_the_same_way_and_starts_fast() -> Outcome {
     assert!(fastest < Duration::from_millis(500), "{fastest:?}");
     let prying = format!(
         "cat .env .git/config .npmrc ../private.txt; \
-         (exec 3<>/dev/tcp/127.0.0.1/{port}) && echo CONNECTED; echo end"
+         bash -c 'echo >/dev/tcp/127.0.0.1/{port}' && echo CONNECTED; echo end"
     );
     let pried = run(&prying, quick()).await?;
     assert!(pried.ran.output.ends_with("end\n"), "{pried:?}");
