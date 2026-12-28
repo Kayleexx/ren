@@ -1,5 +1,5 @@
 use crate::tui::{grouped, words};
-use protocol::{Basis, Cost, DraftView, Mark, ProofView, ReceiptItem};
+use protocol::{Basis, CheckResult, Cost, DraftView, Mark, ProofView, ReceiptItem};
 
 pub(crate) fn said_by(basis: Basis) -> &'static str {
     match basis {
@@ -177,7 +177,22 @@ pub(crate) fn text(view: &DraftView, quotes: bool, markdown: bool) -> String {
     }
     text.push_str(&heading("Proved", markdown));
     let proofs = proofs(view);
-    if proofs.is_empty() {
+    let unproved = view.check.as_ref().filter(|check| {
+        check.result == CheckResult::NotChecked
+            && !proofs
+                .iter()
+                .any(|(proof, _)| proof.command == check.command)
+    });
+    if let Some(check) = unproved {
+        let flag = if markdown { "**!**" } else { "!" };
+        text.push_str(&format!("- {flag} {}\n", check.said));
+        if !check.tests_changed.is_empty() {
+            let files = check.tests_changed.join(", ");
+            text.push_str(&format!(
+                "  - read these, they change how it is tested: {files}\n"
+            ));
+        }
+    } else if proofs.is_empty() {
         text.push_str("- nothing: no command or check ran\n");
     }
     for (_, lines) in proofs {

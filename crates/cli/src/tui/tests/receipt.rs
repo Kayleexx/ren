@@ -193,3 +193,24 @@ fn a_task_that_noted_nothing_says_so() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn the_printed_receipt_keeps_a_check_that_proves_nothing() -> TestResult {
+    let mut view = view();
+    view.check = Some(Box::new(CheckView {
+        command: "python3 -m unittest".into(),
+        result: CheckResult::NotChecked,
+        said: "passes as changed, but fails with your old tests".into(),
+        tests_changed: vec!["test_upload.py".into()],
+    }));
+    view.receipt.proofs.remove(0);
+    for markdown in [false, true] {
+        let told = crate::receipt::text(&view, false, markdown);
+        let warned = told
+            .find("passes as changed, but fails with your old tests")
+            .ok_or("the warning is missing")?;
+        assert!(warned < told.find("ruff format").ok_or("proof")?, "{told}");
+        assert!(told.contains("how it is tested: test_upload.py"), "{told}");
+    }
+    Ok(())
+}
