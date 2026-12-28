@@ -2,7 +2,7 @@ use super::{Harness, RunError, output_limit};
 use crate::{
     check::{self, Commanded, Limits, Place},
     model::ToolCall,
-    storage::Execution,
+    storage::{Execution, Finished, Proof},
     tool::{Sandbox, Taken, Took},
 };
 use protocol::{OperationId, ToolStatus, Update};
@@ -35,11 +35,13 @@ impl Harness<'_> {
             .as_str()
             .unwrap_or_default()
             .trim();
+        let mut ran_on = String::new();
         let done = if line.is_empty() {
             Err("name the command to run".to_owned())
         } else {
             let home = std::env::var_os("HOME").map(PathBuf::from);
             let drafted = self.sandbox.layer().all();
+            ran_on = crate::receipt::draft_hash(&drafted);
             let place = Place {
                 project: &execution.config.root,
                 data_dir: self.sandbox.data_dir(),
@@ -58,6 +60,11 @@ impl Harness<'_> {
         };
         self.hub
             .publish(execution.run, Update::Waiting { reason: None });
+        let started = done
+            .as_ref()
+            .ok()
+            .filter(|done| done.ran.unrun.is_none())
+            .and_then(|done| Some((done.ran.code, done.ran.mark?)));
         let (succeeded, output, files) = match done {
             Err(reason) => (false, format!("error: {reason}"), Vec::new()),
             Ok(done) => {
@@ -81,9 +88,23 @@ impl Harness<'_> {
         };
         let output = self.clean(&self.sandbox.shown(&output));
         let call_id = call.id.clone();
+        let proof = started.map(|(code, project_mark)| Proof {
+            command: self.clean(line),
+            code,
+            ran_on,
+            changed: files.len(),
+            project_mark,
+        });
         let made = self
             .read(execution, move |db, e| {
-                db.draft_command(e, operation, &call_id, succeeded, &output, &files)
+                let finished = Finished {
+                    call_id: &call_id,
+                    succeeded,
+                    output: &output,
+                    files: &files,
+                    proof,
+                };
+                db.draft_command(e, operation, finished)
             })
             .await?;
         for (path, content) in made {

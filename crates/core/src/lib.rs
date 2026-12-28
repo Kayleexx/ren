@@ -19,6 +19,7 @@ mod live;
 pub mod model;
 pub mod paths;
 mod quote;
+mod receipt;
 pub mod resource;
 mod scheduler;
 pub mod secret;

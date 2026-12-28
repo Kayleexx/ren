@@ -95,6 +95,10 @@ pub(crate) struct Ran {
     pub failed: Vec<String>,
     pub disturbed: bool,
     pub output: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<u64>,
 }
 
 impl Ran {
@@ -212,6 +216,7 @@ async fn attempt(command: &str, place: Place<'_>, limits: Limits) -> Result<Ran,
     };
     let mut ran = launch(command, &boxed, limits).await?;
     ran.disturbed = survey(&project).await?.mark != before.mark;
+    ran.mark = Some(before.mark);
     Ok(ran)
 }
 
@@ -616,6 +621,8 @@ async fn drive(arguments: Vec<OsString>, scratch: &Path, limits: Limits) -> Resu
         failed: tally.failed,
         disturbed: false,
         output,
+        draft: None,
+        mark: None,
     }))
 }
 

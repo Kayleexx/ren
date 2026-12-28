@@ -46,6 +46,10 @@ fn statements() -> Vec<String> {
          WHERE run_id {gone}"
     ));
     all.push(format!(
+        "UPDATE decisions SET basis = 'agent', quote = NULL, source = NULL
+         WHERE basis = 'user' AND source {gone}"
+    ));
+    all.push(format!(
         "DELETE FROM learned_connections WHERE EXISTS (SELECT 1 FROM session_messages m
              WHERE m.session_id = source_session AND m.seq = source_seq AND m.run_id {gone})"
     ));
@@ -72,6 +76,8 @@ fn statements() -> Vec<String> {
             "auto_redos",
             "task_checks",
             "draft_runs",
+            "decisions",
+            "proofs",
         ]
         .map(|table| format!("DELETE FROM {table} WHERE run_id {gone}")),
     );

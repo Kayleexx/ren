@@ -1,0 +1,214 @@
+use super::*;
+use rusqlite::Connection;
+
+const APP: &str = "one\n";
+
+fn step(id: &str, name: &str, arguments: serde_json::Value) -> serde_json::Value {
+    json!({ "response": { "finish_reason": "tool_calls",
+        "tool_calls": [{ "id": id, "name": name, "arguments": arguments }] } })
+}
+
+fn work(fixture: &Fixture, path: &str) -> PathBuf {
+    fixture.temp.path().join("work").join(path)
+}
+
+fn rows(fixture: &Fixture, sql: &str) -> TestResult<Vec<String>> {
+    let connection = Connection::open(fixture.data().join("ren.db"))?;
+    let mut statement = connection.prepare(sql)?;
+    let columns = statement.column_count();
+    let found = statement
+        .query_map([], |row| {
+            let mut parts = Vec::new();
+            for column in 0..columns {
+                let part: Option<String> = row.get(column)?;
+                parts.push(part.unwrap_or_else(|| "-".to_owned()));
+            }
+            Ok(parts.join("|"))
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(found)
+}
+
+async fn started(script: serde_json::Value) -> TestResult<(Fixture, Client)> {
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    std::fs::write(work(&fixture, "app.txt"), APP)?;
+    std::fs::write(
+        work(&fixture, "AGENTS.md"),
+        "Rules\n- Never add a new dependency here.\n",
+    )?;
+    let client = fixture.start().await?;
+    Ok((fixture, client))
+}
+
+async fn done(client: &Client, task: &str) -> TestResult<RunReport> {
+    let run = client.submit("main", task).await?;
+    let report = client.finished(run).await?;
+    assert_eq!(report.run.status, RunState::Completed, "{report:?}");
+    Ok(report)
+}
+
+#[tokio::test]
+async fn ren_decides_the_basis_and_hashes_only_files_the_task_saw() -> TestResult {
+    let choice = |choice: &str, quote: &str| json!({ "choice": choice, "quote": quote });
+    let noted = json!({ "choices": [
+        { "choice": "retry three times", "why": "asked", "quote": "With three attempts, please!",
+          "files": ["app.txt", "ghost.txt"], "relied_on": ["app.txt", "note.txt"] },
+        choice("made up", "use a fancy backoff curve"),
+        choice("no dependency", "never add a new dependency"),
+        choice("saved", "keep every message short"),
+        choice("fenced", "always log every failure"),
+        choice("tiny", "three"),
+        { "choice": "partial uploads", "skipped": true, "unclear": true,
+          "instead_of": "handle them", "why": "not asked" }
+    ] });
+    let change = json!({ "path": "app.txt", "old": "one", "new": "ONE" });
+    let script = json!([
+        { "role": "tool", "contains": "changed ", "reply": reply("done") },
+        { "role": "tool", "contains": "noted", "reply": step("e1", "edit_file", change) },
+        { "role": "tool", "contains": "one", "reply": step("n1", "note_decision", noted) },
+        { "role": "user", "reply": step("r1", "read_file", json!({ "path": "app.txt" })) }
+    ]);
+    let (fixture, client) = started(script).await?;
+    client
+        .call(Request::Remember {
+            workspace: client.workspace,
+            draft: MemoryDraft {
+                content: "Keep every message short".to_owned(),
+                kind: MemoryKind::Fact,
+                urgency: Urgency::Rule,
+                owner: None,
+                topics: Vec::new(),
+            },
+        })
+        .await?;
+    let task = "retry the upload with three attempts please\n```\nalways log every failure\n```";
+    let run = done(&client, task).await?.run.id;
+    let found = rows(
+        &fixture,
+        "SELECT choice, kind, basis, quote,
+             CASE source WHEN run_id THEN 'task' ELSE
+                 CASE WHEN source IN (SELECT id FROM memories) THEN 'saved' ELSE source END END,
+             CAST(unclear AS TEXT)
+         FROM decisions ORDER BY place",
+    )?;
+    assert_eq!(
+        found,
+        [
+            "retry three times|decided|user|With three attempts, please!|task|0",
+            "made up|decided|agent|-|-|0",
+            "no dependency|decided|rule|never add a new dependency|AGENTS.md|0",
+            "saved|decided|rule|-|saved|0",
+            "fenced|decided|agent|-|-|0",
+            "tiny|decided|agent|-|-|0",
+            "partial uploads|skipped|agent|-|-|1",
+        ]
+    );
+    let files = rows(
+        &fixture,
+        "SELECT path, CAST(covers AS TEXT), CAST(length(hash) AS TEXT) FROM decision_files
+         ORDER BY covers, path",
+    )?;
+    assert_eq!(files, ["app.txt|0|64", "app.txt|1|64"]);
+    let report = client.inspect(run).await?;
+    assert!(report.approvals.is_empty(), "{report:?}");
+    client.call(Request::DeleteTask { run }).await?;
+    let left = "SELECT CAST(count(*) AS TEXT) FROM decisions
+         UNION ALL SELECT CAST(count(*) AS TEXT) FROM decision_files";
+    assert_eq!(rows(&fixture, left)?, ["0", "0"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn words_from_a_helpers_task_are_not_yours_and_deleting_the_source_drops_the_quote()
+-> TestResult {
+    let noted = |quote: &str| {
+        step(
+            "n1",
+            "note_decision",
+            json!({ "choices": [{ "choice": "picked", "quote": quote }] }),
+        )
+    };
+    let script = json!([
+        { "role": "tool", "contains": "noted", "reply": reply("done") },
+        { "role": "user", "contains": "gamma", "reply": noted("use the gamma method here") },
+        { "role": "tool", "contains": "done", "reply": reply("done") },
+        { "role": "user", "contains": "ask the helper",
+          "reply": step("d1", "delegate", json!({ "agent": "sora", "task": "use the gamma method here" })) },
+        { "role": "user", "contains": "say hello", "reply": reply("hello") },
+        { "role": "user", "contains": "follow up", "reply": noted("prefer the small fix") }
+    ]);
+    let (fixture, client) = started(script).await?;
+    client.agent("sora").await?;
+    client.allow_delegation("main").await?;
+    done(&client, "ask the helper").await?;
+    let first = done(&client, "say hello and prefer the small fix").await?;
+    done(&client, "follow up").await?;
+    let sql = "SELECT basis, quote FROM decisions ORDER BY rowid";
+    assert_eq!(
+        rows(&fixture, sql)?,
+        ["agent|-", "user|prefer the small fix"]
+    );
+    client
+        .call(Request::DeleteTask { run: first.run.id })
+        .await?;
+    assert_eq!(rows(&fixture, sql)?, ["agent|-", "agent|-"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_command_proof_names_the_draft_it_started_on() -> TestResult {
+    if !std::path::Path::new("/usr/bin/bwrap").exists()
+        && std::env::var_os("REN_SANDBOX_REQUIRED").is_none()
+    {
+        return Ok(());
+    }
+    let command = |id: &str, line: &str| step(id, "run_command", json!({ "command": line }));
+    let script = json!([
+        { "role": "tool", "contains": "third", "reply": reply("done") },
+        { "role": "tool", "contains": "waiting for review", "reply": command("c3", "echo third") },
+        { "role": "tool", "contains": "first", "reply": command("c2", "echo two >> app.txt") },
+        { "role": "user", "reply": command("c1", "echo first") }
+    ]);
+    let (fixture, client) = started(script).await?;
+    let run = done(&client, "work on it").await?.run.id;
+    let found = rows(
+        &fixture,
+        "SELECT command, CAST(code AS TEXT), CAST(changed AS TEXT),
+             CAST(length(project_mark) > 0 AS TEXT),
+             CASE WHEN ran_on = (SELECT ran_on FROM proofs ORDER BY rowid LIMIT 1)
+                 THEN 'start' ELSE 'later' END
+         FROM proofs ORDER BY rowid",
+    )?;
+    assert_eq!(
+        found,
+        [
+            "echo first|0|0|1|start",
+            "echo two >> app.txt|0|1|1|start",
+            "echo third|0|0|1|later",
+        ]
+    );
+    client.call(Request::DeleteTask { run }).await?;
+    assert_eq!(rows(&fixture, "SELECT command FROM proofs")?, [""; 0]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_agent_that_may_not_edit_is_not_offered_the_note() -> TestResult {
+    let script = json!([
+        { "role": "user", "seen": "note_decision", "reply": reply("offered") },
+        { "role": "user", "reply": reply("not offered") }
+    ]);
+    let (_fixture, client) = started(script).await?;
+    assert_eq!(
+        done(&client, "hello").await?.run.result.as_deref(),
+        Some("offered")
+    );
+    client
+        .permit("main", "edit_files", Permission::Deny)
+        .await?;
+    assert_eq!(
+        done(&client, "hello again").await?.run.result.as_deref(),
+        Some("not offered")
+    );
+    Ok(())
+}

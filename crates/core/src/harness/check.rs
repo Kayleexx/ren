@@ -26,6 +26,7 @@ impl Harness<'_> {
         status(Some(why.to_owned()));
         let home = std::env::var_os("HOME").map(PathBuf::from);
         let mut drafted = self.sandbox.layer().all();
+        let reviewed = crate::receipt::draft_hash(&drafted);
         drafted.retain(|(path, _)| !overrides.iter().any(|(over, _)| over == path));
         drafted.extend_from_slice(overrides);
         let place = Place {
@@ -40,6 +41,7 @@ impl Harness<'_> {
         };
         let mut ran = check::run(command, place, limits).await;
         ran.output = self.clean(&self.sandbox.shown(&ran.output));
+        ran.draft = Some(reviewed);
         status(None);
         ran
     }

@@ -79,6 +79,14 @@ fn typed(text: &str) -> String {
     kept
 }
 
+pub(super) fn plain(text: &str) -> String {
+    let said: Vec<String> = words(&typed(text))
+        .into_iter()
+        .map(|word| word.text)
+        .collect();
+    format!(" {} ", said.join(" "))
+}
+
 fn sentences(text: &str) -> Vec<&str> {
     let mut found = Vec::new();
     let mut start = 0;

@@ -44,6 +44,7 @@ mod outages;
 mod outgoing;
 mod permissions;
 mod planted;
+mod receipt;
 mod replies;
 mod stalls;
 mod together;

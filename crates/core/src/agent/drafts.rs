@@ -76,6 +76,11 @@ impl Runtime {
             .ok_or_else(|| refuse(ErrorKind::NotFound, "this task changed no files"))?;
         let root = draft.root.clone();
         let large = draft::large(&files);
+        let held: Vec<_> = files
+            .iter()
+            .map(|file| (file.path.clone(), file.content.clone()))
+            .collect();
+        let reviewed = crate::receipt::draft_hash(&held);
         let mut plan = self.planned(&draft, files).await?;
         if draft.state != DraftState::Open {
             for file in &mut plan.files {
@@ -113,7 +118,8 @@ impl Runtime {
             && merged
             && plan.conflicts().is_empty()
         {
-            let ran = self.rechecked(&command, &root, &plan.steps).await;
+            let mut ran = self.rechecked(&command, &root, &plan.steps).await;
+            ran.draft = Some(reviewed);
             let (result, said) = match (&ran.unrun, ran.passed()) {
                 (Some(why), _) => (
                     CheckResult::NotChecked,

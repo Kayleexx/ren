@@ -1,5 +1,7 @@
 use super::{
-    Database, Execution, RunConfig, StorageError, Tx, edits,
+    Database, Execution, RunConfig, StorageError, Tx,
+    decisions::{self, Proof},
+    edits,
     execution::{owned, settle_tool},
     objective::PARTS_LEFT,
     parse_id,
@@ -20,6 +22,14 @@ pub struct Drafted {
     pub put: Option<Vec<u8>>,
     pub step: Option<String>,
     pub from: Option<String>,
+}
+
+pub(crate) struct Finished<'a> {
+    pub call_id: &'a str,
+    pub succeeded: bool,
+    pub output: &'a str,
+    pub files: &'a [Taken],
+    pub proof: Option<Proof>,
 }
 
 #[derive(Clone, Debug)]
@@ -164,13 +174,20 @@ impl Database {
         &mut self,
         execution: &Execution,
         operation: OperationId,
-        call_id: &str,
-        succeeded: bool,
-        output: &str,
-        files: &[Taken],
+        finished: Finished<'_>,
     ) -> Result<Overrides, StorageError> {
+        let Finished {
+            call_id,
+            succeeded,
+            output,
+            files,
+            proof,
+        } = finished;
         self.write(|tx| {
             owned(tx, execution)?;
+            if let Some(proof) = &proof {
+                decisions::prove(tx, execution.run, operation, proof)?;
+            }
             let mut said = output.to_owned();
             let mut kept = Vec::new();
             if !files.is_empty() {

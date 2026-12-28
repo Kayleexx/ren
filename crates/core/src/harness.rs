@@ -109,6 +109,7 @@ pub(crate) struct Harness<'a> {
 
 mod check;
 mod command;
+mod decisions;
 mod edits;
 mod model_call;
 mod objectives;
@@ -321,6 +322,11 @@ impl Harness<'_> {
             Some(Some(Tool::RunCommand)) => {
                 for (operation, call) in ready {
                     self.command(execution, operation, &call).await?;
+                }
+            }
+            Some(Some(Tool::NoteDecision)) => {
+                for (operation, call) in ready {
+                    self.note(execution, operation, &call).await?;
                 }
             }
             Some(Some(Tool::Delegate)) => {
@@ -882,6 +888,7 @@ fn independent(pending: &Pending) -> bool {
                     | Tool::Remember
                     | Tool::Progress
                     | Tool::StopHelper
+                    | Tool::NoteDecision
                     | Tool::EditFile
                     | Tool::CreateFile
                     | Tool::RemoveFile

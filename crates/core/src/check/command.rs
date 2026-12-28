@@ -41,7 +41,8 @@ pub(crate) async fn command(
         return Err("running commands needs bubblewrap 0.11 or newer".to_owned());
     }
     let scratch = Scratch::new(&data)?;
-    let secrets = survey(&project).await?.secrets;
+    let found = survey(&project).await?;
+    let secrets = found.secrets;
     let under = scratch.0.join("draft");
     lay(&under, &project, place.overrides)
         .map_err(|_| "the draft could not be set up".to_owned())?;
@@ -62,7 +63,8 @@ pub(crate) async fn command(
         ),
         None => None,
     };
-    let ran = launch(line, &boxed, limits).await?;
+    let mut ran = launch(line, &boxed, limits).await?;
+    ran.mark = Some(found.mark);
     if ran.unrun.is_some() || ran.code.is_none() {
         return Ok(Commanded {
             ran,

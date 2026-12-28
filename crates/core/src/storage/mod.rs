@@ -12,6 +12,7 @@ mod claim;
 mod continuation;
 #[cfg(debug_assertions)]
 mod crash;
+mod decisions;
 mod delegate;
 mod delete;
 mod draft;
@@ -37,6 +38,8 @@ mod progress;
 mod recall;
 mod redo;
 pub(crate) use check::Due;
+pub(crate) use decisions::{Choice, Named, Proof};
+pub(crate) use draft::Finished;
 pub use draft::{Draft, DraftStep, Drafted};
 pub use redo::Redo;
 mod repair;

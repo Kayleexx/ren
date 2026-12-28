@@ -58,6 +58,7 @@ pub enum Tool {
     SharedMemory,
     Progress,
     StopHelper,
+    NoteDecision,
     WebSearch,
     WebFetch,
     EditFile,
@@ -94,6 +95,7 @@ impl Tool {
             Self::SharedMemory => "shared_memory",
             Self::Progress => "progress",
             Self::StopHelper => "stop_helper",
+            Self::NoteDecision => "note_decision",
             Self::WebSearch => "web_search",
             Self::WebFetch => "web_fetch",
             Self::EditFile => "edit_file",
@@ -117,7 +119,11 @@ impl Tool {
             | Self::RunCommand
             | Self::InstallPackages => Effect::ReadOnly,
             Self::Calculate | Self::Sha256 => Effect::Pure,
-            Self::Delegate | Self::Remember | Self::Progress | Self::StopHelper => Effect::Internal,
+            Self::Delegate
+            | Self::Remember
+            | Self::Progress
+            | Self::StopHelper
+            | Self::NoteDecision => Effect::Internal,
             Self::EditFile | Self::CreateFile | Self::RemoveFile | Self::EditFiles => {
                 Effect::External
             }
@@ -231,6 +237,21 @@ impl Tool {
                 json!({ "path": path, "to": path }),
                 json!(["path"]),
             ),
+            Self::NoteDecision => (
+                "Note choices you made for the user and things you left out.",
+                json!({ "choices": { "type": "array", "items": { "type": "object", "properties": {
+                        "choice": { "type": "string" },
+                        "skipped": { "type": "boolean" },
+                        "instead_of": { "type": "string" },
+                        "why": { "type": "string" },
+                        "files": { "type": "array", "items": { "type": "string" } },
+                        "relied_on": { "type": "array", "items": { "type": "string" } },
+                        "unclear": { "type": "boolean" },
+                        "quote": { "type": "string",
+                                   "description": "exact words of the user or a project rule asking for it" } },
+                    "required": ["choice"] } } }),
+                json!(["choices"]),
+            ),
             Self::Progress => (
                 "Record requirements, several at once; mark each done with evidence, or blocked or \
                  dropped with why. Notes outlast old results.",
@@ -266,6 +287,8 @@ impl Tool {
 
     pub const OBJECTIVE: [Self; 2] = [Self::Progress, Self::StopHelper];
 
+    pub const NOTE: [Self; 1] = [Self::NoteDecision];
+
     pub const WEB: [Self; 2] = [Self::WebSearch, Self::WebFetch];
 
     pub const EDIT: [Self; 3] = [Self::EditFile, Self::CreateFile, Self::RemoveFile];
@@ -280,6 +303,7 @@ impl Tool {
         Self::ALL
             .into_iter()
             .chain(Self::OBJECTIVE)
+            .chain(Self::NOTE)
             .chain(Self::WEB)
             .chain(Self::EDIT)
             .chain(Self::RUN)
@@ -474,6 +498,7 @@ pub fn execute(sandbox: &Sandbox, call: &ToolCall, limit: usize) -> Result<Strin
         | Tool::SharedMemory
         | Tool::Progress
         | Tool::StopHelper
+        | Tool::NoteDecision
         | Tool::WebSearch
         | Tool::WebFetch
         | Tool::EditFile

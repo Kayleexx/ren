@@ -256,6 +256,19 @@ fn depend_on(
     Ok(())
 }
 
+pub(super) fn rules_for(tx: &Tx<'_>, run: RunId) -> Result<Vec<(String, String)>, StorageError> {
+    let parts = Query {
+        from: "memories m",
+        condition: "m.urgency = 'rule'",
+        order: "m.updated_at, m.id",
+    };
+    let found = query(tx, &reader(tx, run)?, &parts, "", usize::MAX)?;
+    Ok(found
+        .into_iter()
+        .map(|found| (found.recalled.id.to_string(), found.recalled.text))
+        .collect())
+}
+
 fn current_notes(
     tx: &Tx<'_>,
     reader: &Reader,

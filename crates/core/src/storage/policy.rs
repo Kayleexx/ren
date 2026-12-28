@@ -296,6 +296,7 @@ impl Database {
             if permission_of(&self.connection, &agent, Tool::EditFiles.name())? != Permission::Deny
             {
                 tools.extend(Tool::EDIT);
+                tools.extend(Tool::NOTE);
             }
         }
         if self.connection.query_row(
