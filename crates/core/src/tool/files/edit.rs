@@ -11,7 +11,10 @@ use std::{
     fmt::Write as _,
     fs::File,
     io::{Read, Write as _},
-    os::unix::fs::{MetadataExt, PermissionsExt},
+    os::{
+        fd::AsRawFd,
+        unix::fs::{MetadataExt, PermissionsExt},
+    },
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
 };
@@ -662,6 +665,11 @@ impl Sandbox {
         Ok(())
     }
 
+    pub(crate) fn open_elsewhere(&self, path: &str) -> bool {
+        self.place(path, false)
+            .is_ok_and(|place| place.held(&place.name))
+    }
+
     pub(crate) fn holds(&self, path: &str, hash: &str) -> bool {
         let found = self
             .target(path)
@@ -738,7 +746,9 @@ impl Sandbox {
         };
         if now == after {
             return match spare {
-                Some(kept) if before.is_some_and(|before| before != kept) => {
+                Some(kept)
+                    if before.is_some_and(|before| before != kept || place.held(temporary)) =>
+                {
                     let flags = if now.is_some() {
                         RenameFlags::EXCHANGE
                     } else {
@@ -768,6 +778,21 @@ const GONE: &str = "it is no longer there";
 pub(crate) const CHANGED_SINCE: &str = "it was changed after Ren edited it";
 pub(crate) const CHANGED: &str = "the file changed after you read it; read it again";
 const NETWORK: &str = "files on a network folder are not edited";
+pub(crate) const OPEN: &str = "another program has it open for writing";
+const AFTER: &str = "another program changed it just after Ren wrote it";
+const F_SETSIG: libc::c_int = 10;
+
+#[allow(unsafe_code)]
+fn open_for_writing(file: &File) -> bool {
+    let fcntl = |command: libc::c_int, argument: libc::c_int| unsafe {
+        libc::fcntl(file.as_raw_fd(), command, argument)
+    };
+    if fcntl(F_SETSIG, libc::SIGURG) != 0 || fcntl(libc::F_SETLEASE, libc::F_RDLCK) != 0 {
+        return std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock;
+    }
+    fcntl(libc::F_SETLEASE, libc::F_UNLCK);
+    false
+}
 
 #[cfg(debug_assertions)]
 fn crash(moment: &str) {
@@ -859,6 +884,28 @@ impl Place {
         }))
     }
 
+    fn held(&self, name: &str) -> bool {
+        let opened = openat(
+            &self.parent,
+            name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        );
+        match opened {
+            Ok(file) => open_for_writing(&File::from(file)),
+            Err(error) => error == Errno::WOULDBLOCK,
+        }
+    }
+
+    fn reread(&self, becomes: Option<&[u8]>) -> Written {
+        let lost = becomes
+            .is_some_and(|put| !matches!(self.read(&self.name), Ok(Some(now)) if now.bytes == put));
+        match lost {
+            true => Written::Left(AFTER.to_owned()),
+            false => Written::Done,
+        }
+    }
+
     fn rename(&self, from: &str, to: &str, flags: RenameFlags) -> Result<(), String> {
         renameat_with(&self.parent, from, &self.parent, to, flags).map_err(
             |error| match error {
@@ -901,6 +948,9 @@ impl Place {
         becomes: Option<&[u8]>,
         temporary: &str,
     ) -> Result<Written, String> {
+        if was.is_some() && self.held(&self.name) {
+            return Ok(Written::Left(OPEN.to_owned()));
+        }
         if let Some(bytes) = becomes {
             self.fill(temporary, bytes, was)?;
         }
@@ -908,7 +958,7 @@ impl Place {
         crash("filled");
         let (Some(was), name) = (was, self.name.as_str()) else {
             return match self.rename(temporary, &self.name, RenameFlags::NOREPLACE) {
-                Ok(()) => Ok(Written::Done),
+                Ok(()) => Ok(self.reread(becomes)),
                 Err(error) => {
                     self.remove(temporary)?;
                     Err(error)
@@ -927,22 +977,40 @@ impl Place {
         }
         #[cfg(debug_assertions)]
         crash("swapped");
-        let same = self
-            .read(temporary)
-            .is_ok_and(|taken| taken.is_some_and(|taken| taken.bytes == was.bytes));
+        self.confirm(was, becomes, temporary)
+    }
+
+    fn confirm(
+        &self,
+        was: &Found,
+        becomes: Option<&[u8]>,
+        temporary: &str,
+    ) -> Result<Written, String> {
+        let name = self.name.as_str();
+        let flags = match becomes {
+            Some(_) => RenameFlags::EXCHANGE,
+            None => RenameFlags::NOREPLACE,
+        };
+        let held = self.held(temporary);
+        let same = !held
+            && self
+                .read(temporary)
+                .is_ok_and(|taken| taken.is_some_and(|taken| taken.bytes == was.bytes));
         if same {
             self.remove(temporary)?;
             #[cfg(debug_assertions)]
             crash("cleared");
-            return Ok(Written::Done);
+            return Ok(self.reread(becomes));
         }
         self.rename(temporary, name, flags)?;
         if becomes.is_some() {
             self.remove(temporary)?;
         }
-        Ok(Written::Left(
-            "it was changed at the same moment".to_owned(),
-        ))
+        let why = match held {
+            true => OPEN,
+            false => "it was changed at the same moment",
+        };
+        Ok(Written::Left(why.to_owned()))
     }
 }
 

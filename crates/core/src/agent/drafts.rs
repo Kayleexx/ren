@@ -185,6 +185,12 @@ impl Runtime {
             ));
         }
         let plan = self.planned(&draft, files).await?;
+        if !keep_mine && !plan.busy.is_empty() {
+            return Ok(UndoView {
+                undone: Vec::new(),
+                left: plan.busy,
+            });
+        }
         let conflicts = plan.conflicts();
         let differs = plan
             .files

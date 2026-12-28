@@ -238,6 +238,91 @@ fn a_change_that_slips_in_at_the_swap_is_put_back() -> Outcome {
     Ok(())
 }
 
+fn writer(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new().append(true).open(path)
+}
+
+#[test]
+fn a_file_a_program_has_open_for_writing_is_left_alone() -> Outcome {
+    let project = Project::new()?;
+    let file = project.at(FILE);
+    std::fs::write(&file, "one\n")?;
+    let staged = project.sandbox.stage_edit(FILE, "one", "two")?;
+    let held = writer(&file)?;
+    let done = project.sandbox.write(&staged.change, SPARE)?;
+    assert!(
+        matches!(&done, Written::Left(why) if why.contains("open for writing")),
+        "{done:?}"
+    );
+    let gone = project.sandbox.transfer(FILE, Some(b"one\n"), None, SPARE);
+    assert!(gone.is_err_and(|why| why.contains("open for writing")));
+    assert_eq!(std::fs::read_to_string(&file)?, "one\n");
+    assert!(!project.spare().exists());
+    drop(held);
+    let reader = std::fs::File::open(&file)?;
+    assert_eq!(project.sandbox.write(&staged.change, SPARE)?, Written::Done);
+    assert_eq!(std::fs::read_to_string(&file)?, "two\n");
+    drop(reader);
+    let held = writer(&file)?;
+    assert!(matches!(
+        project.sandbox.undo(&staged.change, SPARE)?,
+        Written::Left(_)
+    ));
+    assert_eq!(std::fs::read_to_string(&file)?, "two\n");
+    drop(held);
+    assert_eq!(project.sandbox.undo(&staged.change, SPARE)?, Written::Done);
+    Ok(())
+}
+
+#[test]
+fn a_program_that_still_holds_the_old_file_after_the_swap_keeps_it() -> Outcome {
+    let project = Project::new()?;
+    let (file, spare) = (project.at(FILE), project.spare());
+    std::fs::write(&file, "two\n")?;
+    std::fs::write(&spare, "one\n")?;
+    let held = writer(&spare)?;
+    let place = project.sandbox.place(FILE, false)?;
+    let was = place.read(SPARE)?.ok_or("missing")?;
+    let done = place.confirm(&was, Some(b"two\n"), SPARE)?;
+    assert!(
+        matches!(&done, Written::Left(why) if why.contains("open for writing")),
+        "{done:?}"
+    );
+    assert_eq!(std::fs::read_to_string(&file)?, "one\n");
+    assert!(!spare.exists());
+    std::fs::write(&file, "two\n")?;
+    std::fs::write(&spare, "one\n")?;
+    let late = writer(&spare)?;
+    let found = project.sandbox.standing(
+        FILE,
+        Some(&digest(b"one\n")),
+        Some(&digest(b"two\n")),
+        SPARE,
+    )?;
+    assert_eq!(found, Standing::Changed);
+    assert_eq!(std::fs::read_to_string(&file)?, "one\n");
+    drop((held, late));
+    Ok(())
+}
+
+#[test]
+fn what_was_written_is_read_back() -> Outcome {
+    let project = Project::new()?;
+    let (file, spare) = (project.at(FILE), project.spare());
+    std::fs::write(&file, "theirs\n")?;
+    std::fs::write(&spare, "one\n")?;
+    let place = project.sandbox.place(FILE, false)?;
+    let was = place.read(SPARE)?.ok_or("missing")?;
+    let done = place.confirm(&was, Some(b"two\n"), SPARE)?;
+    assert!(
+        matches!(&done, Written::Left(why) if why.contains("just after")),
+        "{done:?}"
+    );
+    assert_eq!(std::fs::read_to_string(&file)?, "theirs\n");
+    assert!(!spare.exists());
+    Ok(())
+}
+
 #[test]
 fn after_a_crash_the_files_themselves_say_what_happened() -> Outcome {
     let project = Project::new()?;

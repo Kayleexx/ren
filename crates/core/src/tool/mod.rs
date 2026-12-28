@@ -7,8 +7,8 @@ mod files;
 pub(crate) use files::{GENERATED, Overrides, hidden, holds_secrets};
 
 pub(crate) use files::{
-    Allowed, CHANGED, CHANGED_SINCE, MAX_REFERENCES, MISSING, Place, Standing, Taken, Took, digest,
-    full, outside, place_of, temporary,
+    Allowed, CHANGED, CHANGED_SINCE, MAX_REFERENCES, MISSING, OPEN, Place, Standing, Taken, Took,
+    digest, full, outside, place_of, temporary,
 };
 pub use files::{Change, Reference, Sandbox, Staged, holds_key, references};
 

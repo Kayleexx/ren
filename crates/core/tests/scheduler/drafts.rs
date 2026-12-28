@@ -594,3 +594,41 @@ async fn a_file_you_changed_is_not_deleted_on_the_strength_of_an_old_read() -> T
     assert_eq!(project.text()?, mine, "{report:?}");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_file_another_program_is_writing_holds_the_whole_apply_and_undo() -> TestResult {
+    let script = json!([
+        { "role": "tool", "contains": "changed other.txt", "reply": reply("done") },
+        { "role": "tool", "contains": "changed app.txt",
+          "reply": step("e2", "create_file", json!({ "path": "other.txt", "content": "new\n" })) },
+        { "role": "tool", "reply": step("e1", "edit_file",
+          json!({ "path": "app.txt", "old": "one", "new": "ONE" })) },
+        { "role": "user", "reply": step("r1", "read_file", json!({ "path": "app.txt" })) }
+    ]);
+    let project = Project::new(script).await?;
+    let other = project.fixture.temp.path().join("work/other.txt");
+    let app = project.fixture.temp.path().join("work/app.txt");
+    let run = project.done().await?.run.id;
+    let held = std::fs::OpenOptions::new().append(true).open(&app)?;
+    let refused = project.moved(apply(run)).await?;
+    assert!(refused.undone.is_empty(), "{refused:?}");
+    assert!(
+        refused.left[0].why.contains("open for writing"),
+        "{refused:?}"
+    );
+    assert_eq!(project.text()?, APP);
+    assert!(!other.exists(), "nothing is written while one file is held");
+    drop(held);
+    let applied = project.moved(apply(run)).await?;
+    assert_eq!(applied.undone, ["app.txt", "other.txt"], "{applied:?}");
+
+    let held = std::fs::OpenOptions::new().append(true).open(&app)?;
+    let kept = project.moved(Request::Undo { run }).await?;
+    assert!(kept.left[0].why.contains("open for writing"), "{kept:?}");
+    assert_eq!(project.text()?, APP.replace("one", "ONE"));
+    drop(held);
+    let undone = project.moved(Request::Undo { run }).await?;
+    assert_eq!(undone.undone, ["app.txt"], "{undone:?}");
+    assert_eq!(project.text()?, APP);
+    Ok(())
+}

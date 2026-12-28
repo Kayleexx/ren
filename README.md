@@ -78,7 +78,7 @@ Unless you allow it (below, or a goal), a task does not write into your files: i
 
 Nothing is chosen for you. `←` `→` picks, `enter` confirms, `esc` decides later.
 
-If you changed the same file meanwhile, both changes are kept when they are on different lines, and the tests run again on the result. If you both changed the same line, pick **Let the agent redo it** or **Keep mine**. If you change a file after opening the review, Ren asks you to look again.
+If you changed the same file meanwhile, both changes are kept when they are on different lines, and the tests run again on the result. If you both changed the same line, pick **Let the agent redo it** or **Keep mine**. If you change a file after opening the review, Ren asks you to look again. If another program has a file open for writing, nothing is written; close it and apply again.
 
 **Helpers** work in the same draft, without separate copies of your project. An agent that edits something another changed since it read it is told so and reads it again. The review says when one agent replaced or deleted what another wrote, or when a helper did not finish. **never** for editing files, running commands or downloading packages also binds the helpers that agent asks.
 

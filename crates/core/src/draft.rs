@@ -1,6 +1,6 @@
 use crate::{
     storage::{Draft, DraftStep, Drafted, StorageError, Store},
-    tool::{Sandbox, Standing, temporary},
+    tool::{OPEN, Sandbox, Standing, temporary},
 };
 use protocol::{DraftFile, DraftState, FileChange, LeftView, RunId, UndoView};
 use std::{collections::BTreeSet, path::Path};
@@ -21,6 +21,7 @@ pub(crate) fn large(files: &[Drafted]) -> bool {
 pub(crate) struct Plan {
     pub files: Vec<DraftFile>,
     pub steps: Vec<DraftStep>,
+    pub busy: Vec<LeftView>,
 }
 
 impl Plan {
@@ -41,6 +42,7 @@ pub(crate) fn plan(sandbox: &Sandbox, files: &[Drafted]) -> Plan {
     let mut plan = Plan {
         files: Vec::new(),
         steps: Vec::new(),
+        busy: Vec::new(),
     };
     for file in files {
         if file.base == file.content {
@@ -66,6 +68,12 @@ pub(crate) fn plan(sandbox: &Sandbox, files: &[Drafted]) -> Plan {
             Ok(disk) => match becomes(file, disk.as_deref()) {
                 Ok((put, merged)) => {
                     shown.merged = merged;
+                    if disk.is_some() && sandbox.open_elsewhere(&file.path) {
+                        plan.busy.push(LeftView {
+                            path: file.path.clone(),
+                            why: format!("{OPEN}; close it and apply again"),
+                        });
+                    }
                     plan.steps.push(DraftStep {
                         path: file.path.clone(),
                         was: disk,
@@ -217,10 +225,11 @@ pub(crate) async fn settle(
         let planned = tokio::task::spawn_blocking(move || plan(&sandbox, &files))
             .await
             .map_err(|_| StorageError::Closed)?;
-        if planned
-            .files
-            .iter()
-            .all(|file| file.conflict.is_none() && !file.merged)
+        if planned.busy.is_empty()
+            && planned
+                .files
+                .iter()
+                .all(|file| file.conflict.is_none() && !file.merged)
         {
             let (id, steps) = (draft.id.clone(), planned.steps);
             if store.call(move |db| db.journal(&id, false, &steps)).await? {
@@ -276,7 +285,7 @@ pub(crate) async fn carry(
                     .await?;
                 match done {
                     Ok(()) => view.undone.push(path),
-                    Err(_) if undoing => view.left.push(LeftView {
+                    Err(why) if undoing && why != OPEN => view.left.push(LeftView {
                         path,
                         why: crate::tool::CHANGED_SINCE.to_owned(),
                     }),
