@@ -264,21 +264,13 @@ impl Database {
         )?;
         let delegates = self.delegates(execution)?;
         let mut tools = Vec::new();
-        let remembers: bool = self.connection.query_row(
-            "SELECT EXISTS (SELECT 1 FROM memories m
-                 WHERE m.workspace_id = (SELECT workspace_id FROM agents WHERE id = ?1)
-                     AND (m.agent_id IS NULL OR m.agent_id = ?1) AND m.status = 'current')",
-            [&agent],
-            |row| row.get(0),
-        )?;
         let searches = self.web_search_service()?.is_some();
-        let linked = searches || !self.asked_links(execution.run)?.is_empty();
+        let linked = searches || self.linked(execution.session)?;
         for tool in Tool::ALL.into_iter().chain(Tool::WEB) {
             let usable = match tool {
                 Tool::WebSearch => searches,
                 Tool::WebFetch => linked,
                 Tool::Delegate => !delegates.is_empty(),
-                Tool::RecallMemory => remembers,
                 // A permission only; there is nothing for a model to call.
                 Tool::SharedMemory => false,
                 _ => true,

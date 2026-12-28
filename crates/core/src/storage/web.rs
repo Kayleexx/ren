@@ -3,7 +3,7 @@ use crate::{
     guard::{self, Outgoing},
     web,
 };
-use protocol::RunId;
+use protocol::{RunId, SessionId};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashSet;
 
@@ -60,6 +60,19 @@ impl Database {
 
     pub(crate) fn asked_links(&self, run: RunId) -> Result<Vec<String>, StorageError> {
         asked_links(&self.connection, run)
+    }
+
+    pub(crate) fn linked(&self, session: SessionId) -> Result<bool, StorageError> {
+        let mut asked = self.connection.prepare_cached(
+            "SELECT input FROM runs WHERE session_id = ?1 AND parent_run IS NULL",
+        )?;
+        let mut rows = asked.query([session.to_string()])?;
+        while let Some(row) = rows.next()? {
+            if web::typed_links(&row.get::<_, String>(0)?).next().is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub(crate) fn browsed(&self, run: RunId) -> Result<Browsed, StorageError> {

@@ -607,3 +607,28 @@ fn a_goal_still_starts_over_for_a_used_note_or_a_late_rule() -> Outcome {
     }
     Ok(())
 }
+
+#[test]
+fn a_conversation_is_offered_the_same_tools_before_and_after_it_has_memory() -> Outcome {
+    let (_temp, _lock, mut db, workspace) = super::configured()?;
+    let offered = |db: &mut Db, asked: &str, id: u128| -> Outcome<Vec<Tool>> {
+        let asked = TaskText::try_from(asked.to_owned())?;
+        let (run, _) = db.submit(workspace, &AgentName::main(), &asked, request(id))?;
+        let execution = db.claim(run)?.ok_or("not claimed")?;
+        let tools = db.offered(&execution)?.0;
+        db.cancel(run)?;
+        Ok(tools)
+    };
+    let first = offered(&mut db, "summarise https://example.com/notes", 1)?;
+    note(
+        &mut db,
+        workspace,
+        "we ship on Fridays",
+        Urgency::Knowledge,
+        2,
+    )?;
+    let second = offered(&mut db, "and the next step?", 3)?;
+    assert_eq!(first, second);
+    assert!(first.contains(&Tool::RecallMemory) && first.contains(&Tool::WebFetch));
+    Ok(())
+}
