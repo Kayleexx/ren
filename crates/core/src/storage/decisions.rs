@@ -1,5 +1,5 @@
 use super::{
-    Database, Execution, StorageError, Tx,
+    Database, Drafted, Execution, StorageError, Tx,
     edits::ABOVE,
     execution::{owned, settle_tool},
     parse_id, recall,
@@ -38,6 +38,12 @@ pub(crate) struct Proof {
     pub changed: usize,
     pub project_mark: u64,
     pub unlimited: bool,
+}
+
+pub(crate) struct Closing {
+    pub request: String,
+    pub files: Vec<Drafted>,
+    pub noted: Vec<String>,
 }
 
 struct Ground {
@@ -122,15 +128,27 @@ impl Database {
                 [execution.run.to_string()],
                 |row| row.get(0),
             )?;
-            let held: i64 = tx.query_row(
-                "WITH RECURSIVE tree (id) AS (SELECT ?1
-                     UNION ALL SELECT r.id FROM runs r JOIN tree t ON r.parent_run = t.id)
-                 SELECT count(*) FROM decisions d JOIN tree t ON t.id = d.run_id",
-                [&root],
-                |row| row.get(0),
-            )?;
-            let room = usize::try_from(MOST - held).unwrap_or(0);
-            for (place, choice) in choices.iter().take(room).enumerate() {
+            let mut held = tx
+                .prepare_cached(
+                    "WITH RECURSIVE tree (id) AS (SELECT ?1
+                         UNION ALL SELECT r.id FROM runs r JOIN tree t ON r.parent_run = t.id)
+                     SELECT d.choice FROM decisions d JOIN tree t ON t.id = d.run_id",
+                )?
+                .query_map([&root], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            let room = usize::try_from(MOST)
+                .unwrap_or(0)
+                .saturating_sub(held.len());
+            let new: Vec<&Choice> = choices
+                .iter()
+                .filter(|choice| {
+                    let text = short(&choice.choice);
+                    let repeated = held.iter().any(|one| one.eq_ignore_ascii_case(&text));
+                    held.push(text);
+                    !repeated
+                })
+                .collect();
+            for (place, choice) in new.iter().take(room).enumerate() {
                 let basis = basis(
                     tx,
                     execution.run,
@@ -171,14 +189,48 @@ impl Database {
                     )?;
                 }
             }
-            let noted = choices.len().min(room);
+            let noted = new.len().min(room);
             let said = match noted {
+                0 if new.is_empty() => "already noted; carry on".to_owned(),
                 0 => "error: enough choices are noted for this task; carry on".to_owned(),
                 _ => format!("noted {noted}"),
             };
-            settle_tool(tx, execution, operation, call_id, noted > 0, &said)?;
-            Ok(noted > 0)
+            let fine = noted > 0 || new.is_empty();
+            settle_tool(tx, execution, operation, call_id, fine, &said)?;
+            Ok(fine)
         })
+    }
+
+    pub(crate) fn closing_question(
+        &self,
+        execution: &Execution,
+    ) -> Result<Option<Closing>, StorageError> {
+        let run = execution.run.to_string();
+        let request: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT input FROM runs WHERE id = ?1 AND parent_run IS NULL",
+                [&run],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let (Some(request), Some(draft)) = (request, self.draft_of(execution.run)?) else {
+            return Ok(None);
+        };
+        let files = self.draft_files(&draft.id)?;
+        let noted = self
+            .connection
+            .prepare_cached(&format!(
+                "{TREE} SELECT d.choice FROM decisions d JOIN t ON t.id = d.run_id
+                 JOIN tool_operations o ON o.id = d.operation_id WHERE o.superseded = 0"
+            ))?
+            .query_map([&run], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok((!files.is_empty()).then_some(Closing {
+            request,
+            files,
+            noted,
+        }))
     }
 
     pub fn root_run(&mut self, run: RunId) -> Result<RunId, StorageError> {

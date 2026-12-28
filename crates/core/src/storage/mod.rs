@@ -38,7 +38,7 @@ mod progress;
 mod recall;
 mod redo;
 pub(crate) use check::Due;
-pub(crate) use decisions::{Choice, Named, Proof, Recorded};
+pub(crate) use decisions::{Choice, Closing, Named, Proof, Recorded};
 pub(crate) use draft::Finished;
 pub use draft::{Draft, DraftStep, Drafted};
 pub use redo::Redo;

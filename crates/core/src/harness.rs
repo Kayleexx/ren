@@ -120,6 +120,7 @@ impl Harness<'_> {
     pub(crate) async fn drive(&self, execution: &Execution) -> Result<(), RunError> {
         self.recheck_earlier(execution).await?;
         self.recheck_notes(execution).await?;
+        let mut asked = false;
         loop {
             self.refresh(execution).await?;
             let latest = self.read(execution, |db, e| db.latest_turn(e)).await?;
@@ -188,6 +189,9 @@ impl Harness<'_> {
                 self.check_requirements(execution).await?;
                 if self.test(execution, invocation, &response).await? {
                     continue;
+                }
+                if !closing && !std::mem::replace(&mut asked, true) {
+                    self.ask_at_the_end(execution, &response.content).await?;
                 }
                 let bypass = self.bypass.is_on(execution.session);
                 let data = self.sandbox.data_dir();

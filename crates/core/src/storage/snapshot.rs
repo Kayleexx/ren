@@ -3,14 +3,17 @@ use super::{
     attach::attached,
     budget,
     delegate::park,
-    execution::owned,
+    execution::{owned, record_response},
     freshness::{self, Boundary, Redo, Seen, Verdict},
     graph, history, objective,
     policy::enforce_in,
     recall::{held, recall},
     transcript::{folded, transcript},
 };
-use crate::{context::Fold, model::Role};
+use crate::{
+    context::Fold,
+    model::{ModelResponse, Role},
+};
 use protocol::{ErrorKind, InvocationId, RunId, state::WaitReason};
 use rusqlite::{OptionalExtension, params};
 
@@ -455,6 +458,37 @@ fn seen(snapshot: &Snapshot) -> Seen {
 }
 
 impl Database {
+    pub(crate) fn begin_aside(
+        &mut self,
+        execution: &Execution,
+        record: &str,
+        blocks: &[Block],
+    ) -> Result<Option<InvocationId>, StorageError> {
+        self.write(|tx| {
+            owned(tx, execution)?;
+            let input: usize = blocks.iter().map(|block| block.tokens).sum();
+            let reserve = input as u64 + u64::from(execution.config.model.token_limits().1);
+            let over = enforce_in(tx, execution.run)?
+                || budget::stopped(tx, execution.run)?.is_some()
+                || budget::check(tx, execution.run, reserve)?.is_some();
+            (!over)
+                .then(|| open(tx, execution, record, reserve, blocks))
+                .transpose()
+        })
+    }
+
+    pub(crate) fn end_aside(
+        &mut self,
+        execution: &Execution,
+        invocation: InvocationId,
+        response: &ModelResponse,
+    ) -> Result<(), StorageError> {
+        self.write(|tx| {
+            owned(tx, execution)?;
+            record_response(tx, invocation, response)
+        })
+    }
+
     pub fn begin_invocation<T>(
         &mut self,
         execution: &Execution,
@@ -512,41 +546,8 @@ impl Database {
                     block.revision = revision;
                 }
             }
-            let id = InvocationId::new(tx.new_id());
+            let id = open(tx, execution, &record, reserve, &blocks)?;
             let run = execution.run.to_string();
-            let generation: Option<u32> = tx
-                .query_row("SELECT generation FROM runs WHERE id = ?1", [&run], |row| {
-                    row.get(0)
-                })
-                .optional()?;
-            tx.execute(
-                "INSERT INTO model_invocations (id, attempt_id, status, request_json,
-                     created_at, generation, reserved) VALUES (?1, ?2, 'intent', ?3, ?4, ?5, ?6)",
-                params![
-                    id.to_string(),
-                    execution.attempt.to_string(),
-                    record,
-                    tx.now().0,
-                    generation.unwrap_or(0),
-                    reserve as i64
-                ],
-            )?;
-            let mut insert = tx.prepare_cached(
-                "INSERT INTO context_blocks VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            )?;
-            for (position, block) in blocks.iter().enumerate() {
-                insert.execute(params![
-                    id.to_string(),
-                    position as i64,
-                    block.kind,
-                    block.source,
-                    block.revision,
-                    block.tokens as i64,
-                    block.why,
-                    block.after_seq
-                ])?;
-            }
-            drop(insert);
             let mut fold = tx.prepare_cached(
                 "UPDATE session_messages SET folded = ?3, shown = ?4
                  WHERE session_id = ?1 AND seq = ?2",
@@ -572,4 +573,48 @@ impl Database {
             Ok(Begin::Ready(id, request))
         })
     }
+}
+
+fn open(
+    tx: &Tx<'_>,
+    execution: &Execution,
+    record: &str,
+    reserve: u64,
+    blocks: &[Block],
+) -> Result<InvocationId, StorageError> {
+    let id = InvocationId::new(tx.new_id());
+    let generation: Option<u32> = tx
+        .query_row(
+            "SELECT generation FROM runs WHERE id = ?1",
+            [execution.run.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    tx.execute(
+        "INSERT INTO model_invocations (id, attempt_id, status, request_json,
+             created_at, generation, reserved) VALUES (?1, ?2, 'intent', ?3, ?4, ?5, ?6)",
+        params![
+            id.to_string(),
+            execution.attempt.to_string(),
+            record,
+            tx.now().0,
+            generation.unwrap_or(0),
+            reserve as i64
+        ],
+    )?;
+    let mut insert =
+        tx.prepare_cached("INSERT INTO context_blocks VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)")?;
+    for (position, block) in blocks.iter().enumerate() {
+        insert.execute(params![
+            id.to_string(),
+            position as i64,
+            block.kind,
+            block.source,
+            block.revision,
+            block.tokens as i64,
+            block.why,
+            block.after_seq
+        ])?;
+    }
+    Ok(id)
 }

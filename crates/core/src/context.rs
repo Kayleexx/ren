@@ -654,5 +654,38 @@ pub(crate) fn build(
     Ok((request, record, blocks, folds))
 }
 
+const ASIDE_OUTPUT: u32 = 1500;
+
+pub(crate) fn aside(
+    config: &RunConfig,
+    system: &str,
+    asked: String,
+    tools: Vec<ToolSpec>,
+) -> Result<(ModelRequest, String, Vec<Block>), serde_json::Error> {
+    let messages = vec![
+        Message::new(Role::System, system),
+        Message::new(Role::User, asked),
+    ];
+    let used = messages.iter().map(tokens).sum();
+    let why = "asked at the end what was chosen";
+    let blocks = vec![block("instructions", "", 0, used, why)];
+    let max_output_tokens = config.model.token_limits().1.min(ASIDE_OUTPUT);
+    let record = serde_json::to_string(&ContextRecord {
+        instructions: system.to_owned(),
+        tools: tools.iter().map(|tool| tool.name).collect(),
+        max_output_tokens,
+        budget: used,
+        used,
+    })?;
+    let request = ModelRequest {
+        messages,
+        tools,
+        max_output_tokens,
+        terse_json: false,
+        answer_directly: true,
+    };
+    Ok((request, record, blocks))
+}
+
 #[cfg(test)]
 mod tests;

@@ -244,7 +244,7 @@ async fn the_review_says_what_was_chosen_seen_proved_and_spent() -> TestResult {
             project_changed: false,
         }]
     );
-    assert_eq!(found.cost.calls, 4);
+    assert_eq!(found.cost.calls, 5);
     Connection::open(fixture.data().join("ren.db"))?
         .execute("UPDATE proofs SET unlimited = 1", [])?;
     let told = receipt(&client, run).await?;
@@ -309,4 +309,51 @@ async fn files_a_command_leaves_are_flagged_and_caches_are_not() -> TestResult {
     assert_eq!(found.proofs, [], "both ran before the last change");
     assert_eq!(found.older, 2);
     Ok(())
+}
+
+#[tokio::test]
+async fn work_that_changed_files_is_asked_about_its_choices_once_at_the_end() -> TestResult {
+    let change = json!({ "path": "app.txt", "old": "one", "new": "ONE" });
+    let asked = json!({ "choices": [{ "choice": "shouted it", "files": ["app.txt"] }] });
+    let script = json!([
+        { "role": "user", "contains": "+ONE", "reply": step("q1", "note_decision", asked) },
+        { "role": "tool", "contains": "changed ", "reply": reply("done") },
+        { "role": "tool", "contains": "one", "reply": step("e1", "edit_file", change) },
+        { "role": "user", "contains": "shout", "reply": step("r1", "read_file", json!({ "path": "app.txt" })) },
+        { "role": "user", "reply": reply("hello") }
+    ]);
+    let (fixture, client) = started(script).await?;
+    let quiet = done(&client, "say hello").await?.run.id;
+    assert_eq!(receipt_calls(&fixture, quiet)?, 1);
+    let report = done(&client, "shout the word").await?;
+    assert_eq!(report.run.result.as_deref(), Some("done"));
+    let found = receipt(&client, report.run.id).await?;
+    let texts: Vec<_> = found.items.iter().map(|item| item.text.as_str()).collect();
+    assert!(texts.contains(&"shouted it"), "{texts:?}");
+    assert_eq!(found.cost.calls, 4);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_question_the_model_cannot_answer_does_not_fail_the_task() -> TestResult {
+    let change = json!({ "path": "app.txt", "old": "one", "new": "ONE" });
+    let script = json!([
+        { "role": "user", "contains": "+ONE", "reply": { "terminal_error": "no" } },
+        { "role": "tool", "contains": "changed ", "reply": reply("done") },
+        { "role": "tool", "contains": "one", "reply": step("e1", "edit_file", change) },
+        { "role": "user", "reply": step("r1", "read_file", json!({ "path": "app.txt" })) }
+    ]);
+    let (_fixture, client) = started(script).await?;
+    let report = done(&client, "shout the word").await?;
+    assert_eq!(report.run.result.as_deref(), Some("done"));
+    assert!(!receipt(&client, report.run.id).await?.noted);
+    Ok(())
+}
+
+fn receipt_calls(fixture: &Fixture, run: RunId) -> TestResult<usize> {
+    let sql = format!(
+        "SELECT i.id FROM model_invocations i JOIN attempts a ON a.id = i.attempt_id
+         JOIN tasks t ON t.id = a.task_id WHERE t.run_id = '{run}'"
+    );
+    Ok(rows(fixture, &sql)?.len())
 }
