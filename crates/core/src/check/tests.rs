@@ -281,7 +281,6 @@ async fn a_command_is_boxed_the_same_way_and_starts_fast() -> Outcome {
     let limits = Limits {
         time: Duration::from_secs(4),
         processes: 64,
-        written: 32 * 1024 * 1024,
         ..Limits::default()
     };
     let bomb = run("echo x > half.txt; f() { f | f & }; f; sleep 60", limits).await?;
@@ -290,7 +289,10 @@ async fn a_command_is_boxed_the_same_way_and_starts_fast() -> Outcome {
     assert_eq!((hung.ran.code, hung.made.len()), (None, 0), "{hung:?}");
     let full = run(
         "for i in $(seq 1 40); do head -c 20000000 /dev/urandom > f$i; sync; sleep 0.2; done",
-        limits,
+        Limits {
+            written: 32 * 1024 * 1024,
+            ..limits
+        },
     )
     .await;
     assert!(
