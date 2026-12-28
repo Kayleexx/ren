@@ -2,7 +2,7 @@ use super::{Harness, RunError};
 use crate::{
     model::ToolCall,
     storage::{Choice, KnownFiles, Named},
-    tool::{Sandbox, digest},
+    tool::{Sandbox, digest, hidden},
 };
 use protocol::{OperationId, ToolStatus};
 use serde_json::Value;
@@ -33,8 +33,9 @@ impl Harness<'_> {
         .await
         .map_err(|error| RunError::Failed(error.to_string()))?;
         for choice in &mut choices {
-            for text in [&mut choice.choice, &mut choice.instead_of, &mut choice.why] {
-                *text = self.clean(text);
+            let written = [&mut choice.choice, &mut choice.instead_of, &mut choice.why];
+            for text in written.into_iter().chain(&mut choice.quote) {
+                *text = hidden(&self.clean(text));
             }
         }
         let call_id = call.id.clone();

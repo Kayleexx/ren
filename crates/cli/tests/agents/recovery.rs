@@ -473,7 +473,8 @@ fn the_receipt_prints_and_exports_without_your_words_or_folders() -> TestResult 
     let script = ren.temp.path().join("script.json");
     let made = ren.work().join("other.txt");
     let noted = json!({ "choices": [
-        { "choice": format!("put it in {}", made.display()), "quote": "add the second file" } ] });
+        { "choice": format!("put it in {}", made.display()), "quote": "add the second file",
+          "why": "token=ghp_0123456789abcdefghijklmnopqrstuvwxyz" } ] });
     let make = json!({ "path": "other.txt", "content": "new\n" });
     fs::write(
         &script,
@@ -514,8 +515,11 @@ fn the_receipt_prints_and_exports_without_your_words_or_folders() -> TestResult 
         assert!(plain.contains(shown), "{shown}: {plain}");
     }
     let folder = ren.work().display().to_string();
+    assert!(!told.contains("ghp_0123456789"), "{told}");
     assert!(
-        !plain.contains("add the second file") && !plain.contains(&folder),
+        !plain.contains("add the second file")
+            && !plain.contains("ghp_0123456789")
+            && !plain.contains(&folder),
         "{plain}"
     );
     let quoted = printed(&["inspect", &run, "--markdown", "--quotes"])?;

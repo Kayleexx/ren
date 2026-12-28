@@ -91,7 +91,7 @@ impl Harness<'_> {
         let output = self.clean(&self.sandbox.shown(&output));
         let call_id = call.id.clone();
         let proof = started.map(|(code, project_mark)| Proof {
-            command: self.clean(line),
+            command: crate::tool::hidden(&self.clean(line)),
             code,
             ran_on,
             changed: files.len(),
