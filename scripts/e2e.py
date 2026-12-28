@@ -540,7 +540,6 @@ def click_on(text, nth=0):
 def goal_change_and_needs_you():
     run = ren("run", "main", "ship-the-docs", "--goal", "--calls", "1", "--detach").split()[-1]
     start()
-    switch("main")
     shows("goal stopped")
     keys("C-a")
     shows("used its approved budget")
