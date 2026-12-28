@@ -59,8 +59,10 @@ pub(crate) fn proofs(view: &DraftView) -> Vec<(&ProofView, Vec<String>)> {
                     "it changed {files} itself, so it proves nothing about them"
                 ));
             } else if proof.current {
-                let files = counted(view.files.len(), "file", "files");
-                lines.push(format!("on your project + these {files}"));
+                lines.push(match view.files.len() {
+                    1 => "on your project + this file".to_owned(),
+                    n => format!("on your project + these {n} files"),
+                });
             } else {
                 lines.push("on an earlier draft, not the changes here".to_owned());
             }

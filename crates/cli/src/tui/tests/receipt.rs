@@ -241,6 +241,10 @@ fn a_serious_item_leads_and_nothing_counts_as_proved() -> TestResult {
         assert!(told.contains(wanted), "{wanted}\n{told}");
     }
     assert!(!told.contains("print(1)"), "{told}");
+    let mut alone = view.clone();
+    alone.files.truncate(1);
+    let one = crate::receipt::text(&alone, false, false);
+    assert!(one.contains("on your project + this file"), "{one}");
     let shown = screen(&reviewing(view)?, 80, 30)?;
     assert!(
         shown.contains("!! removed same") && !shown.contains("PROVED"),
