@@ -146,7 +146,7 @@ impl App {
         );
         let model = self.model();
         let cost = if view.hosted {
-            let limit = super::kit::words(view.daily_limit);
+            let limit = super::kit::tokens(view.daily_limit);
             let who = model.map_or_else(|| "your account".to_owned(), payer);
             format!(
                 "It uses your online model and is paid by {who}: up to about {limit} a day for \

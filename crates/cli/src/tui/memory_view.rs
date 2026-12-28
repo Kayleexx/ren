@@ -320,9 +320,8 @@ fn list(theme: &Theme, page: &MemoryPage, frame: &mut Frame<'_>, area: Rect) {
             (false, _) => None,
             (true, protocol::LearningMode::Auto) => Some("  not with an online model".to_owned()),
             (true, _) => Some(format!(
-                "  read today: {} of {}",
-                kit::words(view.used_today),
-                kit::words(view.daily_limit)
+                "  read today: {}",
+                kit::tokens_of(view.used_today, view.daily_limit)
             )),
         };
         if view.mode != protocol::LearningMode::Off {

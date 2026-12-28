@@ -162,7 +162,7 @@ fn learning_and_tidying_memory_ask_before_they_use_the_model() -> TestResult {
     }
     assert!(change(&alt(&mut app, 'l')).is_none());
     let shown = screen(&app, 100, 30)?;
-    assert!(shown.contains("37k words a day"), "{shown}");
+    assert!(shown.contains("50k tokens a day"), "{shown}");
     press(&mut app, KeyCode::Esc);
     assert!(app.overlay.is_none() && app.view == View::Memory);
     Ok(())

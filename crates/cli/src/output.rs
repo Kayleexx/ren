@@ -1,7 +1,7 @@
 //! Terminal-safe text and machine output.
 
 use crate::client::ClientError;
-use crate::tui::{many, words};
+use crate::tui::{many, tokens, tokens_of};
 use protocol::{
     BlockState, ContextView, DiffView, ErrorKind, Holding, KeptItem, KeptView, RepairView, RunView,
     StepAction,
@@ -137,15 +137,15 @@ pub(crate) fn context_summary(view: &ContextView) -> String {
         view.agent,
         view.call,
         view.calls,
-        words(view.estimated),
-        words(view.budget),
-        words(view.reserved_output)
+        tokens(view.estimated),
+        tokens(view.budget),
+        tokens(view.reserved_output)
     );
     if let Some(reported) = view.reported_input {
-        let read = words(reported);
+        let read = tokens(reported);
         text.push_str(&format!("\nthe provider counted {read} read"));
         if let Some(cached) = view.cached_input {
-            let cached = words(cached);
+            let cached = tokens(cached);
             text.push_str(&format!(", {cached} from its cache"));
         }
     }
@@ -252,9 +252,9 @@ pub(crate) fn repair_totals(view: &RepairView) -> String {
     format!(
         "kept {} ({}); discarded {} ({})",
         many(view.kept_calls, "step"),
-        words(view.kept_tokens),
+        tokens(view.kept_tokens),
         many(view.dropped_calls, "step"),
-        words(view.dropped_tokens)
+        tokens(view.dropped_tokens)
     )
 }
 
@@ -345,9 +345,8 @@ pub(crate) fn objective_lines(view: &protocol::ObjectiveView, completed: bool) -
     let (b, s) = (view.budget, view.spent);
     let calls = b.calls.map_or(String::new(), |c| format!(" of {c}"));
     lines.push(format!(
-        "  budget   {} of {}, {}{calls} steps, {} of {} min working",
-        words(s.tokens),
-        words(b.tokens),
+        "  budget   {}, {}{calls} steps, {} of {} min working",
+        tokens_of(s.tokens, b.tokens),
         s.calls,
         s.active_secs / 60,
         b.active_secs / 60
@@ -362,7 +361,7 @@ pub(crate) fn objective_lines(view: &protocol::ObjectiveView, completed: bool) -
             lines.push(format!(
                 "  model    {} ({place}): {}, {}",
                 model.model,
-                words(model.tokens),
+                tokens(model.tokens),
                 many(model.calls, "step")
             ));
         }
@@ -376,9 +375,9 @@ pub(crate) fn objective_lines(view: &protocol::ObjectiveView, completed: bool) -
         None => {}
     }
     lines.push(format!(
-        "  words    {} reused from cache, {} for steps that were cut off, {} estimated",
-        words(s.cached_tokens),
-        words(s.uncertain_tokens),
+        "  tokens   {} reused from cache, {} for steps that were cut off, {} estimated",
+        tokens(s.cached_tokens),
+        tokens(s.uncertain_tokens),
         many(s.unreported_calls, "step")
     ));
     lines.push(format!(

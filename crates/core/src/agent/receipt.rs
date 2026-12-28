@@ -57,11 +57,13 @@ impl Runtime {
         let mut items = tokio::task::spawn_blocking(move || receipt::of_draft(&sandbox, &files))
             .await
             .map_err(|error| refuse(ErrorKind::Storage, error))?;
+        let moved = receipt::moved_to(reviewed.files);
         let left: Vec<&str> = reviewed
             .files
             .iter()
             .filter(|file| file.base.is_none() && file.content.is_some())
             .filter(|file| recorded.left.contains(&file.path))
+            .filter(|file| !moved.contains(file.path.as_str()))
             .map(|file| file.path.as_str())
             .collect();
         if !left.is_empty() {
@@ -167,6 +169,7 @@ impl Runtime {
             items,
             proofs,
             older,
+            unread: receipt::unread(reviewed.files),
             cost,
         })
     }

@@ -29,8 +29,12 @@ pub(crate) fn many<N: std::fmt::Display + PartialEq + From<u8>>(count: N, word: 
     format!("{count} {word}{plural}")
 }
 
-pub(crate) fn words(tokens: u64) -> String {
-    format!("{} words", super::objective::grouped(tokens * 3 / 4))
+pub(crate) fn tokens_of(used: u64, total: u64) -> String {
+    format!("{} of {}", super::objective::grouped(used), tokens(total))
+}
+
+pub(crate) fn tokens(count: u64) -> String {
+    format!("{} tokens", super::objective::grouped(count))
 }
 
 pub(super) fn bar_glyph(theme: &Theme) -> &'static str {

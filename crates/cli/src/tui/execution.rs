@@ -64,7 +64,7 @@ fn totals(theme: &Theme, repair: &RepairView, width: usize) -> Vec<Line<'static>
         let numbers = format!(
             "{}, {}",
             super::kit::many(calls, "step"),
-            super::kit::words(tokens)
+            super::kit::tokens(tokens)
         );
         if cells < 8 {
             let text = format!("{name}: {numbers}");
@@ -293,13 +293,13 @@ pub(super) fn tree(
         let mut text = format!(
             "{}, about {} read and written",
             super::kit::many(spent.model_calls, "step"),
-            super::kit::words(spent.tokens)
+            super::kit::tokens(spent.tokens)
         );
         if spent.wasted_calls > 0 {
             text.push_str(&format!(
                 "; {}, about {}, did not end up in the answer",
                 super::kit::many(spent.wasted_calls, "step"),
-                super::kit::words(spent.wasted_tokens)
+                super::kit::tokens(spent.wasted_tokens)
             ));
         }
         if let Some(note) = spent.unreported() {

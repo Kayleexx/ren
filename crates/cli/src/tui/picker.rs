@@ -344,8 +344,8 @@ fn facts(known: Option<&RemoteModel>, why: Why, server: ServerKind, sep: &str) -
             Price::Unknown => {}
         }
         if let Some(tokens) = model.context_tokens {
-            let thousands = u64::from(tokens) * 3 / 4000;
-            facts.push(format!("holds about {thousands}k words"));
+            let thousands = tokens / 1000;
+            facts.push(format!("holds about {thousands}k tokens"));
         }
         if model.tools == Some(false) {
             facts.push("cannot read files or act".to_owned());

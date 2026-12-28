@@ -495,10 +495,12 @@ fn the_receipt_prints_and_exports_without_your_words_or_folders() -> TestResult 
     };
     let told = printed(&["inspect", &run])?;
     for shown in [
-        "DECISIONS:",
-        "(you asked)",
+        "REN'S CHECKS:",
+        "It did not check",
+        "TESTS AND COMMANDS:",
+        "THE MODEL'S OWN ACCOUNT, NOT CHECKED:",
+        "(quotes you)",
         "your words",
-        "PROVED:",
         "COST:",
         "+new",
     ] {
@@ -508,7 +510,8 @@ fn the_receipt_prints_and_exports_without_your_words_or_folders() -> TestResult 
     for shown in [
         "## Changed",
         "`other.txt`",
-        "## Decisions",
+        "## Ren's checks",
+        "## The model's own account, not checked",
         "put it in ./other.txt",
         "## Cost",
     ] {

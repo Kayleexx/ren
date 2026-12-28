@@ -1,6 +1,6 @@
 //! Following up on work: stop, inspect, answer questions and change permissions.
 
-use crate::tui::{many, words};
+use crate::tui::{many, tokens};
 use crate::{
     client::{ClientError, expect_reply},
     commands::{Context, usage},
@@ -200,9 +200,9 @@ pub(crate) async fn inspect(context: &Context, run: String) -> Result<(), Client
     println!(
         "{}, {} in all; {}, {} did not end up in the result",
         many(report.spent.model_calls, "step"),
-        words(report.spent.tokens),
+        tokens(report.spent.tokens),
         many(report.spent.wasted_calls, "step"),
-        words(report.spent.wasted_tokens)
+        tokens(report.spent.wasted_tokens)
     );
     for failure in &report.failures {
         println!("call failed      {}", output::line(failure, 300));

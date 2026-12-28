@@ -3,9 +3,9 @@ use protocol::{Basis, CheckResult, Cost, DraftView, Mark, ProofView, ReceiptItem
 
 pub(crate) fn said_by(basis: Basis) -> &'static str {
     match basis {
-        Basis::You => "you asked",
-        Basis::Rule => "your rule",
-        Basis::Agent => "agent says",
+        Basis::You => "quotes you",
+        Basis::Rule => "quotes your rule",
+        Basis::Agent => "",
         Basis::Seen => "Ren saw",
     }
 }
@@ -30,6 +30,43 @@ pub(crate) fn details(item: &ReceiptItem) -> Vec<String> {
     lines
 }
 
+pub(crate) const LOOKED_FOR: &str = "Ren looked for lost or weaker tests, removed or doubled names, new dependencies and leftover files.";
+pub(crate) const NOT_CHECKED: &str = "It did not check that the change does what you asked.";
+pub(crate) const ACCOUNT: &str = "THE MODEL'S OWN ACCOUNT, NOT CHECKED";
+const LISTED_UNREAD: usize = 3;
+
+pub(crate) fn models(item: &ReceiptItem) -> bool {
+    item.basis != Basis::Seen
+}
+
+pub(crate) fn unread(view: &DraftView) -> Option<String> {
+    let files = &view.receipt.unread;
+    if files.is_empty() {
+        return None;
+    }
+    let mut named = files[..files.len().min(LISTED_UNREAD)].join(", ");
+    if files.len() > LISTED_UNREAD {
+        named.push_str(&format!(" and {} more", files.len() - LISTED_UNREAD));
+    }
+    Some(format!("Ren's checks did not read: {named}"))
+}
+
+pub(crate) fn account(view: &DraftView) -> String {
+    match view
+        .receipt
+        .items
+        .iter()
+        .filter(|item| models(item))
+        .count()
+    {
+        0 => "The model noted nothing".to_owned(),
+        n => format!(
+            "The model's own account: {}, not checked",
+            counted(n, "note", "notes")
+        ),
+    }
+}
+
 fn counted(n: usize, one: &str, many: &str) -> String {
     match n {
         1 => format!("1 {one}"),
@@ -40,7 +77,7 @@ fn counted(n: usize, one: &str, many: &str) -> String {
 /// Proofs, the ones about the changes under review first.
 pub(crate) fn proofs(view: &DraftView) -> Vec<(&ProofView, Vec<String>)> {
     let mut ordered: Vec<&ProofView> = view.receipt.proofs.iter().collect();
-    ordered.sort_by_key(|proof| (!proved(view, proof), !proof.current));
+    ordered.sort_by_key(|proof| (!tests(view, proof), !holds(view, proof), !proof.current));
     ordered
         .into_iter()
         .map(|proof| {
@@ -48,7 +85,7 @@ pub(crate) fn proofs(view: &DraftView) -> Vec<(&ProofView, Vec<String>)> {
             let ended = if proof.passed { "passed" } else { "failed" };
             let mut lines = vec![match check {
                 Some(check) => check.said.clone(),
-                None => format!("{} {ended}", named(&proof.command)),
+                None => format!("the model ran, {ended}: {}", named(&proof.command)),
             }];
             if check.is_none() && proof.passed && proof.changed == 0 && serious(view) {
                 lines.push("read the !! items first: this pass may not mean much".to_owned());
@@ -81,7 +118,13 @@ fn serious(view: &DraftView) -> bool {
         .any(|item| item.mark == Some(Mark::Serious))
 }
 
-pub(crate) fn proved(view: &DraftView, proof: &ProofView) -> bool {
+pub(crate) fn tests(view: &DraftView, proof: &ProofView) -> bool {
+    view.check
+        .as_ref()
+        .is_some_and(|check| check.command == proof.command)
+}
+
+pub(crate) fn holds(view: &DraftView, proof: &ProofView) -> bool {
     proof.passed && proof.current && !proof.project_changed && !serious(view)
 }
 
@@ -139,8 +182,6 @@ pub(crate) fn cost(cost: &Cost) -> String {
     )
 }
 
-pub(crate) const NOTHING_NOTED: &str = "the agent noted no choices";
-
 fn heading(title: &str, markdown: bool) -> String {
     match markdown {
         true => format!("\n## {title}\n"),
@@ -163,42 +204,20 @@ pub(crate) fn text(view: &DraftView, quotes: bool, markdown: bool) -> String {
             ));
         }
     }
-    for (title, skipped) in [("Decisions", false), ("Skipped", true)] {
-        let items: Vec<&ReceiptItem> = view
-            .receipt
-            .items
-            .iter()
-            .filter(|item| item.skipped == skipped)
-            .collect();
-        if items.is_empty() {
-            continue;
-        }
-        text.push_str(&heading(title, markdown));
-        for item in items {
-            let flag = match mark(item) {
-                " " => String::new(),
-                mark if markdown => format!("**{mark}** "),
-                mark => format!("{mark} "),
-            };
-            let by = said_by(item.basis);
-            text.push_str(&match markdown {
-                true => format!("- {flag}{} _({by})_\n", item.text),
-                false => format!("- {flag}{} ({by})\n", item.text),
-            });
-            let shown = if quotes {
-                details(item)
-            } else {
-                item.details.clone()
-            };
-            for line in shown {
-                text.push_str(&format!("  - {line}\n"));
-            }
-        }
+    text.push_str(&heading("Ren's checks", markdown));
+    let (model, seen): (Vec<&ReceiptItem>, Vec<&ReceiptItem>) =
+        view.receipt.items.iter().partition(|item| models(item));
+    if seen.is_empty() {
+        text.push_str("- nothing flagged\n");
     }
-    if !view.receipt.noted {
-        text.push_str(&format!("{NOTHING_NOTED}\n"));
+    for item in seen {
+        text.push_str(&line(item, quotes, markdown));
     }
-    text.push_str(&heading("Proved", markdown));
+    text.push_str(&format!("- {LOOKED_FOR}\n- {NOT_CHECKED}\n"));
+    if let Some(unread) = unread(view) {
+        text.push_str(&format!("- {unread}\n"));
+    }
+    text.push_str(&heading("Tests and commands", markdown));
     let proofs = proofs(view);
     let unproved = view.check.as_ref().filter(|check| {
         check.result == CheckResult::NotChecked
@@ -226,5 +245,36 @@ pub(crate) fn text(view: &DraftView, quotes: bool, markdown: bool) -> String {
     }
     text.push_str(&heading("Cost", markdown));
     text.push_str(&format!("{}\n", cost(&view.receipt.cost)));
+    text.push_str(&heading("The model's own account, not checked", markdown));
+    if model.is_empty() {
+        text.push_str("- the model noted nothing\n");
+    }
+    for item in model {
+        text.push_str(&line(item, quotes, markdown));
+    }
     text
+}
+
+fn line(item: &ReceiptItem, quotes: bool, markdown: bool) -> String {
+    let flag = match mark(item) {
+        " " => String::new(),
+        mark if markdown => format!("**{mark}** "),
+        mark => format!("{mark} "),
+    };
+    let skipped = if item.skipped { "skipped: " } else { "" };
+    let by = match (said_by(item.basis), markdown) {
+        ("", _) => String::new(),
+        (by, true) => format!(" _({by})_"),
+        (by, false) => format!(" ({by})"),
+    };
+    let mut said = format!("- {flag}{skipped}{}{by}\n", item.text);
+    let shown = if quotes {
+        details(item)
+    } else {
+        item.details.clone()
+    };
+    for detail in shown {
+        said.push_str(&format!("  - {detail}\n"));
+    }
+    said
 }

@@ -24,7 +24,7 @@ pub(crate) struct GoalArgs {
         long,
         hide = true,
         requires = "goal",
-        help = "Most tokens (4 are about 3 words), instead of the preset's"
+        help = "Most tokens, instead of the preset's"
     )]
     tokens: Option<u64>,
     #[arg(
@@ -111,7 +111,7 @@ pub(crate) enum GoalCommand {
         about = "Give it more budget: only the limits you name, or twice of each if you name none"
     )]
     Raise {
-        #[arg(long, help = "New total of tokens (4 are about 3 words)")]
+        #[arg(long, help = "New total of tokens")]
         tokens: Option<u64>,
         #[arg(long, help = "New total of steps (model calls)")]
         calls: Option<u64>,

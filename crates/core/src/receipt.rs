@@ -4,7 +4,10 @@ mod code;
 use crate::{storage::Drafted, tool::Sandbox};
 use protocol::{Basis, Mark, ReceiptItem};
 use sha2::{Digest, Sha256};
-use std::{cell::LazyCell, collections::BTreeSet};
+use std::{
+    cell::LazyCell,
+    collections::{BTreeMap, BTreeSet},
+};
 
 pub(crate) fn draft_hash(files: &[(String, Option<Vec<u8>>)]) -> String {
     let mut ordered: Vec<_> = files.iter().collect();
@@ -33,10 +36,111 @@ pub(crate) fn coded(path: &str) -> bool {
     CODE.iter().any(|end| path.ends_with(end))
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct Before<'a> {
     pub path: &'a str,
     pub before: Option<&'a [u8]>,
     pub after: Option<&'a [u8]>,
+    pub from: Option<&'a str>,
+}
+
+fn moves(files: &[Before<'_>]) -> BTreeMap<usize, usize> {
+    let gone = |file: &Before<'_>| file.before.is_some() && file.after.is_none();
+    let mut found = BTreeMap::new();
+    let mut taken = BTreeSet::new();
+    for (at, file) in files.iter().enumerate() {
+        if file.before.is_some() || file.after.is_none() {
+            continue;
+        }
+        let free = |n: &usize| gone(&files[*n]) && !taken.contains(n);
+        let source = (0..files.len())
+            .filter(free)
+            .find(|n| Some(files[*n].path) == file.from)
+            .or_else(|| {
+                (0..files.len())
+                    .filter(free)
+                    .find(|n| files[*n].before == file.after)
+            });
+        if let Some(source) = source
+            && ending(files[source].path) == ending(file.path)
+        {
+            taken.insert(source);
+            found.insert(at, source);
+        }
+    }
+    found
+}
+
+fn ending(path: &str) -> &str {
+    path.rsplit('.').next().unwrap_or_default()
+}
+
+fn collected(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.starts_with("test")
+        || ["_test.", ".test.", ".spec.", "_spec."]
+            .iter()
+            .any(|part| name.contains(part))
+}
+
+fn hidden(files: &[Before<'_>], moved: &BTreeMap<usize, usize>) -> Vec<ReceiptItem> {
+    moved
+        .iter()
+        .map(|(new, old)| (&files[*new], &files[*old]))
+        .filter(|(new, old)| {
+            ["py", "js", "ts", "jsx", "tsx", "mjs", "go"].contains(&ending(new.path))
+                && collected(old.path)
+                && !collected(new.path)
+        })
+        .filter(|(_, old)| checked::has_tests(old.path, text(old.before)))
+        .map(|(new, _)| {
+            serious(
+                "renamed a test file, so the test runner may skip it".to_owned(),
+                new.path,
+            )
+        })
+        .collect()
+}
+
+fn read_by_checks(path: &str, content: &[u8]) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let listing = name.starts_with("requirements") && name.ends_with(".txt")
+        || [
+            "package.json",
+            "Cargo.toml",
+            "pyproject.toml",
+            "go.mod",
+            "Gemfile",
+        ]
+        .contains(&name);
+    let code = coded(path) && ending(path) != "java";
+    (code || listing) && std::str::from_utf8(content).is_ok()
+}
+
+pub(crate) fn unread(files: &[Drafted]) -> Vec<String> {
+    files
+        .iter()
+        .filter(|file| file.base != file.content)
+        .filter(|file| {
+            !read_by_checks(&file.path, file.base.as_deref().unwrap_or_default())
+                || !read_by_checks(&file.path, file.content.as_deref().unwrap_or_default())
+        })
+        .map(|file| file.path.clone())
+        .collect()
+}
+
+pub(crate) fn moved_to(files: &[Drafted]) -> BTreeSet<&str> {
+    let files: Vec<_> = files.iter().map(before).collect();
+    moves(&files).keys().map(|at| files[*at].path).collect()
+}
+
+fn before(file: &Drafted) -> Before<'_> {
+    Before {
+        path: &file.path,
+        before: file.base.as_deref(),
+        after: file.content.as_deref(),
+        from: file.from.as_deref(),
+    }
 }
 
 fn flag(text: String, path: &str) -> ReceiptItem {
@@ -177,7 +281,22 @@ pub(crate) fn seen<'a>(
     others: impl FnOnce() -> Vec<(String, String)> + 'a,
 ) -> Vec<ReceiptItem> {
     let others: Others<'a> = LazyCell::new(Box::new(others));
-    let mut items = checked::weakened(files);
+    let moved = moves(files);
+    let mut items = hidden(files, &moved);
+    let files: Vec<_> = files
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| !moved.values().any(|old| old == at))
+        .map(|(at, file)| match moved.get(&at) {
+            Some(old) => Before {
+                before: files[*old].before,
+                ..*file
+            },
+            None => *file,
+        })
+        .collect();
+    let files = files.as_slice();
+    items.extend(checked::weakened(files));
     items.extend(checked::replaced(files));
     items.extend(checked::mocked(files, &others));
     items.extend(code::removed(files, &others));
@@ -188,14 +307,7 @@ pub(crate) fn seen<'a>(
 }
 
 pub(crate) fn of_draft(sandbox: &Sandbox, files: &[Drafted]) -> Vec<ReceiptItem> {
-    let changed: Vec<_> = files
-        .iter()
-        .map(|file| Before {
-            path: &file.path,
-            before: file.base.as_deref(),
-            after: file.content.as_deref(),
-        })
-        .collect();
+    let changed: Vec<_> = files.iter().map(before).collect();
     seen(&changed, || sandbox.sources())
 }
 

@@ -198,11 +198,11 @@ fn an_objective_is_started_inspected_and_a_failed_task_continued_from_the_comman
     for command in [vec!["goal", &id, "show"], vec!["inspect", &id]] {
         let said = ren.ok(&command)?;
         assert!(
-            said.contains(" words") && said.contains("step"),
+            said.contains(" tokens") && said.contains("step"),
             "{command:?}: {said}"
         );
         assert!(
-            !said.contains("tokens") && !said.contains("model calls"),
+            !said.contains(" words") && !said.contains("model calls"),
             "{command:?}: {said}"
         );
     }

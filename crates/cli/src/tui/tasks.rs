@@ -554,13 +554,13 @@ fn lens_head(view: &ContextView, theme: &Theme, width: usize) -> Vec<Line<'stati
     let counted = match view.reported_input {
         Some(measured) => format!(
             "given about {}, counted by the provider; it can hold {}",
-            super::kit::words(measured),
-            super::kit::words(view.budget)
+            super::kit::tokens(measured),
+            super::kit::tokens(view.budget)
         ),
         None => format!(
             "given about {}, a rough count; it can hold {}",
-            super::kit::words(view.estimated),
-            super::kit::words(view.budget)
+            super::kit::tokens(view.estimated),
+            super::kit::tokens(view.budget)
         ),
     };
     lines.extend(
@@ -572,7 +572,7 @@ fn lens_head(view: &ContextView, theme: &Theme, width: usize) -> Vec<Line<'stati
         lines.push(Line::styled(
             format!(
                 "{} of them were already with the provider, which is cheaper",
-                super::kit::words(cached)
+                super::kit::tokens(cached)
             ),
             theme.muted,
         ));

@@ -299,6 +299,7 @@ fn standing(view: &DraftView) -> &'static str {
         DraftState::Open if conflicted(view) => "You changed the same lines",
         DraftState::Open if unchecked(view) => "Not checked",
         DraftState::Open if warned(view) => "Not working yet",
+        DraftState::Open if view.check.is_none() => "Not tested",
         DraftState::Open => "Ready to apply",
     }
 }
@@ -355,7 +356,7 @@ fn summary(
         Some(check) if !warned(view) && !proofs.iter().any(|p| p.command == check.command) => {
             check.said.clone()
         }
-        None if proofs.is_empty() => "no test check is set".to_owned(),
+        None => "no test check is set".to_owned(),
         _ => String::new(),
     };
     if !check.is_empty() {

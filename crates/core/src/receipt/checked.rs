@@ -165,6 +165,10 @@ fn rechecked(path: &str, test: &str, was: &str, is: &str) -> Option<ReceiptItem>
     Some(item)
 }
 
+pub(super) fn has_tests(path: &str, source: &str) -> bool {
+    !tests(path, source).is_empty()
+}
+
 pub(super) fn weakened(files: &[Before<'_>]) -> Vec<ReceiptItem> {
     let mut items = Vec::new();
     let mut gone = Vec::new();

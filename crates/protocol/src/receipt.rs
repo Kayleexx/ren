@@ -61,5 +61,7 @@ pub struct Receipt {
     pub proofs: Vec<ProofView>,
     #[serde(default)]
     pub older: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unread: Vec<String>,
     pub cost: Cost,
 }

@@ -386,9 +386,8 @@ pub(super) fn lines(
             format!("{} of {c} steps", spent.calls)
         });
     let mut used = format!(
-        "read and wrote about {} of {} {} {calls} {} {} of {} min working",
-        super::kit::words(spent.tokens),
-        super::kit::words(budget.tokens),
+        "read and wrote about {} {} {calls} {} {} of {} min working",
+        super::kit::tokens_of(spent.tokens, budget.tokens),
         g.sep,
         g.sep,
         spent.active_secs / 60,
@@ -398,7 +397,7 @@ pub(super) fn lines(
         used.push_str(&format!(
             " {} {} of them in steps that were cut off",
             g.sep,
-            super::kit::words(spent.uncertain_tokens)
+            super::kit::tokens(spent.uncertain_tokens)
         ));
     }
     if spent.unreported_calls > 0 {
@@ -418,7 +417,7 @@ pub(super) fn lines(
             let line = format!(
                 "{} ({place}): about {}, {}",
                 model.model,
-                super::kit::words(model.tokens),
+                super::kit::tokens(model.tokens),
                 super::kit::many(model.calls, "step")
             );
             for line in wrap(&line, width) {
@@ -499,7 +498,7 @@ pub(super) fn card(
         format!("up to {calls} steps"),
         format!(
             "reads and writes up to about {}",
-            super::kit::words(budget.tokens)
+            super::kit::tokens(budget.tokens)
         ),
         if budget.grows {
             "up to 4 times more while it keeps finishing parts".to_owned()

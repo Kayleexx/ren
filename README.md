@@ -65,7 +65,7 @@ Type `/goal` and what you want. A card shows the budget; pick a size and press `
 
 **A goal started from that card writes its changes by itself** when it finishes with nothing on its list left undone, and its test check passes or none is set. Deletes, moves, risky files such as settings and scripts, and more than 20 files still wait for you. A goal started with `ren run --goal` leaves its changes for you to apply.
 
-It stops and asks you when it is done, out of budget or time, waiting for permission, or stuck. A budget counts words read and written, not money.
+It stops and asks you when it is done, out of budget or time, waiting for permission, or stuck. A budget counts tokens read and written, not money.
 
 ### Review changes
 

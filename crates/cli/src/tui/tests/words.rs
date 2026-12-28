@@ -1,7 +1,6 @@
 use super::*;
 
-const JARGON: [&str; 24] = [
-    "token",
+const JARGON: [&str; 23] = [
     "keyring",
     "model call",
     "$EDITOR",
@@ -88,6 +87,22 @@ fn everyday_screens_use_everyday_words() -> TestResult {
     type_text(&mut app, "vercel");
     press(&mut app, KeyCode::Enter);
     plain("key", &screen(&app, 130, 44)?)
+}
+
+#[test]
+fn usage_is_counted_in_tokens_and_never_in_words() -> TestResult {
+    let mut app = app()?;
+    app.overlay = Some(Overlay::Goal {
+        goal: "ship it".into(),
+        preset: 0,
+        review: false,
+    });
+    let card = screen(&app, 130, 40)?;
+    assert!(
+        card.contains("tokens") && !card.contains(" words"),
+        "{card}"
+    );
+    Ok(())
 }
 
 #[test]

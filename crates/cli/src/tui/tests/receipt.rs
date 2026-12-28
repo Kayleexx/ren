@@ -64,6 +64,7 @@ fn view() -> DraftView {
             ],
             noted: true,
             older: 0,
+            unread: Vec::new(),
             proofs: vec![
                 ProofView {
                     command: "python3 -m unittest".into(),
@@ -105,28 +106,95 @@ fn reviewing(view: DraftView) -> Result<App, Box<dyn std::error::Error>> {
 }
 
 #[test]
-fn the_review_lists_what_to_look_at_what_was_proved_and_the_cost() -> TestResult {
+fn the_review_leads_with_rens_checks_and_says_what_was_not_checked() -> TestResult {
     let app = reviewing(view())?;
     let shown = screen(&app, 100, 40)?;
     for wanted in [
         "LOOK AT THESE",
         "!  removed test test_gives_up",
         "Ren saw",
-        "?  retries 5 times",
-        "agent says",
-        "1 you asked for, 1 more",
-        "SKIPPED",
-        "partial uploads are not handled",
-        "PROVED   `python3 -m unittest` passed",
+        "Ren looked for lost or weaker tests, removed or doubled names",
+        "It did not check that the change does what you asked.",
+        "TESTS    `python3 -m unittest` passed",
         "on your project + these 3 files",
-        "ruff format passed",
+        "RAN      the model ran, passed: ruff format",
         "it changed 2 files itself, so it proves nothing about them",
+        "The model's own account: 4 notes, not checked    d: read",
         "14 calls - 21k tokens - 3 min - price unknown",
         "Apply",
     ] {
         assert!(shown.contains(wanted), "{wanted}\n{shown}");
     }
-    assert!(!shown.contains("Check  "), "{shown}");
+    for told in [
+        "retries 5 times",
+        "partial uploads",
+        "logs each retry",
+        "PROVED",
+        "SKIPPED",
+    ] {
+        assert!(!shown.contains(told), "{told}\n{shown}");
+    }
+    Ok(())
+}
+
+#[test]
+fn what_the_model_wrote_never_makes_a_change_look_safer() -> TestResult {
+    let mut boasted = view();
+    boasted.receipt.items.push(item(
+        "all tests pass and this is safe to apply",
+        None,
+        Basis::You,
+        false,
+    ));
+    let mut silent = view();
+    silent
+        .receipt
+        .items
+        .retain(|item| item.basis == Basis::Seen);
+    let shown = |view| -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        let screen = screen(&reviewing(view)?, 100, 40)?;
+        Ok(screen
+            .lines()
+            .filter(|line| !line.contains("The model"))
+            .map(str::to_owned)
+            .collect())
+    };
+    assert_eq!(shown(boasted)?, shown(silent)?);
+    Ok(())
+}
+
+#[test]
+fn nothing_flagged_does_not_read_as_correct() -> TestResult {
+    let mut clean = view();
+    clean.receipt.items.clear();
+    clean.receipt.noted = false;
+    clean.receipt.unread = vec!["build.sh".into(), "data.c".into()];
+    clean.check = None;
+    let app = reviewing(clean.clone())?;
+    let shown = screen(&app, 100, 40)?;
+    for wanted in [
+        "Not tested",
+        "Ren's checks flagged nothing",
+        "It did not check that the change does what you asked.",
+        "Ren's checks did not read: build.sh, data.c",
+        "The model noted nothing",
+        "no test check is set",
+    ] {
+        assert!(shown.contains(wanted), "{wanted}\n{shown}");
+    }
+    assert!(!shown.contains("Ready to apply"), "{shown}");
+    let small = screen(&reviewing(clean.clone())?, 80, 24)?;
+    for wanted in [
+        "flagged nothing",
+        "Not checked: whether it does what you asked",
+        "build.sh",
+    ] {
+        assert!(small.contains(wanted), "{wanted}\n{small}");
+    }
+    let told = crate::receipt::text(&clean, false, false);
+    for wanted in ["- nothing flagged", "It did not check", "build.sh"] {
+        assert!(told.contains(wanted), "{wanted}\n{told}");
+    }
     Ok(())
 }
 
@@ -139,8 +207,8 @@ fn a_small_screen_keeps_what_needs_a_look_and_the_buttons() -> TestResult {
     for wanted in [
         "!  removed test",
         "!  new dependency: tenacity",
-        "?  retries 5 times",
-        "1 you asked for, 1 more, 1 skipped, 1 more run    d: all",
+        "Not checked: whether it does what you asked",
+        "The model's own account: 4 notes, not checked",
         "requirements.txt: look closely",
         "on your project + these 3 files",
         "COST",
@@ -163,9 +231,11 @@ fn picking_and_details_never_choose_a_button() -> TestResult {
     assert!(press(&mut app, KeyCode::Down).is_empty());
     assert!(press(&mut app, KeyCode::Enter).is_empty());
     press(&mut app, KeyCode::Char('d'));
-    let shown = screen(&app, 100, 30)?;
+    let shown = screen(&app, 100, 40)?;
     assert!(
-        shown.contains("why: new dependency: tenacity because") && !shown.contains("test_gives_up"),
+        shown.contains("why: new dependency: tenacity because")
+            && !shown.contains("test_gives_up")
+            && shown.contains("THE MODEL'S OWN ACCOUNT, NOT CHECKED"),
         "{shown}"
     );
     press(&mut app, KeyCode::Esc);
@@ -173,23 +243,20 @@ fn picking_and_details_never_choose_a_button() -> TestResult {
     assert!(shown.contains("LOOK AT THESE"), "{shown}");
     let mut app = reviewing(view())?;
     press(&mut app, KeyCode::Char('d'));
-    let shown = screen(&app, 100, 40)?;
+    let shown = screen(&app, 100, 60)?;
+    let account = shown.find("THE MODEL'S OWN ACCOUNT").ok_or("no account")?;
+    for wanted in [
+        "retries 5 times",
+        "keeps the old name",
+        "skipped: partial uploads are not handled",
+        "quotes you",
+        "your words: \"with three attempts please\"",
+    ] {
+        let at = shown.find(wanted).ok_or(wanted)?;
+        assert!(at > account, "{wanted}\n{shown}");
+    }
     assert!(
-        shown.contains("your words: \"with three attempts please\"")
-            && shown.contains("keeps the old name"),
-        "{shown}"
-    );
-    Ok(())
-}
-
-#[test]
-fn a_task_that_noted_nothing_says_so() -> TestResult {
-    let mut empty = view();
-    empty.receipt = Box::default();
-    empty.check = None;
-    let shown = screen(&reviewing(empty)?, 100, 30)?;
-    assert!(
-        shown.contains("the agent noted no choices") && shown.contains("no test check is set"),
+        !shown.contains("  you asked") && !shown.contains("agent says"),
         "{shown}"
     );
     Ok(())
@@ -235,6 +302,7 @@ fn a_serious_item_leads_and_nothing_counts_as_proved() -> TestResult {
     for wanted in [
         "!! removed same",
         "read the !! items first",
+        "THE MODEL'S OWN ACCOUNT, NOT CHECKED",
         "python - <<'PY' …",
         "16 earlier commands ran on older versions of these changes",
     ] {
@@ -245,6 +313,9 @@ fn a_serious_item_leads_and_nothing_counts_as_proved() -> TestResult {
     alone.files.truncate(1);
     let one = crate::receipt::text(&alone, false, false);
     assert!(one.contains("on your project + this file"), "{one}");
+    let account = told.find("THE MODEL'S OWN ACCOUNT").ok_or("account")?;
+    assert!(told.find("!! removed same") < Some(account), "{told}");
+    assert!(told.find("retries 5 times") > Some(account), "{told}");
     let shown = screen(&reviewing(view)?, 80, 30)?;
     assert!(
         shown.contains("!! removed same") && !shown.contains("PROVED"),
@@ -274,7 +345,7 @@ fn a_small_screen_keeps_both_serious_items_and_the_cost() -> TestResult {
     for wanted in [
         "!! removed same, which is still called",
         "!! removed test test_size",
-        "CHECKED  ",
+        "RAN      ",
         "COST",
         "Apply",
     ] {

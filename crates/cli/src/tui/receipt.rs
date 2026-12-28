@@ -6,15 +6,14 @@ use ratatui::{
     text::{Line, Span},
 };
 
-const LABEL: usize = 10;
+const LABEL: usize = 16;
 
-/// Items that can be picked, in the order they are shown.
+/// What Ren flagged, in the order it is shown.
 pub(super) fn pickable(view: &DraftView) -> Vec<usize> {
     let items = &view.receipt.items;
-    let marked = |item: &ReceiptItem| item.mark.is_some() && !item.skipped;
-    let mut found: Vec<usize> = (0..items.len()).filter(|at| marked(&items[*at])).collect();
-    found.extend((0..items.len()).filter(|at| items[*at].skipped));
-    found
+    (0..items.len())
+        .filter(|at| !receipt::models(&items[*at]))
+        .collect()
 }
 
 fn filled(text: &str, width: usize, style: Style) -> impl Iterator<Item = Line<'static>> {
@@ -23,20 +22,14 @@ fn filled(text: &str, width: usize, style: Style) -> impl Iterator<Item = Line<'
         .map(move |line| Line::styled(line, style))
 }
 
-fn row(
-    theme: &Theme,
-    item: &ReceiptItem,
-    picked: bool,
-    head: Option<&str>,
-    width: usize,
-) -> Vec<Line<'static>> {
+fn row(theme: &Theme, item: &ReceiptItem, picked: bool, width: usize) -> Vec<Line<'static>> {
     let cursor = if picked { theme.glyphs.pointer } else { " " };
     let style = match item.mark {
         Some(protocol::Mark::Serious) => theme.error,
         Some(protocol::Mark::Risk) => theme.attention,
         _ => Style::new(),
     };
-    let indent = if head.is_some() { 9 } else { 5 };
+    let indent = 5;
     let room = width.saturating_sub(indent + LABEL + 2);
     let text = wrap(&visible(&item.text), room);
     let by = receipt::said_by(item.basis);
@@ -44,10 +37,7 @@ fn row(
         .enumerate()
         .map(|(at, line)| {
             let (lead, label) = match at {
-                0 => match head {
-                    Some(head) => (format!("{head:<7}{cursor} "), by),
-                    None => (format!("{cursor} {:<2} ", receipt::mark(item)), by),
-                },
+                0 => (format!("{cursor} {:<2} ", receipt::mark(item)), by),
                 _ => (" ".repeat(indent), ""),
             };
             let gap = room.saturating_sub(Span::raw(line.as_str()).width()) + 2;
@@ -59,27 +49,6 @@ fn row(
             ])
         })
         .collect()
-}
-
-fn rest(view: &DraftView, also: &[String]) -> Option<String> {
-    let (asked, more) = view
-        .receipt
-        .items
-        .iter()
-        .filter(|item| item.mark.is_none() && !item.skipped)
-        .fold((0, 0), |(asked, more), item| match item.basis {
-            protocol::Basis::You => (asked + 1, more),
-            _ => (asked, more + 1),
-        });
-    let mut parts = Vec::new();
-    if asked > 0 {
-        parts.push(format!("{asked} you asked for"));
-    }
-    if more > 0 {
-        parts.push(format!("{more} more"));
-    }
-    parts.extend_from_slice(also);
-    (!parts.is_empty()).then(|| format!("{}    d: all", parts.join(", ")))
 }
 
 /// Lines the sections take in full and shortened.
@@ -124,53 +93,37 @@ fn build(
     most: usize,
     short: bool,
 ) -> Vec<Line<'static>> {
-    let order = pickable(view);
-    let at = picked.and_then(|n| order.get(n)).copied();
+    let flagged = pickable(view);
+    let at = picked.and_then(|n| flagged.get(n)).copied();
     let items = &view.receipt.items;
-    let (skipped, marked): (Vec<usize>, Vec<usize>) =
-        order.iter().partition(|n| items[**n].skipped);
     let mut lines = Vec::new();
-    let heading = |text: &'static str| Line::styled(text, theme.muted);
-    if !marked.is_empty() {
-        lines.push(heading("LOOK AT THESE"));
+    if flagged.is_empty() {
+        lines.push(Line::styled("Ren's checks flagged nothing", theme.muted));
+    } else {
+        lines.push(Line::styled("LOOK AT THESE", theme.muted));
         let from = at
-            .and_then(|at| marked.iter().position(|n| *n == at))
+            .and_then(|at| flagged.iter().position(|n| *n == at))
             .map_or(0, |found| (found + 1).saturating_sub(most));
-        for n in marked.iter().skip(from).take(most) {
-            lines.extend(row(theme, &items[*n], at == Some(*n), None, width));
+        for n in flagged.iter().skip(from).take(most) {
+            lines.extend(row(theme, &items[*n], at == Some(*n), width));
         }
-        if marked.len() > most {
-            let more = format!("    and {} more to look at", marked.len() - most);
+        if flagged.len() > most {
+            let more = format!("    and {} more to look at", flagged.len() - most);
             lines.push(Line::styled(more, theme.attention));
         }
     }
+    let limits = match short {
+        true => "    Not checked: whether it does what you asked".to_owned(),
+        false => format!("    {} {}", receipt::LOOKED_FOR, receipt::NOT_CHECKED),
+    };
+    lines.extend(filled(&limits, width, theme.muted));
+    if let Some(unread) = receipt::unread(view) {
+        lines.extend(filled(&format!("    {unread}"), width, theme.muted));
+    }
     let proofs = receipt::proofs(view);
     let listed = if short { 1 } else { 3 };
-    let chosen = skipped.iter().copied().find(|n| at == Some(*n));
-    let mut also = Vec::new();
-    if short && chosen.is_none() && !skipped.is_empty() {
-        also.push(format!("{} skipped", skipped.len()));
-    }
-    if short && proofs.len() > listed {
-        also.push(format!("{} more run", proofs.len() - listed));
-    }
-    if let Some(rest) = rest(view, &also) {
-        lines.extend(filled(&format!("    {rest}"), width, theme.muted));
-    }
-    let shown: Vec<usize> = match short {
-        true => chosen.into_iter().collect(),
-        false => skipped,
-    };
-    for (number, n) in shown.into_iter().enumerate() {
-        let head = if number == 0 { "SKIPPED" } else { "" };
-        lines.extend(row(theme, &items[n], at == Some(n), Some(head), width));
-    }
-    if !view.receipt.noted {
-        lines.extend(filled(receipt::NOTHING_NOTED, width, theme.muted));
-    }
-    for (number, (proof, said)) in proofs.iter().take(listed).enumerate() {
-        let proved = receipt::proved(view, proof);
-        let style = if proved {
+    for (proof, said) in proofs.iter().take(listed) {
+        let style = if receipt::holds(view, proof) {
             Style::new()
         } else {
             theme.attention
@@ -186,10 +139,9 @@ fn build(
             _ => said.clone(),
         };
         for (line, text) in shown.iter().enumerate() {
-            let head = match (number, line, proved) {
-                (0, 0, true) => "PROVED   ",
-                (0, 0, false) => "CHECKED  ",
-                (_, 0, _) => "         ",
+            let head = match (line, receipt::tests(view, proof)) {
+                (0, true) => "TESTS    ",
+                (0, false) => "RAN      ",
                 _ => "           ",
             };
             lines.extend(filled(&format!("{head}{text}"), width, style));
@@ -202,12 +154,18 @@ fn build(
     if let Some(older) = receipt::older(view).filter(|_| !short) {
         lines.extend(filled(&format!("         {older}"), width, theme.muted));
     }
+    let mut more = vec![receipt::account(view)];
+    if short && proofs.len() > listed {
+        more.push(format!("{} more run", proofs.len() - listed));
+    }
+    let account = format!("    {}    d: read", more.join(", "));
+    lines.extend(filled(&account, width, theme.muted));
     let cost = format!("COST     {}", receipt::cost(&view.receipt.cost));
     lines.extend(filled(&cost, width, theme.muted));
     lines
 }
 
-/// The picked item with its reasons and quote, or everything.
+/// The picked item or everything Ren saw, then the model's own notes.
 pub(super) fn details(
     theme: &Theme,
     view: &DraftView,
@@ -215,38 +173,51 @@ pub(super) fn details(
     width: usize,
 ) -> Vec<Line<'static>> {
     let at = picked.and_then(|n| pickable(view).get(n).copied());
-    let mut lines = Vec::new();
-    for (n, item) in view.receipt.items.iter().enumerate() {
-        if at.is_some_and(|at| at != n) {
-            continue;
-        }
-        let skipped = if item.skipped { "skipped: " } else { "" };
+    let told = |lines: &mut Vec<Line<'static>>, item: &ReceiptItem| {
         let mut shown = item.clone();
+        let skipped = if item.skipped { "skipped: " } else { "" };
         shown.text = format!("{skipped}{}", item.text);
-        lines.extend(row(theme, &shown, false, None, width));
+        lines.extend(row(theme, &shown, false, width));
         for detail in receipt::details(item) {
             for text in wrap(&visible(&detail), width.saturating_sub(6)) {
                 lines.push(Line::styled(format!("      {text}"), theme.muted));
             }
         }
-    }
-    if at.is_some() {
-        return lines;
-    }
-    if !view.receipt.noted {
-        lines.extend(filled(receipt::NOTHING_NOTED, width, theme.muted));
-    }
-    lines.push(Line::default());
-    for (_, said) in receipt::proofs(view) {
-        for (line, text) in said.iter().enumerate() {
-            let head = if line == 0 { "" } else { "  " };
-            lines.extend(filled(&format!("{head}{text}"), width, Style::new()));
+    };
+    let mut lines = Vec::new();
+    let items = view.receipt.items.iter().enumerate();
+    for (n, item) in items.clone().filter(|(_, item)| !receipt::models(item)) {
+        if at.is_none_or(|at| at == n) {
+            told(&mut lines, item);
         }
     }
-    if let Some(older) = receipt::older(view) {
-        lines.extend(filled(&older, width, theme.muted));
+    if at.is_none() {
+        lines.extend(filled(receipt::LOOKED_FOR, width, theme.muted));
+        lines.extend(filled(receipt::NOT_CHECKED, width, theme.muted));
+        if let Some(unread) = receipt::unread(view) {
+            lines.extend(filled(&unread, width, theme.muted));
+        }
+        lines.push(Line::default());
+        for (_, said) in receipt::proofs(view) {
+            for (line, text) in said.iter().enumerate() {
+                let head = if line == 0 { "" } else { "  " };
+                lines.extend(filled(&format!("{head}{text}"), width, Style::new()));
+            }
+        }
+        if let Some(older) = receipt::older(view) {
+            lines.extend(filled(&older, width, theme.muted));
+        }
+        let cost = receipt::cost(&view.receipt.cost);
+        lines.extend(filled(&cost, width, theme.muted));
     }
-    let cost = receipt::cost(&view.receipt.cost);
-    lines.extend(filled(&cost, width, theme.muted));
+    lines.push(Line::default());
+    lines.push(Line::styled(receipt::ACCOUNT, theme.muted));
+    let mut noted = items.filter(|(_, item)| receipt::models(item)).peekable();
+    if noted.peek().is_none() {
+        lines.push(Line::styled("the model noted nothing", theme.muted));
+    }
+    for (_, item) in noted {
+        told(&mut lines, item);
+    }
     lines
 }

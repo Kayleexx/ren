@@ -276,7 +276,7 @@ fn providers_are_searchable_and_the_key_is_never_shown_or_kept() -> TestResult {
         "reading $2.00, writing $10.00",
         "free",
         "c/unknown",
-        "holds about 96k words",
+        "holds about 128k tokens",
     ] {
         assert!(models.contains(expected), "{expected}\n{models}");
     }

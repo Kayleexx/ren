@@ -7,6 +7,7 @@ fn found(files: &[(&str, Option<&str>, Option<&str>)]) -> Vec<String> {
             path,
             before: before.map(str::as_bytes),
             after: after.map(str::as_bytes),
+            from: None,
         })
         .collect();
     seen(&files, Vec::new)
@@ -152,6 +153,7 @@ fn serious(files: &[(&str, &str, &str)], others: &[(&str, &str)]) -> Vec<String>
             path,
             before: Some(before.as_bytes()),
             after: Some(after.as_bytes()),
+            from: None,
         })
         .collect();
     let others = || {
@@ -311,5 +313,64 @@ fn every_way_of_replacing_something_is_seen() {
     assert_eq!(
         serious(&[("cart.test.js", "", "jest.mock('./cart');\n")], &[]),
         ["the test replaces the module cart, which it is there to test"]
+    );
+}
+
+#[test]
+fn a_moved_file_is_compared_with_what_it_was() {
+    let kept = "x = 1\n";
+    let skipping = "import unittest\n\n@unittest.skip\ndef test_later():\n    assert a()\n";
+    for (old, new, source) in [
+        ("tests/helpers.py", "tests/support.py", kept),
+        ("test_a.py", "test_b.py", skipping),
+        ("requirements.txt", "requirements-dev.txt", "requests\n"),
+    ] {
+        let moved = found(&[(old, Some(source), None), (new, None, Some(source))]);
+        assert_eq!(moved, Vec::<String>::new(), "{old} {new}");
+    }
+    assert_eq!(
+        found(&[("tests/case.py", Some(kept), Some(kept))]),
+        Vec::<String>::new()
+    );
+    let before = "def send(url, retries=3):\n    pass\n";
+    let after = "def send(url, retries=5):\n    pass\n";
+    let files = [
+        Before {
+            path: "old.py",
+            before: Some(before.as_bytes()),
+            after: None,
+            from: None,
+        },
+        Before {
+            path: "new.py",
+            before: None,
+            after: Some(after.as_bytes()),
+            from: Some("old.py"),
+        },
+    ];
+    let items: Vec<_> = seen(&files, Vec::new).into_iter().map(|i| i.text).collect();
+    assert_eq!(items, ["changed the signature or default of send"]);
+}
+
+#[test]
+fn a_test_moved_where_the_runner_will_not_look_is_serious() {
+    let test = "def test_one():\n    assert a()\n";
+    for new in ["helpers.py", "tests/a.py"] {
+        let moved = found(&[
+            ("tests/test_a.py", Some(test), None),
+            (new, None, Some(test)),
+        ]);
+        assert_eq!(
+            moved,
+            ["renamed a test file, so the test runner may skip it"],
+            "{new}"
+        );
+    }
+    assert_eq!(
+        found(&[
+            ("test_a.py", Some(test), None),
+            ("test_a.py.bak", None, Some(test))
+        ]),
+        ["removed test test_one"]
     );
 }

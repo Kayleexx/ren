@@ -111,13 +111,16 @@ def file_changes():
     shows("has changes to review")
     assert paint.read_text() == "heliotrope\nstays\n"
     keys("C-a")
-    shows("Ready to apply")
-    shows("?  indigo, not violet")
+    shows("Not tested")
+    shows("Ren's checks flagged nothing")
+    shows("The model's own account: 1 note, not checked")
+    assert "indigo, not violet" not in screen(), screen()
     shows("COST")
-    keys("Down", "d")
+    keys("d")
+    shows("?  indigo, not violet")
     shows("why: no shade was given")
     keys("Escape")
-    shows("LOOK AT THESE")
+    shows("Not tested")
     enter()
     time.sleep(0.3)
     assert paint.read_text() == "heliotrope\nstays\n", "enter alone must not apply"
@@ -158,7 +161,7 @@ def file_changes():
     shows("has changes to review")
     assert paint.read_text() == "heliotrope\nstays\n"
     keys("C-a")
-    shows("Ready to apply")
+    shows("Not tested")
     keys("Right", "Right", "Right", "Right", "Enter")
     shows("your files are as they were")
     assert paint.read_text() == "heliotrope\nstays\n"
@@ -892,7 +895,7 @@ def deleting_a_task():
     send("repaint the shed")
     shows("has changes to review")
     keys("C-a")
-    shows("Ready to apply")
+    shows("Not tested")
     keys("Right", "Enter")
     shows("applied 1 file")
     copies = lambda: [p for p in (base / "data").rglob("*") if p.is_file() and b"vermilion" in p.read_bytes()]
