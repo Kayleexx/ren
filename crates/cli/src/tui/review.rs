@@ -355,7 +355,7 @@ fn summary(
     if !check.is_empty() {
         below.extend(filled(&format!("Check  {check}"), width, theme.muted));
     }
-    if let Some(known) = known.filter(|_| proofs.is_empty()) {
+    if let Some(known) = known.filter(|_| proofs.is_empty() && view.receipt.older == 0) {
         below.extend(filled(&known.ran_line(), width, theme.muted));
     } else if let Some(known) = known {
         for sent in &known.web {

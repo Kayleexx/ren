@@ -258,6 +258,7 @@ pub(crate) struct Command {
     pub project_mark: String,
     pub unkept: Option<String>,
     pub unlimited: bool,
+    pub last: bool,
 }
 
 pub(crate) struct Recorded {
@@ -344,7 +345,11 @@ impl Database {
         let items = noted(connection, &run)?;
         let mut statement = connection.prepare_cached(&format!(
             "{TREE} SELECT p.command, p.code, p.ran_on, p.changed, p.project_mark, p.unkept,
-                 p.unlimited
+                 p.unlimited,
+                 NOT EXISTS (SELECT 1 FROM edits e JOIN t later ON later.id = e.run_id
+                     WHERE e.operation_id != p.operation_id AND e.rowid >
+                         (SELECT max(own.rowid) FROM edits own
+                          WHERE own.operation_id = p.operation_id))
              FROM proofs p JOIN t ON t.id = p.run_id
              JOIN tool_operations o ON o.id = p.operation_id
              WHERE o.superseded = 0 ORDER BY p.rowid"
@@ -361,6 +366,7 @@ impl Database {
                 project_mark: row.get(4)?,
                 unkept: row.get(5)?,
                 unlimited: row.get(6)?,
+                last: row.get(7)?,
             };
             unlimited |= command.unlimited;
             commands.retain(|earlier| earlier.command != command.command);

@@ -106,6 +106,12 @@ impl Runtime {
                 project_changed: moved(&command.project_mark),
             })
             .collect();
+        let wrote: Vec<&str> = recorded
+            .commands
+            .iter()
+            .filter(|command| command.changed > 0 && command.last)
+            .map(|command| command.command.as_str())
+            .collect();
         let ran = reviewed.rerun.or(recorded.check.as_ref());
         if let Some((view, ran)) = reviewed.check.zip(ran)
             && view.result != CheckResult::NotChecked
@@ -121,7 +127,10 @@ impl Runtime {
         }
         let checked = reviewed.check.map(|view| view.command.as_str());
         let before = proofs.len();
-        proofs.retain(|proof| proof.current || Some(proof.command.as_str()) == checked);
+        proofs.retain(|proof| {
+            let command = proof.command.as_str();
+            proof.current || Some(command) == checked || wrote.contains(&command)
+        });
         let older = u32::try_from(before - proofs.len()).unwrap_or(u32::MAX);
         let mut cost = recorded.cost;
         cost.price = if recorded.unreported {

@@ -357,3 +357,26 @@ fn receipt_calls(fixture: &Fixture, run: RunId) -> TestResult<usize> {
     );
     Ok(rows(fixture, &sql)?.len())
 }
+
+#[tokio::test]
+async fn the_last_command_is_listed_even_when_it_wrote_files_itself() -> TestResult {
+    if !std::path::Path::new("/usr/bin/bwrap").exists()
+        && std::env::var_os("REN_SANDBOX_REQUIRED").is_none()
+    {
+        return Ok(());
+    }
+    let script = json!([
+        { "role": "tool", "reply": reply("done") },
+        { "role": "user", "contains": "tidy", "reply": step("c1", "run_command", json!({ "command": "echo a > made.txt" })) }
+    ]);
+    let (_fixture, client) = started(script).await?;
+    let run = done(&client, "tidy up").await?.run.id;
+    let found = receipt(&client, run).await?;
+    let listed: Vec<_> = found
+        .proofs
+        .iter()
+        .map(|p| (p.changed, p.current))
+        .collect();
+    assert_eq!((listed, found.older), (vec![(1, false)], 0), "{found:?}");
+    Ok(())
+}
