@@ -129,12 +129,11 @@ fn build(
             theme.attention
         };
         let shown: Vec<String> = match (short, said.as_slice()) {
-            (true, [first, .., last]) => {
+            (true, [first, rest @ ..]) => {
                 let room = width.saturating_sub(9);
-                vec![
-                    fit(&visible(first), room, theme.glyphs.ellipsis),
-                    last.clone(),
-                ]
+                let mut kept = vec![fit(&visible(first), room, theme.glyphs.ellipsis)];
+                kept.extend_from_slice(rest);
+                kept
             }
             _ => said.clone(),
         };

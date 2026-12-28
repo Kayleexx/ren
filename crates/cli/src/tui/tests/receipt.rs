@@ -199,6 +199,31 @@ fn nothing_flagged_does_not_read_as_correct() -> TestResult {
 }
 
 #[test]
+fn a_small_screen_never_shows_a_pass_without_its_warning() -> TestResult {
+    let mut shaky = view();
+    shaky.check = None;
+    shaky.receipt.proofs[0].project_changed = true;
+    shaky.files[2].risk = Some("it is a build file".into());
+    shaky.receipt.items[0] = item(
+        "removed test test_gives_up",
+        Some(Mark::Serious),
+        Basis::Seen,
+        false,
+    );
+    let shown = screen(&reviewing(shaky)?, 80, 24)?;
+    for wanted in [
+        "removed test",
+        "may not mean much",
+        "your project changed since",
+        "on your project + these 3 files",
+        "Apply",
+    ] {
+        assert!(shown.contains(wanted), "{wanted}\n{shown}");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_small_screen_keeps_what_needs_a_look_and_the_buttons() -> TestResult {
     let mut risky = view();
     risky.files[2].risk = Some("it is a build file".into());
