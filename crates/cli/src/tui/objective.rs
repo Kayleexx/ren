@@ -327,6 +327,12 @@ pub(super) fn lines(
         lines.push(Line::from(vec![label, Span::styled(line, state.1)]));
         label = Span::raw(" ".repeat(head.len()));
     }
+    if objective.budget.edits && unfinished(run.status) {
+        let writes = "writes without review: changes go into your files when it finishes";
+        for line in wrap(writes, width.saturating_sub(2)) {
+            lines.push(Line::styled(format!("  {line}"), theme.error));
+        }
+    }
     if let Some(detail) = &objective.stop_detail {
         for line in wrap(detail, width.saturating_sub(2)) {
             lines.push(Line::styled(format!("  {line}"), theme.muted));
@@ -446,20 +452,40 @@ pub(super) fn lines(
     lines
 }
 
-fn changes_files(app: &App) -> String {
-    let agent = app.agents.iter().find(|a| a.name == app.selected);
-    match agent.map(|agent| agent.edits) {
-        Some(protocol::Permission::Deny) => format!(
-            "@{} may not change files: you turned that off in permissions.",
-            app.selected
-        ),
-        _ => format!(
-            "If you start this, @{}'s changes are written to your files when it finishes and \
-             its test check passes, without asking again. Deletes, risky files such as settings \
-             and scripts, and more than 20 files wait for you. You can undo it all afterwards.",
-            app.selected
-        ),
+fn changes_files(app: &App, direct: bool) -> (String, bool) {
+    let name = &app.selected;
+    let agent = app.agents.iter().find(|a| a.name == *name);
+    let edits = agent.map(|agent| agent.edits);
+    if edits == Some(protocol::Permission::Deny) {
+        let off = format!("@{name} may not change files: you turned that off in permissions.");
+        return (off, false);
     }
+    let why = if app.bypassing() || app.bypassed_elsewhere() {
+        "BYPASS is on".to_owned()
+    } else if edits == Some(protocol::Permission::Allow) {
+        format!("@{name} is set to edit without asking")
+    } else if direct {
+        "you chose this".to_owned()
+    } else {
+        let wait = "Nothing is written to your files until you apply it. You review the \
+                    changes when the goal finishes.";
+        return (wait.to_owned(), false);
+    };
+    let tested = app.workspace.as_ref().is_some_and(|w| w.test.is_some());
+    let holds = if app.bypassing() || app.bypassed_elsewhere() {
+        "Nothing waits for you."
+    } else if tested {
+        "Deletes, risky files such as settings and scripts, more than 20 files and a failing \
+         test check still wait for you."
+    } else {
+        "No test check is set, so only deletes, risky files such as settings and scripts, and \
+         more than 20 files wait for you."
+    };
+    let warning = format!(
+        "WRITES WITHOUT REVIEW ({why}): @{name}'s changes go into your files when this \
+         finishes. {holds} You can undo it afterwards."
+    );
+    (warning, true)
 }
 
 pub(super) fn card(
@@ -468,11 +494,21 @@ pub(super) fn card(
     goal: &str,
     chosen: usize,
     review: bool,
+    direct: bool,
     room: usize,
 ) -> Vec<Line<'static>> {
     let mut lines = rows.prose(goal, Style::new());
     lines.push(Line::default());
-    lines.extend(rows.prose(&changes_files(app), rows.theme.attention));
+    let (writes, warns) = changes_files(app, direct);
+    let tone = match warns {
+        true => rows.theme.error,
+        false => rows.theme.attention,
+    };
+    lines.extend(rows.prose(&writes, tone));
+    lines.push(rows.muted(match direct {
+        true => "alt+w  wait for my review instead",
+        false => "alt+w  write without review when it finishes",
+    }));
     lines.push(Line::default());
     let Some(model) = app.model() else {
         return lines;

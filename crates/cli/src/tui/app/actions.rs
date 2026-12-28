@@ -200,6 +200,7 @@ impl App {
                     goal: goal.to_owned(),
                     preset: 1,
                     review: false,
+                    direct: false,
                 });
             }
             "activity" => {

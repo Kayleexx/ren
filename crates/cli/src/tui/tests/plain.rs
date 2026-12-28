@@ -1,6 +1,6 @@
 use super::*;
 use crate::tui::tasks::NOT_FINISHED;
-use protocol::{ModelName, SignIn};
+use protocol::{ModelName, Permission, SignIn};
 
 fn ended(app: &mut App, run: protocol::RunView, tools: &[&str]) {
     app.conversation = vec![MessageView {
@@ -33,19 +33,61 @@ fn claude(sign_in: SignIn) -> Result<ModelSettings, &'static str> {
     Ok(model)
 }
 
+fn budget(sent: &[Effect]) -> Option<protocol::Budget> {
+    match submitted(sent) {
+        Some(Request::Submit { objective, .. }) => *objective,
+        _ => None,
+    }
+}
+
+fn goal_card(app: &mut App) {
+    type_text(app, "/goal build a page");
+    press(app, KeyCode::Enter);
+}
+
 #[test]
-fn a_goal_says_what_it_may_change_and_approving_it_is_enough() -> TestResult {
+fn a_goal_from_the_card_stops_at_review() -> TestResult {
     let mut app = app()?;
-    type_text(&mut app, "/goal build a page");
-    press(&mut app, KeyCode::Enter);
+    goal_card(&mut app);
     let shown = screen(&app, 100, 30)?;
-    assert!(shown.contains("without asking"), "{shown}");
-    assert!(shown.contains("risky"), "{shown}");
+    assert!(shown.contains("until you apply"), "{shown}");
+    assert!(!shown.contains("WRITES WITHOUT REVIEW"), "{shown}");
     let sent = press(&mut app, KeyCode::Enter);
-    assert!(
-        matches!(submitted(&sent), Some(Request::Submit { objective: Some(budget), .. }) if budget.edits),
-        "{sent:?}"
-    );
+    assert_eq!(budget(&sent).map(|b| b.edits), Some(false), "{sent:?}");
+    Ok(())
+}
+
+#[test]
+fn a_goal_writes_without_review_only_after_the_card_says_so() -> TestResult {
+    let mut app = app()?;
+    goal_card(&mut app);
+    press(&mut app, KeyCode::Char('w'));
+    assert!(!screen(&app, 80, 30)?.contains("WRITES WITHOUT REVIEW"));
+    alt(&mut app, 'w');
+    for width in [80, 110] {
+        let shown = screen(&app, width, 30)?;
+        assert!(shown.contains("WRITES WITHOUT REVIEW"), "{shown}");
+        assert!(shown.contains("No test check"), "{shown}");
+    }
+    let sent = press(&mut app, KeyCode::Enter);
+    assert_eq!(budget(&sent).map(|b| b.edits), Some(true), "{sent:?}");
+    Ok(())
+}
+
+#[test]
+fn an_agent_set_to_edit_without_asking_says_it_writes_without_review() -> TestResult {
+    let mut app = app()?;
+    app.runs = vec![task(1, "main", RunState::Completed)?];
+    assert!(!screen(&app, 80, 24)?.contains("without review"));
+    app.agents[0].edits = Permission::Allow;
+    for width in [60, 72, 80, 90, 110] {
+        let shown = screen(&app, width, 24)?;
+        assert!(shown.contains("writes without review"), "{shown}");
+    }
+    goal_card(&mut app);
+    let shown = screen(&app, 100, 30)?;
+    assert!(shown.contains("WRITES WITHOUT REVIEW"), "{shown}");
+    assert!(!shown.contains("until you apply"), "{shown}");
     Ok(())
 }
 

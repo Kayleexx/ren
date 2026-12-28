@@ -171,11 +171,11 @@ impl App {
 
     pub(super) fn edit_mode(&self) -> &'static str {
         if self.bypassing() || self.bypassed_elsewhere() {
-            return "bypass: nothing is asked";
+            return "bypass: writes without review";
         }
         let agent = self.agents.iter().find(|a| a.name == self.selected);
         match agent.map_or(Permission::Ask, |agent| agent.edits) {
-            Permission::Allow => "edits without asking",
+            Permission::Allow => "writes without review",
             Permission::Ask => "",
             Permission::Deny => "may not edit",
         }
@@ -302,8 +302,8 @@ pub(super) fn warning(rows: &Rows<'_>, app: &App, chosen: Option<bool>) -> Vec<L
     let mut lines = rows.prose(&format!("Turn on BYPASS for @{agent}?"), theme.error);
     lines.push(Line::default());
     let text = format!(
-        "@{agent} will create and change files in this project without asking you, risky ones \
-         included: build files, settings and scripts.\n\n\
+        "@{agent} writes its changes straight into this project when a task ends, without a \
+         review. That includes risky files: build files, settings and scripts.\n\n\
          A web page or a file could trick the agent into a bad change, and nothing would stop it.\n\n\
          Still blocked: files Ren recognises as holding passwords or keys, .git, and everything outside this project. \
          You can undo the changes when the task ends.\n\n\
@@ -496,7 +496,7 @@ pub(super) fn label(theme: &Theme, room: usize, elsewhere: bool) -> Option<Span<
     let sep = theme.glyphs.sep;
     let what = match elsewhere {
         true => "set in another window",
-        false => "edits are not asked",
+        false => "writes without review",
     };
     [
         format!(" BYPASS ON {sep} {what} "),

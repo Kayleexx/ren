@@ -7,8 +7,9 @@ use crate::{
 };
 use clap::CommandFactory;
 use protocol::{
-    AgentName, Budget, Decision, Ending, ErrorBody, ErrorKind, ModelSettings, Purpose, Request,
-    RunId, TaskText, ToolStatus, Update, WorkspaceView, state::RunState,
+    AgentName, AgentView, Budget, Decision, Ending, ErrorBody, ErrorKind, ModelSettings,
+    Permission, Purpose, Request, RunId, TaskText, ToolStatus, Update, WorkspaceView,
+    state::RunState,
 };
 use runtime::{
     config::Config,
@@ -454,6 +455,22 @@ fn warn_of_key(context: &Context, task: &str) -> Result<(), ClientError> {
     }
 }
 
+async fn warn_of_writes(
+    context: &Context,
+    workspace: &WorkspaceView,
+    agent: &AgentName,
+) -> Result<(), ClientError> {
+    let request = Request::ListAgents {
+        workspace: workspace.id,
+    };
+    let agents = expect_reply!(context.client.call(request).await, Agents)?;
+    let direct = |a: &AgentView| a.name == *agent && a.edits == Permission::Allow;
+    if agents.iter().any(direct) {
+        eprintln!("@{agent} is set to write its changes into this project without review");
+    }
+    Ok(())
+}
+
 async fn submit(
     context: &Context,
     agent: &str,
@@ -479,6 +496,7 @@ async fn submit(
             output::line(&model.describe(), 80)
         );
     }
+    warn_of_writes(context, &workspace, &agent).await?;
     let request = match helper {
         Some(helper) => Request::Delegate {
             workspace: workspace.id,

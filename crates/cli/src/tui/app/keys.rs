@@ -82,9 +82,6 @@ impl App {
             (KeyCode::Up, Some(at)) => self.starter = at.checked_sub(1),
             (KeyCode::Enter, Some(at)) => {
                 self.starter = None;
-                if at == last {
-                    return Some(self.new_agent(NewAgent::new()));
-                }
                 match welcome::STARTERS.get(at) {
                     Some((_, "opens /goal")) => self.composer.set("/goal ".to_owned()),
                     Some((text, _)) => self.composer.insert(text),

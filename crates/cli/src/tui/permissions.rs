@@ -133,16 +133,16 @@ fn word(tool: &str, choice: Permission) -> &'static str {
 
 fn editing(permission: Permission, bypass: Option<bool>, chosen: bool) -> &'static str {
     match (permission, bypass, chosen) {
-        (_, Some(true), true) => "BYPASS ON: nothing is asked. Press alt+b to turn it off.",
-        (_, Some(true), false) => "BYPASS ON: nothing is asked.",
+        (_, Some(true), true) => "BYPASS ON: writes without review. alt+b turns it off.",
+        (_, Some(true), false) => "BYPASS ON: writes without review.",
         (Permission::Ask, Some(_), true) => {
             "Changes wait until you apply them. alt+b: bypass, never ask"
         }
         (Permission::Ask, ..) => "Changes wait until you apply them.",
         (Permission::Allow, Some(_), true) => {
-            "Applies by itself; a task with deletes or risks waits. alt+b: bypass"
+            "Writes without review; deletes and risks wait. alt+b: bypass"
         }
-        (Permission::Allow, ..) => "Applies by itself; a task with deletes or risks waits.",
+        (Permission::Allow, ..) => "Writes without review; deletes and risks still wait.",
         (Permission::Deny, ..) => "Never changes files.",
     }
 }
@@ -258,7 +258,7 @@ pub(super) fn lines(
         if roomy || row == page.index {
             let about = match rule.tool == EDITS {
                 true if bypassed && bypass.is_none() => {
-                    "BYPASS ON in another window: nothing is asked. Turn it off there."
+                    "BYPASS ON in another window: writes without review. Turn it off there."
                 }
                 true => editing(rule.permission, bypass, row == page.index),
                 false => about,

@@ -3,6 +3,7 @@ use super::*;
 #[test]
 fn ren_is_greeted_by_key_or_click() -> TestResult {
     let mut app = app()?;
+    app.runs = vec![task(1, "main", RunState::Completed)?];
     for removed in ["pat", "feed", "boop", "dance", "sleep"] {
         assert!(app.actions(removed).iter().all(|a| a.0 != removed));
     }
@@ -93,6 +94,7 @@ fn work_shows_the_creature_of_the_agent_being_talked_to() -> TestResult {
     let mut app = app()?;
     app.agents = vec![agent("main")?, agent("sky")?];
     app.agents[1].avatar.creature = 5;
+    app.runs = vec![task(1, "main", RunState::Completed)?];
     app.pet.still = true;
     let theme = Theme::detect(app.prefs.theme, true, |name| {
         (name == "LANG").then(|| "C.UTF-8".to_owned())

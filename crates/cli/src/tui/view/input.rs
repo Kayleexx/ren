@@ -175,8 +175,12 @@ pub(super) fn draw_composer(
     if boxed {
         let (sep, more) = (g.sep, g.more);
         let keys = if app.composer.is_empty() {
+            let ask = match app.agents.len() {
+                0 | 1 => String::new(),
+                _ => format!(" {sep} ask someone {more}"),
+            };
             format!(
-                "to @{} {more} {sep} + file {sep} ask someone {more} {sep} actions",
+                "to @{} {more} {sep} + file{ask} {sep} actions",
                 app.selected
             )
         } else {
@@ -197,7 +201,12 @@ pub(super) fn draw_composer(
                     true => format!(" {sep} on this computer"),
                     false => String::new(),
                 };
-                format!("{}{place}{edits}", model_name(model))
+                let full = format!("{}{place}{edits}", model_name(model));
+                let needed = full.chars().count() + keys.chars().count() + 14;
+                match needed > usize::from(area.width) {
+                    true if !edits.is_empty() => app.edit_mode().to_owned(),
+                    _ => full,
+                }
             }
             _ => app.edit_mode().to_owned(),
         };
@@ -252,7 +261,7 @@ fn composer_targets(theme: &Theme, row: Rect, keys: &str, sep: &str, agent: &Age
         let width = label.chars().count() as u16;
         if keys.contains(&label) {
             theme.target(Rect::new(at, row.y, width, 1).intersection(row), click);
+            at += width + gap;
         }
-        at += width + gap;
     }
 }

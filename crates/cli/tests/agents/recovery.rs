@@ -337,12 +337,15 @@ fn a_file_change_cut_off_by_a_crash_is_finished_or_never_half_done() -> TestResu
         fs::write(ren.work().join("note.txt"), "one\nstays\n")?;
         let script = script.to_str().ok_or("path")?.to_owned();
         ren.ok(&["settings", "--script", &script, "--no-verify"])?;
-        ren.ok(&["permissions", "main", "edit_files", "allow"])?;
+        let allowed = ren.ok(&["permissions", "main", "edit_files", "allow"])?;
+        assert!(allowed.contains("without review"), "{allowed}");
         ren.ok(&["shutdown"])?;
         let crashing = ren
             .command(&["run", "main", "--detach", "change it"])
             .env("REN_CRASH_EDIT", moment)
             .output()?;
+        let said = String::from_utf8_lossy(&crashing.stderr);
+        assert!(said.contains("without review"), "{said}");
         let run = String::from_utf8(crashing.stdout)?.trim().to_owned();
         let deadline = Instant::now() + DEADLINE;
         while ren.pid()?.is_some() {

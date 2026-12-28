@@ -182,6 +182,23 @@ fn at_edit_row(app: &mut App) {
 }
 
 #[test]
+fn choosing_edits_without_asking_says_it_writes_without_review() -> TestResult {
+    let mut app = app()?;
+    at_edit_row(&mut app);
+    assert!(!screen(&app, 80, 24)?.contains("without review"));
+    let rules = vec![protocol::PermissionView {
+        tool: "edit_files".into(),
+        permission: Permission::Allow,
+    }];
+    app.update(Msg::Permissions(AgentName::main(), Ok(rules)));
+    for width in [80, 110] {
+        let shown = screen(&app, width, 24)?;
+        assert!(shown.contains("without review"), "{shown}");
+    }
+    Ok(())
+}
+
+#[test]
 fn bypass_takes_a_warning_and_a_choice_and_stays_labelled_until_it_ends() -> TestResult {
     let mut app = app()?;
     at_edit_row(&mut app);
@@ -191,6 +208,7 @@ fn bypass_takes_a_warning_and_a_choice_and_stays_labelled_until_it_ends() -> Tes
     let shown = screen(&app, 80, 24)?;
     assert!(shown.contains("Turn on BYPASS for @main?"), "{shown}");
     assert!(shown.contains("left/right, then enter"), "{shown}");
+    assert!(shown.contains("without a review"), "{shown}");
     assert!(press(&mut app, KeyCode::Enter).is_empty());
     app.update(Msg::Paste("\n".into()));
     press(&mut app, KeyCode::Right);
@@ -213,6 +231,8 @@ fn bypass_takes_a_warning_and_a_choice_and_stays_labelled_until_it_ends() -> Tes
             assert!(shown.contains("BYPASS ON"), "{view:?} {width}: {shown}");
         }
     }
+    let shown = screen(&app, 110, 36)?;
+    assert!(shown.contains("writes without review"), "{shown}");
     let ended = Msg::BypassEnded(crate::client::new_request_id(), Ok(()));
     app.update(ended);
     assert!(app.bypassing(), "an older one ending changes nothing");

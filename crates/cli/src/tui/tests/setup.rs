@@ -442,12 +442,29 @@ fn a_failed_check_says_why_on_the_step_it_returns_to() -> TestResult {
 }
 
 #[test]
-fn the_first_welcome_is_read_to_its_end() -> TestResult {
+fn the_first_screen_asks_for_a_task_and_nothing_else() -> TestResult {
     let mut app = app()?;
     app.agents.truncate(1);
     app.runs.clear();
-    let shown = screen(&app, 110, 34)?;
-    assert!(shown.contains("/new adds another."), "{shown}");
+    app.prefs.everything = false;
+    for (width, height) in [(80, 24), (110, 36)] {
+        let shown = screen(&app, width, height)?;
+        for said in [
+            "give a task",
+            "review",
+            "apply or discard",
+            "nothing is written",
+        ] {
+            assert!(shown.contains(said), "{said}: {shown}");
+        }
+        for pushed in ["/new", "remember", "ask someone", "memory", "learn", "▀"] {
+            assert!(!shown.contains(pushed), "{pushed}: {shown}");
+        }
+    }
+    app.agents[0].edits = protocol::Permission::Allow;
+    let shown = screen(&app, 80, 24)?;
+    assert!(!shown.contains("nothing is written"), "{shown}");
+    assert!(shown.contains("writes without review"), "{shown}");
     Ok(())
 }
 

@@ -61,7 +61,7 @@ Letters you type are always text. Shortcuts use `alt`, and the bottom of each sc
 
 ### Give it a big job
 
-Type `/goal` and what you want. A card shows the budget; pick a size and press `enter`. The task page shows what must be true, who is helping and how much is used. There you can pause (`alt+p`), double the budget (`alt+r`), change the goal (`alt+e`) or stop it (`alt+s`).
+Type `/goal` and what you want. A card shows the budget; pick a size and press `enter`. The task page shows what must be true, who is helping and how much is used. There you can pause (`alt+p`), double the budget (`alt+r`), change the goal (`alt+e`) or stop it (`alt+s`). A goal's changes wait for your review, unless you press `alt+w` on the card to have them written when it finishes.
 
 **A goal started from that card writes its changes by itself** when it finishes with nothing on its list left undone, and its test check passes or none is set. Deletes, moves, risky files such as settings and scripts, and more than 20 files still wait for you. A goal started with `ren run --goal` leaves its changes for you to apply.
 
@@ -69,7 +69,7 @@ It stops and asks you when it is done, out of budget or time, waiting for permis
 
 ### Review changes
 
-Unless you allow it (below, or a goal), a task does not write into your files: it works on a draft, and your editor sees nothing until you apply. Choose **Review changes** under the answer, or press `ctrl+a`:
+Unless you allow it (below, or `alt+w` on a goal card), a task does not write into your files: it works on a draft, and your editor sees nothing until you apply. Choose **Review changes** under the answer, or press `ctrl+a`:
 
 - **Apply** writes the changes. **Undo its changes**, under the answer, takes them back. If you have edited a file since, Ren shows you the change and then takes out only its own lines, keeping yours. Where you both changed the same lines, it leaves the file as it is. You can also open the task with `ctrl+l` and press `alt+z`.
 - **Look** shows each file's change (`←` `→`); `o` shows the test output.
@@ -85,12 +85,12 @@ If you changed the same file meanwhile, both changes are kept when they are on d
 In `/permissions`, **Edit files** has three settings for each agent:
 
 - **ask me** (the default): you review everything.
-- **without asking**: changes are written when the task ends. The whole task waits for you instead if it deletes or moves a file, makes a risky change (build files, settings, scripts, secrets, very large changes), has read web pages (in this task or in an earlier turn still in view), met a change of yours or of another agent, or had a helper fail with no passing test.
+- **without asking**: changes are written into your project when the task ends, without a review. The whole task still waits for you instead if it deletes or moves a file, makes a risky change (build files, settings, scripts, secrets, very large changes), has read web pages (in this task or in an earlier turn still in view), met a change of yours or of another agent, or had a helper fail with no passing test.
 - **never**: the agent changes no files.
 
 `ren permissions` calls these `ask`, `allow` and `deny`.
 
-With **Edit files** chosen there, `alt+b` turns on **BYPASS**, which writes everything by itself. It warns first, shows a red label, and ends when you close the window, switch agent or start a new conversation.
+With **Edit files** chosen there, `alt+b` turns on **BYPASS**, which writes everything into your project without a review, risky files included. It warns first, shows a red label, and ends when you close the window, switch agent or start a new conversation.
 
 Ren never edits files outside the project, inside `.git`, or that it recognises as holding secrets. It cannot recognise every one.
 

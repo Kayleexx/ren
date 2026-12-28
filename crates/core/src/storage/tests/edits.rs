@@ -200,6 +200,9 @@ fn a_goal_approved_with_its_edits_applies_them_by_itself() -> Outcome {
     };
     let covered = approve(&mut db, true, 1)?;
     assert!(db.applies_itself(covered.run, false)?);
+    db.cancel(covered.run)?;
+    let waits = approve(&mut db, false, 2)?;
+    assert!(!db.applies_itself(waits.run, false)?);
     Ok(())
 }
 

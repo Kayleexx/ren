@@ -66,6 +66,7 @@ fn everyday_screens_use_everyday_words() -> TestResult {
             goal: "ship it".into(),
             preset: 0,
             review: false,
+            direct: false,
         },
         Overlay::Task(crate::tui::tasks::TaskPage::new(report(task(
             1,
@@ -96,6 +97,7 @@ fn usage_is_counted_in_tokens_and_never_in_words() -> TestResult {
         goal: "ship it".into(),
         preset: 0,
         review: false,
+        direct: false,
     });
     let card = screen(&app, 130, 40)?;
     assert!(
@@ -113,6 +115,7 @@ fn a_goal_shows_a_cost_only_when_the_price_is_known() -> TestResult {
             goal: "ship it".into(),
             preset: 0,
             review: false,
+            direct: false,
         });
         screen(app, 130, 40)
     };

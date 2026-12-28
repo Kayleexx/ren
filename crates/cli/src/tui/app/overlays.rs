@@ -314,6 +314,7 @@ impl App {
                 goal,
                 mut preset,
                 mut review,
+                mut direct,
             } => {
                 match key.code {
                     _ if cancel => {
@@ -325,13 +326,14 @@ impl App {
                     KeyCode::Left => preset = preset.saturating_sub(1),
                     KeyCode::Right => preset = (preset + 1).min(protocol::Preset::ALL.len() - 1),
                     KeyCode::Tab => review = !review,
+                    KeyCode::Char('w') => direct = !direct,
                     KeyCode::Enter => {
                         let Some(model) = self.model().cloned() else {
                             return vec![];
                         };
                         let mut budget = protocol::Preset::ALL[preset].budget(&model);
                         budget.review = review;
-                        budget.edits = true;
+                        budget.edits = direct;
                         return self.send(self.selected.clone(), None, &goal, Some(budget));
                     }
                     _ => {}
@@ -340,6 +342,7 @@ impl App {
                     goal,
                     preset,
                     review,
+                    direct,
                 });
                 vec![]
             }

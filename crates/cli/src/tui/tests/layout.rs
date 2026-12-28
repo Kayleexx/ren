@@ -394,6 +394,7 @@ fn the_budget_card_and_an_objective_page_fit_every_size_and_say_what_they_mean()
         goal: goal.clone(),
         preset: 1,
         review: true,
+        direct: true,
     });
     for theme in [&plain, &fancy] {
         for (width, height) in [(1, 1), (20, 6), (40, 12), (76, 24), (160, 44)] {
@@ -451,6 +452,18 @@ fn the_budget_card_and_an_objective_page_fit_every_size_and_say_what_they_mean()
         waiting.status = protocol::state::RunState::Waiting;
         let lines = crate::tui::objective::lines(view, &waiting, &plain, 40);
         assert!(lines.iter().all(|line| line.width() <= 40), "{lines:?}");
+        let mut direct = view.clone();
+        direct.budget.edits = true;
+        let text = |view| {
+            let lines = crate::tui::objective::lines(view, &waiting, &plain, 80);
+            format!("{lines:?}")
+        };
+        assert!(!text(view).contains("without review"), "{}", text(view));
+        assert!(
+            text(&direct).contains("without review"),
+            "{}",
+            text(&direct)
+        );
     }
     app.overlay = Some(Overlay::Task(crate::tui::tasks::TaskPage::new(opened)));
     for theme in [&plain, &fancy] {
@@ -507,6 +520,7 @@ fn a_goal_card_that_does_not_fit_still_says_how_to_start() -> TestResult {
         goal: "check every log line".to_owned(),
         preset: 0,
         review: false,
+        direct: false,
     });
     for (width, height) in [(40, 14), (60, 16), (100, 30)] {
         let shown = screen(&app, width, height)?;

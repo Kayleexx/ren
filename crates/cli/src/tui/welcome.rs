@@ -13,11 +13,14 @@ use ratatui::{
     text::{Line, Span},
 };
 
-pub(super) const STARTERS: [(&str, &str); 4] = [
+pub(super) const STARTERS: [(&str, &str); 3] = [
     ("help me understand this codebase", "reads files"),
-    ("remember that we deploy on Tuesdays", "saves a note"),
+    ("add tests for code that has none", "you review first"),
     ("give it a bigger job", "opens /goal"),
-    ("make a new agent", "opens /new"),
+];
+const STEPS: [&str; 2] = [
+    "give a task, review the change,",
+    "then apply or discard it.",
 ];
 const WORDMARK: &str = "r e n .";
 const MOTTO: &str = "work. remember. continue.";
@@ -29,13 +32,17 @@ fn greeting(app: &App, theme: &Theme) -> (String, String) {
             "welcome to ren. meet main.",
             "Send anything to see an example.".to_owned(),
         )
-    } else if !app.runs.iter().any(|run| run.agent == app.selected) && working == 0 {
-        let ready = if app.agents.len() > 1 {
-            "Your agents are ready."
-        } else {
-            "Main is ready. /new adds another."
+    } else if app.runs.is_empty() {
+        let safe = match app.edit_mode() {
+            "" => "Until you apply, nothing is written.",
+            _ => "This agent writes without review.",
         };
-        ("what are we working on?", ready.to_owned())
+        ("what are we working on?", safe.to_owned())
+    } else if !app.runs.iter().any(|run| run.agent == app.selected) && working == 0 {
+        (
+            "what are we working on?",
+            "Your agents are ready.".to_owned(),
+        )
     } else if working == 0 {
         ("hey, you're back.", "Nothing is running.".to_owned())
     } else {
@@ -111,14 +118,21 @@ pub(super) fn draw(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) 
         width,
         area.height,
     );
-    let figure: Option<Figure> = app.prefs.mascot.then(|| companion(app));
-    let words = [
-        Line::styled(WORDMARK, theme.accent),
-        Line::styled(MOTTO, theme.muted),
+    let new = app.runs.is_empty();
+    let figure: Option<Figure> = (app.prefs.mascot && !new).then(|| companion(app));
+    let mut words = vec![Line::styled(WORDMARK, theme.accent)];
+    if !new {
+        words.push(Line::styled(MOTTO, theme.muted));
+    }
+    words.extend([
         Line::default(),
         Line::styled(title, theme.strong),
         Line::styled(subtitle, theme.muted),
-    ];
+    ]);
+    if new {
+        words.push(Line::default());
+        words.extend(STEPS.map(|step| Line::styled(step, theme.strong)));
+    }
     let mut lines = Vec::new();
     let mut seat = None;
     match figure {

@@ -450,9 +450,10 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
             goal,
             preset,
             review,
+            direct,
         } => (
             "goal",
-            super::objective::card(app, &rows, goal, *preset, *review, room),
+            super::objective::card(app, &rows, goal, *preset, *review, *direct, room),
         ),
         Overlay::ConfirmShutdown => {
             let working = app.runs.iter().filter(|r| unfinished(r.status)).count();

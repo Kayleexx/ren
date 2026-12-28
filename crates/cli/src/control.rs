@@ -369,14 +369,26 @@ pub(crate) async fn permissions(
         };
         context.client.call(request).await?;
     }
-    let request = Request::Permissions { workspace, agent };
+    let request = Request::Permissions {
+        workspace,
+        agent: agent.clone(),
+    };
     let permissions = expect_reply!(context.client.call(request).await, Permissions)?;
     if context.cli.json {
         output::json("permissions", &permissions);
         return Ok(());
     }
+    let direct = permissions
+        .iter()
+        .any(|entry| entry.tool == "edit_files" && entry.permission == Permission::Allow);
     for entry in permissions {
         println!("{:<14} {}", entry.tool, entry.permission.as_str());
+    }
+    if direct {
+        println!(
+            "\n@{agent} writes its changes into this project without review; deletes and risky \
+             files still wait. To review first: ren permissions {agent} edit_files ask"
+        );
     }
     Ok(())
 }
