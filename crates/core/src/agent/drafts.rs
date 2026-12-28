@@ -192,6 +192,7 @@ impl Runtime {
             data_dir: &self.inner.data_dir,
             home: home.as_deref(),
             overrides: &overrides,
+            pinned: &[],
         };
         check::run(command, place, Limits::default()).await
     }

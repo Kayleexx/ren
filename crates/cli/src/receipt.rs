@@ -1,4 +1,4 @@
-use crate::tui::{grouped, words};
+use crate::tui::grouped;
 use protocol::{Basis, CheckResult, Cost, DraftView, Mark, ProofView, ReceiptItem};
 
 pub(crate) fn said_by(basis: Basis) -> &'static str {
@@ -12,6 +12,7 @@ pub(crate) fn said_by(basis: Basis) -> &'static str {
 
 pub(crate) fn mark(item: &ReceiptItem) -> &'static str {
     match item.mark {
+        Some(Mark::Serious) => "!!",
         Some(Mark::Risk) => "!",
         Some(Mark::Unclear) => "?",
         None => " ",
@@ -39,7 +40,7 @@ fn counted(n: usize, one: &str, many: &str) -> String {
 /// Proofs, the ones about the changes under review first.
 pub(crate) fn proofs(view: &DraftView) -> Vec<(&ProofView, Vec<String>)> {
     let mut ordered: Vec<&ProofView> = view.receipt.proofs.iter().collect();
-    ordered.sort_by_key(|proof| (!proved(proof), !proof.current));
+    ordered.sort_by_key(|proof| (!proved(view, proof), !proof.current));
     ordered
         .into_iter()
         .map(|proof| {
@@ -47,8 +48,11 @@ pub(crate) fn proofs(view: &DraftView) -> Vec<(&ProofView, Vec<String>)> {
             let ended = if proof.passed { "passed" } else { "failed" };
             let mut lines = vec![match check {
                 Some(check) => check.said.clone(),
-                None => format!("{} {ended}", proof.command),
+                None => format!("{} {ended}", named(&proof.command)),
             }];
+            if check.is_none() && proof.passed && serious(view) {
+                lines.push("read the !! items first: this pass may not mean much".to_owned());
+            }
             if proof.changed > 0 {
                 let files = counted(proof.changed as usize, "file", "files");
                 lines.push(format!(
@@ -68,8 +72,31 @@ pub(crate) fn proofs(view: &DraftView) -> Vec<(&ProofView, Vec<String>)> {
         .collect()
 }
 
-pub(crate) fn proved(proof: &ProofView) -> bool {
-    proof.passed && proof.current && !proof.project_changed
+fn serious(view: &DraftView) -> bool {
+    view.receipt
+        .items
+        .iter()
+        .any(|item| item.mark == Some(Mark::Serious))
+}
+
+pub(crate) fn proved(view: &DraftView, proof: &ProofView) -> bool {
+    proof.passed && proof.current && !proof.project_changed && !serious(view)
+}
+
+fn named(command: &str) -> String {
+    match command.split_once('\n') {
+        Some((first, _)) => format!("{first} …"),
+        None => command.to_owned(),
+    }
+}
+
+pub(crate) fn older(view: &DraftView) -> Option<String> {
+    let said = match view.receipt.older {
+        0 => return None,
+        1 => "1 earlier command ran on an older version of these changes".to_owned(),
+        n => format!("{n} earlier commands ran on older versions of these changes"),
+    };
+    Some(said)
 }
 
 fn duration(seconds: u64) -> String {
@@ -89,14 +116,8 @@ fn price(price: Option<u64>) -> String {
     }
 }
 
-pub(crate) fn cost(cost: &Cost, tokens: bool) -> String {
-    let amount = |n: u64| {
-        if tokens {
-            format!("{} tokens", grouped(n))
-        } else {
-            words(n)
-        }
-    };
+pub(crate) fn cost(cost: &Cost) -> String {
+    let amount = |n: u64| format!("{} tokens", grouped(n));
     let mut parts = Vec::new();
     if cost.reported > 0 || cost.estimated == 0 {
         parts.push(amount(cost.reported));
@@ -198,7 +219,10 @@ pub(crate) fn text(view: &DraftView, quotes: bool, markdown: bool) -> String {
     for (_, lines) in proofs {
         text.push_str(&format!("- {}\n", lines.join("; ")));
     }
+    if let Some(older) = older(view) {
+        text.push_str(&format!("- {older}\n"));
+    }
     text.push_str(&heading("Cost", markdown));
-    text.push_str(&format!("{}\n", cost(&view.receipt.cost, markdown)));
+    text.push_str(&format!("{}\n", cost(&view.receipt.cost)));
     text
 }

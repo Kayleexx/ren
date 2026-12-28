@@ -37,6 +37,7 @@ pub(crate) struct Proof {
     pub ran_on: String,
     pub changed: usize,
     pub project_mark: u64,
+    pub unlimited: bool,
 }
 
 struct Ground {
@@ -204,9 +205,12 @@ pub(crate) struct Command {
     pub changed: u32,
     pub project_mark: String,
     pub unkept: Option<String>,
+    pub unlimited: bool,
 }
 
 pub(crate) struct Recorded {
+    pub left: Vec<String>,
+    pub unlimited: bool,
     pub items: Vec<ReceiptItem>,
     pub noted: bool,
     pub commands: Vec<Command>,
@@ -287,12 +291,14 @@ impl Database {
         let run = run.to_string();
         let items = noted(connection, &run)?;
         let mut statement = connection.prepare_cached(&format!(
-            "{TREE} SELECT p.command, p.code, p.ran_on, p.changed, p.project_mark, p.unkept
+            "{TREE} SELECT p.command, p.code, p.ran_on, p.changed, p.project_mark, p.unkept,
+                 p.unlimited
              FROM proofs p JOIN t ON t.id = p.run_id
              JOIN tool_operations o ON o.id = p.operation_id
              WHERE o.superseded = 0 ORDER BY p.rowid"
         ))?;
         let mut commands: Vec<Command> = Vec::new();
+        let mut unlimited = false;
         let mut rows = statement.query([&run])?;
         while let Some(row) = rows.next()? {
             let command = Command {
@@ -302,7 +308,9 @@ impl Database {
                 changed: row.get(3)?,
                 project_mark: row.get(4)?,
                 unkept: row.get(5)?,
+                unlimited: row.get(6)?,
             };
+            unlimited |= command.unlimited;
             commands.retain(|earlier| earlier.command != command.command);
             commands.push(command);
         }
@@ -372,7 +380,18 @@ impl Database {
                 models.push((model, tokens.saturating_sub(output), output));
             }
         }
+        let mut statement = connection.prepare_cached(&format!(
+            "{TREE} SELECT e.path FROM edits e JOIN t ON t.id = e.run_id
+             JOIN tool_operations o ON o.id = e.operation_id
+             WHERE o.superseded = 0
+             GROUP BY e.path HAVING sum(o.tool != 'run_command') = 0"
+        ))?;
+        let left = statement
+            .query_map([&run], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
         Ok(Recorded {
+            left,
+            unlimited,
             noted: !items.is_empty(),
             items,
             commands,
@@ -394,8 +413,9 @@ pub(super) fn prove(
 ) -> Result<(), StorageError> {
     tx.execute(
         "INSERT INTO proofs
-             (operation_id, run_id, command, code, ran_on, changed, project_mark, unkept)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+             (operation_id, run_id, command, code, ran_on, changed, project_mark, unkept,
+             unlimited)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             operation.to_string(),
             run.to_string(),
@@ -405,6 +425,7 @@ pub(super) fn prove(
             proof.changed as i64,
             format!("{:016x}", proof.project_mark),
             proof.unkept,
+            proof.unlimited,
         ],
     )?;
     Ok(())

@@ -198,6 +198,24 @@ pub(crate) fn hardened(mut view: CheckView, extra: &Extra) -> CheckView {
     view
 }
 
+pub(crate) fn doubted(mut view: CheckView, serious: &[String]) -> CheckView {
+    let Some(first) = serious.first() else {
+        return view;
+    };
+    if view.result == CheckResult::Passed {
+        let more = match serious.len() - 1 {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        view.said = format!(
+            "`{}` passed, but {first}{more}, so it may not mean the change works",
+            view.command
+        );
+        view.result = CheckResult::NotChecked;
+    }
+    view
+}
+
 pub(crate) fn flaky(command: &str) -> CheckView {
     CheckView {
         command: command.to_owned(),

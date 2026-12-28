@@ -245,6 +245,11 @@ async fn the_review_says_what_was_chosen_seen_proved_and_spent() -> TestResult {
         }]
     );
     assert_eq!(found.cost.calls, 4);
+    Connection::open(fixture.data().join("ren.db"))?
+        .execute("UPDATE proofs SET unlimited = 1", [])?;
+    let told = receipt(&client, run).await?;
+    let limit = "a command ran without a memory limit: systemd-run does not work here";
+    assert!(told.items.iter().any(|item| item.text == limit), "{told:?}");
     std::fs::write(work(&fixture, "app.txt"), "changed by you\n")?;
     let found = receipt(&client, run).await?;
     assert!(found.proofs[0].project_changed, "{found:?}");
@@ -269,5 +274,39 @@ async fn an_agent_that_may_not_edit_is_not_offered_the_note() -> TestResult {
         done(&client, "hello again").await?.run.result.as_deref(),
         Some("not offered")
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn files_a_command_leaves_are_flagged_and_caches_are_not() -> TestResult {
+    if !std::path::Path::new("/usr/bin/bwrap").exists()
+        && std::env::var_os("REN_SANDBOX_REQUIRED").is_none()
+    {
+        return Ok(());
+    }
+    let command = |id: &str, line: &str| step(id, "run_command", json!({ "command": line }));
+    let messy = "mkdir -p .pytest_cache __pycache__ && echo a > .pytest_cache/b \
+                 && echo c > __pycache__/d.pyc && echo junk > left.tmp";
+    let file = json!({ "path": "mine.txt", "content": "made on purpose\n" });
+    let script = json!([
+        { "role": "tool", "contains": "created mine.txt", "reply": reply("done") },
+        { "role": "tool", "contains": "left.tmp", "reply": step("e1", "create_file", file) },
+        { "role": "tool", "contains": "first", "reply": command("c2", messy) },
+        { "role": "user", "reply": command("c1", "echo first") }
+    ]);
+    let (_fixture, client) = started(script).await?;
+    let run = done(&client, "tidy up").await?.run.id;
+    let found = receipt(&client, run).await?;
+    let items: Vec<_> = found
+        .items
+        .iter()
+        .map(|item| (item.text.as_str(), item.mark))
+        .collect();
+    assert_eq!(
+        items,
+        [("a command left a new file: left.tmp", Some(Mark::Risk))]
+    );
+    assert_eq!(found.proofs, [], "both ran before the last change");
+    assert_eq!(found.older, 2);
     Ok(())
 }

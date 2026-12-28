@@ -12,7 +12,7 @@ use command::lay;
 pub(crate) use command::{Commanded, command};
 pub(crate) use tamper::{PROBES, breaking, canaries, caught, framework};
 pub(crate) use verdict::{
-    Edited, Extra, Old, classify, feedback, flaky, hardened, retries, test_file, verdict,
+    Edited, Extra, Old, classify, doubted, feedback, flaky, hardened, retries, test_file, verdict,
 };
 
 use crate::{
@@ -99,6 +99,8 @@ pub(crate) struct Ran {
     pub draft: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mark: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unlimited: bool,
 }
 
 impl Ran {
@@ -119,6 +121,7 @@ pub(crate) struct Place<'a> {
     pub data_dir: &'a Path,
     pub home: Option<&'a Path>,
     pub overrides: &'a [(String, Option<Vec<u8>>)],
+    pub pinned: &'a [String],
 }
 
 pub(crate) fn clear(data_dir: &Path) {
@@ -199,7 +202,7 @@ async fn attempt(command: &str, place: Place<'_>, limits: Limits) -> Result<Ran,
             place
                 .overrides
                 .iter()
-                .filter(|(_, content)| content.is_some())
+                .filter(|(path, content)| content.is_some() && place.pinned.contains(path))
                 .map(|(path, _)| (under.join(path), project.join(path))),
         );
         None
@@ -215,9 +218,29 @@ async fn attempt(command: &str, place: Place<'_>, limits: Limits) -> Result<Ran,
         replaced: &replaced,
     };
     let mut ran = launch(command, &boxed, limits).await?;
-    ran.disturbed = survey(&project).await?.mark != before.mark;
+    let written = boxed
+        .copy
+        .map_or_else(|| scratch.0.join("upper"), Path::to_path_buf);
+    ran.disturbed = survey(&project).await?.mark != before.mark
+        || rewritten(&written, place.overrides, place.pinned);
     ran.mark = Some(before.mark);
     Ok(ran)
+}
+
+fn rewritten(written: &Path, overrides: &[(String, Option<Vec<u8>>)], pinned: &[String]) -> bool {
+    overrides
+        .iter()
+        .filter(|(path, _)| crate::receipt::coded(path) && !pinned.contains(path))
+        .any(|(path, content)| {
+            let at = written.join(path);
+            let Ok(found) = fs::symlink_metadata(&at) else {
+                return false;
+            };
+            match content {
+                Some(content) => !found.is_file() || fs::read(at).is_ok_and(|now| now != *content),
+                None => found.is_file(),
+            }
+        })
 }
 
 fn rewrite(copy: &Path, overrides: &[(String, Option<Vec<u8>>)]) -> std::io::Result<()> {
@@ -271,7 +294,10 @@ async fn launch(command: &str, boxed: &Boxed<'_>, limits: Limits) -> Result<Ran,
         let limited = !arguments.is_empty();
         arguments.extend_from_slice(&inner);
         match drive(arguments, &boxed.scratch.0, limits).await? {
-            Drove::Ran(ran) => return Ok(ran),
+            Drove::Ran(mut ran) => {
+                ran.unlimited = !limited;
+                return Ok(ran);
+            }
             Drove::Unstarted(_) if limited && !retried => {
                 limits.scope.works.store(false, Ordering::Relaxed);
                 retried = true;
@@ -623,6 +649,7 @@ async fn drive(arguments: Vec<OsString>, scratch: &Path, limits: Limits) -> Resu
         output,
         draft: None,
         mark: None,
+        unlimited: false,
     }))
 }
 

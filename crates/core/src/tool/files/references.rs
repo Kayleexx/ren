@@ -63,7 +63,39 @@ pub fn references(text: &str) -> Vec<Reference> {
     found
 }
 
+const SOURCES_BYTES: usize = 20 * 1024 * 1024;
+
 impl Sandbox {
+    pub(crate) fn sources(&self) -> Vec<(String, String)> {
+        let Ok((files, _)) = self.files(PathBuf::from("."), Some(&mut Skipped::default())) else {
+            return Vec::new();
+        };
+        let mut room = SOURCES_BYTES;
+        let mut found = Vec::new();
+        for child in files {
+            let path = child.display().to_string();
+            if !crate::receipt::coded(&path) {
+                continue;
+            }
+            let large = std::fs::metadata(self.root.join(&child))
+                .is_ok_and(|found| found.len() > MAX_FILE_BYTES);
+            if large {
+                continue;
+            }
+            let Some(content) = self.current_bytes(&path) else {
+                continue;
+            };
+            let Some(left) = room.checked_sub(content.len()) else {
+                break;
+            };
+            room = left;
+            if let Ok(text) = String::from_utf8(content) {
+                found.push((path, text));
+            }
+        }
+        found
+    }
+
     pub fn find(&self, query: &str, contents: bool) -> Vec<FileHit> {
         let query = query.trim().to_lowercase();
         let deadline = Instant::now() + SEARCH_TIME;

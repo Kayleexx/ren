@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mark {
+    Serious,
     Risk,
     Unclear,
 }
@@ -58,5 +59,7 @@ pub struct Receipt {
     pub items: Vec<ReceiptItem>,
     pub noted: bool,
     pub proofs: Vec<ProofView>,
+    #[serde(default)]
+    pub older: u32,
     pub cost: Cost,
 }

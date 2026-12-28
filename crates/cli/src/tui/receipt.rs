@@ -32,10 +32,11 @@ fn row(
 ) -> Vec<Line<'static>> {
     let cursor = if picked { theme.glyphs.pointer } else { " " };
     let style = match item.mark {
+        Some(protocol::Mark::Serious) => theme.error,
         Some(protocol::Mark::Risk) => theme.attention,
         _ => Style::new(),
     };
-    let indent = if head.is_some() { 9 } else { 4 };
+    let indent = if head.is_some() { 9 } else { 5 };
     let room = width.saturating_sub(indent + LABEL + 2);
     let text = wrap(&visible(&item.text), room);
     let by = receipt::said_by(item.basis);
@@ -45,7 +46,7 @@ fn row(
             let (lead, label) = match at {
                 0 => match head {
                     Some(head) => (format!("{head:<7}{cursor} "), by),
-                    None => (format!("{cursor} {} ", receipt::mark(item)), by),
+                    None => (format!("{cursor} {:<2} ", receipt::mark(item)), by),
                 },
                 _ => (" ".repeat(indent), ""),
             };
@@ -168,7 +169,7 @@ fn build(
         lines.extend(filled(receipt::NOTHING_NOTED, width, theme.muted));
     }
     for (number, (proof, said)) in proofs.iter().take(listed).enumerate() {
-        let proved = receipt::proved(proof);
+        let proved = receipt::proved(view, proof);
         let style = if proved {
             Style::new()
         } else {
@@ -188,7 +189,10 @@ fn build(
         let more = format!("         and {} more    d: all", proofs.len() - listed);
         lines.push(Line::styled(more, theme.muted));
     }
-    let cost = format!("COST     {}", receipt::cost(&view.receipt.cost, false));
+    if let Some(older) = receipt::older(view).filter(|_| !short) {
+        lines.extend(filled(&format!("         {older}"), width, theme.muted));
+    }
+    let cost = format!("COST     {}", receipt::cost(&view.receipt.cost));
     lines.extend(filled(&cost, width, theme.muted));
     lines
 }
@@ -229,7 +233,10 @@ pub(super) fn details(
             lines.extend(filled(&format!("{head}{text}"), width, Style::new()));
         }
     }
-    let cost = receipt::cost(&view.receipt.cost, false);
+    if let Some(older) = receipt::older(view) {
+        lines.extend(filled(&older, width, theme.muted));
+    }
+    let cost = receipt::cost(&view.receipt.cost);
     lines.extend(filled(&cost, width, theme.muted));
     lines
 }

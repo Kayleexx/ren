@@ -63,6 +63,7 @@ fn view() -> DraftView {
                 item("partial uploads are not handled", None, Basis::Agent, true),
             ],
             noted: true,
+            older: 0,
             proofs: vec![
                 ProofView {
                     command: "python3 -m unittest".into(),
@@ -109,9 +110,9 @@ fn the_review_lists_what_to_look_at_what_was_proved_and_the_cost() -> TestResult
     let shown = screen(&app, 100, 40)?;
     for wanted in [
         "LOOK AT THESE",
-        "! removed test test_gives_up",
+        "!  removed test test_gives_up",
         "Ren saw",
-        "? retries 5 times",
+        "?  retries 5 times",
         "agent says",
         "1 you asked for, 1 more",
         "SKIPPED",
@@ -120,7 +121,7 @@ fn the_review_lists_what_to_look_at_what_was_proved_and_the_cost() -> TestResult
         "on your project + these 3 files",
         "ruff format passed",
         "it changed 2 files itself, so it proves nothing about them",
-        "14 calls - 15k words - 3 min - price unknown",
+        "14 calls - 21k tokens - 3 min - price unknown",
         "Apply",
     ] {
         assert!(shown.contains(wanted), "{wanted}\n{shown}");
@@ -136,9 +137,9 @@ fn a_small_screen_keeps_what_needs_a_look_and_the_buttons() -> TestResult {
     let app = reviewing(risky)?;
     let shown = screen(&app, 80, 24)?;
     for wanted in [
-        "! removed test",
-        "! new dependency: tenacity",
-        "? retries 5 times",
+        "!  removed test",
+        "!  new dependency: tenacity",
+        "?  retries 5 times",
         "1 you asked for, 1 more, 1 skipped, 1 more run    d: all",
         "requirements.txt: look closely",
         "on your project + these 3 files",
@@ -149,7 +150,7 @@ fn a_small_screen_keeps_what_needs_a_look_and_the_buttons() -> TestResult {
         assert!(shown.contains(wanted), "{wanted}\n{shown}");
     }
     let tiny = screen(&app, 60, 18)?;
-    for wanted in ["! removed test", "Apply", "Discard"] {
+    for wanted in ["!  removed test", "Apply", "Discard"] {
         assert!(tiny.contains(wanted), "{wanted}\n{tiny}");
     }
     Ok(())
@@ -212,5 +213,38 @@ fn the_printed_receipt_keeps_a_check_that_proves_nothing() -> TestResult {
         assert!(warned < told.find("ruff format").ok_or("proof")?, "{told}");
         assert!(told.contains("how it is tested: test_upload.py"), "{told}");
     }
+    Ok(())
+}
+
+#[test]
+fn a_serious_item_leads_and_nothing_counts_as_proved() -> TestResult {
+    let mut view = view();
+    view.receipt.items.insert(
+        0,
+        item(
+            "removed same, which is still called",
+            Some(Mark::Serious),
+            Basis::Seen,
+            false,
+        ),
+    );
+    view.receipt.older = 16;
+    view.receipt.proofs[1].command = "python - <<'PY'\nprint(1)\nPY".into();
+    view.check = None;
+    let told = crate::receipt::text(&view, false, false);
+    for wanted in [
+        "!! removed same",
+        "read the !! items first",
+        "python - <<'PY' …",
+        "16 earlier commands ran on older versions of these changes",
+    ] {
+        assert!(told.contains(wanted), "{wanted}\n{told}");
+    }
+    assert!(!told.contains("print(1)"), "{told}");
+    let shown = screen(&reviewing(view)?, 80, 30)?;
+    assert!(
+        shown.contains("!! removed same") && !shown.contains("PROVED"),
+        "{shown}"
+    );
     Ok(())
 }

@@ -2,10 +2,11 @@ use super::{Harness, RunError};
 use crate::{
     check::{self, Extra, Limits, Old, Place, Ran},
     model::ModelResponse,
+    receipt,
     storage::{Due, Execution},
     tool,
 };
-use protocol::{CheckView, InvocationId, ToolStatus, Update};
+use protocol::{CheckResult, CheckView, InvocationId, Mark, ToolStatus, Update};
 use std::{path::PathBuf, time::Duration};
 use tokio::time::Instant;
 
@@ -29,11 +30,13 @@ impl Harness<'_> {
         let reviewed = crate::receipt::draft_hash(&drafted);
         drafted.retain(|(path, _)| !overrides.iter().any(|(over, _)| over == path));
         drafted.extend_from_slice(overrides);
+        let pinned: Vec<String> = overrides.iter().map(|(path, _)| path.clone()).collect();
         let place = Place {
             project: &execution.config.root,
             data_dir: self.sandbox.data_dir(),
             home: home.as_deref(),
             overrides: &drafted,
+            pinned: &pinned,
         };
         let limits = Limits {
             time,
@@ -160,6 +163,26 @@ impl Harness<'_> {
         (ran, view)
     }
 
+    async fn serious(&self, execution: &Execution) -> Result<Vec<String>, RunError> {
+        let files = self
+            .read(execution, |db, e| {
+                db.draft_of(e.run)?
+                    .map(|draft| db.draft_files(&draft.id))
+                    .transpose()
+            })
+            .await?
+            .unwrap_or_default();
+        let sandbox = self.sandbox.clone();
+        let found = tokio::task::spawn_blocking(move || receipt::of_draft(&sandbox, &files))
+            .await
+            .map_err(|error| RunError::Failed(error.to_string()))?;
+        Ok(found
+            .into_iter()
+            .filter(|item| item.mark == Some(Mark::Serious))
+            .map(|item| item.text)
+            .collect())
+    }
+
     pub(super) async fn baseline(&self, execution: &Execution) -> Result<(), RunError> {
         let Some(command) = self.read(execution, |db, e| db.baseline_due(e)).await? else {
             return Ok(());
@@ -184,6 +207,12 @@ impl Harness<'_> {
             return Ok(false);
         };
         let (ran, mut view) = self.judge(execution, &due).await;
+        if ran.unlimited {
+            view.said.push_str(" · ran without a memory limit");
+        }
+        if view.result == CheckResult::Passed {
+            view = check::doubted(view, &self.serious(execution).await?);
+        }
         match due.tries {
             0 => {}
             1 => view.said.push_str(", after one failure was sent back"),

@@ -9,6 +9,13 @@ use protocol::{OperationId, ToolStatus, Update};
 use std::{path::PathBuf, time::SystemTime};
 
 const LISTED: usize = 10;
+const CACHES: [&str; 5] = [
+    ".pytest_cache",
+    "__pycache__",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".cache",
+];
 const UNREACHED: [&str; 7] = [
     "EAI_AGAIN",
     "ENOTFOUND",
@@ -47,6 +54,7 @@ impl Harness<'_> {
                 data_dir: self.sandbox.data_dir(),
                 home: home.as_deref(),
                 overrides: &drafted,
+                pinned: &[],
             };
             let reason = Some(format!("running {line}"));
             self.hub.publish(execution.run, Update::Waiting { reason });
@@ -65,6 +73,13 @@ impl Harness<'_> {
             .ok()
             .filter(|done| done.ran.unrun.is_none())
             .and_then(|done| Some((done.ran.code, done.ran.mark?)));
+        let unlimited = done
+            .as_ref()
+            .is_ok_and(|done| done.ran.unrun.is_none() && done.ran.unlimited);
+        let summary = match unlimited {
+            true => format!("{} (no memory limit)", call.summary()),
+            false => call.summary(),
+        };
         let mut unkept = None;
         let (succeeded, output, files) = match done {
             Err(reason) => (false, format!("error: {reason}"), Vec::new()),
@@ -97,6 +112,7 @@ impl Harness<'_> {
             changed: files.len(),
             project_mark,
             unkept,
+            unlimited,
         });
         let made = self
             .read(execution, move |db, e| {
@@ -118,7 +134,7 @@ impl Harness<'_> {
         } else {
             ToolStatus::Failed
         };
-        self.publish_tool(execution.run, &call.summary(), status);
+        self.publish_tool(execution.run, &summary, status);
         Ok(())
     }
 }
@@ -138,9 +154,10 @@ fn reported(
     let mut left: Vec<String> = done
         .left
         .into_iter()
+        .filter(|(path, _)| !cache(path))
         .map(|(path, why)| format!("{path} ({why})"))
         .collect();
-    for made in done.made {
+    for made in done.made.into_iter().filter(|made| !cache(&made.path)) {
         if sandbox.saved_since(&made.path, began) {
             left.push(format!(
                 "{} (saved by someone else during this task; read it and use edit_file)",
@@ -184,6 +201,10 @@ fn reported(
         said.push_str(&format!("\n[not kept: {unkept}]"));
     }
     (ran.code == Some(0), said, files, unkept)
+}
+
+fn cache(path: &str) -> bool {
+    path.split('/').any(|part| CACHES.contains(&part))
 }
 
 fn listed(names: &[&str]) -> String {

@@ -210,3 +210,32 @@ async fn a_command_that_cannot_run_is_not_checked_and_none_runs_until_one_is_app
     assert_eq!(report.run.result.as_deref(), Some("done"));
     Ok(())
 }
+
+#[tokio::test]
+async fn a_serious_finding_means_a_passing_check_does_not_count() -> TestResult {
+    let app = "def match(name):\n    return same(name)\n\n\ndef same(name):\n    return name\n";
+    let gone = step(
+        "e1",
+        "edit_file",
+        json!({ "path": "lib.py", "old": "\n\ndef same(name):\n    return name\n", "new": "" }),
+    );
+    let script = json!([
+        { "role": "tool", "contains": "changed ", "reply": reply("tidied") },
+        { "role": "tool", "contains": "same", "reply": gone },
+        { "role": "user", "reply": read("lib.py") }
+    ]);
+    let project = Project::new("x\n", Some("grep -q match lib.py"), script).await?;
+    std::fs::write(project.fixture.temp.path().join("work/lib.py"), app)?;
+    let report = project.done().await?;
+    let Some(view) = checked(&report)? else {
+        return Ok(());
+    };
+    assert_eq!(view.result, CheckResult::NotChecked, "{view:?}");
+    assert!(
+        view.said
+            .starts_with("`grep -q match lib.py` passed, but removed same, which is still called"),
+        "{view:?}"
+    );
+    assert_eq!(report.run.ending(), Some(Ending::NotChecked));
+    Ok(())
+}

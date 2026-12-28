@@ -33,6 +33,7 @@ impl Fixture {
             data_dir: self.data.path(),
             home: Some(self.home.path()),
             overrides: &[],
+            pinned: &[],
         };
         run(command, place, limits).await
     }
@@ -365,6 +366,7 @@ async fn a_command_is_boxed_the_same_way_and_starts_fast() -> Outcome {
             data_dir: fixture.data.path(),
             home: Some(fixture.home.path()),
             overrides: &[],
+            pinned: &[],
         };
         command(line, place, limits, None).await
     };
@@ -485,9 +487,14 @@ async fn deleted_and_renamed_files_are_checked_without_copying_the_project() -> 
         data_dir: fixture.data.path(),
         home: Some(fixture.home.path()),
         overrides: &overrides,
+        pinned: &[],
     };
     let checked = run(line, place(), quick()).await;
-    assert_eq!(checked.output, format!("{seen}overlayfs\n"), "{checked:?}");
+    assert_eq!(
+        checked.output,
+        format!("{seen}WROTE\noverlayfs\n"),
+        "{checked:?}"
+    );
     let commanded = command(line, place(), quick(), None).await?;
     let said = &commanded.ran.output;
     assert_eq!(said, &format!("{seen}WROTE\noverlayfs\n"), "{commanded:?}");
@@ -533,20 +540,60 @@ async fn a_working_memory_limit_is_remembered_and_a_failure_never_is() -> Outcom
         Ok(said.lines().map(|line| line == "/usr/bin/true").collect())
     };
     let (probe, start) = (true, false);
-    let ran_once = async |expected: &[bool]| -> Outcome {
+    let ran_once = async |expected: &[bool], unlimited: bool| -> Outcome {
         let ran = fixture.run("echo ran", limits).await;
         assert_eq!(ran.output, "ran\n", "{ran:?}");
+        assert_eq!(ran.unlimited, unlimited, "{ran:?}");
         assert_eq!(calls()?, expected);
         Ok(())
     };
-    ran_once(&[probe, start]).await?;
-    ran_once(&[start]).await?;
+    ran_once(&[probe, start], false).await?;
+    ran_once(&[start], false).await?;
     fs::write(tools.path().join("broken"), [])?;
-    ran_once(&[start, probe]).await?;
-    ran_once(&[probe]).await?;
+    ran_once(&[start, probe], true).await?;
+    ran_once(&[probe], true).await?;
     fs::remove_file(tools.path().join("broken"))?;
-    ran_once(&[probe, start]).await?;
+    ran_once(&[probe, start], false).await?;
     fs::write(tools.path().join("once"), [])?;
-    ran_once(&[start, probe, start]).await?;
+    ran_once(&[start, probe, start], false).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_check_may_write_your_changes_but_not_what_it_swapped_in() -> Outcome {
+    if !sandbox_works().await? {
+        return Ok(());
+    }
+    let fixture = Fixture::new()?;
+    let overrides: Vec<(String, Option<Vec<u8>>)> = [
+        ("data.txt", "one\n"),
+        ("code.py", "x = 1\n"),
+        ("test_old.py", "old\n"),
+    ]
+    .into_iter()
+    .map(|(path, content)| (path.to_owned(), Some(content.as_bytes().to_vec())))
+    .collect();
+    let pinned = ["test_old.py".to_owned()];
+    for copy in [false, true] {
+        let place = || Place {
+            project: &fixture.project,
+            data_dir: fixture.data.path(),
+            home: Some(fixture.home.path()),
+            overrides: &overrides,
+            pinned: &pinned,
+        };
+        let limits = Limits { copy, ..quick() };
+        let line = "echo one > data.txt && echo 'x = 1' > code.py && echo ok";
+        let ran = run(line, place(), limits).await;
+        assert!(ran.passed() && !ran.disturbed, "{copy}: {ran:?}");
+        assert_eq!(ran.output, "ok\n", "{copy}: {ran:?}");
+        let ran = run("echo 'x = 2' > code.py", place(), limits).await;
+        assert!(ran.passed() && ran.disturbed, "{copy}: {ran:?}");
+        if !copy {
+            let line = "(echo y > test_old.py) 2>/dev/null && echo WROTE; true";
+            let ran = run(line, place(), limits).await;
+            assert_eq!(ran.output, "", "{ran:?}");
+        }
+    }
     Ok(())
 }

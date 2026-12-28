@@ -1,12 +1,12 @@
-use super::{Runtime, storage_error};
+use super::{Runtime, refuse, storage_error};
 use crate::{
-    check,
-    receipt::{self, Before},
+    check, receipt,
     storage::{Drafted, Recorded},
+    tool::Sandbox,
 };
 use protocol::{
-    Basis, CheckResult, CheckView, DraftState, ErrorBody, Mark, Price, ProofView, Receipt,
-    ReceiptItem, RunId,
+    Basis, CheckResult, CheckView, DraftState, ErrorBody, ErrorKind, Mark, Price, ProofView,
+    Receipt, ReceiptItem, RunId,
 };
 
 pub(super) struct Reviewed<'a> {
@@ -18,7 +18,7 @@ pub(super) struct Reviewed<'a> {
     pub rerun: Option<&'a check::Ran>,
 }
 
-fn seen(text: String) -> ReceiptItem {
+fn noticed(text: String) -> ReceiptItem {
     ReceiptItem {
         mark: Some(Mark::Risk),
         skipped: false,
@@ -32,10 +32,11 @@ fn seen(text: String) -> ReceiptItem {
 
 fn weight(item: &ReceiptItem) -> u8 {
     match (item.mark, item.basis) {
-        (Some(Mark::Risk), _) => 0,
-        (Some(Mark::Unclear), _) => 1,
-        (None, Basis::You | Basis::Rule) => 2,
-        (None, _) => 3,
+        (Some(Mark::Serious), _) => 0,
+        (Some(Mark::Risk), _) => 1,
+        (Some(Mark::Unclear), _) => 2,
+        (None, Basis::You | Basis::Rule) => 3,
+        (None, _) => 4,
     }
 }
 
@@ -51,24 +52,39 @@ impl Runtime {
             .call(move |db| db.receipt(run))
             .await
             .map_err(storage_error)?;
-        let changed: Vec<_> = reviewed
+        let sandbox = Sandbox::new(reviewed.root.to_owned(), self.inner.data_dir.clone());
+        let files = reviewed.files.to_vec();
+        let mut items = tokio::task::spawn_blocking(move || receipt::of_draft(&sandbox, &files))
+            .await
+            .map_err(|error| refuse(ErrorKind::Storage, error))?;
+        let left: Vec<&str> = reviewed
             .files
             .iter()
-            .map(|file| Before {
-                path: &file.path,
-                before: file.base.as_deref(),
-                after: file.content.as_deref(),
-            })
+            .filter(|file| file.base.is_none() && file.content.is_some())
+            .filter(|file| recorded.left.contains(&file.path))
+            .map(|file| file.path.as_str())
             .collect();
-        let mut items = receipt::seen(&changed);
+        if !left.is_empty() {
+            let files = if left.len() == 1 { "file" } else { "files" };
+            items.push(noticed(format!(
+                "a command left a new {files}: {}",
+                left.join(", ")
+            )));
+        }
+        let checked_unlimited = reviewed.rerun.or(recorded.check.as_ref());
+        if recorded.unlimited || checked_unlimited.is_some_and(|ran| ran.unlimited) {
+            items.push(noticed(
+                "a command ran without a memory limit: systemd-run does not work here".to_owned(),
+            ));
+        }
         if recorded.downloaded {
-            items.push(seen("downloaded packages without asking you".to_owned()));
+            items.push(noticed("downloaded packages without asking you".to_owned()));
         }
         if recorded.helper_failed {
-            items.push(seen("a helper did not finish".to_owned()));
+            items.push(noticed("a helper did not finish".to_owned()));
         }
         for unkept in recorded.commands.iter().filter_map(|c| c.unkept.as_ref()) {
-            items.push(seen(format!(
+            items.push(noticed(format!(
                 "a command made files that were not kept: {unkept}"
             )));
         }
@@ -103,6 +119,10 @@ impl Runtime {
                 project_changed: ran.mark.is_some_and(|mark| moved(&format!("{mark:016x}"))),
             });
         }
+        let checked = reviewed.check.map(|view| view.command.as_str());
+        let before = proofs.len();
+        proofs.retain(|proof| proof.current || Some(proof.command.as_str()) == checked);
+        let older = u32::try_from(before - proofs.len()).unwrap_or(u32::MAX);
         let mut cost = recorded.cost;
         cost.price = if recorded.unreported {
             None
@@ -137,6 +157,7 @@ impl Runtime {
             noted: recorded.noted,
             items,
             proofs,
+            older,
             cost,
         })
     }
