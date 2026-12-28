@@ -58,10 +58,6 @@ impl Database {
         })
     }
 
-    pub(crate) fn asked_links(&self, run: RunId) -> Result<Vec<String>, StorageError> {
-        asked_links(&self.connection, run)
-    }
-
     pub(crate) fn linked(&self, session: SessionId) -> Result<bool, StorageError> {
         let mut asked = self.connection.prepare_cached(
             "SELECT input FROM runs WHERE session_id = ?1 AND parent_run IS NULL",
