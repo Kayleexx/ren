@@ -8,6 +8,7 @@ mod verdict;
 #[cfg(test)]
 mod tests;
 
+use command::lay;
 pub(crate) use command::{Commanded, command};
 pub(crate) use tamper::{PROBES, breaking, canaries, caught, framework};
 pub(crate) use verdict::{
@@ -156,48 +157,40 @@ async fn attempt(command: &str, place: Place<'_>, limits: Limits) -> Result<Ran,
     } = opened(&place, limits.spare)?;
     let scratch = Scratch::new(&data)?;
     let before = survey(&project).await?;
-    let removes = place.overrides.iter().any(|(_, content)| content.is_none());
-    let copy = limits.copy || removes || !overlays().await;
-    let shown = if copy {
+    let inside = |path: &str| {
+        Path::new(path)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
+    };
+    if !place.overrides.iter().all(|(path, _)| inside(path)) {
+        return Err("a file to check lies outside the project".to_owned());
+    }
+    let unset = |_| "a file could not be set up".to_owned();
+    let under = scratch.0.join("draft");
+    let mut replaced = Vec::new();
+    let shown = if limits.copy || !overlays().await {
         let shown = scratch.0.join("copy");
         tokio::select! {
             copied = duplicate(&project, &shown, limits.time) => copied?,
             () = filled(&scratch.0, limits.spare) => return Err(format!("{NEARLY_FULL} not run")),
         }
+        rewrite(&shown, place.overrides).map_err(unset)?;
         Some(shown)
     } else {
+        lay(&under, &project, place.overrides).map_err(unset)?;
+        replaced.extend(
+            place
+                .overrides
+                .iter()
+                .filter(|(_, content)| content.is_some())
+                .map(|(path, _)| (under.join(path), project.join(path))),
+        );
         None
     };
-    let mut replaced = Vec::new();
-    for (place, (path, content)) in place.overrides.iter().enumerate() {
-        let path = Path::new(path);
-        if !path.components().all(|c| matches!(c, Component::Normal(_))) {
-            return Err("a file to check lies outside the project".to_owned());
-        }
-        let written = match &shown {
-            Some(shown) => shown.join(path),
-            None => {
-                let held = scratch.0.join(format!("replaced-{place}"));
-                replaced.push((held.clone(), project.join(path)));
-                held
-            }
-        };
-        let set = match content {
-            Some(content) => written
-                .parent()
-                .map_or(Ok(()), fs::create_dir_all)
-                .and_then(|()| fs::write(&written, content)),
-            None => fs::remove_file(&written).or_else(|error| match error.kind() {
-                std::io::ErrorKind::NotFound => Ok(()),
-                _ => Err(error),
-            }),
-        };
-        set.map_err(|_| "a file could not be set up".to_owned())?;
-    }
     let boxed = Boxed {
         project: &project,
         copy: shown.as_deref(),
-        under: None,
+        under: shown.is_none().then_some(under.as_path()),
         downloads: None,
         scratch: &scratch,
         home: home.as_deref(),
@@ -207,6 +200,37 @@ async fn attempt(command: &str, place: Place<'_>, limits: Limits) -> Result<Ran,
     let mut ran = launch(command, &boxed, limits).await?;
     ran.disturbed = survey(&project).await?.mark != before.mark;
     Ok(ran)
+}
+
+fn rewrite(copy: &Path, overrides: &[(String, Option<Vec<u8>>)]) -> std::io::Result<()> {
+    for (path, _) in overrides.iter().filter(|(_, content)| content.is_none()) {
+        match fs::remove_file(copy.join(path)) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+    }
+    for (path, content) in overrides {
+        let Some(content) = content else { continue };
+        let at = copy.join(path);
+        if at.is_dir() {
+            emptied(&at)?;
+        }
+        if let Some(parent) = at.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&at, content)?;
+    }
+    Ok(())
+}
+
+fn emptied(folder: &Path) -> std::io::Result<()> {
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            emptied(&entry.path())?;
+        }
+    }
+    fs::remove_dir(folder)
 }
 
 async fn launch(command: &str, boxed: &Boxed<'_>, limits: Limits) -> Result<Ran, String> {

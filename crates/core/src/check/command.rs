@@ -43,7 +43,8 @@ pub(crate) async fn command(
     let scratch = Scratch::new(&data)?;
     let secrets = survey(&project).await?.secrets;
     let under = scratch.0.join("draft");
-    lay(&under, place.overrides).map_err(|_| "the draft could not be set up".to_owned())?;
+    lay(&under, &project, place.overrides)
+        .map_err(|_| "the draft could not be set up".to_owned())?;
     let boxed = Boxed {
         project: &project,
         copy: None,
@@ -88,19 +89,39 @@ pub(crate) async fn command(
     Ok(done)
 }
 
-fn lay(under: &Path, overrides: &[(String, Option<Vec<u8>>)]) -> std::io::Result<()> {
+pub(super) fn lay(
+    under: &Path,
+    project: &Path,
+    overrides: &[(String, Option<Vec<u8>>)],
+) -> std::io::Result<()> {
     fs::create_dir_all(under)?;
-    for (path, content) in overrides {
+    let mut ordered: Vec<_> = overrides.iter().collect();
+    ordered.sort_by_key(|(_, content)| content.is_none());
+    for (path, content) in ordered {
         let path = Path::new(path);
         if !path.components().all(|c| matches!(c, Component::Normal(_))) {
             continue;
         }
         let at = under.join(path);
+        let nothing_to_hide = content.is_none()
+            && (fs::symlink_metadata(project.join(path)).is_err()
+                || at.is_dir()
+                || at.ancestors().skip(1).any(|above| above.is_file()));
+        if nothing_to_hide {
+            continue;
+        }
         if let Some(parent) = at.parent() {
             fs::create_dir_all(parent)?;
         }
         match content {
-            Some(content) => fs::write(&at, content)?,
+            Some(content) => {
+                fs::write(&at, content)?;
+                if let Ok(found) = fs::symlink_metadata(project.join(path))
+                    && found.is_file()
+                {
+                    fs::set_permissions(&at, fs::Permissions::from_mode(found.mode() & 0o777))?;
+                }
+            }
             None => mknodat(
                 CWD,
                 &at,

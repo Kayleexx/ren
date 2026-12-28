@@ -413,3 +413,92 @@ async fn a_command_is_boxed_the_same_way_and_starts_fast() -> Outcome {
     assert_eq!(fixture.leftovers(), 0);
     Ok(())
 }
+
+type Listing = Vec<(PathBuf, u32, Vec<u8>)>;
+
+fn everything(folder: &Path) -> Result<Listing, Box<dyn Error>> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder)? {
+        let path = entry?.path();
+        let mode = fs::symlink_metadata(&path)?.permissions().mode();
+        if path.is_dir() {
+            found.push((path.clone(), mode, Vec::new()));
+            found.extend(everything(&path)?);
+        } else {
+            found.push((path.clone(), mode, fs::read(&path)?));
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+#[tokio::test]
+async fn deleted_and_renamed_files_are_checked_without_copying_the_project() -> Outcome {
+    if !sandbox_works().await? || !overlays().await {
+        return Ok(());
+    }
+    let fixture = Fixture::new()?;
+    for (path, content) in [
+        ("keep.txt", "kept"),
+        ("gone.txt", "g"),
+        ("name.txt", "moved"),
+        ("old/a.txt", "a"),
+        ("old/deep/b.txt", "b"),
+        ("file", "f"),
+        ("folder/x.txt", "x"),
+        ("tool.sh", "#!/bin/sh\necho before\n"),
+    ] {
+        let at = fixture.project.join(path);
+        fs::create_dir_all(at.parent().ok_or("no parent")?)?;
+        fs::write(at, content)?;
+    }
+    fs::set_permissions(
+        fixture.project.join("tool.sh"),
+        fs::Permissions::from_mode(0o755),
+    )?;
+    let overrides: Vec<(String, Option<Vec<u8>>)> = [
+        ("app.txt", Some("changed")),
+        ("file", None),
+        ("file/inside.txt", Some("inside")),
+        ("folder", Some("now-a-file")),
+        ("folder/x.txt", None),
+        ("gone.txt", None),
+        ("name.txt", None),
+        ("never/there.txt", None),
+        ("old/a.txt", None),
+        ("old/deep/b.txt", None),
+        ("renamed/name.txt", Some("moved")),
+        ("tool.sh", Some("#!/bin/sh\necho after\n")),
+    ]
+    .into_iter()
+    .map(|(path, content)| (path.to_owned(), content.map(|c| c.as_bytes().to_vec())))
+    .collect();
+    let line = "for f in app.txt keep.txt renamed/name.txt file/inside.txt folder; do \
+                cat $f; echo; done; ./tool.sh; \
+                for f in gone.txt name.txt old/a.txt old/deep/b.txt folder/x.txt never; do \
+                test -e $f && echo LEFT $f; done; \
+                (echo w > app.txt) 2>/dev/null && echo WROTE; stat -f -c %T .";
+    let seen = "changed\nkept\nmoved\ninside\nnow-a-file\nafter\n";
+    let before = everything(&fixture.project)?;
+    let place = || Place {
+        project: &fixture.project,
+        data_dir: fixture.data.path(),
+        home: Some(fixture.home.path()),
+        overrides: &overrides,
+    };
+    let checked = run(line, place(), quick()).await;
+    assert_eq!(checked.output, format!("{seen}overlayfs\n"), "{checked:?}");
+    let commanded = command(line, place(), quick(), None).await?;
+    let said = &commanded.ran.output;
+    assert_eq!(said, &format!("{seen}WROTE\noverlayfs\n"), "{commanded:?}");
+    let copied = Limits {
+        copy: true,
+        ..quick()
+    };
+    let checked = run(line, place(), copied).await;
+    assert!(checked.output.starts_with(seen), "{checked:?}");
+    assert!(!checked.output.contains("LEFT"), "{checked:?}");
+    assert_eq!(everything(&fixture.project)?, before);
+    assert_eq!(fixture.leftovers(), 0);
+    Ok(())
+}
