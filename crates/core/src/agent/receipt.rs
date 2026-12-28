@@ -67,9 +67,13 @@ impl Runtime {
             .map(|file| file.path.as_str())
             .collect();
         if !left.is_empty() {
-            let files = if left.len() == 1 { "file" } else { "files" };
+            let files = if left.len() == 1 {
+                "a new file"
+            } else {
+                "new files"
+            };
             items.push(noticed(format!(
-                "a command left a new {files}: {}",
+                "a command left {files}: {}",
                 left.join(", ")
             )));
         }

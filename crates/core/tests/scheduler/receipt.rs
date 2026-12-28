@@ -380,3 +380,25 @@ async fn the_last_command_is_listed_even_when_it_wrote_files_itself() -> TestRes
     assert_eq!((listed, found.older), (vec![(1, false)], 0), "{found:?}");
     Ok(())
 }
+
+#[tokio::test]
+async fn two_files_a_command_leaves_are_named_together() -> TestResult {
+    if !std::path::Path::new("/usr/bin/bwrap").exists()
+        && std::env::var_os("REN_SANDBOX_REQUIRED").is_none()
+    {
+        return Ok(());
+    }
+    let line = json!({ "command": "echo a > one.tmp && echo b > two.tmp" });
+    let file = json!({ "path": "mine.txt", "content": "made on purpose\n" });
+    let script = json!([
+        { "role": "tool", "contains": "created mine.txt", "reply": reply("done") },
+        { "role": "tool", "reply": step("e1", "create_file", file) },
+        { "role": "user", "reply": step("c1", "run_command", line) }
+    ]);
+    let (_fixture, client) = started(script).await?;
+    let run = done(&client, "tidy up").await?.run.id;
+    let found = receipt(&client, run).await?;
+    let items: Vec<_> = found.items.iter().map(|item| item.text.as_str()).collect();
+    assert_eq!(items, ["a command left new files: one.tmp, two.tmp"]);
+    Ok(())
+}
