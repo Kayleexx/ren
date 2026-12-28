@@ -502,3 +502,51 @@ async fn deleted_and_renamed_files_are_checked_without_copying_the_project() -> 
     assert_eq!(fixture.leftovers(), 0);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_working_memory_limit_is_remembered_and_a_failure_never_is() -> Outcome {
+    if !sandbox_works().await? {
+        return Ok(());
+    }
+    let fixture = Fixture::new()?;
+    let tools = tempfile::tempdir()?;
+    let script = tools.path().join("scope.sh");
+    fs::write(
+        &script,
+        "cd \"$(dirname \"$0\")\"\n\
+         for last; do :; done\n\
+         while [ \"$1\" != -- ]; do shift; done; shift\n\
+         echo \"$1\" >> calls\n\
+         [ -e broken ] && { echo 'no user manager' >&2; exit 1; }\n\
+         if [ \"$last\" != /usr/bin/true ] && [ -e once ]; then rm once; exit 1; fi\n\
+         exec \"$@\"\n",
+    )?;
+    let script: &'static str = script.to_str().ok_or("path")?.to_owned().leak();
+    let scope: &'static Scope = Box::leak(Box::new(Scope {
+        program: Box::leak(Box::new(["/bin/sh", script])),
+        works: AtomicBool::new(false),
+    }));
+    let limits = Limits { scope, ..quick() };
+    let calls = || -> Result<Vec<bool>, Box<dyn Error>> {
+        let said = fs::read_to_string(tools.path().join("calls"))?;
+        fs::remove_file(tools.path().join("calls"))?;
+        Ok(said.lines().map(|line| line == "/usr/bin/true").collect())
+    };
+    let (probe, start) = (true, false);
+    let ran_once = async |expected: &[bool]| -> Outcome {
+        let ran = fixture.run("echo ran", limits).await;
+        assert_eq!(ran.output, "ran\n", "{ran:?}");
+        assert_eq!(calls()?, expected);
+        Ok(())
+    };
+    ran_once(&[probe, start]).await?;
+    ran_once(&[start]).await?;
+    fs::write(tools.path().join("broken"), [])?;
+    ran_once(&[start, probe]).await?;
+    ran_once(&[probe]).await?;
+    fs::remove_file(tools.path().join("broken"))?;
+    ran_once(&[probe, start]).await?;
+    fs::write(tools.path().join("once"), [])?;
+    ran_once(&[start, probe, start]).await?;
+    Ok(())
+}

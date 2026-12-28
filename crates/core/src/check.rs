@@ -27,6 +27,7 @@ use std::{
     os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Component, Path, PathBuf},
     process::Stdio,
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 use tokio::{
@@ -42,7 +43,6 @@ const SOCKET: &str = "/tmp/ren-box/proxy";
 const PORT: &str = "3128";
 const BWRAP: &str = "/usr/bin/bwrap";
 const BASH: &str = "/usr/bin/bash";
-const SCOPE: &str = "/usr/bin/systemd-run";
 const FOLDERS: &str = "checks";
 const STARTED: &str = "ren: the sandbox started\n";
 const KEPT_OUTPUT: usize = 64 * 1024;
@@ -53,6 +53,17 @@ const WATCH: Duration = Duration::from_millis(500);
 const GIB: u64 = 1024 * 1024 * 1024;
 const NEARLY_FULL: &str = "the disk is nearly full, so it was";
 
+#[derive(Debug)]
+pub(crate) struct Scope {
+    program: &'static [&'static str],
+    works: AtomicBool,
+}
+
+static SCOPE: Scope = Scope {
+    program: &["/usr/bin/systemd-run"],
+    works: AtomicBool::new(false),
+};
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Limits {
     pub time: Duration,
@@ -60,6 +71,7 @@ pub(crate) struct Limits {
     pub file: u64,
     pub spare: u64,
     pub copy: bool,
+    pub scope: &'static Scope,
 }
 
 impl Default for Limits {
@@ -70,6 +82,7 @@ impl Default for Limits {
             file: 4 * GIB,
             spare: 2 * GIB,
             copy: false,
+            scope: &SCOPE,
         }
     }
 }
@@ -234,21 +247,33 @@ fn emptied(folder: &Path) -> std::io::Result<()> {
 }
 
 async fn launch(command: &str, boxed: &Boxed<'_>, limits: Limits) -> Result<Ran, String> {
-    let mut arguments = limiter().await;
-    arguments.push(BWRAP.into());
-    arguments.extend(sandbox(boxed));
     let script = format!(
         "ulimit -u {} -c 0 -f {} || exit 125\nprintf '{}'\nexec /bin/sh -c \"$1\" 2>&1",
         limits.processes,
         limits.file / 1024,
         STARTED.replace('\n', "\\n"),
     );
-    arguments.push("--".into());
+    let mut inner: Vec<OsString> = vec![BWRAP.into()];
+    inner.extend(sandbox(boxed));
+    inner.push("--".into());
     if boxed.downloads.is_some() {
-        arguments.extend([FORWARD, "box-forward", SOCKET, PORT].map(OsString::from));
+        inner.extend([FORWARD, "box-forward", SOCKET, PORT].map(OsString::from));
     }
-    arguments.extend([BASH, "-c", &script, "bash", command].map(OsString::from));
-    drive(arguments, &boxed.scratch.0, limits).await
+    inner.extend([BASH, "-c", &script, "bash", command].map(OsString::from));
+    let mut retried = false;
+    loop {
+        let mut arguments = limiter(limits.scope).await;
+        let limited = !arguments.is_empty();
+        arguments.extend_from_slice(&inner);
+        match drive(arguments, &boxed.scratch.0, limits).await? {
+            Drove::Ran(ran) => return Ok(ran),
+            Drove::Unstarted(_) if limited && !retried => {
+                limits.scope.works.store(false, Ordering::Relaxed);
+                retried = true;
+            }
+            Drove::Unstarted(why) => return Err(why),
+        }
+    }
 }
 
 pub(crate) async fn overlays() -> bool {
@@ -305,7 +330,7 @@ async fn duplicate(project: &Path, into: &Path, time: Duration) -> Result<(), St
     }
 }
 
-async fn limiter() -> Vec<OsString> {
+async fn limiter(scope: &Scope) -> Vec<OsString> {
     let flags = [
         "--user",
         "--scope",
@@ -317,10 +342,22 @@ async fn limiter() -> Vec<OsString> {
         "MemorySwapMax=0",
         "--",
     ];
+    let wrapped: Vec<OsString> = scope
+        .program
+        .iter()
+        .chain(&flags)
+        .map(OsString::from)
+        .collect();
+    if scope.works.load(Ordering::Relaxed) {
+        return wrapped;
+    }
+    let Some((program, rest)) = wrapped.split_first() else {
+        return Vec::new();
+    };
     let works = time::timeout(
         Duration::from_secs(10),
-        Command::new(SCOPE)
-            .args(flags)
+        Command::new(program)
+            .args(rest)
             .arg("/usr/bin/true")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -332,7 +369,8 @@ async fn limiter() -> Vec<OsString> {
     if !matches!(works, Ok(Ok(status)) if status.success()) {
         return Vec::new();
     }
-    [SCOPE].iter().chain(&flags).map(OsString::from).collect()
+    scope.works.store(true, Ordering::Relaxed);
+    wrapped
 }
 
 struct Boxed<'a> {
@@ -481,19 +519,31 @@ async fn filled(folder: &Path, spare: u64) {
     }
 }
 
-async fn drive(arguments: Vec<OsString>, scratch: &Path, limits: Limits) -> Result<Ran, String> {
+enum Drove {
+    Ran(Ran),
+    Unstarted(String),
+}
+
+async fn drive(arguments: Vec<OsString>, scratch: &Path, limits: Limits) -> Result<Drove, String> {
     let (program, rest) = arguments
         .split_first()
         .ok_or_else(|| "there is nothing to run".to_owned())?;
-    let mut child = Command::new(program)
+    let spawned = Command::new(program)
         .args(rest)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0)
         .kill_on_drop(true)
-        .spawn()
-        .map_err(|error| format!("the sandbox did not start: {error}"))?;
+        .spawn();
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(error) => {
+            return Ok(Drove::Unstarted(format!(
+                "the sandbox did not start: {error}"
+            )));
+        }
+    };
     let (Some(mut output), Some(mut errors)) = (child.stdout.take(), child.stderr.take()) else {
         return Err("the sandbox output cannot be read".to_owned());
     };
@@ -545,7 +595,12 @@ async fn drive(arguments: Vec<OsString>, scratch: &Path, limits: Limits) -> Resu
         let said = time::timeout(Duration::from_secs(1), complaint).await;
         let said = said.ok().and_then(Result::ok).unwrap_or_default();
         let why = said.lines().next().unwrap_or("no reason was given");
-        return Err(format!("this computer does not allow the sandbox ({why})"));
+        let why = format!("this computer does not allow the sandbox ({why})");
+        return if late {
+            Err(why)
+        } else {
+            Ok(Drove::Unstarted(why))
+        };
     };
     output.drain(..begun);
     if matches!(code, Some(125..=127)) {
@@ -554,14 +609,14 @@ async fn drive(arguments: Vec<OsString>, scratch: &Path, limits: Limits) -> Resu
             output.lines().last().unwrap_or("no message").trim()
         ));
     }
-    Ok(Ran {
+    Ok(Drove::Ran(Ran {
         unrun: None,
         code,
         tests: tally.tests,
         failed: tally.failed,
         disturbed: false,
         output,
-    })
+    }))
 }
 
 #[derive(Default)]
