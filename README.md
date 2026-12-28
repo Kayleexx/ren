@@ -108,7 +108,7 @@ Agents can run commands, such as a build or a code generator, on your project pl
 
 There is no network unless the agent asks to download packages. Ren asks you first, and then only PyPI, npm and crates.io can be reached. **Run commands** and **Download packages** in `/permissions` change this.
 
-**The box** used for tests and commands has no network and no home folder, and keeps nothing you did not review. It can use programs installed for the whole computer, and Rust from your home folder; tools installed only with `nvm` or `pyenv` are not there. Password and key files such as `.env` read as empty. It stops after 10 minutes and limits processes, disk and (when systemd allows) memory.
+**The box** used for tests and commands has no network and no home folder, and keeps nothing you did not review. It can use programs installed for the whole computer, and Rust from your home folder; tools installed only with `nvm` or `pyenv` are not there. Password and key files such as `.env` read as empty. It stops after 10 minutes, or when less than 2 GB of disk is free; until then a command may use most of your free space, which is given back when it ends. It limits processes, any one file to 4 GB, and (when systemd allows) memory.
 
 Commands need bubblewrap 0.11 or newer. Tests also work on older versions, on a copy of the project. Ubuntu 24.04 blocks such boxes by default; `ren doctor` shows how to allow them. Without a box, nothing is run.
 

@@ -36,7 +36,7 @@ pub(crate) async fn command(
         project,
         data,
         home,
-    } = opened(&place)?;
+    } = opened(&place, limits.spare)?;
     if !overlays().await {
         return Err("running commands needs bubblewrap 0.11 or newer".to_owned());
     }

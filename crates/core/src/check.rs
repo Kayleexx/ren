@@ -50,12 +50,14 @@ const MAX_ENTRIES: usize = 100_000;
 const MAX_MASKED: usize = 500;
 const WATCH: Duration = Duration::from_millis(500);
 const GIB: u64 = 1024 * 1024 * 1024;
+const NEARLY_FULL: &str = "the disk is nearly full, so it was";
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Limits {
     pub time: Duration,
     pub processes: u32,
-    pub written: u64,
+    pub file: u64,
+    pub spare: u64,
     pub copy: bool,
 }
 
@@ -64,7 +66,8 @@ impl Default for Limits {
         Self {
             time: Duration::from_secs(10 * 60),
             processes: 512,
-            written: 4 * GIB,
+            file: 4 * GIB,
+            spare: 2 * GIB,
             copy: false,
         }
     }
@@ -116,7 +119,7 @@ struct Opened {
     home: Option<PathBuf>,
 }
 
-fn opened(place: &Place<'_>) -> Result<Opened, String> {
+fn opened(place: &Place<'_>, spare: u64) -> Result<Opened, String> {
     if !Path::new(BWRAP).exists() {
         return Err("bubblewrap is not installed".to_owned());
     }
@@ -128,6 +131,9 @@ fn opened(place: &Place<'_>) -> Result<Opened, String> {
         .data_dir
         .canonicalize()
         .map_err(|_| "Ren's own folder cannot be opened".to_owned())?;
+    if nearly_full(&data, spare) {
+        return Err(format!("{NEARLY_FULL} not run"));
+    }
     let home = place.home.and_then(|home| home.canonicalize().ok());
     if project.parent().is_none() || home.as_ref().is_some_and(|h| h.starts_with(&project)) {
         return Err("the project is your whole home folder or more".to_owned());
@@ -147,14 +153,17 @@ async fn attempt(command: &str, place: Place<'_>, limits: Limits) -> Result<Ran,
         project,
         data,
         home,
-    } = opened(&place)?;
+    } = opened(&place, limits.spare)?;
     let scratch = Scratch::new(&data)?;
     let before = survey(&project).await?;
     let removes = place.overrides.iter().any(|(_, content)| content.is_none());
     let copy = limits.copy || removes || !overlays().await;
     let shown = if copy {
         let shown = scratch.0.join("copy");
-        duplicate(&project, &shown, limits.time).await?;
+        tokio::select! {
+            copied = duplicate(&project, &shown, limits.time) => copied?,
+            () = filled(&scratch.0, limits.spare) => return Err(format!("{NEARLY_FULL} not run")),
+        }
         Some(shown)
     } else {
         None
@@ -207,7 +216,7 @@ async fn launch(command: &str, boxed: &Boxed<'_>, limits: Limits) -> Result<Ran,
     let script = format!(
         "ulimit -u {} -c 0 -f {} || exit 125\nprintf '{}'\nexec /bin/sh -c \"$1\" 2>&1",
         limits.processes,
-        limits.written / 1024,
+        limits.file / 1024,
         STARTED.replace('\n', "\\n"),
     );
     arguments.push("--".into());
@@ -437,6 +446,17 @@ fn free(folder: &Path) -> Option<u64> {
     Some(found.f_bavail.saturating_mul(found.f_frsize))
 }
 
+fn nearly_full(folder: &Path, spare: u64) -> bool {
+    free(folder).is_some_and(|free| free < spare)
+}
+
+async fn filled(folder: &Path, spare: u64) {
+    let mut watch = time::interval(WATCH);
+    while !nearly_full(folder, spare) {
+        watch.tick().await;
+    }
+}
+
 async fn drive(arguments: Vec<OsString>, scratch: &Path, limits: Limits) -> Result<Ran, String> {
     let (program, rest) = arguments
         .split_first()
@@ -463,11 +483,11 @@ async fn drive(arguments: Vec<OsString>, scratch: &Path, limits: Limits) -> Resu
         }
         String::from_utf8_lossy(&said).into_owned()
     });
-    let started = free(scratch);
+    let filled = filled(scratch, limits.spare);
+    tokio::pin!(filled);
     let deadline = Instant::now() + limits.time;
     let mut tail = Tail::default();
     let mut chunk = vec![0; 16 * 1024];
-    let mut watch = time::interval(WATCH);
     let mut late = false;
     loop {
         tokio::select! {
@@ -479,12 +499,7 @@ async fn drive(arguments: Vec<OsString>, scratch: &Path, limits: Limits) -> Resu
                 late = true;
                 break;
             }
-            _ = watch.tick() => {
-                let used = started.zip(free(scratch)).map(|(was, is)| was.saturating_sub(is));
-                if used.is_some_and(|used| used > limits.written) {
-                    return Err("it wrote too much to disk".to_owned());
-                }
-            }
+            () = &mut filled => return Err(format!("{NEARLY_FULL} stopped")),
         }
     }
     let status = if late {

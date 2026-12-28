@@ -151,29 +151,106 @@ async fn a_fork_bomb_endless_output_and_a_hang_all_end() -> Outcome {
     Ok(())
 }
 
+fn room_for(folder: &Path, bytes: u64) -> Result<u64, Box<dyn Error>> {
+    Ok(free(folder)
+        .ok_or("free space unknown")?
+        .saturating_sub(bytes))
+}
+
+fn stopped_for_room(why: Option<&str>) -> bool {
+    why.is_some_and(|why| why.contains("the disk is nearly full"))
+}
+
 #[tokio::test]
-async fn filling_the_disk_is_stopped_and_cleaned_up() -> Outcome {
+async fn a_nearly_full_disk_stops_a_command_however_it_filled_it() -> Outcome {
+    if !sandbox_works().await? {
+        return Ok(());
+    }
+    let fixture = Fixture::new()?;
+    for fill in [
+        "for i in $(seq 1 30); do head -c 20000000 /dev/urandom > f$i; sync; sleep 0.2; done",
+        "for i in $(seq 1 30); do mkdir d$i; for j in $(seq 1 200); do \
+         head -c 100000 /dev/urandom > d$i/$j; done; sync; sleep 0.2; done",
+        "exec 3>held; rm held; \
+         for i in $(seq 1 30); do head -c 20000000 /dev/urandom >&3; sync; sleep 0.2; done",
+    ] {
+        let limits = Limits {
+            spare: room_for(fixture.data.path(), 50_000_000)?,
+            ..quick()
+        };
+        let ran = fixture.run(fill, limits).await;
+        assert!(stopped_for_room(ran.unrun.as_deref()), "{fill}: {ran:?}");
+    }
+    assert_eq!(fixture.leftovers(), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn nothing_is_started_on_a_disk_that_is_already_nearly_full() -> Outcome {
+    if !sandbox_works().await? {
+        return Ok(());
+    }
+    let fixture = Fixture::new()?;
+    for copy in [false, true] {
+        let limits = Limits {
+            copy,
+            spare: u64::MAX,
+            ..quick()
+        };
+        let ran = fixture.run("true", limits).await;
+        assert!(stopped_for_room(ran.unrun.as_deref()), "{ran:?}");
+    }
+    assert_eq!(fixture.leftovers(), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn another_program_writing_does_not_stop_a_command() -> Outcome {
     if !sandbox_works().await? {
         return Ok(());
     }
     let fixture = Fixture::new()?;
     let limits = Limits {
-        written: 32 * 1024 * 1024,
+        file: 32 * 1024 * 1024,
+        spare: free(fixture.data.path()).ok_or("free space unknown")? / 2,
+        ..quick()
+    };
+    let noise = fixture.data.path().join("noise");
+    fs::create_dir(&noise)?;
+    let other = std::thread::spawn(move || {
+        (0..10).try_for_each(|part| {
+            std::thread::sleep(Duration::from_millis(100));
+            fs::write(noise.join(part.to_string()), vec![1; 20_000_000])
+        })
+    });
+    let ran = fixture.run("sleep 2", limits).await;
+    other.join().map_err(|_| "the other writer stopped")??;
+    assert!(ran.passed(), "{ran:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn one_huge_file_is_capped_and_holes_cost_nothing() -> Outcome {
+    if !sandbox_works().await? {
+        return Ok(());
+    }
+    let fixture = Fixture::new()?;
+    let capped = Limits {
+        file: 32 * 1024 * 1024,
         ..quick()
     };
     let ran = fixture
-        .run(
-            "for i in $(seq 1 40); do head -c 20000000 /dev/urandom > f$i; sync; sleep 0.2; done",
-            limits,
-        )
+        .run("head -c 100000000 /dev/zero > big; stat -c %s big", capped)
         .await;
-    assert!(
-        ran.unrun
-            .as_deref()
-            .is_some_and(|why| why.contains("too much")),
-        "{ran:?}"
-    );
-    assert_eq!(fixture.leftovers(), 0);
+    assert_eq!(ran.output.lines().last(), Some("33554432"), "{ran:?}");
+    let limits = Limits {
+        spare: room_for(fixture.data.path(), 500_000_000)?,
+        ..quick()
+    };
+    let ran = fixture
+        .run("truncate -s 3000000000 holes && sleep 1.5", limits)
+        .await;
+    assert!(ran.passed(), "{ran:?}");
     Ok(())
 }
 
@@ -290,13 +367,13 @@ async fn a_command_is_boxed_the_same_way_and_starts_fast() -> Outcome {
     let full = run(
         "for i in $(seq 1 40); do head -c 20000000 /dev/urandom > f$i; sync; sleep 0.2; done",
         Limits {
-            written: 32 * 1024 * 1024,
+            spare: room_for(fixture.data.path(), 50_000_000)?,
             ..limits
         },
     )
     .await;
     assert!(
-        full.as_ref().is_err_and(|why| why.contains("too much")),
+        stopped_for_room(full.as_ref().err().map(String::as_str)),
         "{full:?}"
     );
     assert!(!fixture.project.join("half.txt").exists());
