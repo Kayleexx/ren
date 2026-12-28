@@ -5,7 +5,7 @@ use crate::{
     storage::{Draft, DraftStep, Drafted},
 };
 use protocol::{
-    CheckResult, CheckView, DraftState, DraftView, LOOK_AGAIN, LeftView, state::RunState,
+    CheckResult, CheckView, DraftState, DraftView, LOOK_AGAIN, LeftView, MixedView, state::RunState,
 };
 use sha2::{Digest, Sha256};
 
@@ -187,6 +187,7 @@ impl Runtime {
         let plan = self.planned(&draft, files).await?;
         if !keep_mine && !plan.busy.is_empty() {
             return Ok(UndoView {
+                mixed: Vec::new(),
                 undone: Vec::new(),
                 left: plan.busy,
             });
@@ -207,6 +208,7 @@ impl Runtime {
                 .iter()
                 .filter(|file| !differs || file.merged || file.conflict.is_some());
             return Ok(UndoView {
+                mixed: Vec::new(),
                 undone: Vec::new(),
                 left: changed
                     .map(|file| LeftView {
@@ -218,6 +220,7 @@ impl Runtime {
         }
         if !conflicts.is_empty() && !keep_mine {
             return Ok(UndoView {
+                mixed: Vec::new(),
                 undone: Vec::new(),
                 left: conflicts,
             });
@@ -227,6 +230,7 @@ impl Runtime {
             let dropped = self.inner.store.call(move |db| db.discard_draft(&id)).await;
             dropped.map_err(storage_error)?;
             return Ok(UndoView {
+                mixed: Vec::new(),
                 undone: Vec::new(),
                 left: conflicts,
             });
@@ -326,7 +330,7 @@ impl Runtime {
                 ));
             }
         }
-        let steps: Vec<DraftStep> = files
+        let mut steps: Vec<DraftStep> = files
             .into_iter()
             .filter(|file| file.step.as_deref() == Some("done"))
             .map(|file| DraftStep {
@@ -336,15 +340,51 @@ impl Runtime {
             })
             .collect();
         let id = draft.id.clone();
+        let mixed = self.mixed(&draft, &steps).await?;
+        let shown: Vec<DraftStep> = mixed.iter().map(|(_, step)| step.clone()).collect();
+        let shown = fingerprint(&shown);
         if !preview {
+            let seen = lock(&self.inner.seen).remove(&id);
+            let agreed = seen.is_some_and(|seen| seen.steps == shown);
+            let mut before = Vec::new();
+            if agreed {
+                for (place, step) in &mixed {
+                    let asked = std::mem::replace(&mut steps[*place], step.clone());
+                    before.push(DraftStep {
+                        path: asked.path,
+                        was: asked.put,
+                        put: asked.was,
+                    });
+                }
+            }
             let mut view = self.carried(draft, true, steps).await?;
+            for left in &mut view.left {
+                if !agreed && mixed.iter().any(|(_, step)| step.path == left.path) {
+                    left.why = LOOK_AGAIN.to_owned();
+                }
+            }
+            for step in before {
+                if view.left.iter().any(|left| left.path == step.path) {
+                    let id = id.clone();
+                    let kept = self.inner.store.call(move |db| db.rewrote(&id, &step));
+                    kept.await.map_err(storage_error)?;
+                }
+            }
             self.named(&id, &mut view).await?;
             return Ok(Some(view));
         }
         let sandbox = Sandbox::new(draft.root.clone(), self.inner.data_dir.clone());
         let looked = tokio::task::spawn_blocking(move || {
             let mut view = UndoView::default();
-            for step in steps {
+            for (place, step) in steps.into_iter().enumerate() {
+                if let Some((_, own)) = mixed.iter().find(|(at, _)| *at == place) {
+                    let (diff, ..) = draft::diff(own.was.as_deref(), own.put.as_deref());
+                    view.mixed.push(MixedView {
+                        path: step.path,
+                        diff,
+                    });
+                    continue;
+                }
                 match sandbox.disk(&step.path) {
                     Ok(disk) if disk == step.was => view.undone.push(step.path),
                     _ => view.left.push(LeftView {
@@ -358,8 +398,49 @@ impl Runtime {
         let mut view = looked
             .await
             .map_err(|error| refuse(ErrorKind::Storage, error))?;
+        let seen = Seen {
+            steps: shown,
+            check: None,
+        };
+        lock(&self.inner.seen).insert(id.clone(), seen);
         self.named(&id, &mut view).await?;
         Ok(Some(view))
+    }
+
+    async fn mixed(
+        &self,
+        draft: &Draft,
+        steps: &[DraftStep],
+    ) -> Result<Vec<(usize, DraftStep)>, ErrorBody> {
+        let mut found = Vec::new();
+        for (place, step) in steps.iter().enumerate() {
+            let (Some(wrote), Some(before)) = (step.was.clone(), step.put.clone()) else {
+                continue;
+            };
+            let sandbox = Sandbox::new(draft.root.clone(), self.inner.data_dir.clone());
+            let path = step.path.clone();
+            let looked = tokio::task::spawn_blocking(move || {
+                let disk = sandbox.disk(&path).ok().flatten()?;
+                let kept = draft::only_its_own(&wrote, &before, &disk)?;
+                (disk != wrote).then_some((disk, kept))
+            })
+            .await
+            .map_err(|error| refuse(ErrorKind::Storage, error))?;
+            let Some((disk, kept)) = looked else {
+                continue;
+            };
+            let (id, path) = (draft.id.clone(), step.path.clone());
+            let later = self.inner.store.call(move |db| db.later_draft(&id, &path));
+            if later.await.map_err(storage_error)?.is_none() {
+                let own = DraftStep {
+                    path: step.path.clone(),
+                    was: Some(disk),
+                    put: Some(kept),
+                };
+                found.push((place, own));
+            }
+        }
+        Ok(found)
     }
 
     async fn named(&self, draft: &str, view: &mut UndoView) -> Result<(), ErrorBody> {

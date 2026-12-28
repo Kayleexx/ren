@@ -141,6 +141,16 @@ fn becomes(file: &Drafted, disk: Option<&[u8]>) -> Result<(Option<Vec<u8>>, bool
     }
 }
 
+pub(crate) fn only_its_own(wrote: &[u8], before: &[u8], disk: &[u8]) -> Option<Vec<u8>> {
+    let text = |bytes: &&[u8]| !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok();
+    if ![wrote, before, disk].iter().all(text) {
+        return None;
+    }
+    diffy::merge_bytes(wrote, before, disk)
+        .ok()
+        .filter(|kept| kept != disk)
+}
+
 pub(crate) fn diff(base: Option<&[u8]>, content: Option<&[u8]>) -> (String, u32, u32) {
     let (base, content) = (base.unwrap_or_default(), content.unwrap_or_default());
     let (Ok(base), Ok(content)) = (std::str::from_utf8(base), std::str::from_utf8(content)) else {

@@ -54,7 +54,7 @@ pub use view::{
     ActivityItem, ActivityKind, ActivityView, AgentView, ApprovalKind, ApprovalView, Avatar,
     BlockState, BlockView, BrokenView, CheckResult, CheckView, ContextView, DaemonStatus, Decision,
     DiffView, DraftFile, DraftState, DraftView, EditView, Ending, FailedCall, FileChange,
-    LOOK_AGAIN, LeftView, MessageView, OwnModel, Permission, PermissionView, RepairStep,
+    LOOK_AGAIN, LeftView, MessageView, MixedView, OwnModel, Permission, PermissionView, RepairStep,
     RepairView, ReportView, Role, RunReport, RunStep, RunView, Spend, StepAction, StoppedView,
     ToolStatus, UndoView, Update, WorkspaceView,
 };

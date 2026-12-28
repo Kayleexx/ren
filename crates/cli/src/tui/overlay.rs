@@ -55,7 +55,7 @@ pub(super) fn is_menu(open: &Overlay) -> bool {
 
 pub(super) struct Rows<'a> {
     pub(super) theme: &'a Theme,
-    width: usize,
+    pub(super) width: usize,
 }
 
 impl Rows<'_> {
@@ -467,7 +467,19 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
             ("stop ren", lines)
         }
         Overlay::Bypass(chosen) => ("bypass", changes::warning(&rows, app, *chosen)),
-        Overlay::Undo(asked) => ("undo", changes::undoing(&rows, asked)),
+        Overlay::Undo(asked) => {
+            let (mut lines, foot) = changes::undoing(&rows, asked);
+            let shown = room.saturating_sub(foot.len() + 2).max(1);
+            let furthest = lines.len().saturating_sub(shown);
+            app.furthest.set(furthest);
+            lines.drain(..asked.skip.min(furthest));
+            if lines.len() > shown {
+                lines.truncate(shown);
+                lines.push(rows.muted("more below: arrows or pgdn"));
+            }
+            lines.extend(foot);
+            ("undo", lines)
+        }
         Overlay::Undone(view) => ("undo", changes::undone(&rows, view)),
         Overlay::Applied(view) => ("apply", review::carried(theme, view, rows.width)),
         Overlay::Review(open) => {

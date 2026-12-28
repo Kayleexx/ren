@@ -223,7 +223,14 @@ impl App {
                 self.uncover();
                 vec![]
             }
-            Overlay::Undo(asked) => self.answer_undo(asked, key.code),
+            Overlay::Undo(mut asked) => match self.scrolled(asked.skip, key.code) {
+                Some(skip) => {
+                    asked.skip = skip;
+                    self.overlay = Some(Overlay::Undo(asked));
+                    vec![]
+                }
+                None => self.answer_undo(asked, key.code),
+            },
             Overlay::Sure(sure) => self.answer_sure(*sure, key.code),
             Overlay::Bypass(_) if cancel => self.permissions(self.selected.clone()),
             Overlay::Palette(finder) if cancel => {

@@ -632,3 +632,67 @@ async fn a_file_another_program_is_writing_holds_the_whole_apply_and_undo() -> T
     assert_eq!(project.text()?, APP);
     Ok(())
 }
+
+async fn applied() -> TestResult<(Project, RunId)> {
+    let project = Project::new(changing("one", "ONE")).await?;
+    let run = project.done().await?.run.id;
+    project.moved(apply(run)).await?;
+    Ok((project, run))
+}
+
+#[tokio::test]
+async fn undo_after_your_own_edit_takes_out_only_what_ren_wrote() -> TestResult {
+    let (project, run) = applied().await?;
+    project.write(&APP.replace("one", "ONE").replace("five", "FIVE"))?;
+    let seen = project.moved(Request::UndoPreview { run }).await?;
+    assert!(seen.undone.is_empty() && seen.left.is_empty(), "{seen:?}");
+    assert_eq!(seen.mixed[0].path, "app.txt");
+    assert!(seen.mixed[0].diff.contains("-ONE\n+one\n"), "{seen:?}");
+    assert!(!seen.mixed[0].diff.contains("-FIVE"), "{seen:?}");
+    let undone = project.moved(Request::Undo { run }).await?;
+    assert_eq!(undone.undone, ["app.txt"], "{undone:?}");
+    assert_eq!(project.text()?, APP.replace("five", "FIVE"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn undo_leaves_a_file_where_you_changed_the_same_line() -> TestResult {
+    let (project, run) = applied().await?;
+    let mine = APP.replace("one", "uno");
+    project.write(&mine)?;
+    let seen = project.moved(Request::UndoPreview { run }).await?;
+    assert!(seen.mixed.is_empty() && seen.left.len() == 1, "{seen:?}");
+    let undone = project.moved(Request::Undo { run }).await?;
+    assert!(undone.undone.is_empty(), "{undone:?}");
+    assert_eq!(project.text()?, mine);
+    Ok(())
+}
+
+#[tokio::test]
+async fn lines_are_only_taken_out_of_the_file_you_were_shown() -> TestResult {
+    let (project, run) = applied().await?;
+    let mine = APP.replace("one", "ONE").replace("five", "FIVE");
+    project.write(&mine)?;
+    let unseen = project.moved(Request::Undo { run }).await?;
+    assert_eq!(unseen.left[0].why, protocol::LOOK_AGAIN, "{unseen:?}");
+    assert_eq!(project.text()?, mine);
+    project.moved(Request::UndoPreview { run }).await?;
+    let newer = mine.replace("three", "THREE");
+    project.write(&newer)?;
+    let stale = project.moved(Request::Undo { run }).await?;
+    assert_eq!(stale.left[0].why, protocol::LOOK_AGAIN, "{stale:?}");
+    assert_eq!(project.text()?, newer);
+
+    project.moved(Request::UndoPreview { run }).await?;
+    let app = project.fixture.temp.path().join("work/app.txt");
+    let held = std::fs::OpenOptions::new().append(true).open(app)?;
+    let busy = project.moved(Request::Undo { run }).await?;
+    assert!(busy.left[0].why.contains("open for writing"), "{busy:?}");
+    drop(held);
+    let again = project.moved(Request::UndoPreview { run }).await?;
+    assert!(again.mixed[0].diff.contains("-ONE\n+one\n"), "{again:?}");
+    let undone = project.moved(Request::Undo { run }).await?;
+    assert_eq!(undone.undone, ["app.txt"], "{undone:?}");
+    assert_eq!(project.text()?, newer.replace("ONE", "one"));
+    Ok(())
+}

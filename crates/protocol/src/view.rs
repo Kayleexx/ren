@@ -469,6 +469,13 @@ pub const LOOK_AGAIN: &str = "you changed it after you looked; look again";
 pub struct UndoView {
     pub undone: Vec<String>,
     pub left: Vec<LeftView>,
+    pub mixed: Vec<MixedView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MixedView {
+    pub path: String,
+    pub diff: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

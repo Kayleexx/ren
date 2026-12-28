@@ -31,7 +31,7 @@ pub struct Draft {
     pub undoing: bool,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct DraftStep {
     pub path: String,
     pub was: Option<Vec<u8>>,
@@ -329,6 +329,16 @@ impl Database {
                 )?;
             }
             Ok(true)
+        })
+    }
+
+    pub fn rewrote(&mut self, draft: &str, step: &DraftStep) -> Result<(), StorageError> {
+        self.write(|tx| {
+            tx.execute(
+                "UPDATE draft_files SET was = ?3, put = ?4 WHERE draft_id = ?1 AND path = ?2",
+                params![draft, step.path, step.was, step.put],
+            )?;
+            Ok(())
         })
     }
 

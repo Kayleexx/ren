@@ -1,6 +1,7 @@
 use super::{
     app::{App, Effect, Overlay, unfinished},
     overlay::Rows,
+    review,
     theme::{Theme, wrap},
 };
 use crate::{client::new_request_id, output};
@@ -26,12 +27,15 @@ pub(super) struct Undoing {
     changed: Vec<String>,
     chosen: Option<bool>,
     seen: Option<UndoView>,
+    pub(super) skip: usize,
 }
 
 impl Undoing {
     fn hopeless(&self) -> bool {
         let seen = self.seen.as_ref();
-        seen.is_some_and(|seen| seen.undone.is_empty() && !seen.left.is_empty())
+        seen.is_some_and(|seen| {
+            seen.undone.is_empty() && seen.mixed.is_empty() && !seen.left.is_empty()
+        })
     }
 }
 
@@ -99,6 +103,7 @@ impl App {
             changed,
             chosen: None,
             seen: None,
+            skip: 0,
         }));
         vec![Effect::UndoPreview(run)]
     }
@@ -311,7 +316,10 @@ pub(super) fn warning(rows: &Rows<'_>, app: &App, chosen: Option<bool>) -> Vec<L
     lines
 }
 
-pub(super) fn undoing(rows: &Rows<'_>, asked: &Undoing) -> Vec<Line<'static>> {
+pub(super) fn undoing(
+    rows: &Rows<'_>,
+    asked: &Undoing,
+) -> (Vec<Line<'static>>, Vec<Line<'static>>) {
     let theme = rows.theme;
     let mut lines = rows.prose("Undo what this task did to your files?", theme.attention);
     lines.push(Line::default());
@@ -336,6 +344,18 @@ pub(super) fn undoing(rows: &Rows<'_>, asked: &Undoing) -> Vec<Line<'static>> {
         }
         lines.push(Line::default());
     }
+    let mixed = asked.seen.as_ref().map_or(&[][..], |seen| &seen.mixed);
+    if !mixed.is_empty() {
+        lines.push(Line::styled(
+            "ONLY ITS OWN LINES GO, YOURS STAY",
+            theme.muted,
+        ));
+        for file in mixed {
+            lines.extend(rows.prose(&output::visible(&file.path), theme.accent));
+            lines.extend(review::marked(theme, &file.diff, rows.width));
+        }
+        lines.push(Line::default());
+    }
     if !left.is_empty() {
         lines.push(Line::styled("WILL BE LEFT ALONE", theme.muted));
         for left in left {
@@ -344,23 +364,24 @@ pub(super) fn undoing(rows: &Rows<'_>, asked: &Undoing) -> Vec<Line<'static>> {
         }
         lines.push(Line::default());
     }
+    let mut foot = Vec::new();
     if asked.hopeless() {
-        lines.extend(rows.prose("Nothing to undo.", Style::new()));
-        lines.push(rows.muted("enter or esc to go back"));
-        return lines;
+        foot.extend(rows.prose("Nothing to undo.", Style::new()));
+        foot.push(rows.muted("enter or esc to go back"));
+        return (lines, foot);
     }
     if asked.seen.is_none() {
         lines.extend(rows.prose("Checking your files...", theme.muted));
-    } else if asked.made.is_empty() && asked.changed.is_empty() {
+    } else if asked.made.is_empty() && asked.changed.is_empty() && mixed.is_empty() {
         lines.extend(rows.prose(
             "Files it made are deleted. Files it changed go back as they were.",
             Style::new(),
         ));
     }
-    lines.extend(rows.prose("There is no redo.", Style::new()));
-    lines.push(Line::default());
-    lines.extend(either(rows, "Keep the changes", "Undo them", asked.chosen));
-    lines
+    foot.extend(rows.prose("There is no redo.", Style::new()));
+    foot.push(Line::default());
+    foot.extend(either(rows, "Keep the changes", "Undo them", asked.chosen));
+    (lines, foot)
 }
 
 pub(super) fn either(

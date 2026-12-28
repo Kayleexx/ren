@@ -340,7 +340,13 @@ fn looked(theme: &Theme, view: &DraftView, page: usize, width: usize) -> Vec<Lin
     };
     let title = format!("{}  ({} of {})", file.path, page + 1, view.files.len());
     lines.extend(filled(&title, width, theme.accent));
-    for line in file.diff.lines() {
+    lines.extend(marked(theme, &file.diff, width));
+    lines
+}
+
+pub(super) fn marked(theme: &Theme, diff: &str, width: usize) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    for line in diff.lines() {
         let style = match line.chars().next() {
             Some('+') => theme.accent,
             Some('-') => theme.error,

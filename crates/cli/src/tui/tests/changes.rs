@@ -254,6 +254,7 @@ fn a_finished_task_offers_undo_and_says_what_was_left_alone() -> TestResult {
     app.update(Msg::UndoSeen(
         run.id,
         Ok(protocol::UndoView {
+            mixed: Vec::new(),
             undone: vec!["a.rs".into()],
             left: vec![protocol::LeftView {
                 path: "b.rs".into(),
@@ -278,6 +279,7 @@ fn a_finished_task_offers_undo_and_says_what_was_left_alone() -> TestResult {
     let effects = press(&mut app, KeyCode::Enter);
     assert!(matches!(effects.as_slice(), [Effect::Undo(id)] if *id == run.id));
     app.update(Msg::Undone(Ok(protocol::UndoView {
+        mixed: Vec::new(),
         undone: vec!["src/a.rs".into()],
         left: vec![protocol::LeftView {
             path: "src/b.rs".into(),
@@ -383,6 +385,7 @@ fn undo_offers_nothing_when_every_file_would_be_left_alone() -> TestResult {
     app.update(Msg::UndoSeen(
         run.id,
         Ok(protocol::UndoView {
+            mixed: Vec::new(),
             undone: Vec::new(),
             left: vec![protocol::LeftView {
                 path: "a.rs".into(),
@@ -395,6 +398,49 @@ fn undo_offers_nothing_when_every_file_would_be_left_alone() -> TestResult {
     assert!(!shown.contains("Undo them"), "{shown}");
     assert!(press(&mut app, KeyCode::Enter).is_empty());
     assert!(app.overlay.is_none());
+    Ok(())
+}
+
+#[test]
+fn undo_shows_the_lines_it_would_take_out_of_a_file_you_edited() -> TestResult {
+    let mut app = app()?;
+    let mut run = task(0, "main", RunState::Completed)?;
+    run.changed = 1;
+    run.files = vec!["a.rs".into()];
+    app.runs = vec![run.clone()];
+    answered(&mut app, &["raised it"]);
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Enter);
+    app.update(Msg::UndoSeen(
+        run.id,
+        Ok(protocol::UndoView {
+            mixed: vec![protocol::MixedView {
+                path: "a.rs".into(),
+                diff: (0..60).map(|n| format!("-line {n}\n")).collect(),
+            }],
+            undone: Vec::new(),
+            left: Vec::new(),
+        }),
+    ));
+    let shown = screen(&app, 80, 30)?;
+    for said in [
+        "ONLY ITS OWN LINES GO",
+        "-line 0",
+        "more below",
+        "Undo them",
+    ] {
+        assert!(shown.contains(said), "{said}: {shown}");
+    }
+    for _ in 0..12 {
+        press(&mut app, KeyCode::PageDown);
+        screen(&app, 80, 30)?;
+    }
+    let shown = screen(&app, 80, 30)?;
+    assert!(shown.contains("-line 59"), "{shown}");
+    assert!(shown.contains("Undo them"), "{shown}");
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Right);
+    assert!(!press(&mut app, KeyCode::Enter).is_empty());
     Ok(())
 }
 
@@ -482,6 +528,7 @@ fn undo_from_the_task_page_lists_everything_the_draft_will_take_back() -> TestRe
     app.update(Msg::UndoSeen(
         run.id,
         Ok(protocol::UndoView {
+            mixed: Vec::new(),
             undone: vec!["src/first.rs".into(), "src/second.rs".into()],
             left: Vec::new(),
         }),

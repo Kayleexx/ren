@@ -71,7 +71,7 @@ It stops and asks you when it is done, out of budget or time, waiting for permis
 
 Unless you allow it (below, or a goal), a task does not write into your files: it works on a draft, and your editor sees nothing until you apply. Choose **Review changes** under the answer, or press `ctrl+a`:
 
-- **Apply** writes the changes. **Undo its changes**, under the answer, takes them back. A file you have edited since is left as it is, and Ren says so. You can also open the task with `ctrl+l` and press `alt+z`.
+- **Apply** writes the changes. **Undo its changes**, under the answer, takes them back. If you have edited a file since, Ren shows you the change and then takes out only its own lines, keeping yours. Where you both changed the same lines, it leaves the file as it is. You can also open the task with `ctrl+l` and press `alt+z`.
 - **Look** shows each file's change (`←` `→`); `o` shows the test output.
 - **Ask for changes** keeps them waiting while you tell the agent what to fix.
 - **Discard** drops them.
