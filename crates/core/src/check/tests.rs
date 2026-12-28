@@ -161,12 +161,49 @@ fn stopped_for_room(why: Option<&str>) -> bool {
     why.is_some_and(|why| why.contains("the disk is nearly full"))
 }
 
+fn holds(folder: &Path, name: &str) -> bool {
+    fs::read_dir(folder).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            entry.file_name() == name
+                || entry.file_type().is_ok_and(|kind| kind.is_dir()) && holds(&entry.path(), name)
+        })
+    })
+}
+
+async fn ended_after_starting(fixture: &Fixture, command: &str) -> Result<Ran, Box<dyn Error>> {
+    let command = format!("echo > began; sync; sleep 0.2; {command}");
+    let scratch = fixture.data.path().join(FOLDERS);
+    for _ in 0..10 {
+        let limits = Limits {
+            spare: room_for(fixture.data.path(), 50_000_000)?,
+            ..quick()
+        };
+        let run = fixture.run(&command, limits);
+        tokio::pin!(run);
+        let mut began = false;
+        let ran = loop {
+            tokio::select! {
+                ran = &mut run => break ran,
+                () = tokio::time::sleep(Duration::from_millis(10)) => {
+                    began = began || holds(&scratch, "began");
+                }
+            }
+        };
+        if began {
+            return Ok(ran);
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    Err("the command never started".into())
+}
+
 #[tokio::test]
 async fn a_nearly_full_disk_stops_a_command_however_it_filled_it() -> Outcome {
     if !sandbox_works().await? {
         return Ok(());
     }
     let fixture = Fixture::new()?;
+    let stopped = format!("{NEARLY_FULL} stopped");
     for fill in [
         "for i in $(seq 1 30); do head -c 20000000 /dev/urandom > f$i; sync; sleep 0.2; done",
         "for i in $(seq 1 30); do mkdir d$i; for j in $(seq 1 200); do \
@@ -174,12 +211,8 @@ async fn a_nearly_full_disk_stops_a_command_however_it_filled_it() -> Outcome {
         "exec 3>held; rm held; \
          for i in $(seq 1 30); do head -c 20000000 /dev/urandom >&3; sync; sleep 0.2; done",
     ] {
-        let limits = Limits {
-            spare: room_for(fixture.data.path(), 50_000_000)?,
-            ..quick()
-        };
-        let ran = fixture.run(fill, limits).await;
-        assert!(stopped_for_room(ran.unrun.as_deref()), "{fill}: {ran:?}");
+        let ran = ended_after_starting(&fixture, fill).await?;
+        assert_eq!(ran.unrun.as_ref(), Some(&stopped), "{fill}: {ran:?}");
     }
     assert_eq!(fixture.leftovers(), 0);
     Ok(())
