@@ -50,7 +50,7 @@ pub(crate) fn proofs(view: &DraftView) -> Vec<(&ProofView, Vec<String>)> {
                 Some(check) => check.said.clone(),
                 None => format!("{} {ended}", named(&proof.command)),
             }];
-            if check.is_none() && proof.passed && serious(view) {
+            if check.is_none() && proof.passed && proof.changed == 0 && serious(view) {
                 lines.push("read the !! items first: this pass may not mean much".to_owned());
             }
             if proof.changed > 0 {

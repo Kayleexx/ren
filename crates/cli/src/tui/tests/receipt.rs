@@ -248,3 +248,33 @@ fn a_serious_item_leads_and_nothing_counts_as_proved() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn a_small_screen_keeps_both_serious_items_and_the_cost() -> TestResult {
+    let mut view = view();
+    for text in [
+        "removed same, which is still called",
+        "removed test test_size",
+    ] {
+        let serious = item(text, Some(Mark::Serious), Basis::Seen, false);
+        view.receipt.items.insert(0, serious);
+    }
+    view.files[2].risk = Some("it is a build file".into());
+    view.receipt.proofs[0].command =
+        "python3 -m unittest -q && echo scratch > notes.tmp && echo checked-ok && true".into();
+    view.receipt.proofs[0].changed = 1;
+    view.check = None;
+    let told = crate::receipt::text(&view, false, false);
+    assert!(!told.contains("read the !! items first"), "{told}");
+    let shown = screen(&reviewing(view)?, 80, 24)?;
+    for wanted in [
+        "!! removed same, which is still called",
+        "!! removed test test_size",
+        "CHECKED  ",
+        "COST",
+        "Apply",
+    ] {
+        assert!(shown.contains(wanted), "{wanted}\n{shown}");
+    }
+    Ok(())
+}

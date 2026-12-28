@@ -1,4 +1,4 @@
-use super::theme::{Theme, wrap};
+use super::theme::{Theme, fit, wrap};
 use crate::{output::visible, receipt};
 use protocol::{DraftView, ReceiptItem};
 use ratatui::{
@@ -175,7 +175,17 @@ fn build(
         } else {
             theme.attention
         };
-        for (line, text) in said.iter().enumerate() {
+        let shown: Vec<String> = match (short, said.as_slice()) {
+            (true, [first, .., last]) => {
+                let room = width.saturating_sub(9);
+                vec![
+                    fit(&visible(first), room, theme.glyphs.ellipsis),
+                    last.clone(),
+                ]
+            }
+            _ => said.clone(),
+        };
+        for (line, text) in shown.iter().enumerate() {
             let head = match (number, line, proved) {
                 (0, 0, true) => "PROVED   ",
                 (0, 0, false) => "CHECKED  ",
