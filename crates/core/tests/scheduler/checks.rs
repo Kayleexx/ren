@@ -239,3 +239,28 @@ async fn a_serious_finding_means_a_passing_check_does_not_count() -> TestResult 
     assert_eq!(report.run.ending(), Some(Ending::NotChecked));
     Ok(())
 }
+
+#[tokio::test]
+async fn a_file_made_and_removed_again_is_not_counted_as_a_change() -> TestResult {
+    let path = "tests/test_scratch.py";
+    let make = step(
+        "e1",
+        "create_file",
+        json!({ "path": path, "content": "x = 1\n" }),
+    );
+    let script = json!([
+        { "role": "tool", "contains": "changed app.txt", "reply": reply("done") },
+        { "role": "tool", "contains": "created ", "reply": step("e2", "remove_file", json!({ "path": path })) },
+        { "role": "tool", "contains": "test_scratch", "reply": change("e3", "app.txt", "bad", "good") },
+        { "role": "tool", "contains": "bad", "reply": make },
+        { "role": "user", "reply": read("app.txt") }
+    ]);
+    let project = Project::new("bad\n", Some(APPROVED), script).await?;
+    let report = project.done().await?;
+    let Some(view) = checked(&report)? else {
+        return Ok(());
+    };
+    assert_eq!(view.result, CheckResult::Passed, "{view:?}");
+    assert!(!format!("{view:?}").contains("test_scratch"), "{view:?}");
+    Ok(())
+}

@@ -182,7 +182,7 @@ pub(super) fn weakened(files: &[Before<'_>]) -> Vec<ReceiptItem> {
                 .filter(|(n, _)| !had(&old, n))
                 .map(|(_, body)| body.clone()),
         );
-        if file.after.is_none() && old.is_empty() && test_file(file.path) {
+        if file.before.is_some() && file.after.is_none() && old.is_empty() && test_file(file.path) {
             items.push(serious("deleted a test file".to_owned(), file.path));
         }
         if skips(after) > skips(before) {

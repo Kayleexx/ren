@@ -237,6 +237,8 @@ impl Database {
                      e.written, e.rowid AS at
                  FROM edits e WHERE e.state = 'written'
                      AND (e.run_id IN mine OR e.draft_id IN {draft})
+                     AND NOT EXISTS (SELECT 1 FROM draft_files f WHERE f.draft_id = e.draft_id
+                         AND f.path = e.path AND f.base IS f.content)
                  UNION ALL SELECT e.moved_from, 0, '', e.written, e.rowid
                  FROM edits e WHERE e.state = 'written' AND e.moved_from IS NOT NULL
                      AND (e.run_id IN mine OR e.draft_id IN {draft})

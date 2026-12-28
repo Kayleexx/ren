@@ -57,6 +57,14 @@ fn a_removed_skipped_or_weakened_test_is_flagged() {
 }
 
 #[test]
+fn a_file_made_and_removed_again_is_not_a_deleted_test() {
+    assert_eq!(
+        found(&[("test_scratch.py", None, None)]),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
 fn renaming_moving_and_reformatting_are_not_flagged() {
     let before = "def test_one():\n    assert a()\n";
     let renamed = "def test_first():\n    assert a()\n";
