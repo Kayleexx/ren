@@ -280,3 +280,28 @@ async fn a_claim_is_never_its_own_proof_and_names_or_line_numbers_are_not_values
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn a_reworded_requirement_says_how_to_send_it_again() -> TestResult {
+    let script = json!([
+        { "seen": "recorded r1: blocked", "reply": reply("understood") },
+        { "seen": "send it again without `text`", "reply": call("p3", "progress", json!({
+            "updates": [{ "id": "r1", "state": "blocked", "note": "nothing to read" }] })) },
+        { "seen": "recorded r1", "reply": call("p2", "progress", json!({ "updates": [
+            { "id": "r1", "text": "something else", "state": "pending" } ] })) },
+        { "reply": call("p1", "progress", json!({ "updates": [
+            { "id": "r1", "text": "every module listed", "state": "pending" } ] })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client
+        .start("main", "list the modules", Some(budget(8)))
+        .await?;
+    let report = client.finished(run).await?;
+    assert_eq!(
+        report.run.result.as_deref(),
+        Some("understood"),
+        "{report:?}"
+    );
+    Ok(())
+}

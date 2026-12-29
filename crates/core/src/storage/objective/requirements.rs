@@ -639,7 +639,9 @@ fn weakens(
         .as_deref()
         .is_some_and(|text| needle(text) != needle(&item.text))
     {
-        return said("reword");
+        return Ok(Some(format!(
+            "only the user can reword {id}; send it again without `text`"
+        )));
     }
     let replaced = update.check.as_ref().is_some_and(|check| {
         item.check.as_ref().is_some_and(|earlier| {
