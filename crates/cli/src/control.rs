@@ -12,6 +12,8 @@ use protocol::{
 };
 use runtime::storage::MAX_KEPT;
 
+pub(crate) const ALONE: &str = "What was applied has not been tested without what was left out.";
+
 pub(crate) fn run_id(text: &str) -> Result<RunId, ClientError> {
     text.parse()
         .map_err(|_| usage(format!("`{text}` is not a task id; see `ren work`")))
@@ -95,6 +97,9 @@ pub(crate) async fn apply(
         }
         if !view.left.is_empty() && keep_mine {
             println!("the task's changes to those files were dropped");
+            if !view.undone.is_empty() {
+                println!("{ALONE}");
+            }
         } else if !view.left.is_empty() && view.undone.is_empty() {
             println!("nothing was written; --keep-mine writes the rest and keeps your files");
         }

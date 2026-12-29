@@ -458,3 +458,26 @@ fn one_step_right_and_enter_only_looks_and_never_changes_anything() -> TestResul
     }
     Ok(())
 }
+
+#[test]
+fn a_partial_apply_says_what_was_written_has_not_been_tested_alone() -> TestResult {
+    let mut app = reviewing(view())?;
+    let run = app.runs[0].id;
+    app.applied(
+        run,
+        protocol::UndoView {
+            undone: vec!["upload.py".into()],
+            left: vec![protocol::LeftView {
+                path: "store.py".into(),
+                why: "you and the task both changed line 46".into(),
+            }],
+            mixed: Vec::new(),
+        },
+    );
+    let shown = screen(&app, 80, 24)?;
+    assert!(
+        shown.contains("has not been tested without what was left out"),
+        "{shown}"
+    );
+    Ok(())
+}

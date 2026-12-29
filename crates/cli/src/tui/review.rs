@@ -5,7 +5,7 @@ use super::{
     receipt,
     theme::{Theme, wrap},
 };
-use crate::output::visible;
+use crate::{control, output::visible};
 use protocol::{
     AgentName, CheckResult, DraftFile, DraftState, DraftView, FileChange, LOOK_AGAIN, RunId,
     RunView, UndoView,
@@ -501,6 +501,9 @@ pub(super) fn carried(theme: &Theme, view: &UndoView, width: usize) -> Vec<Line<
     for left in &view.left {
         let text = format!("{} {}: {}", theme.glyphs.alert, left.path, left.why);
         lines.extend(filled(&text, width, theme.attention));
+    }
+    if !view.undone.is_empty() {
+        lines.extend(filled(control::ALONE, width, theme.attention));
     }
     lines.push(Line::default());
     lines.push(Line::from(Span::styled("esc back", theme.muted)));
