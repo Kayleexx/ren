@@ -297,9 +297,6 @@ mod tests {
             price: None,
         };
         let said = cost(&spent);
-        assert!(
-            said.contains("45k tokens plus 6k estimated"),
-            "{said}"
-        );
+        assert!(said.contains("45k tokens plus 6k estimated"), "{said}");
     }
 }

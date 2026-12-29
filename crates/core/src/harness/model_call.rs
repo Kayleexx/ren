@@ -4,6 +4,7 @@ use protocol::ModelSettings;
 use std::sync::{Mutex, PoisonError};
 
 const MAX_RETRIES: u32 = 3;
+const BUSY_RETRIES: u32 = 7;
 const MAX_TIGHTENING: u32 = 2;
 const MAX_CUTS: u32 = 2;
 const NO_REPLY: &str = "no reply yet";
@@ -312,7 +313,7 @@ impl Harness<'_> {
                     return Ok(Generated::Unavailable(reason));
                 }
                 ModelError::Interrupted(_) if silent => return failed(reason),
-                ModelError::Transient { .. } if patient || retries < MAX_RETRIES => retries += 1,
+                ModelError::Transient { .. } if patient || retries < BUSY_RETRIES => retries += 1,
                 ModelError::Interrupted(_) if broken < MAX_RETRIES => {
                     broken += 1;
                     self.admission.rest(pause(broken, None)).await;
@@ -322,7 +323,8 @@ impl Harness<'_> {
                 }
                 ModelError::Transient { .. } | ModelError::Interrupted(_) => {
                     return failed(format!(
-                        "{reason} (gave up after {MAX_RETRIES} retries); try again later, or pick another model with /model"
+                        "{reason} (gave up after {} retries); try again later, or pick another model with /model",
+                        retries + broken
                     ));
                 }
                 ModelError::ContextOverflow(_) if tight < MAX_TIGHTENING => tight += 1,

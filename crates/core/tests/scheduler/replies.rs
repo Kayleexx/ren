@@ -112,3 +112,21 @@ async fn a_key_typed_into_a_stopped_task_is_not_repeated_in_a_new_chat() -> Test
     assert_eq!(report.run.result.as_deref(), Some("noted"), "{report:?}");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_server_that_is_busy_for_a_few_seconds_does_not_end_the_task() -> TestResult {
+    let script = json!([
+        { "times": 4, "reply": { "transient_error": "busy" } },
+        { "reply": reply("there you are") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client.submit("main", "hello").await?;
+    let report = client.finished(run).await?;
+    assert_eq!(
+        report.run.result.as_deref(),
+        Some("there you are"),
+        "{report:?}"
+    );
+    Ok(())
+}
