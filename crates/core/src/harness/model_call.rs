@@ -4,7 +4,7 @@ use protocol::ModelSettings;
 use std::sync::{Mutex, PoisonError};
 
 const MAX_RETRIES: u32 = 3;
-const BUSY_RETRIES: u32 = 7;
+const BUSY_RETRIES: u32 = 5;
 const MAX_TIGHTENING: u32 = 2;
 const MAX_CUTS: u32 = 2;
 const NO_REPLY: &str = "no reply yet";

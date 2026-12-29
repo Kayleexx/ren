@@ -919,7 +919,7 @@ async fn a_run_waiting_out_a_rate_limit_does_not_hold_up_another() -> TestResult
     assert_ne!(report.run.status, RunState::Failed, "{report:?}");
     let report = client.finished(limited).await?;
     assert_eq!(report.run.status, RunState::Failed);
-    assert_eq!(report.spent.model_calls, 4);
+    assert_eq!(report.spent.model_calls, 6);
     client.all_rest().await
 }
 
