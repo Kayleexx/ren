@@ -383,7 +383,7 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
                 let folder = format!("this folder  {}", theme.path(&workspace.root));
                 lines.push(rows.muted(&folder));
                 let privacy = if workspace.model.is_local() {
-                    "privacy      what you write stays on this computer"
+                    "privacy      what you write goes to the model server on this computer"
                 } else {
                     "privacy      what you write, and the notes and files it needs, go to the model's provider"
                 };

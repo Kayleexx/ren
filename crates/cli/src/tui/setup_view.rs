@@ -652,7 +652,7 @@ fn step_lines(
             let (provider, privacy, memory) = if report.settings.is_local() {
                 (
                     "this computer".to_owned(),
-                    "What you write stays on this computer.",
+                    "What you write goes to the model server on this computer.",
                     "remembers finished tasks; learning by itself is off",
                 )
             } else if report.settings.uses_plan() {
