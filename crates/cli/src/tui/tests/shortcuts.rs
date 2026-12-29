@@ -587,6 +587,11 @@ fn a_goal_paused_mid_step_says_so_and_a_stopped_task_does_not_mention_an_answer(
         40,
     )?;
     assert!(shown.contains("Pausing after this step."), "{shown}");
+    let mut app = page(RunState::Running)?;
+    let run = protocol::RunId::new(uuid::Uuid::from_u128(1));
+    app.live.entry(run).or_default().waiting = Some("cannot connect to the model".into());
+    let shown = screen(&app, 120, 40)?;
+    assert!(shown.contains("cannot connect to the model"), "{shown}");
     let shown = screen(&page(RunState::Cancelled)?, 120, 40)?;
     assert!(!shown.contains("No answer was recorded"), "{shown}");
     Ok(())

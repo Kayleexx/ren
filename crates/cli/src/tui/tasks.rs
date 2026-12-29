@@ -432,10 +432,11 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
                             .objective
                             .as_ref()
                             .is_some_and(|goal| goal.stop == Some(protocol::ObjectiveStop::Paused));
-                    let said = if pausing {
-                        "Pausing after this step."
-                    } else {
-                        "No answer yet."
+                    let held = app.live.get(&run.id).and_then(|l| l.waiting.as_deref());
+                    let said = match held {
+                        Some(why) => why,
+                        None if pausing => "Pausing after this step.",
+                        None => "No answer yet.",
                     };
                     lines.extend(plain(said, theme.muted));
                 }
