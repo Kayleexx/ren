@@ -50,8 +50,8 @@ pub(super) fn answers(approval: &ApprovalView) -> Vec<String> {
     names.iter().map(|name| (*name).to_owned()).collect()
 }
 
-pub(super) const EXPOSED: &str = "This chat has seen web pages or secret-looking values, so this needs your \
-                       yes before anything is sent.";
+pub(super) const EXPOSED: &str = "This chat, or a note it uses, has seen web pages or secrets, so this needs \
+                       your yes before anything is sent.";
 
 pub(super) const BUSY: &str = "busy or rate limited";
 const PATIENCE: u8 = 3;
