@@ -41,6 +41,7 @@ pub(super) fn opens(approval: &ApprovalView) -> bool {
 
 pub(super) fn answers(approval: &ApprovalView) -> Vec<String> {
     let names: &[&str] = match approval.kind {
+        ApprovalKind::Permission if approval.exposed => &["Yes", "No"],
         ApprovalKind::Permission if opens(approval) => &["Yes", "Yes for this site", "No"],
         ApprovalKind::Permission if approval.edit.is_some() => ANSWERS.as_slice(),
         ApprovalKind::Permission => &["Yes", "Always yes", "No"],
@@ -48,6 +49,9 @@ pub(super) fn answers(approval: &ApprovalView) -> Vec<String> {
     };
     names.iter().map(|name| (*name).to_owned()).collect()
 }
+
+pub(super) const EXPOSED: &str = "This chat has read web pages or secret-looking values, so this needs your \
+                       yes before anything is sent.";
 
 pub(super) const BUSY: &str = "busy or rate limited";
 const PATIENCE: u8 = 3;
@@ -383,6 +387,7 @@ impl App {
         };
         let decision = match (approval.kind, at) {
             (ApprovalKind::Permission, 0) => Decision::AllowOnce,
+            (ApprovalKind::Permission, _) if approval.exposed => Decision::Deny,
             (ApprovalKind::Permission, 1) if approval.edit.is_some() || opens(approval) => {
                 Decision::AllowTask
             }
@@ -540,6 +545,9 @@ pub(super) fn permission(
         let text = format!("which reads: {}", visible(&plain));
         lines.extend(wrapped(&text, Style::new()));
     }
+    if approval.exposed {
+        lines.extend(wrapped(EXPOSED, theme.attention));
+    }
     if !here {
         let keys = match approval.kind {
             _ if edit.is_some() => {
@@ -600,6 +608,13 @@ pub(super) fn about(approval: &ApprovalView, chosen: Option<usize>, free: bool) 
     match (approval.kind, chosen) {
         (_, chosen) if let Some(edit) = edit.filter(|_| free) => {
             changes::about(chosen, approval, edit)
+        }
+        (ApprovalKind::Permission, Some(0)) if approval.exposed => "Yes: this one time.".to_owned(),
+        (ApprovalKind::Permission, Some(_)) if approval.exposed => {
+            "No: it carries on without this.".to_owned()
+        }
+        (ApprovalKind::Permission, None) if approval.exposed && free => {
+            format!("{HOW}. Nothing is sent until you choose.")
         }
         (ApprovalKind::Permission, Some(0)) if opens(approval) => {
             "Yes: this address only.".to_owned()

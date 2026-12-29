@@ -40,6 +40,7 @@ fn asked(app: &mut App, risk: Option<&str>) -> Result<Vec<Effect>, Box<dyn std::
         incomplete: false,
     }];
     let approvals = vec![ApprovalView {
+        exposed: false,
         edit: Some(edit(risk)),
         folder: None,
         target: None,

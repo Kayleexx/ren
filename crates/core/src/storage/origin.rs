@@ -12,15 +12,18 @@ const SEEN: &str = "WITH RECURSIVE up (id, parent) AS (
          UNION SELECT r.id FROM runs r JOIN chat ON r.session_id = chat.session
          UNION SELECT r.id FROM runs r JOIN seen s ON r.parent_run = s.id
              WHERE r.status IN ('completed', 'failed', 'cancelled')),
-     did (tool, packages, said) AS (SELECT o.tool,
+     did (tool, status, packages, said) AS (SELECT o.tool, o.status,
              json_extract(o.arguments_json, '$.packages'), coalesce(o.outcome_json, '')
          FROM seen JOIN tasks k ON k.run_id = seen.id JOIN tool_operations o ON o.task_id = k.id
-         WHERE o.status IN ('succeeded', 'failed'))
+         WHERE o.status IN ('succeeded', 'failed') AND NOT EXISTS (SELECT 1 FROM approvals a
+             WHERE a.operation_id = o.id AND a.status = 'denied'))
      SELECT
          EXISTS (SELECT 1 FROM did WHERE tool IN ('web_search', 'web_fetch')
-             OR tool = 'run_command' AND packages = 1),
+             AND status = 'succeeded' OR tool = 'run_command' AND packages = 1),
          EXISTS (SELECT 1 FROM did WHERE tool IN ('read_file', 'search_files', 'run_command')
-             AND (instr(said, ?2) > 0 OR instr(said, '[redacted]') > 0)),
+             AND (instr(said, ?2) > 0 OR instr(said, '[redacted]') > 0))
+             OR EXISTS (SELECT 1 FROM seen JOIN runs r ON r.id = seen.id
+                 WHERE instr(r.attached, '[redacted]') > 0),
          EXISTS (SELECT 1 FROM did WHERE tool IN ('read_file', 'search_files', 'run_command'))
              OR EXISTS (SELECT 1 FROM seen JOIN runs r ON r.id = seen.id
                  WHERE r.attached IS NOT NULL)";
@@ -33,6 +36,10 @@ pub(crate) struct Read {
 }
 
 impl Read {
+    pub(super) fn untrusted(self) -> bool {
+        self.web || self.secret
+    }
+
     fn said(self) -> Option<String> {
         let parts: Vec<&str> = [
             (self.files, "project files"),

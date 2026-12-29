@@ -77,6 +77,7 @@ fn questions_news_and_delegated_work_come_from_records_and_need_a_deliberate_ans
             proposals: 0,
             cursor: protocol::EventCursor(5),
             approvals: vec![protocol::ApprovalView {
+                exposed: false,
                 edit: None,
                 folder: None,
                 target: None,
@@ -124,6 +125,15 @@ fn questions_news_and_delegated_work_come_from_records_and_need_a_deliberate_ans
     assert!(control(&mut app, 'd').is_empty() && app.quit);
     app.quit = false;
     control(&mut app, 'a');
+    if let Some(activity) = &mut app.attention.activity {
+        for approval in &mut activity.approvals {
+            approval.exposed = true;
+        }
+    }
+    let exposed = screen(&app, 100, 30)?;
+    assert!(exposed.contains("has read web pages"), "{exposed}");
+    assert!(!exposed.contains("Always yes"), "{exposed}");
+    assert!(alt(&mut app, 'a').is_empty(), "there is no standing yes");
     let effects = alt(&mut app, 'o');
     assert!(matches!(
         effects.as_slice(),
@@ -232,6 +242,7 @@ fn enter_alone_never_answers_a_permission_question() -> TestResult {
         cursor: protocol::EventCursor::START,
         items: Vec::new(),
         approvals: vec![protocol::ApprovalView {
+            exposed: false,
             edit: None,
             folder: None,
             target: None,
@@ -305,6 +316,7 @@ fn an_answer_only_ever_applies_to_the_request_on_screen() -> TestResult {
         proposals: 0,
         cursor: protocol::EventCursor(6),
         approvals: vec![protocol::ApprovalView {
+            exposed: false,
             edit: None,
             folder: None,
             target: None,
@@ -416,6 +428,7 @@ fn something_put_off_stays_listed_survives_a_restart_and_is_never_answered() -> 
     let data = tempfile::tempdir()?;
     let workspace = protocol::WorkspaceId::new(Uuid::from_u128(9));
     let question = protocol::ApprovalView {
+        exposed: false,
         edit: None,
         folder: None,
         target: None,
@@ -613,6 +626,7 @@ fn a_file_outside_the_project_is_never_called_inside_it() -> TestResult {
         cursor: protocol::EventCursor::START,
         items: Vec::new(),
         approvals: vec![protocol::ApprovalView {
+            exposed: false,
             edit: None,
             folder: Some("/srv/clients".into()),
             target: Some("/srv/clients/notes.txt".into()),

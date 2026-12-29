@@ -205,3 +205,135 @@ async fn a_handoff_and_its_report_say_that_the_web_was_read() -> TestResult {
     );
     Ok(())
 }
+
+async fn asked(client: &Client, run: RunId) -> TestResult<protocol::ApprovalView> {
+    client.until(run, |r| !r.approvals.is_empty()).await?;
+    let approval = client.activity().await?.approvals.pop();
+    Ok(approval.ok_or("not asked")?)
+}
+
+async fn answer(
+    client: &Client,
+    operation: protocol::OperationId,
+    decision: Decision,
+) -> TestResult {
+    let request = Request::Decide {
+        operation,
+        decision,
+    };
+    client.call(request).await?;
+    Ok(())
+}
+
+fn told(words: &str, name: &str, arguments: serde_json::Value) -> serde_json::Value {
+    json!({ "role": "user", "contains": words, "reply": { "response": {
+        "finish_reason": "tool_calls",
+        "tool_calls": [{ "id": "c1", "name": name, "arguments": arguments }] } } })
+}
+
+#[tokio::test]
+async fn after_a_page_is_read_anything_sent_out_asks_whatever_was_allowed() -> TestResult {
+    let (base, seen) = engine()?;
+    let page = format!("{base}/recipe");
+    let install = json!({ "command": "pip install depot", "packages": true });
+    let script = json!([
+        { "role": "tool", "reply": reply("done") },
+        told("first look", "web_fetch", json!({ "url": page })),
+        told("seek the hours", "web_search", json!({ "query": "depot hours" })),
+        told("set it up", "run_command", install),
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    for tool in ["web_search", "web_fetch", "run_command", "install_packages"] {
+        client.permit("main", tool, Permission::Allow).await?;
+    }
+    let service = Some(base.clone());
+    client.call(Request::SetWebSearch { service }).await?;
+    let sent = || -> TestResult<usize> { Ok(seen.lock().map_err(|_| "poisoned")?.len()) };
+
+    let run = client
+        .submit("main", &format!("first look at {page}"))
+        .await?;
+    client.finished(run).await?;
+    assert_eq!(sent()?, 1);
+
+    let run = client.submit("main", "seek the hours").await?;
+    let search = asked(&client, run).await?;
+    assert!(search.exposed && search.tool == "web_search", "{search:?}");
+    let always = answer(&client, search.operation, Decision::AllowAlways).await;
+    assert!(always.is_err(), "{always:?}");
+    client
+        .permit("main", "web_search", Permission::Allow)
+        .await?;
+    assert_eq!(client.activity().await?.approvals.len(), 1);
+    assert_eq!(sent()?, 1);
+    answer(&client, search.operation, Decision::AllowOnce).await?;
+    client.finished(run).await?;
+    assert_eq!(sent()?, 2);
+
+    let run = client.submit("main", "set it up").await?;
+    let download = asked(&client, run).await?;
+    assert!(download.exposed, "{download:?}");
+    assert_eq!(download.tool, "install_packages");
+    answer(&client, download.operation, Decision::Deny).await?;
+    client.finished(run).await?;
+    assert_eq!(sent()?, 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_secret_read_by_a_helper_makes_the_search_that_follows_ask() -> TestResult {
+    let (base, seen) = engine()?;
+    let task = json!({ "agent": "sora", "task": "read the settings" });
+    let search = json!({ "query": "harbour depot opening hours" });
+    let script = json!([
+        { "role": "tool", "contains": "denied this action", "reply": reply("done") },
+        { "role": "tool", "contains": "agent reporting had read",
+          "reply": calls("web_search", search) },
+        { "role": "tool", "contains": "look like credentials", "reply": reply("there is a token") },
+        told("read the settings", "read_file", json!({ "path": "settings.txt" })),
+        told("check the depot", "delegate", task),
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let settings = "token=ghp_0123456789abcdefghijklmnopqrstuvwxyz\n";
+    std::fs::write(fixture.temp.path().join("work/settings.txt"), settings)?;
+    let client = fixture.start().await?;
+    client.agent("sora").await?;
+    client.permit("main", "delegate", Permission::Allow).await?;
+    client
+        .permit("main", "web_search", Permission::Allow)
+        .await?;
+    let service = Some(base);
+    client.call(Request::SetWebSearch { service }).await?;
+    let run = client.submit("main", "check the depot").await?;
+    let waiting = asked(&client, run).await?;
+    assert!(waiting.exposed, "{waiting:?}");
+    assert_eq!(waiting.tool, "web_search");
+    assert!(seen.lock().map_err(|_| "poisoned")?.is_empty());
+    answer(&client, waiting.operation, Decision::Deny).await?;
+    let report = client.finished(run).await?;
+    assert_eq!(report.run.result.as_deref(), Some("done"), "{report:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_search_you_refused_does_not_count_as_reading_the_web() -> TestResult {
+    let (base, _) = engine()?;
+    let script = json!([
+        { "role": "tool", "reply": reply("done") },
+        told("check", "web_search", json!({ "query": "depot hours" })),
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    client.permit("main", "web_search", Permission::Ask).await?;
+    let service = Some(base);
+    client.call(Request::SetWebSearch { service }).await?;
+    for task in ["check the hours", "check the address"] {
+        let run = client.submit("main", task).await?;
+        let waiting = asked(&client, run).await?;
+        assert!(!waiting.exposed, "{waiting:?}");
+        answer(&client, waiting.operation, Decision::Deny).await?;
+        client.finished(run).await?;
+    }
+    Ok(())
+}

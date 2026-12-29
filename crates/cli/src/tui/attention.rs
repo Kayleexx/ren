@@ -251,6 +251,7 @@ fn read(data: &Path) -> BTreeMap<String, i64> {
 pub(super) fn answer(approval: &ApprovalView, code: KeyCode, shown: bool) -> Option<Decision> {
     match (approval.kind, code) {
         (ApprovalKind::Permission, KeyCode::Char('o' | 'a')) if !shown => None,
+        (ApprovalKind::Permission, KeyCode::Char('a')) if approval.exposed => None,
         (ApprovalKind::Permission, KeyCode::Char('a'))
             if approval.edit.is_some() || super::inline::opens(approval) =>
         {
@@ -317,6 +318,10 @@ pub(super) fn question(
         .into_iter()
         .map(|l| Line::styled(l, theme.attention))
         .collect();
+    if approval.exposed {
+        let why = wrap(super::inline::EXPOSED, width);
+        lines.extend(why.into_iter().map(|l| Line::styled(l, theme.attention)));
+    }
     lines.push(Line::default());
     // Shown whole: nobody should approve arguments they cannot read.
     lines.extend(

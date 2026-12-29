@@ -163,7 +163,8 @@ pub(super) fn authorize_in(
         return Ok(Authorization::Denied);
     }
     let mut ask = permission == Permission::Ask;
-    if tool == Tool::RunCommand.name() && downloads(tx, operation)? {
+    let packages = tool == Tool::RunCommand.name() && downloads(tx, operation)?;
+    if packages {
         if edits::barred(tx, execution.run, Tool::InstallPackages)? {
             return Ok(Authorization::Denied);
         }
@@ -184,6 +185,9 @@ pub(super) fn authorize_in(
         }
         ask = true;
         target = Some(address);
+    }
+    if (packages || tool == Tool::WebSearch.name()) && exposed(tx, execution.run)? {
+        ask = true;
     }
     if let Some(place) = &place {
         match super::folders::rule(tx, &agent, &place.folder)? {
@@ -428,6 +432,16 @@ impl Database {
             if edits && kind == ApprovalKind::Outcome {
                 edits::explained_by_user(tx, operation, decision == Decision::Happened)?;
             }
+            if decision == Decision::AllowAlways
+                && sends(tx, operation, &tool)?
+                && exposed(tx, run)?
+            {
+                return Err(StorageError::rejected(
+                    ErrorKind::InvalidInput,
+                    "this chat has read web pages or secret-looking values, so what leaves your \
+                     computer cannot be allowed for good",
+                ));
+            }
             let site = if tool == Tool::WebFetch.name() {
                 let address: Option<String> = tx.query_row(
                     "SELECT target FROM approvals WHERE operation_id = ?1",
@@ -514,6 +528,7 @@ impl Database {
 }
 
 fn release(tx: &Tx<'_>, agent: AgentId, tool: &str) -> Result<(), StorageError> {
+    let searching = tool == Tool::WebSearch.name();
     let mut statement = tx.prepare_cached(
         "SELECT a.operation_id, a.run_id FROM approvals a
          JOIN tool_operations o ON o.id = a.operation_id
@@ -527,13 +542,26 @@ fn release(tx: &Tx<'_>, agent: AgentId, tool: &str) -> Result<(), StorageError> 
         })?
         .collect::<Result<Vec<_>, _>>()?;
     for (operation, run) in waiting {
+        let run = parse_id(run)?;
+        if searching && exposed(tx, run)? {
+            continue;
+        }
         tx.execute(
             "UPDATE approvals SET status = 'allowed' WHERE operation_id = ?1",
             [operation],
         )?;
-        unblock(tx, parse_id(run)?)?;
+        unblock(tx, run)?;
     }
     Ok(())
+}
+
+fn exposed(tx: &Tx<'_>, run: RunId) -> Result<bool, StorageError> {
+    Ok(super::origin::read_by(tx, run)?.untrusted())
+}
+
+fn sends(tx: &Tx<'_>, operation: OperationId, tool: &str) -> Result<bool, StorageError> {
+    Ok(tool == Tool::WebSearch.name()
+        || tool == Tool::RunCommand.name() && downloads(tx, operation)?)
 }
 
 /// Stores a rule, advances its revision and names the unfinished runs that used it.

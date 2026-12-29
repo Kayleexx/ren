@@ -50,6 +50,18 @@ fn a_command_downloads_through_the_daemon_and_from_nowhere_else() -> TestResult 
     let operation = question["operation"].as_str().ok_or("no question")?;
     let run = question["run"].as_str().ok_or("no run")?;
     ren.ok(&["approve", operation, "--always"])?;
+    let again = ren.run(&["--json", "continue", run])?;
+    assert_eq!(
+        again.status.code(),
+        Some(3),
+        "the next download did not ask"
+    );
+    let questions: Value = serde_json::from_slice(&again.stdout)?;
+    let second = &questions["blocked"][0];
+    assert_eq!(second["exposed"], true, "{questions}");
+    let second = second["operation"].as_str().ok_or("no question")?;
+    assert!(!ren.run(&["approve", second, "--always"])?.status.success());
+    ren.ok(&["approve", second])?;
     let finished = ren.ok(&["continue", run])?;
     assert!(finished.contains("downloaded"), "{finished}");
     Ok(())

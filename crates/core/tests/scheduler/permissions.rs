@@ -61,3 +61,55 @@ async fn a_denied_action_never_happens_and_a_late_cancel_changes_nothing() -> Te
     assert_eq!(client.inspect(run).await?.run.status, RunState::Completed);
     client.all_rest().await
 }
+
+#[tokio::test]
+async fn a_denied_tool_the_model_calls_anyway_does_not_run() -> TestResult {
+    let call = |id: &str, name: &str, arguments: serde_json::Value| json!({ "id": id, "name": name, "arguments": arguments });
+    let asked = [
+        call("c1", "read_file", json!({ "path": "note.txt" })),
+        call(
+            "c2",
+            "create_file",
+            json!({ "path": "made.txt", "content": "x" }),
+        ),
+        call("c3", "run_command", json!({ "command": "cat note.txt" })),
+        call(
+            "c4",
+            "delegate",
+            json!({ "agent": "sora", "task": "read it" }),
+        ),
+    ];
+    let script = json!([
+        { "role": "tool", "contains": "heliotrope", "reply": reply("it ran") },
+        { "role": "tool", "reply": reply("nothing ran") },
+        { "reply": { "response": { "finish_reason": "tool_calls", "tool_calls": asked } } }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let work = fixture.temp.path().join("work");
+    std::fs::write(work.join("note.txt"), "heliotrope\n")?;
+    let client = fixture.start().await?;
+    client.agent("sora").await?;
+    for tool in ["read_file", "edit_files", "run_command", "delegate"] {
+        client.permit("main", tool, Permission::Deny).await?;
+    }
+    let run = client.submit("main", "go").await?;
+    let report = client.finished(run).await?;
+    assert_eq!(
+        report.run.result.as_deref(),
+        Some("nothing ran"),
+        "{report:?}"
+    );
+    assert_eq!(report.run.changed, 0, "{report:?}");
+    assert!(report.run.ran.is_empty() && report.children.is_empty());
+    assert!(!work.join("made.txt").exists());
+    let done = report
+        .steps
+        .iter()
+        .filter(|step| step.status == "completed");
+    assert!(
+        done.map(|step| &step.label)
+            .all(|label| label == "model call"),
+        "{report:?}"
+    );
+    Ok(())
+}

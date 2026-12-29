@@ -156,12 +156,16 @@ impl Database {
                 .to_string_lossy()
                 .into_owned()
             });
+            let run = parse_id(row.get(1)?)?;
+            let exposed = matches!(tool.as_str(), "web_search" | "install_packages")
+                && super::origin::read_by(&self.connection, run)?.untrusted();
             approvals.push(ApprovalView {
+                exposed,
                 target,
                 folder,
                 edit: super::edits::listed(row)?,
                 operation: parse_id(row.get(0)?)?,
-                run: parse_id(row.get(1)?)?,
+                run,
                 agent: AgentName::try_from(name.clone()).map_err(|_| StorageError::Value(name))?,
                 tool,
                 arguments: arguments.chars().take(2000).collect(),

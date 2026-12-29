@@ -378,6 +378,7 @@ fn asked(app: &mut App) -> TestResult {
         proposals: 0,
         cursor: protocol::EventCursor(5),
         approvals: vec![protocol::ApprovalView {
+            exposed: false,
             edit: None,
             folder: None,
             target: None,
