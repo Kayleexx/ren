@@ -1,4 +1,3 @@
-use super::model_name;
 use crate::output::clean;
 use crate::tui::app::{App, Click};
 use crate::tui::intent;
@@ -193,18 +192,15 @@ pub(super) fn draw_composer(
             }
             Some(w) if area.width >= 72 => {
                 let model = app.model().unwrap_or(&w.model);
-                let edits = match app.edit_mode() {
-                    "" => String::new(),
-                    mode => format!(" {sep} {mode}"),
+                let mode = app.edit_mode();
+                let full = match (model.is_local(), mode) {
+                    (false, mode) => mode.to_owned(),
+                    (true, "") => "on this computer".to_owned(),
+                    (true, mode) => format!("on this computer {sep} {mode}"),
                 };
-                let place = match model.is_local() {
-                    true => format!(" {sep} on this computer"),
-                    false => String::new(),
-                };
-                let full = format!("{}{place}{edits}", model_name(model));
                 let needed = full.chars().count() + keys.chars().count() + 14;
                 match needed > usize::from(area.width) {
-                    true if !edits.is_empty() => app.edit_mode().to_owned(),
+                    true if !mode.is_empty() => mode.to_owned(),
                     _ => full,
                 }
             }

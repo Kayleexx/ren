@@ -220,18 +220,8 @@ fn draw_header(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect, show
     let room = usize::from(area.width).saturating_sub(used + label.len() + 14);
     let mut right = Vec::new();
     if let Some(workspace) = app.workspace.as_ref().filter(|_| room >= 12) {
-        let model = match app.model().unwrap_or(&workspace.model) {
-            ModelSettings::OpenaiCompatible { name, .. } if area.width >= 110 => {
-                format!("{}   ", name.as_str())
-            }
-            _ => String::new(),
-        };
-        let path = tail(
-            &theme.path(&workspace.root),
-            room.saturating_sub(model.len()).min(48),
-            g.ellipsis,
-        );
-        right.push(Span::styled(format!("{path}   {model}"), theme.muted));
+        let path = tail(&theme.path(&workspace.root), room.min(48), g.ellipsis);
+        right.push(Span::styled(format!("{path}   "), theme.muted));
     }
     right.extend(status);
     right.push(Span::styled("   ctrl+k", theme.muted));
