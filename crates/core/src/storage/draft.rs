@@ -7,6 +7,7 @@ use super::{
     policy::permission_of,
     seen,
 };
+use crate::draft::QUOTA;
 use crate::tool::{CHANGED, Change, Overrides, Taken, Tool, digest};
 use protocol::{DraftState, OperationId, Permission, RunId, WorkspaceId};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -221,7 +222,24 @@ impl Database {
                     ));
                 }
                 let own = seen::keeps_own(tx, execution.run)?;
+                let mut used = tx.query_row(
+                    "SELECT coalesce(sum(coalesce(length(base), 0) + coalesce(length(content), 0)),
+                         0) FROM draft_files WHERE draft_id = ?1",
+                    [&draft],
+                    |row| row.get::<_, i64>(0),
+                )?
+                .unsigned_abs();
                 for file in files {
+                    let size = |side: &Option<Vec<u8>>| side.as_ref().map_or(0, Vec::len) as u64;
+                    used += size(&file.base) + size(&file.content);
+                    if used > QUOTA {
+                        said.push_str(&format!(
+                            "\n[not kept: {} does not fit; a task's unapplied changes may take \
+                             500 MiB, so apply or discard these first]",
+                            file.path
+                        ));
+                        continue;
+                    }
                     let now =
                         in_draft(tx, &draft, &file.path)?.unwrap_or_else(|| file.base.clone());
                     let (before, mine) = (file.before.as_deref(), file.content.as_deref());

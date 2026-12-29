@@ -1,4 +1,5 @@
 use super::{Boxed, Limits, Opened, Place, Ran, Scratch, launch, opened, overlays, proxy, survey};
+use crate::draft::QUOTA;
 use rustix::fs::{CWD, FileType, Mode, makedev, mknodat};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -8,9 +9,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-const FILE_BYTES: u64 = 10 * 1024 * 1024;
-const ALL_BYTES: u64 = 200 * 1024 * 1024;
-const ENTRIES: usize = 20_000;
+const ENTRIES: usize = 100_000;
 const OPAQUE: &str = "user.overlay.opaque";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -185,7 +184,12 @@ impl Collected<'_> {
         for name in names {
             self.entries += 1;
             if self.entries > ENTRIES {
-                return Err("the command changed too many files to keep any of them".to_owned());
+                let rest = relative.join(&name).to_string_lossy().into_owned();
+                let why = "it is past the 100,000 entries Ren reads from one command";
+                if self.entries == ENTRIES + 1 {
+                    self.done.left.push((rest, why));
+                }
+                break;
             }
             let child = relative.join(&name);
             let Some(shown) = child.to_str().map(str::to_owned) else {
@@ -226,8 +230,9 @@ impl Collected<'_> {
             self.done.left.push((path, "it has special permissions"));
             return Ok(());
         }
-        if found.len() > FILE_BYTES || self.bytes + found.len() > ALL_BYTES {
-            self.done.left.push((path, "it is too large to keep"));
+        if self.bytes + found.len() > QUOTA {
+            let why = "a task's unapplied changes may take 500 MiB and it does not fit";
+            self.done.left.push((path, why));
             return Ok(());
         }
         self.bytes += found.len();

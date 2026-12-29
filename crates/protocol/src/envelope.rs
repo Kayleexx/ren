@@ -1,5 +1,5 @@
 //! IPC framing: newline-terminated JSON envelopes. A connection carries one request; only `Follow`
-//! answers it with more than one response.
+//! answers it with more than one response. A response too large for one frame is sent as parts.
 
 use crate::{ErrorBody, Request, RequestId, Response};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 pub const PROTOCOL_VERSION: u32 = 33;
 /// Largest accepted frame, including the terminating newline.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
+const PART_BYTES: usize = 384 * 1024;
+pub const MAX_REPLY_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestEnvelope {
@@ -27,6 +29,7 @@ pub struct ResponseEnvelope {
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
     Ok(Response),
+    Part { text: String, last: bool },
     Error(ErrorBody),
 }
 
@@ -50,6 +53,44 @@ pub fn encode<T: Serialize>(message: &T) -> Result<Vec<u8>, ProtocolError> {
         return Err(ProtocolError::TooLarge);
     }
     Ok(frame)
+}
+
+pub fn encode_reply(reply: ResponseEnvelope) -> Result<Vec<Vec<u8>>, ProtocolError> {
+    match encode(&reply) {
+        Err(ProtocolError::TooLarge) => {}
+        whole => return whole.map(|frame| vec![frame]),
+    }
+    let ResponseEnvelope {
+        version,
+        request_id,
+        outcome,
+    } = reply;
+    let Outcome::Ok(response) = outcome else {
+        return Err(ProtocolError::TooLarge);
+    };
+    let text = serde_json::to_string(&response)?;
+    if text.len() > MAX_REPLY_BYTES {
+        return Err(ProtocolError::TooLarge);
+    }
+    let mut frames = Vec::new();
+    let mut from = 0;
+    while from < text.len() {
+        let mut to = text.len().min(from + PART_BYTES);
+        while !text.is_char_boundary(to) {
+            to -= 1;
+        }
+        let part = Outcome::Part {
+            text: text[from..to].to_owned(),
+            last: to == text.len(),
+        };
+        frames.push(encode(&ResponseEnvelope {
+            version,
+            request_id,
+            outcome: part,
+        })?);
+        from = to;
+    }
+    Ok(frames)
 }
 
 pub fn decode_request(frame: &[u8]) -> Result<RequestEnvelope, ProtocolError> {
@@ -124,5 +165,31 @@ mod tests {
             encode(&"x".repeat(MAX_FRAME_BYTES)),
             Err(ProtocolError::TooLarge)
         ));
+    }
+
+    #[test]
+    fn a_reply_larger_than_a_frame_arrives_in_parts() -> Result<(), Box<dyn std::error::Error>> {
+        let reply = ResponseEnvelope {
+            version: PROTOCOL_VERSION,
+            request_id: None,
+            outcome: Outcome::Ok(Response::SigningIn {
+                address: "\"é\n".repeat(MAX_FRAME_BYTES),
+            }),
+        };
+        let frames = encode_reply(reply.clone())?;
+        assert!(frames.len() > 1);
+        let mut text = String::new();
+        for frame in &frames {
+            let Outcome::Part { text: part, last } = decode_response(frame)?.outcome else {
+                return Err("not a part".into());
+            };
+            text.push_str(&part);
+            assert_eq!(last, Some(frame) == frames.last());
+        }
+        let Outcome::Ok(sent) = reply.outcome else {
+            return Err("not a response".into());
+        };
+        assert_eq!(serde_json::from_str::<Response>(&text)?, sent);
+        Ok(())
     }
 }

@@ -6,17 +6,9 @@ use protocol::{DraftFile, DraftState, FileChange, LeftView, RunId, UndoView};
 use std::{collections::BTreeSet, path::Path};
 
 const TOGETHER: &str = "it moves together with a file that cannot change";
-const FILES: usize = 2000;
-const BYTES: usize = 500 * 1024 * 1024;
-
-pub(crate) fn large(files: &[Drafted]) -> bool {
-    let bytes: usize = files
-        .iter()
-        .flat_map(|file| &file.content)
-        .map(Vec::len)
-        .sum();
-    files.len() > FILES || bytes > BYTES
-}
+pub(crate) const QUOTA: u64 = 500 * 1024 * 1024;
+const SHOWN_FILE: usize = 1024 * 1024;
+const SHOWN_ALL: usize = 64 * 1024 * 1024;
 
 pub(crate) struct Plan {
     pub files: Vec<DraftFile>,
@@ -106,7 +98,28 @@ pub(crate) fn plan(sandbox: &Sandbox, files: &[Drafted]) -> Plan {
         plan.files.push(shown);
     }
     keep_moves_whole(&mut plan, files);
+    let room = SHOWN_FILE.min(SHOWN_ALL / plan.files.len().max(1));
+    for shown in &mut plan.files {
+        cut(&mut shown.diff, room);
+    }
     plan
+}
+
+fn cut(diff: &mut String, room: usize) {
+    if diff.len() <= room {
+        return;
+    }
+    let mut at = room;
+    while !diff.is_char_boundary(at) {
+        at -= 1;
+    }
+    let total = diff.len();
+    diff.truncate(at);
+    diff.push_str(&format!(
+        "\n[only the first {} KiB of this diff are shown, of {} KiB]\n",
+        at / 1024,
+        total / 1024
+    ));
 }
 
 fn keep_moves_whole(plan: &mut Plan, files: &[Drafted]) {

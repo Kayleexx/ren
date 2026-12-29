@@ -3,7 +3,7 @@
 use crate::DaemonError;
 use protocol::{
     DaemonStatus, ErrorBody, ErrorKind, MAX_FRAME_BYTES, Outcome, PROTOCOL_VERSION, ProtocolError,
-    Request, RequestId, Response, ResponseEnvelope, decode_request, encode,
+    Request, RequestId, Response, ResponseEnvelope, decode_request, encode_reply,
 };
 use runtime::{agent::Runtime, paths::DataDirLock};
 use rustix::fs::inotify;
@@ -302,14 +302,16 @@ async fn reply(
     request_id: Option<RequestId>,
     outcome: Outcome,
 ) -> Result<(), ExchangeError> {
-    let frame = encode(&ResponseEnvelope {
+    let frames = encode_reply(ResponseEnvelope {
         version: PROTOCOL_VERSION,
         request_id,
         outcome,
     })?;
-    timeout(IO_TIMEOUT, write.write_all(&frame))
-        .await
-        .map_err(|_| ExchangeError::Timeout)??;
+    for frame in frames {
+        timeout(IO_TIMEOUT, write.write_all(&frame))
+            .await
+            .map_err(|_| ExchangeError::Timeout)??;
+    }
     Ok(())
 }
 

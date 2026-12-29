@@ -24,8 +24,8 @@ pub fn revision_time() -> u64 {
 }
 
 pub use envelope::{
-    MAX_FRAME_BYTES, Outcome, PROTOCOL_VERSION, ProtocolError, RequestEnvelope, ResponseEnvelope,
-    decode_request, decode_response, encode,
+    MAX_FRAME_BYTES, MAX_REPLY_BYTES, Outcome, PROTOCOL_VERSION, ProtocolError, RequestEnvelope,
+    ResponseEnvelope, decode_request, decode_response, encode, encode_reply,
 };
 pub use error::{ErrorBody, ErrorCategory, ErrorKind};
 pub use event::{Event, EventCursor, EventKind, Timestamp};

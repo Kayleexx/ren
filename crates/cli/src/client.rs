@@ -1,9 +1,9 @@
 //! The typed daemon client shared by commands and the terminal UI.
 
 use protocol::{
-    AgentName, DaemonStatus, ErrorBody, ErrorCategory, MAX_FRAME_BYTES, Outcome, PROTOCOL_VERSION,
-    PlanView, ProtocolError, PullProgress, Request, RequestEnvelope, RequestId, Response, RunId,
-    Update, WorkspaceId, decode_response, encode, revision_time,
+    AgentName, DaemonStatus, ErrorBody, ErrorCategory, MAX_FRAME_BYTES, MAX_REPLY_BYTES, Outcome,
+    PROTOCOL_VERSION, PlanView, ProtocolError, PullProgress, Request, RequestEnvelope, RequestId,
+    Response, ResponseEnvelope, RunId, Update, WorkspaceId, decode_response, encode, revision_time,
 };
 use runtime::{
     id::{IdSource, SystemIds},
@@ -385,6 +385,31 @@ impl Client {
 
 impl Connection {
     async fn receive(&mut self) -> Result<Response, ClientError> {
+        let mut parts = String::new();
+        loop {
+            let reply = self.frame().await?;
+            let response = match reply.outcome {
+                Outcome::Error(error) => return Err(ClientError::Refused(error)),
+                Outcome::Ok(response) => response,
+                Outcome::Part { text, last } => {
+                    parts.push_str(&text);
+                    if parts.len() > MAX_REPLY_BYTES {
+                        return Err(ClientError::Protocol(ProtocolError::TooLarge));
+                    }
+                    if !last {
+                        continue;
+                    }
+                    serde_json::from_str(&parts).map_err(ProtocolError::from)?
+                }
+            };
+            return match reply.request_id == Some(self.request_id) {
+                true => Ok(response),
+                false => Err(ClientError::Unexpected),
+            };
+        }
+    }
+
+    async fn frame(&mut self) -> Result<ResponseEnvelope, ClientError> {
         let mut frame = Vec::new();
         (&mut self.reader)
             .take(MAX_FRAME_BYTES as u64 + 1)
@@ -397,12 +422,7 @@ impl Connection {
             )
             .into());
         }
-        let reply = decode_response(&frame)?;
-        match reply.outcome {
-            Outcome::Error(error) => Err(ClientError::Refused(error)),
-            Outcome::Ok(response) if reply.request_id == Some(self.request_id) => Ok(response),
-            Outcome::Ok(_) => Err(ClientError::Unexpected),
-        }
+        Ok(decode_response(&frame)?)
     }
 
     /// The next download progress, or `None` once it is complete.

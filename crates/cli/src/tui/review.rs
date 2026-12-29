@@ -73,7 +73,6 @@ fn conflicted(view: &DraftView) -> bool {
 fn offered(view: &DraftView) -> &'static [Button] {
     use Button::{Anyway, Apply, Ask, Discard, Keep, Look, Redo, Unfinished};
     match view.state {
-        DraftState::Open if view.large => &[Look, Discard],
         DraftState::Open if conflicted(view) => &[Redo, Keep, Look, Discard],
         DraftState::Open if view.partial => &[Look, Ask, Unfinished, Discard],
         DraftState::Open if warned(view) => &[Look, Ask, Anyway, Discard],
@@ -301,7 +300,6 @@ fn standing(view: &DraftView) -> &'static str {
         DraftState::Applied => "Applied",
         DraftState::Undone => "Undone",
         DraftState::Discarded => "Discarded",
-        DraftState::Open if view.large => "Too large to apply",
         DraftState::Open if conflicted(view) => "You changed the same lines",
         DraftState::Open if view.partial => "Stopped part way",
         DraftState::Open if unchecked(view) => "Not checked",

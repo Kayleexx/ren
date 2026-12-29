@@ -75,7 +75,6 @@ impl Runtime {
             .await?
             .ok_or_else(|| refuse(ErrorKind::NotFound, "this task changed no files"))?;
         let root = draft.root.clone();
-        let large = draft::large(&files);
         let held: Vec<_> = files
             .iter()
             .filter(|file| file.base.is_some() || file.content.is_some())
@@ -173,7 +172,6 @@ impl Runtime {
             state: draft.state,
             partial,
             task: report.run.input,
-            large,
             files: plan.files,
             check,
             output,
@@ -210,12 +208,6 @@ impl Runtime {
     ) -> Result<UndoView, ErrorBody> {
         let _one = self.inner.undoing.lock().await;
         let (draft, files) = self.open_draft(run).await?;
-        if draft::large(&files) {
-            return Err(refuse(
-                ErrorKind::InvalidInput,
-                "this is too large to apply; look at it, then discard it",
-            ));
-        }
         let id = draft.id.clone();
         let unfinished = self.inner.store.call(move |db| db.partial(&id)).await;
         if unfinished.map_err(storage_error)? && !partial {

@@ -54,3 +54,43 @@ fn a_command_downloads_through_the_daemon_and_from_nowhere_else() -> TestResult 
     assert!(finished.contains("downloaded"), "{finished}");
     Ok(())
 }
+
+#[test]
+fn a_review_larger_than_one_message_still_opens() -> TestResult {
+    if !Path::new("/usr/bin/bwrap").exists() && std::env::var_os("REN_SANDBOX_REQUIRED").is_none() {
+        return Ok(());
+    }
+    let line = "for i in $(seq 10 49); do seq 1 8000 > f$i.txt; done; echo made";
+    let ren = Ren::new()?;
+    let script = ren.temp.path().join("script.json");
+    fs::write(
+        &script,
+        json!([
+            { "role": "tool", "contains": "made",
+              "reply": { "response": { "content": "done", "finish_reason": "stop" } } },
+            { "role": "user", "reply": { "response": { "finish_reason": "tool_calls",
+                "tool_calls": [{ "id": "c1", "name": "run_command",
+                    "arguments": { "command": line } }] } } }
+        ])
+        .to_string(),
+    )?;
+    let script = script.to_str().ok_or("path")?;
+    ren.ok(&["settings", "--script", script, "--no-verify"])?;
+    ren.ok(&["permissions", "main", "run_command", "allow"])?;
+    let finished = ren.json(&["--json", "run", "main", "make them"])?;
+    let run = finished["run"]["id"].as_str().ok_or("no task")?;
+    let shown = ren.ok(&["inspect", run])?;
+    assert!(shown.len() > 1024 * 1024, "{}", shown.len());
+    assert!(
+        shown.contains("f49.txt") && shown.contains("+8000"),
+        "cut short"
+    );
+    ren.ok(&["apply", run])?;
+    assert_eq!(
+        fs::read_to_string(ren.work().join("f49.txt"))?
+            .lines()
+            .count(),
+        8000
+    );
+    Ok(())
+}

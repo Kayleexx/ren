@@ -1,4 +1,5 @@
 use super::*;
+use crate::draft::QUOTA;
 use rustix::fs::{mkdirat, renameat_with, unlinkat};
 
 pub(super) struct Place {
@@ -41,11 +42,11 @@ impl Place {
         }
         let mut bytes = Vec::new();
         (&file)
-            .take(MAX_FILE_BYTES + 1)
+            .take(QUOTA + 1)
             .read_to_end(&mut bytes)
             .map_err(|error| error.to_string())?;
-        if bytes.len() as u64 > MAX_FILE_BYTES {
-            return Err("the file is larger than 2 MiB".to_owned());
+        if bytes.len() as u64 > QUOTA {
+            return Err("the file is larger than 500 MiB".to_owned());
         }
         Ok(Some(Found {
             bytes,

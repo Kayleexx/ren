@@ -25,3 +25,5 @@ WHEN new.status IN ('completed', 'failed', 'cancelled')
 BEGIN
     DELETE FROM seen_files WHERE run_id = new.id;
 END;
+DROP INDEX edits_by_draft;
+CREATE INDEX edits_by_draft ON edits (draft_id, path) WHERE draft_id IS NOT NULL;

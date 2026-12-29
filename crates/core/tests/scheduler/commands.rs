@@ -407,3 +407,52 @@ async fn a_file_you_saved_during_a_task_is_not_rewritten_from_memory() -> TestRe
     assert_eq!(project.text("other.txt")?, "x\nmine\n", "{report:?}");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_large_file_a_command_made_can_be_applied() -> TestResult {
+    if !boxed() {
+        return Ok(());
+    }
+    let line = "head -c 3000000 /dev/zero | tr '\\0' a > big.txt; echo ran";
+    let script = json!([
+        { "role": "tool", "contains": "ran", "reply": reply("done") },
+        { "role": "user", "reply": command("c1", line) }
+    ]);
+    let project = Project::new(script, &[]).await?;
+    project
+        .client
+        .permit("main", "run_command", Permission::Allow)
+        .await?;
+    let run = project.client.submit("main", "work on it").await?;
+    project.client.finished(run).await?;
+    let apply = Request::Apply {
+        run,
+        keep_mine: false,
+        partial: false,
+    };
+    project.client.call(apply).await?;
+    assert_eq!(project.text("big.txt")?.len(), 3_000_000);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_file_past_the_disk_quota_is_refused_and_said() -> TestResult {
+    if !boxed() {
+        return Ok(());
+    }
+    let line = "truncate -s 600M huge.bin; echo small > small.txt; echo ran";
+    let script = json!([
+        { "role": "tool", "contains": "may take 500 MiB", "reply": reply("told") },
+        { "role": "user", "reply": command("c1", line) }
+    ]);
+    let project = Project::new(script, &[]).await?;
+    project
+        .client
+        .permit("main", "run_command", Permission::Allow)
+        .await?;
+    let run = project.client.submit("main", "work on it").await?;
+    let report = project.client.finished(run).await?;
+    assert_eq!(report.run.result.as_deref(), Some("told"), "{report:?}");
+    assert_eq!(report.run.changed, 1, "{report:?}");
+    Ok(())
+}
