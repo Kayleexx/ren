@@ -146,7 +146,7 @@ def judge(lab, world, report, kill_at=None, late=False, recovery=None):
     problems, objective = [], report["goal"]
     check = lambda fine, what: fine or problems.append(what)
     check(report["run"]["status"] == "completed" and all(value(world, k) in (report["run"]["result"] or "") for k in range(TOTAL)), f"ended {report['run']['status']} {objective.get('stop')} {objective.get('stop_detail')} {report['run']['error']}")
-    check(all(r["state"] == "done" and r["support"] in ("checked", "current") for r in objective["requirements"]) and len(objective["requirements"]) == TOTAL, f"requirements {[(r['id'], r['state'], r.get('support')) for r in objective['requirements']]}")
+    check(all(r["state"] == "done" and r["support"] == "found" for r in objective["requirements"]) and len(objective["requirements"]) == TOTAL, f"requirements {[(r['id'], r['state'], r.get('support')) for r in objective['requirements']]}")
     check(len(objective["helpers"]) == len(HELPERS) + world.busy, f"{len(objective['helpers'])} helpers")
     reads = dict(lab.rows("SELECT arguments_json, count(*) FROM tool_operations WHERE tool = 'read_file' AND status = 'succeeded' AND superseded = 0 GROUP BY 1"))
     check(len(reads) == TOTAL and set(reads.values()) == {1}, f"reads {reads}")
