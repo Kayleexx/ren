@@ -881,26 +881,26 @@ fn outcome(app: &App, theme: &Theme, run: &RunView) -> Option<(String, Style)> {
             match run.ending() {
                 Some(Ending::Passed) => (
                     format!(
-                        "{} Finished{took}{test}{changed}{edited}. Not checked: what these tests \
+                        "{} Finished{took}{test}{edited}{changed}. Not checked: what these tests \
                          do not cover{undone}",
                         g.done
                     ),
                     theme.accent,
                 ),
                 Some(Ending::NotWorking) => (
-                    format!("{} Not working yet{test}{changed}{edited}{undone}", g.alert),
+                    format!("{} Not working yet{test}{edited}{changed}{undone}", g.alert),
                     theme.attention,
                 ),
                 Some(Ending::Stuck) => (
                     format!(
-                        "{} Stuck: some parts are not done{test}{changed}{edited}{undone}",
+                        "{} Stuck: some parts are not done{test}{edited}{changed}{undone}",
                         g.alert
                     ),
                     theme.attention,
                 ),
                 _ if run.unshown => (
                     format!(
-                        "{} Finished{took}, but not all of it is checked{test}{changed}{edited}\
+                        "{} Finished{took}, but not all of it is checked{test}{edited}{changed}\
                          {undone}",
                         g.offline
                     ),
@@ -908,7 +908,7 @@ fn outcome(app: &App, theme: &Theme, run: &RunView) -> Option<(String, Style)> {
                 ),
                 Some(Ending::NotChecked) => (
                     format!(
-                        "{} Finished{took}, not checked: {}{changed}{edited}{undone}",
+                        "{} Finished{took}, not checked: {}{edited}{changed}{undone}",
                         g.offline,
                         said.unwrap_or_else(|| "no test check is set".to_owned())
                     ),
