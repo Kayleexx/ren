@@ -383,6 +383,24 @@ fn the_last_setup_screen_says_what_memory_will_cost() -> TestResult {
 }
 
 #[test]
+fn the_last_setup_screen_names_the_app_that_serves_a_local_model() -> TestResult {
+    let mut app = App::new(Start::Work(None), "/work".into());
+    app.onboard();
+    app.update(Msg::Discovered(Ok(found(None))));
+    press(&mut app, KeyCode::Enter);
+    app.update(Msg::Probed(Ok(protocol::ModelReport {
+        settings: serde_json::from_value(serde_json::json!({
+            "provider": "openai-compatible", "name": "m",
+            "endpoint": "http://127.0.0.1:11434/v1", "server": "ollama"
+        }))?,
+        findings: vec![],
+    })));
+    let shown = screen(&app, 100, 32)?;
+    assert!(shown.contains("this computer, in Ollama"), "{shown}");
+    Ok(())
+}
+
+#[test]
 fn an_unfinished_endpoint_form_goes_back_to_the_missing_field() -> TestResult {
     let mut app = app()?;
     let form = |field| crate::tui::setup::Step::Form {

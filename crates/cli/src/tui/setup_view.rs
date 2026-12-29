@@ -650,8 +650,15 @@ fn step_lines(
                 ModelSettings::Mock { .. } => report.settings.describe(),
             };
             let (provider, privacy, memory) = if report.settings.is_local() {
+                let here = match &report.settings {
+                    ModelSettings::OpenaiCompatible {
+                        server: server @ (ServerKind::Ollama | ServerKind::LmStudio),
+                        ..
+                    } => format!("this computer, in {}", server_name(*server)),
+                    _ => "this computer".to_owned(),
+                };
                 (
-                    "this computer".to_owned(),
+                    here,
                     "What you write goes to the model server on this computer.",
                     "remembers finished tasks; learning by itself is off",
                 )
