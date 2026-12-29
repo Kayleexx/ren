@@ -563,3 +563,13 @@ fn a_menu_over_a_page_fits_every_size() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn looking_for_the_test_check_finds_settings() -> TestResult {
+    let mut app = app()?;
+    control(&mut app, 'k');
+    type_text(&mut app, "test");
+    let shown = screen(&app, 110, 36)?;
+    assert!(shown.contains("settings"), "{shown}");
+    Ok(())
+}

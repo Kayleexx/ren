@@ -71,7 +71,7 @@ pub(super) fn aliases(action: &str) -> &'static str {
         "activity" => {
             "inbox notifications news history runs resume previous work inspect approvals permission"
         }
-        "settings" => "quiet motion animations gauge theme mouse keys",
+        "settings" => "quiet motion animations gauge theme mouse keys test check command",
         "status" => "doctor daemon runtime health usage cpu memory ram",
         "leave" => "detach quit exit",
         _ => "",
