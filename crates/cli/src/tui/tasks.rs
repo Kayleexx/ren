@@ -427,9 +427,20 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
                 (None, Some(error), _) => lines.extend(plain(error, theme.error)),
                 (None, None, Some(why)) => lines.extend(plain(why, theme.attention)),
                 (None, None, None) if unfinished(run.status) => {
-                    lines.extend(plain("No answer yet.", theme.muted));
+                    let pausing = run.status == RunState::Running
+                        && report
+                            .objective
+                            .as_ref()
+                            .is_some_and(|goal| goal.stop == Some(protocol::ObjectiveStop::Paused));
+                    let said = if pausing {
+                        "Pausing after this step."
+                    } else {
+                        "No answer yet."
+                    };
+                    lines.extend(plain(said, theme.muted));
                 }
-                (None, None, None) if report.incomplete.is_some() => {}
+                (None, None, None)
+                    if report.incomplete.is_some() || run.status == RunState::Cancelled => {}
                 (None, None, None) => lines.extend(plain("No answer was recorded.", theme.muted)),
             }
             if let Some(text) = &report.incomplete

@@ -578,3 +578,16 @@ fn looking_for_the_test_check_finds_settings() -> TestResult {
     assert!(shown.contains("settings"), "{shown}");
     Ok(())
 }
+
+#[test]
+fn a_goal_paused_mid_step_says_so_and_a_stopped_task_does_not_mention_an_answer() -> TestResult {
+    let shown = screen(
+        &goal(RunState::Running, Some(ObjectiveStop::Paused))?,
+        120,
+        40,
+    )?;
+    assert!(shown.contains("Pausing after this step."), "{shown}");
+    let shown = screen(&page(RunState::Cancelled)?, 120, 40)?;
+    assert!(!shown.contains("No answer was recorded"), "{shown}");
+    Ok(())
+}
