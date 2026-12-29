@@ -124,7 +124,7 @@ def file_changes():
     enter()
     time.sleep(0.3)
     assert paint.read_text() == "heliotrope\nstays\n", "enter alone must not apply"
-    keys("Right", "Enter")
+    keys("Right", "Right", "Enter")
     shows("applied 1 file")
     assert paint.read_text() == "indigo\nstays\n"
     shows("Undo its changes")
@@ -896,7 +896,7 @@ def deleting_a_task():
     shows("has changes to review")
     keys("C-a")
     shows("Not tested")
-    keys("Right", "Enter")
+    keys("Right", "Right", "Enter")
     shows("applied 1 file")
     copies = lambda: [p for p in (base / "data").rglob("*") if p.is_file() and b"vermilion" in p.read_bytes()]
     assert stored("repaint the shed") and copies(), "the task and its saved copy must be there first"

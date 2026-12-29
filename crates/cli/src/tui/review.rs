@@ -73,10 +73,10 @@ fn conflicted(view: &DraftView) -> bool {
 fn offered(view: &DraftView) -> &'static [Button] {
     use Button::{Anyway, Apply, Ask, Discard, Keep, Look, Redo, Unfinished};
     match view.state {
-        DraftState::Open if conflicted(view) => &[Redo, Keep, Look, Discard],
+        DraftState::Open if conflicted(view) => &[Look, Redo, Keep, Discard],
         DraftState::Open if view.partial => &[Look, Ask, Unfinished, Discard],
         DraftState::Open if warned(view) => &[Look, Ask, Anyway, Discard],
-        DraftState::Open => &[Apply, Look, Ask, Discard],
+        DraftState::Open => &[Look, Apply, Ask, Discard],
         DraftState::Applied | DraftState::Undone | DraftState::Discarded => &[Look],
     }
 }

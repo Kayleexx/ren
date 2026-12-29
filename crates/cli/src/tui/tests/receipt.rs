@@ -440,3 +440,18 @@ fn asking_for_changes_writes_to_the_agent_that_made_them() -> TestResult {
     assert!(shown.contains("Message @sora"), "{shown}");
     Ok(())
 }
+
+#[test]
+fn one_step_right_and_enter_only_looks_and_never_changes_anything() -> TestResult {
+    let mut conflicted = view();
+    conflicted.files[0].conflict = Some("you both changed line 1".into());
+    for view in [view(), conflicted] {
+        let mut app = reviewing(view)?;
+        press(&mut app, KeyCode::Right);
+        let effects = press(&mut app, KeyCode::Enter);
+        assert!(effects.is_empty(), "{effects:?}");
+        let shown = screen(&app, 100, 30)?;
+        assert!(shown.contains("upload.py") && shown.contains("+x"), "{shown}");
+    }
+    Ok(())
+}
