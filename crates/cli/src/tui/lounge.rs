@@ -196,7 +196,7 @@ pub(super) fn draw(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) 
         );
         centered(frame, line(at + 2), Line::styled(state, style));
         let label = action(app, agent);
-        let (label, style) = if picked {
+        let (label, style) = if picked && app.composer.is_empty() {
             (format!("enter  {label}"), theme.accent)
         } else {
             (label.to_owned(), theme.muted)

@@ -363,3 +363,14 @@ fn a_model_changed_elsewhere_is_shown_on_the_open_screen() -> TestResult {
     assert_eq!(app.workspace, Some(workspace));
     Ok(())
 }
+
+#[test]
+fn home_never_says_enter_opens_an_answer_while_a_draft_would_be_sent() -> TestResult {
+    let mut app = app()?;
+    app.runs = vec![task(1, "main", RunState::Completed)?];
+    app.home = true;
+    type_text(&mut app, "half a message");
+    let shown = screen(&app, 120, 36)?;
+    assert!(!shown.contains("enter  read the answer"), "{shown}");
+    Ok(())
+}
