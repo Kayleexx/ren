@@ -1,7 +1,7 @@
 use super::{
     Execution, Observed, StorageError, Tx,
     attach::{Attached, Step, attached},
-    edits, freshness, history, notice, parse_id,
+    draft, edits, freshness, history, notice, parse_id,
     policy::{grant_key, permission_of},
 };
 use crate::tool::Tool;
@@ -264,6 +264,9 @@ pub(super) fn unfinished(
     let (Some(latest), Some(origin)) = (chain.first(), chain.last()) else {
         return Ok(None);
     };
+    if let Some(held) = draft::open_of(tx, execution.run)? {
+        draft::shown(tx, execution.run, &held)?;
+    }
     let reason = match (&latest.error, latest.cancelled) {
         (_, true) => "the user stopped it",
         (Some(error), false) => error,

@@ -484,7 +484,7 @@ impl Database {
     }
 }
 
-fn shown(tx: &Tx<'_>, run: RunId, draft: &str) -> Result<(), StorageError> {
+pub(super) fn shown(tx: &Tx<'_>, run: RunId, draft: &str) -> Result<(), StorageError> {
     tx.execute(
         &format!(
             "{} INSERT OR IGNORE INTO draft_runs (run_id, draft_id)

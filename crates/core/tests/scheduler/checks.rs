@@ -1,5 +1,5 @@
 use super::*;
-use protocol::{CheckResult, CheckView};
+use protocol::{CheckResult, CheckView, DraftState};
 
 const APPROVED: &str = "grep -q good app.txt || { echo 'FAIL: app_is_good'; exit 1; }";
 
@@ -262,5 +262,40 @@ async fn a_file_made_and_removed_again_is_not_counted_as_a_change() -> TestResul
     };
     assert_eq!(view.result, CheckResult::Passed, "{view:?}");
     assert!(!format!("{view:?}").contains("test_scratch"), "{view:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_continued_task_still_offers_what_the_stopped_one_left_unapplied() -> TestResult {
+    let script = json!([
+        { "role": "tool", "contains": "changed ", "reply": { "terminal_error": "cut off" } },
+        { "role": "tool", "contains": "bad", "reply": change("e1", "app.txt", "bad", "good") },
+        { "role": "user", "contains": "make it good", "reply": read("app.txt") },
+        { "reply": reply("that was already done") }
+    ]);
+    let project = Project::new("bad\n", None, script).await?;
+    project
+        .client
+        .permit("main", "edit_files", Permission::Ask)
+        .await?;
+    let stopped = project.done().await?;
+    assert_eq!(stopped.run.status, RunState::Failed, "{stopped:?}");
+    assert_eq!(stopped.run.draft, Some(DraftState::Open), "{stopped:?}");
+
+    let run = match project
+        .client
+        .call(Request::Continue {
+            run: stopped.run.id,
+        })
+        .await?
+    {
+        Response::Accepted(run) => run,
+        other => return Err(format!("{other:?}").into()),
+    };
+    let report = project.client.finished(run).await?;
+    assert_eq!(report.run.status, RunState::Completed, "{report:?}");
+    assert_eq!(report.run.draft, Some(DraftState::Open), "{report:?}");
+    assert_eq!(report.run.changed, 1, "{report:?}");
+    assert_eq!(project.text("app.txt")?, "bad\n");
     Ok(())
 }
