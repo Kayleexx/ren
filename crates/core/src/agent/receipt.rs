@@ -89,6 +89,11 @@ impl Runtime {
         if recorded.helper_failed {
             items.push(noticed("a helper did not finish".to_owned()));
         }
+        if recorded.helper_wrote && reviewed.check.is_none() {
+            items.push(noticed(
+                "the helpers' changes were not tested together".to_owned(),
+            ));
+        }
         for unkept in recorded.commands.iter().filter_map(|c| c.unkept.as_ref()) {
             items.push(noticed(format!(
                 "a command made files that were not kept: {unkept}"

@@ -270,6 +270,7 @@ pub(crate) struct Recorded {
     pub check: Option<Ran>,
     pub downloaded: bool,
     pub helper_failed: bool,
+    pub helper_wrote: bool,
     pub cost: Cost,
     pub models: Vec<(ModelSettings, u64, u64)>,
     pub unreported: bool,
@@ -382,9 +383,10 @@ impl Database {
                 |row| row.get(0),
             )
             .optional()?;
-        let (downloaded, helper_failed, seconds): (bool, bool, i64) = connection.query_row(
-            &format!(
-                "{TREE} SELECT
+        let (downloaded, helper_failed, helper_wrote, seconds): (bool, bool, bool, i64) =
+            connection.query_row(
+                &format!(
+                    "{TREE} SELECT
                      EXISTS (SELECT 1 FROM tool_operations o
                          JOIN tasks k ON k.id = o.task_id JOIN t ON t.id = k.run_id
                          WHERE o.tool = 'run_command' AND o.superseded = 0
@@ -394,14 +396,17 @@ impl Database {
                                  (SELECT 1 FROM approvals a WHERE a.operation_id = o.id)),
                      EXISTS (SELECT 1 FROM runs r JOIN t ON t.id = r.id
                          WHERE r.parent_run IS NOT NULL AND r.status = 'failed'),
+                     EXISTS (SELECT 1 FROM edits e JOIN t ON t.id = e.run_id
+                         JOIN runs r ON r.id = t.id JOIN runs p ON p.id = r.parent_run
+                         WHERE p.asked = 0 AND e.state = 'written'),
                      (SELECT coalesce(sum(max(0, coalesce((SELECT max(m.created_at)
                              FROM session_messages m WHERE m.run_id = r.id), r.created_at)
                          - r.created_at)), 0) / 1000
                          FROM runs r JOIN t ON t.id = r.id WHERE r.parent_run IS NULL)"
-            ),
-            [&run],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )?;
+                ),
+                [&run],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )?;
         let mut statement = connection.prepare_cached(&format!(
             "{TREE} SELECT json_extract(r.config_json, '$.model'), count(*),
                  sum({TOKENS}),
@@ -456,6 +461,7 @@ impl Database {
             check: check.map(|json| serde_json::from_str(&json)).transpose()?,
             downloaded,
             helper_failed,
+            helper_wrote,
             cost,
             models,
             unreported,

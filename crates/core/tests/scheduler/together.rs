@@ -666,3 +666,28 @@ async fn a_helper_sees_what_its_own_helper_changed() -> TestResult {
     assert!(draft.files[0].diff.contains("+UNO"), "{report:?} {draft:?}");
     Ok(())
 }
+
+fn apart() -> Value {
+    let change = |old: &str, new: &str| json!({ "path": "app.txt", "old": old, "new": new });
+    let mut script = team(
+        helper("alpha", change("one", "ONE"), None),
+        helper("beta", change("two", "TWO"), Some("changed since")),
+    );
+    if let Some(rules) = script.as_array_mut() {
+        rules.push(json!({ "reply": reply("all finished") }));
+    }
+    script
+}
+
+#[tokio::test]
+async fn without_a_test_command_the_review_says_helpers_were_not_tested_together() -> TestResult {
+    let project = Team::new(apart(), None).await?;
+    let report = project.done().await?;
+    let draft = project.draft(report.run.id).await?;
+    let said = "the helpers' changes were not tested together";
+    assert!(
+        draft.receipt.items.iter().any(|item| item.text == said),
+        "{draft:?}"
+    );
+    Ok(())
+}
