@@ -38,14 +38,19 @@ pub(super) const SELECT_RUN: &str =
             THEN coalesce((SELECT unmet FROM objectives WHERE run_id = r.id), 0) ELSE 0 END,
         CASE WHEN d.id IS NULL
             THEN (SELECT count(DISTINCT path) FROM edits WHERE run_id = r.id AND state = 'written')
-            ELSE (SELECT count(*) FROM draft_files f WHERE f.draft_id = d.id AND (d.state = 'open' AND f.base IS NOT f.content
+            ELSE (SELECT count(*) FROM draft_files f WHERE f.draft_id = d.id AND (d.state = 'open'
+                AND (f.base IS NOT f.content OR EXISTS
+                    (SELECT 1 FROM clashes c WHERE c.draft_id = d.id AND c.path = f.path))
                 OR d.state IN ('applying', 'applied', 'undoing') AND f.step IN ('pending', 'done'))) END,
         CASE WHEN d.id IS NULL
             THEN (SELECT json_group_array(path) FROM (SELECT DISTINCT path FROM edits
                 WHERE run_id = r.id AND state = 'written' ORDER BY path LIMIT 3))
             ELSE (SELECT json_group_array(path) FROM (SELECT f.path FROM draft_files f
-                WHERE f.draft_id = d.id AND (d.state = 'open' AND f.base IS NOT f.content
-                OR d.state IN ('applying', 'applied', 'undoing') AND f.step IN ('pending', 'done')) ORDER BY f.path LIMIT 3)) END,
+                WHERE f.draft_id = d.id AND (d.state = 'open'
+                AND (f.base IS NOT f.content OR EXISTS
+                    (SELECT 1 FROM clashes c WHERE c.draft_id = d.id AND c.path = f.path))
+                OR d.state IN ('applying', 'applied', 'undoing') AND f.step IN ('pending', 'done'))
+                ORDER BY f.path LIMIT 3)) END,
         CASE WHEN d.id IS NULL
             THEN (SELECT count(DISTINCT u.path) FROM edits u
                 WHERE u.run_id = r.id AND u.state = 'undone' AND NOT EXISTS (SELECT 1 FROM edits w

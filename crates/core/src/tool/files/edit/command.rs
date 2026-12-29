@@ -25,11 +25,16 @@ pub(crate) enum Took {
 }
 
 impl Sandbox {
+    pub(crate) fn drafted(&self, path: &str) -> bool {
+        self.target(path)
+            .is_ok_and(|(relative, _)| self.layer.get(&relative).is_some())
+    }
+
     pub(crate) fn saved_since(&self, path: &str, began: SystemTime) -> bool {
         let Ok((relative, _)) = self.target(path) else {
             return false;
         };
-        if self.layer.get(&relative).is_some() {
+        if self.drafted(path) {
             return false;
         }
         let Ok(found) = std::fs::symlink_metadata(self.root.join(relative)) else {

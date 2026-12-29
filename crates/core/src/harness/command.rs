@@ -2,7 +2,7 @@ use super::{Harness, RunError, output_limit};
 use crate::{
     check::{self, Commanded, Limits, Place},
     model::ToolCall,
-    storage::{Execution, Finished, Proof},
+    storage::{Execution, Finished, Proof, three_way},
     tool::{Sandbox, Taken, Took},
 };
 use protocol::{OperationId, ToolStatus, Update};
@@ -81,14 +81,14 @@ impl Harness<'_> {
             false => call.summary(),
         };
         let mut unkept = None;
-        let (succeeded, output, files) = match done {
-            Err(reason) => (false, format!("error: {reason}"), Vec::new()),
+        let (succeeded, output, Taking { files, clashed }) = match done {
+            Err(reason) => (false, format!("error: {reason}"), Taking::default()),
             Ok(done) => {
                 let keeps = self
                     .read(execution, |db, e| db.keeps_changes(e.run))
                     .await?;
                 let sandbox = self.sandbox.clone();
-                let (succeeded, mut said, files, left) = tokio::task::spawn_blocking(move || {
+                let (succeeded, mut said, taken, left) = tokio::task::spawn_blocking(move || {
                     reported(&sandbox, done, began, keeps, limit)
                 })
                 .await
@@ -100,7 +100,7 @@ impl Harness<'_> {
                     );
                 }
                 unkept = left;
-                (succeeded, said, files)
+                (succeeded, said, taken)
             }
         };
         let output = self.clean(&self.sandbox.shown(&output));
@@ -121,6 +121,7 @@ impl Harness<'_> {
                     succeeded,
                     output: &output,
                     files: &files,
+                    clashed: &clashed,
                     proof,
                 };
                 db.draft_command(e, operation, finished)
@@ -139,34 +140,57 @@ impl Harness<'_> {
     }
 }
 
+#[derive(Default)]
+struct Taking {
+    files: Vec<Taken>,
+    clashed: Vec<Taken>,
+}
+
 fn reported(
     sandbox: &Sandbox,
     done: Commanded,
     began: SystemTime,
     keeps: bool,
     room: usize,
-) -> (bool, String, Vec<Taken>, Option<String>) {
+) -> (bool, String, Taking, Option<String>) {
     let ran = done.ran;
     if let Some(reason) = ran.unrun {
-        return (false, format!("error: {reason}"), Vec::new(), None);
+        return (false, format!("error: {reason}"), Taking::default(), None);
     }
-    let mut files = Vec::new();
+    let mut taking = Taking::default();
+    let mut joined = Vec::new();
     let mut left: Vec<String> = done
         .left
         .into_iter()
         .filter(|(path, _)| !cache(path))
         .map(|(path, why)| format!("{path} ({why})"))
         .collect();
-    for made in done.made.into_iter().filter(|made| !cache(&made.path)) {
-        if sandbox.saved_since(&made.path, began) {
-            left.push(format!(
-                "{} (saved by someone else during this task; read it and use edit_file)",
-                made.path
-            ));
-            continue;
+    for mut made in done.made.into_iter().filter(|made| !cache(&made.path)) {
+        let held = done
+            .before
+            .get(&made.path)
+            .filter(|_| !sandbox.drafted(&made.path));
+        let now = held.map(|_| sandbox.disk(&made.path));
+        let meanwhile = matches!(
+            (held, &now),
+            (Some(held), Some(Ok(now))) if now.as_ref() != Some(held)
+        );
+        let mut apart = meanwhile || sandbox.saved_since(&made.path, began);
+        if meanwhile
+            && let Some(Ok(now)) = &now
+            && let Some(both) = three_way(
+                held.map(Vec::as_slice),
+                made.content.as_deref(),
+                now.as_deref(),
+            )
+        {
+            made.content = both;
+            apart = false;
+            joined.push(made.path.clone());
         }
         match sandbox.taken(&made.path, made.content, made.executable) {
-            Ok(Took::Kept(file)) => files.push(*file),
+            Ok(Took::Kept(file)) if apart => taking.clashed.push(*file),
+            Ok(Took::Kept(file)) => taking.files.push(*file),
             Ok(Took::Same | Took::Ignored) => {}
             Err(reason) => left.push(format!("{} ({reason})", made.path)),
         }
@@ -185,12 +209,20 @@ fn reported(
         said.push_str("[earlier output dropped]\n");
     }
     said.push_str(&output[from..]);
-    if !files.is_empty() && !keeps {
+    if !(taking.files.is_empty() && taking.clashed.is_empty()) && !keeps {
         said.push_str("\n[file changes not kept: you may not edit files]");
-        files.clear();
+        taking = Taking::default();
+        joined.clear();
     }
-    if !files.is_empty() {
-        let changed: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+    if !joined.is_empty() {
+        let joined: Vec<&str> = joined.iter().map(String::as_str).collect();
+        said.push_str(&format!(
+            "\n[saved while this ran, and both changes are kept: {}]",
+            listed(&joined)
+        ));
+    }
+    if !taking.files.is_empty() {
+        let changed: Vec<&str> = taking.files.iter().map(|file| file.path.as_str()).collect();
         said.push_str(&format!("\n[waiting for review: {}]", listed(&changed)));
     }
     let unkept = (!left.is_empty()).then(|| {
@@ -200,7 +232,7 @@ fn reported(
     if let Some(unkept) = &unkept {
         said.push_str(&format!("\n[not kept: {unkept}]"));
     }
-    (ran.code == Some(0), said, files, unkept)
+    (ran.code == Some(0), said, taking, unkept)
 }
 
 fn cache(path: &str) -> bool {

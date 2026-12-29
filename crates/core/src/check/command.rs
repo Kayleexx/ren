@@ -1,10 +1,11 @@
 use super::{Boxed, Limits, Opened, Place, Ran, Scratch, launch, opened, overlays, proxy, survey};
 use rustix::fs::{CWD, FileType, Mode, makedev, mknodat};
 use std::{
-    collections::BTreeSet,
-    fs,
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File},
+    io::Read,
     os::unix::fs::{MetadataExt, PermissionsExt},
-    path::{Component, Path},
+    path::{Component, Path, PathBuf},
 };
 
 const FILE_BYTES: u64 = 10 * 1024 * 1024;
@@ -24,6 +25,31 @@ pub(crate) struct Commanded {
     pub ran: Ran,
     pub made: Vec<Made>,
     pub left: Vec<(String, &'static str)>,
+    pub before: BTreeMap<String, Vec<u8>>,
+}
+
+const HELD_FILE: u64 = 1 << 20;
+const HELD_ALL: u64 = 16 << 20;
+
+fn originals(project: &Path, files: &[PathBuf]) -> BTreeMap<String, Vec<u8>> {
+    let mut room = HELD_ALL;
+    let mut held = BTreeMap::new();
+    for path in files {
+        let Ok(file) = File::open(path) else {
+            continue;
+        };
+        let mut bytes = Vec::new();
+        let read = file.take(HELD_FILE + 1).read_to_end(&mut bytes);
+        if read.is_err() || bytes.len() as u64 > HELD_FILE.min(room) {
+            continue;
+        }
+        let relative = path.strip_prefix(project).ok().and_then(Path::to_str);
+        if let Some(relative) = relative {
+            room -= bytes.len() as u64;
+            held.insert(relative.to_owned(), bytes);
+        }
+    }
+    held
 }
 
 pub(crate) async fn command(
@@ -43,6 +69,7 @@ pub(crate) async fn command(
     let scratch = Scratch::new(&data)?;
     let found = survey(&project).await?;
     let secrets = found.secrets;
+    let before = originals(&project, &found.files);
     let under = scratch.0.join("draft");
     lay(&under, &project, place.overrides)
         .map_err(|_| "the draft could not be set up".to_owned())?;
@@ -88,6 +115,7 @@ pub(crate) async fn command(
     .map_err(|_| "what the command changed could not be read".to_owned())?;
     let mut done = collected?;
     done.ran = ran;
+    done.before = before;
     Ok(done)
 }
 

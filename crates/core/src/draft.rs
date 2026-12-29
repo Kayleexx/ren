@@ -69,10 +69,18 @@ pub(crate) fn plan(sandbox: &Sandbox, files: &[Drafted]) -> Plan {
                 Some(risk) => format!("{risk}; {said}"),
                 None => said,
             });
-            let (left, ..) = self::diff(file.content.as_deref(), mine.as_deref());
+            let left = match mine {
+                Some(mine) => self::diff(file.content.as_deref(), Some(mine)).0,
+                None => "deletes this file".to_owned(),
+            };
             shown
                 .diff
                 .push_str(&format!("\nleft out, by @{by}:\n{left}"));
+        }
+        if file.base == file.content {
+            shown.change = FileChange::Modified;
+            plan.files.push(shown);
+            continue;
         }
         match sandbox.disk(&file.path) {
             Ok(disk) if disk == file.content => {}
@@ -233,7 +241,10 @@ pub(crate) async fn settle(
     let Some((run, draft, files, applies)) = found else {
         return Ok(());
     };
-    if files.iter().all(|file| file.base == file.content) {
+    if files
+        .iter()
+        .all(|file| file.base == file.content && file.left.is_empty())
+    {
         let id = draft.id.clone();
         return store.call(move |db| db.drop_draft(&id)).await;
     }

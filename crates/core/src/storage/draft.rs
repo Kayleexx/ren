@@ -30,6 +30,7 @@ pub(crate) struct Finished<'a> {
     pub succeeded: bool,
     pub output: &'a str,
     pub files: &'a [Taken],
+    pub clashed: &'a [Taken],
     pub proof: Option<Proof>,
 }
 
@@ -198,6 +199,7 @@ impl Database {
             succeeded,
             output,
             files,
+            clashed,
             proof,
         } = finished;
         self.write(|tx| {
@@ -207,8 +209,17 @@ impl Database {
             }
             let mut said = output.to_owned();
             let mut kept = Vec::new();
-            if !files.is_empty() {
+            if !files.is_empty() || !clashed.is_empty() {
                 let draft = opened(tx, execution, operation)?;
+                for file in clashed {
+                    let (mine, now) = (file.content.as_deref(), file.before.as_deref());
+                    seen::clashed(tx, &draft, execution.run, &file.path, mine, now)?;
+                    said.push_str(&format!(
+                        "\n[not kept: {} was saved during this task; the saved file is left \
+                         alone and this change is listed in the review; read it first]",
+                        file.path
+                    ));
+                }
                 let own = seen::keeps_own(tx, execution.run)?;
                 for file in files {
                     let now =
@@ -459,7 +470,7 @@ fn shown(tx: &Tx<'_>, run: RunId, draft: &str) -> Result<(), StorageError> {
 fn stamp(tx: &Tx<'_>, draft: &str) -> Result<(), StorageError> {
     let mut statement = tx.prepare_cached(
         "SELECT path, digest, CASE WHEN digest IS NULL THEN content END
-         FROM draft_files WHERE draft_id = ?1",
+         FROM draft_files WHERE draft_id = ?1 AND (base IS NOT NULL OR content IS NOT NULL)",
     )?;
     let files = statement
         .query_map([draft], |row| {
@@ -498,7 +509,8 @@ fn opened(
 fn in_draft(tx: &Tx<'_>, draft: &str, path: &str) -> Result<Option<Option<Vec<u8>>>, StorageError> {
     Ok(tx
         .query_row(
-            "SELECT content FROM draft_files WHERE draft_id = ?1 AND path = ?2",
+            "SELECT content FROM draft_files WHERE draft_id = ?1 AND path = ?2
+                 AND (base IS NOT NULL OR content IS NOT NULL)",
             params![draft, path],
             |row| row.get(0),
         )
@@ -536,6 +548,8 @@ fn put_file(
         "INSERT INTO draft_files (draft_id, path, base, content, risk, digest)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT (draft_id, path) DO UPDATE SET content = excluded.content,
+             base = iif(draft_files.base IS NULL AND draft_files.content IS NULL,
+                 excluded.base, draft_files.base),
              digest = excluded.digest, risk = coalesce(draft_files.risk, excluded.risk)",
         params![
             draft,
@@ -690,6 +704,8 @@ fn put_change(
             "INSERT INTO draft_files (draft_id, path, base, content, risk, digest)
              VALUES (?1, ?2, ?3, ?4, (SELECT risk FROM edits WHERE operation_id = ?5), ?6)
              ON CONFLICT (draft_id, path) DO UPDATE SET content = excluded.content,
+             base = iif(draft_files.base IS NULL AND draft_files.content IS NULL,
+                 excluded.base, draft_files.base),
                  digest = excluded.digest,
                  risk = coalesce(draft_files.risk, excluded.risk)",
             params![

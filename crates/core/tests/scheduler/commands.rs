@@ -330,6 +330,43 @@ async fn a_command_never_overwrites_what_you_saved_while_it_ran() -> TestResult 
     std::fs::write(project.at("app.txt"), "one\nmine\n")?;
     let report = project.client.finished(run).await?;
     assert_eq!(project.text("app.txt")?, "one\nmine\n", "{report:?}");
+    let draft = match project.client.call(Request::Draft { run }).await? {
+        Response::Draft(view) => view,
+        other => return Err(format!("{other:?}").into()),
+    };
+    let diff = &draft.files.first().ok_or("nothing is listed")?.diff;
+    assert!(diff.contains("left out, by @main"), "{draft:?}");
+    assert!(diff.contains("+agent"), "{draft:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_line_you_saved_while_a_command_changed_another_is_merged() -> TestResult {
+    if !boxed() {
+        return Ok(());
+    }
+    let line = "was=$(cat app.txt); sleep 2; printf '%s\\n' \"$was\" | sed s/one/ONE/ > app.txt; \
+                echo ran";
+    let script = json!([
+        { "role": "tool", "contains": "ran", "reply": reply("done") },
+        { "role": "user", "reply": command("c1", line) }
+    ]);
+    let project = Project::new(script, &[("app.txt", "one\nmid\ntwo\n")]).await?;
+    project
+        .client
+        .permit("main", "edit_files", Permission::Allow)
+        .await?;
+    let run = project.client.submit("main", "work on it").await?;
+    tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
+    std::fs::write(project.at("app.txt"), "one\nmid\nmine\n")?;
+    let report = project.client.finished(run).await?;
+    let apply = Request::Apply {
+        run,
+        keep_mine: false,
+        partial: false,
+    };
+    let _ = project.client.call(apply).await;
+    assert_eq!(project.text("app.txt")?, "ONE\nmid\nmine\n", "{report:?}");
     Ok(())
 }
 

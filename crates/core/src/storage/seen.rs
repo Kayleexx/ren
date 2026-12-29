@@ -11,7 +11,8 @@ const OWN: &str = "SELECT EXISTS (SELECT 1 FROM runs r JOIN runs p ON p.id = r.p
 const VIEW: &str = "SELECT f.path,
          CASE WHEN NOT ?3 THEN f.content WHEN s.run_id IS NULL THEN f.base ELSE s.content END
      FROM draft_files f LEFT JOIN seen_files s ON s.run_id = ?1 AND s.path = f.path
-     WHERE f.draft_id = ?2 AND (?4 IS NULL OR f.path = ?4) ORDER BY f.path";
+     WHERE f.draft_id = ?2 AND (?4 IS NULL OR f.path = ?4)
+         AND (f.base IS NOT NULL OR f.content IS NOT NULL) ORDER BY f.path";
 
 pub(super) fn keeps_own(connection: &Connection, run: RunId) -> Result<bool, StorageError> {
     Ok(connection.query_row(OWN, [run.to_string()], |row| row.get(0))?)
@@ -73,7 +74,7 @@ pub(super) fn copy(tx: &Tx<'_>, parent: RunId, child: RunId) -> Result<(), Stora
     Ok(())
 }
 
-pub(super) fn merge(
+pub(crate) fn merge(
     before: Option<&[u8]>,
     mine: Option<&[u8]>,
     now: Option<&[u8]>,
@@ -132,8 +133,8 @@ pub(super) fn clashed(
     now: Option<&[u8]>,
 ) -> Result<(), StorageError> {
     tx.execute(
-        "INSERT OR IGNORE INTO draft_files (draft_id, path, base, content) VALUES (?1, ?2, ?3, ?3)",
-        params![draft, path, now],
+        "INSERT OR IGNORE INTO draft_files (draft_id, path) VALUES (?1, ?2)",
+        params![draft, path],
     )?;
     tx.execute(
         "INSERT OR REPLACE INTO clashes (draft_id, run_id, path, content) VALUES (?1, ?2, ?3, ?4)",

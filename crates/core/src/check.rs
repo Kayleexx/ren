@@ -737,6 +737,7 @@ fn remove(folder: &Path) {
 
 struct Survey {
     secrets: Vec<PathBuf>,
+    files: Vec<PathBuf>,
     mark: u64,
 }
 
@@ -755,6 +756,7 @@ fn walk(project: &Path) -> Result<Survey, String> {
     let mut pending = vec![(project.to_path_buf(), false)];
     let mut secrets = Vec::new();
     let mut seen = Vec::new();
+    let mut files = Vec::new();
     let mut visited = 0;
     while let Some((folder, tucked)) = pending.pop() {
         let Ok(entries) = fs::read_dir(&folder) else {
@@ -792,16 +794,20 @@ fn walk(project: &Path) -> Result<Survey, String> {
                     return Err("the project has too many secret files to hide".to_owned());
                 }
                 secrets.push(entry.path());
+            } else if found.is_file() {
+                files.push(entry.path());
             }
             seen.push((entry.path(), found.len(), found.modified().ok()));
         }
     }
     seen.sort();
     secrets.sort();
+    files.sort();
     let mut hasher = DefaultHasher::new();
     seen.hash(&mut hasher);
     Ok(Survey {
         secrets,
+        files,
         mark: hasher.finish(),
     })
 }

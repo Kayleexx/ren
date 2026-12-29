@@ -78,6 +78,7 @@ impl Runtime {
         let large = draft::large(&files);
         let held: Vec<_> = files
             .iter()
+            .filter(|file| file.base.is_some() || file.content.is_some())
             .map(|file| (file.path.clone(), file.content.clone()))
             .collect();
         let reviewed = crate::receipt::draft_hash(&held);

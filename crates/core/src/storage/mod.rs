@@ -48,6 +48,7 @@ mod repair;
 mod replies;
 mod runs;
 mod seen;
+pub(crate) use seen::merge as three_way;
 mod sessions;
 mod web;
 pub(crate) use web::Browsed;
