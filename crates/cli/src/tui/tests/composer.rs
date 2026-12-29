@@ -501,6 +501,34 @@ fn a_busy_model_offers_to_wait_switch_or_stop() -> TestResult {
 }
 
 #[test]
+fn a_busy_card_leaves_undo_within_reach_of_the_arrows() -> TestResult {
+    let id = RunId::new(Uuid::from_u128(1));
+    let mut app = app()?;
+    let mut run = task(1, "main", RunState::Failed)?;
+    run.error = Some("the model server is busy or rate limited (HTTP 429)".to_owned());
+    run.changed = 1;
+    run.files = vec!["src/a.rs".into()];
+    run.draft = Some(protocol::DraftState::Applied);
+    app.runs = vec![run];
+    let mut asked = said(id, None);
+    asked.role = Role::User;
+    asked.run_status = RunState::Failed;
+    app.conversation = vec![asked];
+    let shown = screen(&app, 110, 30)?;
+    assert!(shown.contains("Undo its changes"), "{shown}");
+    assert_eq!(shown.matches("left/right").count(), 1, "{shown}");
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Right);
+    }
+    let effects = press(&mut app, KeyCode::Enter);
+    assert!(
+        matches!(effects.as_slice(), [Effect::UndoPreview(run)] if *run == id),
+        "{effects:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_command_ren_fills_in_stays_a_command() -> TestResult {
     let mut app = app()?;
     type_text(&mut app, "/goal");

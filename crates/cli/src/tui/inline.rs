@@ -83,7 +83,10 @@ impl App {
             } else {
                 &["Keep trying", "Switch model", "Stop"]
             };
-            let names = names.iter().map(|n| (*n).to_owned()).collect();
+            let mut names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+            if failed {
+                names.extend(self.after_names(run));
+            }
             return Some((Asked::Busy(run), names));
         }
         let Some((run, report)) = self.latest_report() else {
@@ -228,6 +231,7 @@ impl App {
         let stop = Effect::Send(Request::Cancel { run });
         match (failed, at) {
             (true, 0) => self.send(self.selected.clone(), None, &said, None),
+            (true, more @ 2..) => self.after_task(run, more - 2),
             (false, 0) => {
                 if let Some(live) = self.live.get_mut(&run) {
                     live.busy = 0;
@@ -679,7 +683,7 @@ pub(super) fn busy_actions(
     let Some((asked @ Asked::Busy(run), names)) = app.offer() else {
         return (Vec::new(), Vec::new());
     };
-    let failed = names.len() == 2;
+    let failed = app.busy_here().is_some_and(|(_, failed)| failed);
     let inner = width.saturating_sub(2).max(1);
     let chosen = app.focused(asked);
     let said = if failed {
@@ -702,7 +706,8 @@ pub(super) fn busy_actions(
         (true, Some(0)) => "Try again: sends the same message once more.",
         (false, Some(0)) => "Keep trying: ren waits and carries on where it left off.",
         (_, Some(1)) => "Switch model: puts your message back to send with another model.",
-        (_, Some(_)) => "Stop: ends this task.",
+        (false, Some(_)) => "Stop: ends this task.",
+        (true, Some(_)) => "",
         (_, None) => "left/right, then enter.",
     };
     lines.extend(
@@ -754,7 +759,7 @@ pub(super) fn kept_rows(
         return (lines, Vec::new());
     }
     let names = app.after_names(run);
-    if names.is_empty() {
+    if names.is_empty() || app.busy_here() == Some((run, true)) {
         return (lines, Vec::new());
     }
     let asked = Asked::Keep(run);
