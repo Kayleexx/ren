@@ -487,3 +487,27 @@ async fn a_large_file_rewritten_is_counted_once_against_the_quota() -> TestResul
     assert_eq!(size, 270 * 1024 * 1024 + 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn the_result_says_when_a_command_made_something_that_was_not_kept() -> TestResult {
+    if !boxed() {
+        return Ok(());
+    }
+    for (line, told) in [
+        ("echo made > new.txt && ln -s /etc/hosts link", true),
+        (
+            "echo made > new.txt && mkdir dist && echo out > dist/a.js",
+            false,
+        ),
+    ] {
+        let script = json!([
+            { "role": "tool", "contains": "waiting for review", "reply": reply("done") },
+            { "role": "user", "reply": command("c1", line) }
+        ]);
+        let project = Project::new(script, &[]).await?;
+        let report = project.done().await?;
+        let shown = report.run.ran_line();
+        assert_eq!(shown.contains("(not all files kept)"), told, "{shown}");
+    }
+    Ok(())
+}

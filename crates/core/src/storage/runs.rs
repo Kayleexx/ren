@@ -66,6 +66,8 @@ pub(super) const SELECT_RUN: &str =
             SELECT substr(json_extract(o.arguments_json, '$.command'), 1, 400)
                 || CASE WHEN o.outcome_json IS NULL THEN ' (stopped)'
                     WHEN o.status = 'failed' THEN ' (failed)' ELSE '' END
+                || coalesce(char(31) || (SELECT p.unkept FROM proofs p
+                    WHERE p.operation_id = o.id), '')
             FROM tasks k JOIN tool_operations o ON o.task_id = k.id
             WHERE k.run_id IN (WITH RECURSIVE below (id) AS (SELECT r.id
                     UNION ALL SELECT c.id FROM runs c JOIN below b ON c.parent_run = b.id)
@@ -520,9 +522,23 @@ fn sent(mut calls: Vec<(i64, String, String, String, String)>) -> Vec<String> {
     shown.collect()
 }
 
+fn told(what: String) -> String {
+    let Some((said, unkept)) = what.split_once('\u{1f}') else {
+        return what;
+    };
+    let ours = unkept
+        .split(", ")
+        .any(|one| !one.ends_with("(build output)"));
+    let ended = said.ends_with(" (failed)") || said.ends_with(" (stopped)");
+    match ours && !ended {
+        true => format!("{said} (not all files kept)"),
+        false => said.to_owned(),
+    }
+}
+
 fn counted(ran: Vec<String>) -> Vec<String> {
     let mut seen: Vec<(String, u32)> = Vec::new();
-    for what in ran {
+    for what in ran.into_iter().map(told) {
         match seen.iter_mut().find(|(known, _)| *known == what) {
             Some((_, times)) => *times += 1,
             None => seen.push((what, 1)),

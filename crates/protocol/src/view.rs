@@ -470,7 +470,7 @@ pub struct DiffView {
 }
 
 fn brief(command: &str) -> String {
-    let (said, ended) = [" (failed)", " (stopped)"]
+    let (said, ended) = [" (failed)", " (stopped)", " (not all files kept)"]
         .into_iter()
         .find_map(|end| command.strip_suffix(end).map(|said| (said, end)))
         .unwrap_or((command, ""));
