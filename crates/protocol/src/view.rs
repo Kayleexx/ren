@@ -28,8 +28,17 @@ pub struct WorkspaceView {
     pub price: crate::Price,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search: Option<String>,
+}
+
+pub fn named_test(line: &str) -> Option<(&str, &str)> {
+    let (name, rest) = line.split_once(':')?;
+    let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_');
+    let fits = !name.is_empty() && name.len() <= 30 && name.chars().all(plain);
+    (fits && (rest.is_empty() || rest.starts_with(' '))).then(|| (name, rest.trim()))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

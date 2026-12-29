@@ -22,8 +22,9 @@ pub(crate) struct Args {
     #[arg(
         long,
         value_name = "COMMAND",
-        help = "Run this to check a task that changed files, or `off`; it runs in a sandbox \
-                with no network and cannot change the project"
+        help = "Run this to check a task that changed files, or `off`; `name: command` adds one \
+                that must also pass. It runs in a sandbox with no network and cannot change the \
+                project"
     )]
     test: Option<String>,
     #[arg(
@@ -144,6 +145,9 @@ pub(crate) async fn run(context: &Context, args: Args) -> Result<(), ClientError
                 println!("access     inside this folder only");
                 let test = workspace.test.as_deref().unwrap_or("off");
                 println!("test check {}", output::clean(test));
+                for named in &workspace.also {
+                    println!("also       {}", output::clean(named));
+                }
             }
             return Ok(());
         }

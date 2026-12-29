@@ -548,7 +548,10 @@ struct RawRun {
 fn expired(mut check: Box<CheckView>) -> Box<CheckView> {
     if check.result != CheckResult::NotChecked {
         check.result = CheckResult::NotChecked;
-        check.said = format!("the changes are not the ones `{}` ran on", check.command);
+        check.said = format!(
+            "`{}` has not run on these changes as they are now",
+            check.command
+        );
     }
     check
 }

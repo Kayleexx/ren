@@ -280,7 +280,13 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
                     "test check",
                     app.workspace
                         .as_ref()
-                        .and_then(|w| w.test.clone())
+                        .and_then(|w| {
+                            let more = match w.also.len() {
+                                0 => String::new(),
+                                n => format!(" and {n} more"),
+                            };
+                            w.test.as_ref().map(|test| format!("{test}{more}"))
+                        })
                         .unwrap_or_else(|| "off".to_owned()),
                 ),
                 (
@@ -426,6 +432,13 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
                  reaches your project. The agent cannot change it.",
                 theme.muted,
             ));
+            lines.extend(rows.prose(
+                "Type `name: command` to add one that must also pass, `name:` to remove it.",
+                theme.muted,
+            ));
+            for named in app.workspace.iter().flat_map(|w| &w.also) {
+                lines.extend(rows.prose(&format!("also  {named}"), theme.muted));
+            }
             lines.push(Line::default());
             lines.push(rows.muted("empty turns it off    enter save    esc back"));
             ("test check", lines)

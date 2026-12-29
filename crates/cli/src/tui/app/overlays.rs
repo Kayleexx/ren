@@ -45,10 +45,25 @@ impl App {
             return vec![];
         };
         let command = command.trim();
-        workspace.test = (!command.is_empty()).then(|| command.to_owned());
+        match protocol::named_test(command) {
+            Some((name, run)) if workspace.test.is_some() => {
+                let mine = format!("{name}: ");
+                workspace.also.retain(|line| !line.starts_with(&mine));
+                if !run.is_empty() {
+                    workspace.also.push(command.to_owned());
+                }
+            }
+            Some(_) => {}
+            None => {
+                workspace.test = (!command.is_empty()).then(|| command.to_owned());
+                if workspace.test.is_none() {
+                    workspace.also.clear();
+                }
+            }
+        }
         vec![Effect::Send(Request::SetTestCommand {
             workspace: workspace.id,
-            command: workspace.test.clone(),
+            command: (!command.is_empty()).then(|| command.to_owned()),
         })]
     }
 

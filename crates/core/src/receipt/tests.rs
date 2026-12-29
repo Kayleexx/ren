@@ -374,3 +374,18 @@ fn a_test_moved_where_the_runner_will_not_look_is_serious() {
         ["removed test test_one"]
     );
 }
+
+#[test]
+fn a_test_moved_into_a_file_the_runner_skips_is_removed() {
+    let both = "def test_one():\n    assert a()\n\ndef test_two():\n    assert b()\n";
+    let one = "def test_one():\n    assert a()\n";
+    let two = "def test_two():\n    assert b()\n";
+    let split = |into: &str| {
+        found(&[
+            ("tests/test_a.py", Some(both), Some(one)),
+            (into, None, Some(two)),
+        ])
+    };
+    assert_eq!(split("helpers.py"), ["removed test test_two"]);
+    assert_eq!(split("tests/test_b.py"), Vec::<String>::new());
+}

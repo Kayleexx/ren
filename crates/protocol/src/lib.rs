@@ -58,6 +58,6 @@ pub use view::{
     DiffView, DraftFile, DraftState, DraftView, EditView, Ending, FailedCall, FileChange,
     LOOK_AGAIN, LeftView, MessageView, MixedView, OwnModel, Permission, PermissionView, RepairStep,
     RepairView, ReportView, Role, RunReport, RunStep, RunView, Spend, StepAction, StoppedView,
-    ToolStatus, UndoView, Update, WorkspaceView,
+    ToolStatus, UndoView, Update, WorkspaceView, named_test,
 };
 pub use work::{AttachmentView, FileHit, SearchScope, SearchView, SessionChange, SessionView};

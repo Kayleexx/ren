@@ -206,7 +206,28 @@ impl Harness<'_> {
         let Some(due) = self.read(execution, |db, e| db.check_due(e)).await? else {
             return Ok(false);
         };
-        let (ran, mut view) = self.judge(execution, &due).await;
+        let (mut ran, mut view) = self.judge(execution, &due).await;
+        let mut before = due.before.as_ref();
+        for (name, command) in &due.also {
+            let time = Limits::default().time;
+            let why = "running your tests";
+            let other = self.run_check(execution, command, why, &[], time).await;
+            let (said, result) = match (&other.unrun, other.passed() && !other.disturbed) {
+                (None, true) => ("passed", None),
+                (None, false) => ("failed", Some(CheckResult::Failing)),
+                (Some(_), _) => ("could not run", Some(CheckResult::NotChecked)),
+            };
+            view.said = format!("{} · `{name}` {said}", view.said);
+            let Some(result) = result else {
+                continue;
+            };
+            if view.result != CheckResult::Failing {
+                view.result = result;
+            }
+            if result == CheckResult::Failing && ran.passed() {
+                (ran, before) = (other, None);
+            }
+        }
         if ran.unlimited {
             view.said.push_str(" · ran without a memory limit");
         }
@@ -226,14 +247,14 @@ impl Harness<'_> {
                 .push_str(&format!("; its change to {names} was undone again"));
         }
         let written = due.written;
-        if ran.passed() || due.tries >= check::retries(due.before.as_ref(), &view, &ran) {
+        if ran.passed() || due.tries >= check::retries(before, &view, &ran) {
             self.read(execution, move |db, e| {
                 db.record_task_check(e, written, &view, &ran)
             })
             .await?;
             return Ok(false);
         }
-        let told = check::feedback(due.before.as_ref(), &view, &ran);
+        let told = check::feedback(before, &view, &ran);
         self.hub.publish(
             execution.run,
             Update::Tool {

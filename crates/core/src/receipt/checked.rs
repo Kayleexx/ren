@@ -1,7 +1,7 @@
 use super::{
-    Before, Others,
+    Before, NAMED_TESTS, Others,
     code::{bare, definitions, name},
-    coded, serious, text,
+    coded, collected, ending, serious, text,
 };
 use crate::check::test_file;
 use protocol::ReceiptItem;
@@ -181,8 +181,10 @@ pub(super) fn weakened(files: &[Before<'_>]) -> Vec<ReceiptItem> {
         let (old, new) = (tests(file.path, before), tests(file.path, after));
         let had = |list: &[(String, String)], wanted: &str| list.iter().any(|(n, _)| n == wanted);
         let lost: Vec<_> = old.iter().filter(|(n, _)| !had(&new, n)).cloned().collect();
+        let runs = !NAMED_TESTS.contains(&ending(file.path)) || collected(file.path);
         fresh.extend(
             new.iter()
+                .filter(|_| runs)
                 .filter(|(n, _)| !had(&old, n))
                 .map(|(_, body)| body.clone()),
         );

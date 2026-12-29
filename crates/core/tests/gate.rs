@@ -147,3 +147,23 @@ fn only_the_gate_makes_a_permit_and_every_project_write_asks_for_one() -> Result
     }
     Ok(())
 }
+
+#[test]
+fn ren_never_calls_a_change_correct() -> Result<(), Box<dyn Error>> {
+    let claims = |line: &str| {
+        line.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| matches!(word, "correct" | "correctly" | "correctness"))
+    };
+    let edits_a_note =
+        |name: &str| name.starts_with("cli/src/tui/memory") || name == "cli/src/tui/app/actions.rs";
+    for (name, text) in shipped()? {
+        for line in text
+            .lines()
+            .filter(|line| line.contains('"') && claims(line))
+        {
+            assert!(edits_a_note(&name), "{name}: {line}");
+        }
+    }
+    Ok(())
+}

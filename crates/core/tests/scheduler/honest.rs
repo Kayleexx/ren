@@ -322,3 +322,41 @@ async fn a_model_cannot_drop_reword_or_weaken_an_item() -> TestResult {
     assert_eq!(kept.check.as_deref(), Some("app.txt contains \"ONE\""));
     Ok(())
 }
+
+#[tokio::test]
+async fn every_named_test_command_must_pass() -> TestResult {
+    if !boxed() {
+        return Ok(());
+    }
+    let mut steps = vec![read("r1"), edit("e1", "one", "ONE")];
+    steps.extend((0..5).map(|_| said("done")));
+    let project = Project::new(steps, Some("grep -q ONE app.txt")).await?;
+    project
+        .check(Some("letters: grep -q THREE app.txt"))
+        .await?;
+    project.check(Some("lines: grep -q two app.txt")).await?;
+    let run = project.client.submit("main", "shout").await?;
+    let report = project.client.finished(run).await?;
+    let check = report.run.check.ok_or("never checked")?;
+    assert_eq!(check.result, CheckResult::Failing, "{}", check.said);
+    for said in ["grep -q ONE app.txt", "`letters` failed", "`lines` passed"] {
+        assert!(check.said.contains(said), "{said}: {}", check.said);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn changing_the_test_commands_expires_an_open_drafts_pass() -> TestResult {
+    if !boxed() {
+        return Ok(());
+    }
+    let steps = vec![read("r1"), edit("e1", "one", "ONE"), said("done")];
+    let project = Project::new(steps, Some("grep -q ONE app.txt")).await?;
+    let run = project.client.submit("main", "shout").await?;
+    project.client.finished(run).await?;
+    assert!(passed(project.draft(run).await?.check.as_deref()));
+    project.check(Some("letters: grep -q ONE app.txt")).await?;
+    let view = project.draft(run).await?;
+    assert!(!passed(view.check.as_deref()), "{:?}", view.check);
+    Ok(())
+}

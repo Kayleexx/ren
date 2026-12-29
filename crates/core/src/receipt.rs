@@ -82,6 +82,8 @@ fn ending(path: &str) -> &str {
     path.rsplit('.').next().unwrap_or_default()
 }
 
+const NAMED_TESTS: [&str; 7] = ["py", "js", "ts", "jsx", "tsx", "mjs", "go"];
+
 fn collected(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     name.starts_with("test")
@@ -95,9 +97,7 @@ fn hidden(files: &[Before<'_>], moved: &BTreeMap<usize, usize>) -> Vec<ReceiptIt
         .iter()
         .map(|(new, old)| (&files[*new], &files[*old]))
         .filter(|(new, old)| {
-            ["py", "js", "ts", "jsx", "tsx", "mjs", "go"].contains(&ending(new.path))
-                && collected(old.path)
-                && !collected(new.path)
+            NAMED_TESTS.contains(&ending(new.path)) && collected(old.path) && !collected(new.path)
         })
         .filter(|(_, old)| checked::has_tests(old.path, text(old.before)))
         .map(|(new, _)| {

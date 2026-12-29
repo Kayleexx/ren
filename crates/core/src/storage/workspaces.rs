@@ -104,6 +104,12 @@ impl Database {
                 "unknown workspace",
             ));
         };
+        let mut statement = self.connection.prepare_cached(
+            "SELECT name || ': ' || command FROM test_named WHERE workspace_id = ?1 ORDER BY name",
+        )?;
+        let also = statement
+            .query_map([id.to_string()], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
         Ok(WorkspaceView {
             id,
             root: root.into(),
@@ -111,6 +117,7 @@ impl Database {
             is_default,
             price: protocol::Price::Unknown,
             test,
+            also,
             search,
         })
     }

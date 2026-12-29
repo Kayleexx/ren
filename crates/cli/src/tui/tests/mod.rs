@@ -66,6 +66,7 @@ fn app() -> Result<App, &'static str> {
         is_default: true,
         price: Price::Unknown,
         test: None,
+        also: Vec::new(),
         search: None,
     });
     app.agents = vec![agent("main")?, agent("sora")?];

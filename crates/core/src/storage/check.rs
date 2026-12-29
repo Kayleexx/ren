@@ -32,6 +32,7 @@ const APPROVED: &str = "SELECT t.command FROM runs r JOIN sessions s ON s.id = r
 #[derive(Debug)]
 pub(crate) struct Due {
     pub command: String,
+    pub also: Vec<(String, String)>,
     pub before: Option<Ran>,
     pub edits: Vec<Edited>,
     pub base: Overrides,
@@ -41,6 +42,7 @@ pub(crate) struct Due {
 }
 
 const SHOWN_OUTPUT: usize = 16 * 1024;
+const MAX_NAMED: u32 = 4;
 
 fn root_of(tx: &Tx<'_>, run: RunId) -> Result<RunId, StorageError> {
     let root: String = tx.query_row(
@@ -155,16 +157,57 @@ impl Database {
             ));
         }
         self.write(|tx| {
-            tx.execute(
-                "DELETE FROM test_commands WHERE workspace_id = ?1",
-                [workspace.to_string()],
-            )?;
-            if let Some(command) = command {
-                tx.execute(
-                    "INSERT INTO test_commands VALUES (?1, ?2)",
-                    params![workspace.to_string(), command],
-                )?;
+            let workspace = workspace.to_string();
+            match command.map(|command| (command, protocol::named_test(command))) {
+                None => {
+                    for table in ["test_commands", "test_named"] {
+                        tx.execute(
+                            &format!("DELETE FROM {table} WHERE workspace_id = ?1"),
+                            [&workspace],
+                        )?;
+                    }
+                }
+                Some((_, Some((name, "")))) => {
+                    tx.execute(
+                        "DELETE FROM test_named WHERE workspace_id = ?1 AND name = ?2",
+                        params![workspace, name],
+                    )?;
+                }
+                Some((_, Some((name, command)))) => {
+                    let (main, others): (bool, u32) = tx.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM test_commands WHERE workspace_id = ?1),
+                             (SELECT count(*) FROM test_named
+                                  WHERE workspace_id = ?1 AND name <> ?2)",
+                        params![workspace, name],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )?;
+                    let refused = |why| Err(StorageError::rejected(ErrorKind::InvalidInput, why));
+                    if !main {
+                        return refused("set the main test command first, then name more");
+                    }
+                    if others >= MAX_NAMED {
+                        return refused("at most 4 named test commands");
+                    }
+                    tx.execute(
+                        "INSERT INTO test_named VALUES (?1, ?2, ?3)
+                         ON CONFLICT (workspace_id, name) DO UPDATE SET command = ?3",
+                        params![workspace, name, command],
+                    )?;
+                }
+                Some((command, None)) => {
+                    tx.execute(
+                        "INSERT INTO test_commands VALUES (?1, ?2)
+                         ON CONFLICT (workspace_id) DO UPDATE SET command = ?2",
+                        params![workspace, command],
+                    )?;
+                }
             }
+            tx.execute(
+                "UPDATE drafts SET hash = '' WHERE state = 'open' AND session_id IN
+                     (SELECT s.id FROM sessions s JOIN agents a ON a.id = s.agent_id
+                      WHERE a.workspace_id = ?1)",
+                [&workspace],
+            )?;
             Ok(())
         })
     }
@@ -306,7 +349,17 @@ impl Database {
                 .filter(|(_, (first, last))| first == last)
                 .map(|(path, _)| path)
                 .collect();
+            let mut statement = tx.prepare_cached(
+                "SELECT n.name, n.command FROM runs r JOIN sessions s ON s.id = r.session_id
+                     JOIN agents a ON a.id = s.agent_id
+                     JOIN test_named n ON n.workspace_id = a.workspace_id
+                 WHERE r.id = ?1 ORDER BY n.name",
+            )?;
+            let also = statement
+                .query_map([&run], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<Result<_, _>>()?;
             Ok(Some(Due {
+                also,
                 undone,
                 command,
                 before: before.and_then(|json| serde_json::from_str(&json).ok()),

@@ -735,7 +735,8 @@ fn an_open_draft_from_the_main_branch_keeps_its_files_but_not_its_pass() -> Test
          INSERT INTO drafts (id, session_id, root, state) VALUES ('open', 's', '/w', 'open');
          INSERT INTO drafts (id, session_id, root, state) VALUES ('done', 's', '/w', 'applied');
          INSERT INTO draft_files (draft_id, path, base, content)
-             VALUES ('open', 'app.txt', x'6f6e65', x'4f4e45');",
+             VALUES ('open', 'app.txt', x'6f6e65', x'4f4e45');
+         INSERT INTO test_commands VALUES ('w', 'cargo test');",
     )?;
     drop(old);
 
@@ -758,5 +759,11 @@ fn an_open_draft_from_the_main_branch_keeps_its_files_but_not_its_pass() -> Test
     };
     assert_eq!(hash("open")?.as_deref(), Some(""));
     assert_eq!(hash("done")?, None);
+    let command: String = database.connection.query_row(
+        "SELECT command FROM test_commands WHERE workspace_id = 'w'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(command, "cargo test");
     Ok(())
 }
