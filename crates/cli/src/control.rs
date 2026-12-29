@@ -150,6 +150,14 @@ pub(crate) async fn inspect(context: &Context, run: String) -> Result<(), Client
         println!("  {:<16} {}", step.status, output::line(&step.label, 100));
     }
     println!("{}", output::clean(&report.run.ran_line()));
+    if report.run.ending() == Some(protocol::Ending::NotChecked) {
+        let why = match &report.run.check {
+            None => "no test check is set",
+            Some(check) if check.result == protocol::CheckResult::Passed => "not all of it",
+            Some(check) => &check.said,
+        };
+        println!("not checked: {}", output::line(why, 200));
+    }
     let id = report.run.id;
     let view = match report.run.draft {
         Some(_) => Some(reviewed(context, id).await?),

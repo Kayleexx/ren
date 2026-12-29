@@ -312,3 +312,29 @@ fn a_strict_check_fails_when_ren_cannot_tell() -> TestResult {
     assert_eq!(ren.code(&["check", "--strict"])?, Some(1));
     Ok(())
 }
+
+#[test]
+fn a_change_written_without_review_says_it_was_not_checked() -> TestResult {
+    let ren = Ren::new()?;
+    let script = ren.temp.path().join("script.json");
+    fs::write(
+        &script,
+        json!([
+            { "role": "tool",
+              "reply": { "response": { "content": "it works", "finish_reason": "stop" } } },
+            { "role": "user", "reply": { "response": { "finish_reason": "tool_calls",
+                "tool_calls": [{ "id": "c1", "name": "create_file",
+                    "arguments": { "path": "made.txt", "content": "hi\n" } }] } } }
+        ])
+        .to_string(),
+    )?;
+    let script = script.to_str().ok_or("path")?;
+    ren.ok(&["settings", "--script", script, "--no-verify"])?;
+    ren.ok(&["permissions", "main", "edit_files", "allow"])?;
+    ren.ok(&["run", "main", "make it"])?;
+    let work = ren.json(&["work", "--json"])?;
+    let run = work["runs"][0]["id"].as_str().ok_or("no run")?;
+    let told = ren.ok(&["inspect", run])?;
+    assert!(told.contains("not checked: no test check is set"), "{told}");
+    Ok(())
+}
