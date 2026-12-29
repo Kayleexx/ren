@@ -571,7 +571,7 @@ impl Setup {
                         }];
                     }
                     let next = if PROVIDERS[provider].endpoint.is_empty() {
-                        custom_form()
+                        custom_form(self.current.as_ref(), &self.recent)
                     } else if PROVIDERS[provider].name == PLAN {
                         plan_step(provider)
                     } else {
@@ -795,7 +795,7 @@ impl Setup {
                 );
             }
             Item::Download(model) => self.forward(Step::Offer(model)),
-            Item::Custom => self.forward(custom_form()),
+            Item::Custom => self.forward(custom_form(self.current.as_ref(), &self.recent)),
             Item::Remote(_) => {
                 self.error = Some(
                     "That model runs in a cloud, not here. Use Another address if you want it."
@@ -834,9 +834,29 @@ pub(super) fn names_a_variable(text: &str) -> bool {
         && (text.contains('_') || text.len() < 16)
 }
 
-fn custom_form() -> Step {
+fn custom_form(current: Option<&ModelSettings>, recent: &[ModelSettings]) -> Step {
+    let typed = current.into_iter().chain(recent).find_map(|model| {
+        let ModelSettings::OpenaiCompatible {
+            endpoint,
+            name,
+            server: ServerKind::Generic,
+            api_key_env,
+            ..
+        } = model
+        else {
+            return None;
+        };
+        let variable = api_key_env.as_ref().map(|v| v.as_str().to_owned());
+        super::picker::provider_of(model).is_none().then(|| {
+            [
+                String::from(endpoint.clone()),
+                name.as_str().to_owned(),
+                variable.unwrap_or_default(),
+            ]
+        })
+    });
     Step::Form {
-        values: Default::default(),
+        values: typed.unwrap_or_default(),
         field: 0,
     }
 }

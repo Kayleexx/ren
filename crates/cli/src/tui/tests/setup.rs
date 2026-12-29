@@ -892,3 +892,26 @@ fn first_run_offers_the_model_already_loaded_before_one_to_be_loaded() -> TestRe
     assert!(first.contains("loaded:9b is installed"), "{first}");
     Ok(())
 }
+
+#[test]
+fn an_address_typed_before_is_filled_in_again() -> TestResult {
+    let mut app = App::new(Start::Work(None), "/work".into());
+    let mut earlier = protocol::ModelSettings::openai(
+        protocol::ModelName::try_from("small-model".to_owned())?,
+        protocol::Endpoint::try_from("http://127.0.0.1:9999/v1".to_owned())?,
+        None,
+    );
+    if let protocol::ModelSettings::OpenaiCompatible { server, .. } = &mut earlier {
+        *server = ServerKind::Generic;
+    }
+    let setup = crate::tui::setup::Setup::change(None, vec![earlier]);
+    app.overlay = Some(Overlay::Setup(Box::new(setup)));
+    app.update(Msg::Discovered(Ok(found(Some("may be too large")))));
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::End);
+    press(&mut app, KeyCode::Enter);
+    let form = screen(&app, 90, 30)?;
+    assert!(form.contains("127.0.0.1:9999"), "{form}");
+    assert!(form.contains("small-model"), "{form}");
+    Ok(())
+}
