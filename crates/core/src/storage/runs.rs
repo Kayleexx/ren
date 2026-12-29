@@ -342,7 +342,7 @@ impl Database {
         )?;
         let mut rows = statement.query([agent.id.to_string()])?;
         let mut answered = self.connection.prepare_cached(
-            "SELECT tool_call_id, CASE WHEN content LIKE 'error: %' THEN substr(content, 8, 240) END
+            "SELECT tool_call_id, substr(content, 1, 248)
              FROM session_messages INDEXED BY session_messages_by_run
              WHERE run_id = ?1 AND seq > ?2 AND role = 'tool' AND superseded = 0
                  AND seq < coalesce(
@@ -365,7 +365,7 @@ impl Database {
             };
             calls.retain(|call| call.name != Tool::NoteDecision.name());
             let tools = calls.iter().map(crate::model::ToolCall::summary).collect();
-            let results: Vec<(String, Option<String>)> = if calls.is_empty() {
+            let results: Vec<(String, String)> = if calls.is_empty() {
                 Vec::new()
             } else {
                 let at = params![row.get::<_, String>(0)?, row.get::<_, i64>(6)?];
@@ -376,7 +376,7 @@ impl Database {
             let result = |at: usize| results.iter().find(|(id, _)| *id == calls[at].id);
             let failed = (0..calls.len())
                 .filter_map(|at| {
-                    let why = result(at)?.1.clone()?;
+                    let why = why_failed(&calls[at].name, &result(at)?.1)?;
                     Some(FailedCall { at, why })
                 })
                 .collect();
@@ -487,6 +487,16 @@ pub(super) fn truncate(text: &mut String, limit: usize) {
         text.truncate(text.floor_char_boundary(limit));
         text.push_str(" […]");
     }
+}
+
+fn why_failed(tool: &str, result: &str) -> Option<String> {
+    if let Some(why) = result.strip_prefix("error: ") {
+        return Some(why.to_owned());
+    }
+    let ended = ["exit status ", "stopped at a limit"];
+    let first = result.lines().next()?;
+    (tool == Tool::RunCommand.name() && ended.iter().any(|way| first.starts_with(way)))
+        .then(|| first.to_owned())
 }
 
 fn sent(mut calls: Vec<(i64, String, String, String, String)>) -> Vec<String> {

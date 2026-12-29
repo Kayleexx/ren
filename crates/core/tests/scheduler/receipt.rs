@@ -415,3 +415,26 @@ async fn two_files_a_command_leaves_are_named_together() -> TestResult {
     assert_eq!(items, ["a command left new files: one.tmp, two.tmp"]);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_command_that_exits_with_an_error_is_a_failed_step_in_the_chat() -> TestResult {
+    if !std::path::Path::new("/usr/bin/bwrap").exists()
+        && std::env::var_os("REN_SANDBOX_REQUIRED").is_none()
+    {
+        return Ok(());
+    }
+    let script = json!([
+        { "role": "tool", "reply": reply("it failed") },
+        { "role": "user", "reply": step("c1", "run_command", json!({ "command": "exit 3" })) }
+    ]);
+    let (_fixture, client) = started(script).await?;
+    done(&client, "try it").await?;
+    let messages = super::replies::said(&client).await?;
+    let failed: Vec<&str> = messages
+        .iter()
+        .flat_map(|message| &message.failed)
+        .map(|call| call.why.as_str())
+        .collect();
+    assert_eq!(failed, ["exit status 3"]);
+    Ok(())
+}
