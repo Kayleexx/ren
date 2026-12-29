@@ -353,6 +353,13 @@ fn a_local_model_that_cannot_keep_up_is_pointed_out_but_never_replaced() -> Test
     // Waiting on the user or another agent is not the model's fault.
     app.runs[0].waiting = Some("waiting for your permission".to_owned());
     assert!(app.struggling().is_none());
+    app.runs[0].waiting = None;
+    let reason = Some("running python3 -m pytest".to_owned());
+    app.update(Msg::Update(
+        app.runs[0].id,
+        protocol::Update::Waiting { reason },
+    ));
+    assert!(app.struggling().is_none());
     Ok(())
 }
 
