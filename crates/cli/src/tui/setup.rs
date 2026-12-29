@@ -264,10 +264,15 @@ impl Setup {
     }
 
     pub(super) fn quickest(&self) -> Option<&LocalChoice> {
-        self.items.iter().find_map(|item| match item {
-            Item::Installed(choice) if choice.recommended => Some(choice),
-            _ => None,
-        })
+        let installed = || {
+            self.items.iter().filter_map(|item| match item {
+                Item::Installed(choice) => Some(choice),
+                _ => None,
+            })
+        };
+        installed()
+            .find(|c| c.loaded && c.tools == Some(true) && c.warning.is_none())
+            .or_else(|| installed().find(|c| c.recommended))
     }
 
     pub(super) fn discovered(&mut self, found: Discovery) {

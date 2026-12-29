@@ -874,3 +874,21 @@ fn the_model_list_uses_the_key_variable_already_in_use() {
         "{effect:?}"
     );
 }
+
+#[test]
+fn first_run_offers_the_model_already_loaded_before_one_to_be_loaded() -> TestResult {
+    let mut found = found(None);
+    let mut other = found.servers[0].clone();
+    other.server = ServerKind::LmStudio;
+    other.endpoint = "http://127.0.0.1:1234/v1".into();
+    other.models[0].name = "loaded:9b".into();
+    other.models[0].loaded = true;
+    other.models[0].recommended = false;
+    found.servers.push(other);
+    let mut app = App::new(Start::Work(None), "/work".into());
+    app.onboard();
+    app.update(Msg::Discovered(Ok(found)));
+    let first = screen(&app, 90, 30)?;
+    assert!(first.contains("loaded:9b is installed"), "{first}");
+    Ok(())
+}
