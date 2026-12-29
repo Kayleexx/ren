@@ -199,6 +199,7 @@ impl Database {
              SELECT o.tool, o.status, o.created_at, o.rowid, o.arguments_json,
                     CASE WHEN o.status = 'failed' THEN json_extract(o.outcome_json, '$') END
              FROM tool_operations o JOIN tasks t ON t.id = o.task_id WHERE t.run_id = ?1
+                 AND o.tool != 'note_decision'
              ORDER BY at, row LIMIT 200",
         )?;
         let steps = statement
