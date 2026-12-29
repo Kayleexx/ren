@@ -1,5 +1,5 @@
 use super::{
-    Database, Execution, StorageError, Tx,
+    Database, Execution, StorageError, Tx, draft,
     edits::ABOVE,
     execution::{accept_response, owned},
     parse_id,
@@ -289,6 +289,9 @@ impl Database {
             let Some(written) = written.filter(|at| checked.is_none_or(|was| *at > was)) else {
                 return Ok(None);
             };
+            if let Some(held) = draft::open_of(tx, execution.run)? {
+                draft::shown(tx, execution.run, &held)?;
+            }
             let before: Option<String> = tx
                 .query_row(
                     &format!(

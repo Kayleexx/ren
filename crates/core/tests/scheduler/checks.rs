@@ -299,3 +299,27 @@ async fn a_continued_task_still_offers_what_the_stopped_one_left_unapplied() -> 
     assert_eq!(project.text("app.txt")?, "bad\n");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_follow_up_whose_tests_ran_on_unapplied_changes_says_they_are_unapplied() -> TestResult {
+    let script = json!([
+        { "role": "tool", "contains": "changed ", "reply": reply("tidied") },
+        { "role": "tool", "contains": "bad", "reply": change("e1", "app.txt", "bad", "good") },
+        { "role": "user", "contains": "make it good", "reply": read("app.txt") },
+        { "reply": reply("it reads good now") }
+    ]);
+    let project = Project::new("bad\n", Some(APPROVED), script).await?;
+    project
+        .client
+        .permit("main", "edit_files", Permission::Ask)
+        .await?;
+    let first = project.done().await?;
+    if checked(&first)?.is_none() {
+        return Ok(());
+    }
+    let run = project.client.submit("main", "what does it read?").await?;
+    let report = project.client.finished(run).await?;
+    assert!(report.run.check.is_some(), "{report:?}");
+    assert_eq!(report.run.draft, Some(DraftState::Open), "{report:?}");
+    Ok(())
+}
