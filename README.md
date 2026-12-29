@@ -230,6 +230,15 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
+Longer checks, run by hand after `cargo build --release`, each with `python3 scripts/<name> target/release`:
+
+- `bench.py`: CPU, memory and screen output while idle and while helpers work.
+- `chaos.py`: kills `rend` at each step of a goal and checks nothing is lost or repeated.
+- `continuity.py`: what a task still knows after a long run, a stop, a restart or a changed file.
+- `toolbench.py`: how long tool calls take as tasks and history grow.
+- `toolcalls.py` (add `--model NAME`): whether a real Ollama model uses the tools correctly.
+- `power.py` (no folder argument): cuts a virtual machine's power mid-write and checks the database; needs QEMU.
+
 `ren` is the screen and commands; it talks over a socket to `rend`, which does the work and stores it in `ren.db`.
 
 | Crate | What it holds |
