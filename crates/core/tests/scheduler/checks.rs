@@ -301,7 +301,7 @@ async fn a_continued_task_still_offers_what_the_stopped_one_left_unapplied() -> 
 }
 
 #[tokio::test]
-async fn a_follow_up_whose_tests_ran_on_unapplied_changes_says_they_are_unapplied() -> TestResult {
+async fn a_follow_up_that_changes_nothing_is_not_said_to_pass_earlier_changes() -> TestResult {
     let script = json!([
         { "role": "tool", "contains": "changed ", "reply": reply("tidied") },
         { "role": "tool", "contains": "bad", "reply": change("e1", "app.txt", "bad", "good") },
@@ -319,8 +319,7 @@ async fn a_follow_up_whose_tests_ran_on_unapplied_changes_says_they_are_unapplie
     }
     let run = project.client.submit("main", "what does it read?").await?;
     let report = project.client.finished(run).await?;
-    assert!(report.run.check.is_some(), "{report:?}");
-    assert_eq!(report.run.draft, Some(DraftState::Open), "{report:?}");
+    assert!(report.run.check.is_none(), "{report:?}");
     Ok(())
 }
 

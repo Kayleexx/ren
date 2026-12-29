@@ -1,5 +1,5 @@
 use super::{
-    Database, Execution, StorageError, Tx, draft,
+    Database, Execution, StorageError, Tx,
     edits::ABOVE,
     execution::{accept_response, owned},
     parse_id,
@@ -286,12 +286,18 @@ impl Database {
                 params![run, command, root],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )?;
-            let Some(written) = written.filter(|at| checked.is_none_or(|was| *at > was)) else {
+            let changed: bool = tx.query_row(
+                &format!(
+                    "{MINE} SELECT EXISTS (SELECT 1 FROM edits
+                         WHERE state = 'written' AND run_id IN mine)"
+                ),
+                [&run],
+                |row| row.get(0),
+            )?;
+            let due = |at: &i64| changed && checked.is_none_or(|was| *at > was);
+            let Some(written) = written.filter(due) else {
                 return Ok(None);
             };
-            if let Some(held) = draft::open_of(tx, execution.run)? {
-                draft::shown(tx, execution.run, &held)?;
-            }
             let before: Option<String> = tx
                 .query_row(
                     &format!(
