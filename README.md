@@ -110,7 +110,7 @@ The task ends as **Finished** (passed), **Not working yet**, or **Finished, not 
 
 ### Commands
 
-Agents can run commands, such as a build or a code generator, on your project plus the task's changes so far. What they change joins the review. Each command starts fresh, so ignored files such as build output do not last.
+Agents can run commands, such as a build or a code generator, on your project plus the task's changes so far. What they change joins the review. Each command starts fresh, so ignored files and build folders such as `dist/` do not last.
 
 There is no network unless the agent asks to download packages. Ren asks you first, and then only PyPI, npm and crates.io can be reached. While the question waits, the agent carries on with what does not need the answer. **Run commands** and **Download packages** in `/permissions` change this.
 

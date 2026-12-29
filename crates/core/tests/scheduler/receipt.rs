@@ -292,7 +292,8 @@ async fn files_a_command_leaves_are_flagged_and_caches_are_not() -> TestResult {
     }
     let command = |id: &str, line: &str| step(id, "run_command", json!({ "command": line }));
     let messy = "mkdir -p .pytest_cache __pycache__ && echo a > .pytest_cache/b \
-                 && echo c > __pycache__/d.pyc && echo junk > left.tmp";
+                 && echo c > __pycache__/d.pyc && echo junk > left.tmp \
+                 && mkdir dist && echo r > dist/rates.json";
     let file = json!({ "path": "mine.txt", "content": "made on purpose\n" });
     let script = json!([
         { "role": "tool", "contains": "created mine.txt", "reply": reply("done") },
@@ -310,7 +311,13 @@ async fn files_a_command_leaves_are_flagged_and_caches_are_not() -> TestResult {
         .collect();
     assert_eq!(
         items,
-        [("a command left a new file: left.tmp", Some(Mark::Risk))]
+        [
+            ("a command left a new file: left.tmp", Some(Mark::Risk)),
+            (
+                "a command made files that were not kept: dist/ (build output)",
+                Some(Mark::Risk)
+            )
+        ]
     );
     assert_eq!(found.proofs, [], "both ran before the last change");
     assert_eq!(found.older, 2);

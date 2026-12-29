@@ -192,6 +192,8 @@ fn reported(
             Ok(Took::Kept(file)) if apart => taking.clashed.push(*file),
             Ok(Took::Kept(file)) => taking.files.push(*file),
             Ok(Took::Same | Took::Ignored) => {}
+            Ok(Took::Built(folder)) if !left.contains(&folder) => left.push(folder),
+            Ok(Took::Built(_)) => {}
             Err(reason) => left.push(format!("{} ({reason})", made.path)),
         }
     }

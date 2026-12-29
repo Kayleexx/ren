@@ -22,6 +22,7 @@ pub(crate) enum Took {
     Kept(Box<Taken>),
     Same,
     Ignored,
+    Built(String),
 }
 
 impl Sandbox {
@@ -59,8 +60,10 @@ impl Sandbox {
         if cache || self.is_ignored(Path::new(path)) {
             return Ok(Took::Ignored);
         }
-        if parts.any(|part| GENERATED.contains(&part)) && self.disk(path).ok().flatten().is_none() {
-            return Ok(Took::Ignored);
+        if let Some(folder) = parts.find(|part| GENERATED.contains(part))
+            && self.disk(path).ok().flatten().is_none()
+        {
+            return Ok(Took::Built(format!("{folder}/ (build output)")));
         }
         let (relative, shown) = self.target(path)?;
         let found = match self.disk(path)? {
