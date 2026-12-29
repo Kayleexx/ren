@@ -89,7 +89,7 @@ If you changed the same file meanwhile, both changes are kept when they are on d
 In `/permissions`, **Edit files** has three settings for each agent:
 
 - **ask me** (the default): you review everything.
-- **without asking**: changes are written into your project when the task ends, without a review. The whole task still waits for you instead if it deletes or moves a file, makes a risky change (build files, settings, scripts, secrets, very large changes), has read web pages (in this task or in an earlier turn still in view), met a change of yours or of another agent, or had a helper fail with no passing test. With no test command, the result says it was not checked.
+- **without asking**: changes are written into your project when the task ends, without a review. The whole task still waits for you instead if it deletes or moves a file, makes a risky change (build files, settings files, scripts, new text that looks like a secret, very large changes; a line that already holds a key is never edited), has read web pages (in this task or in an earlier turn still in view), met a change of yours or of another agent, or had a helper fail with no passing test. With no test command, the result says it was not checked.
 - **never**: the agent changes no files.
 
 `ren permissions` calls these `ask`, `allow` and `deny`.
