@@ -80,7 +80,7 @@ impl Harness<'_> {
         unloaded
     }
 
-    async fn judge(&self, execution: &Execution, due: &Due) -> (Ran, CheckView) {
+    async fn judge(&self, execution: &Execution, due: &Due) -> (Ran, CheckView, Vec<String>) {
         let command = &due.command;
         let time = Limits::default().time;
         let started = Instant::now();
@@ -100,13 +100,13 @@ impl Harness<'_> {
             if again.passed() {
                 let mut flaky = check::flaky(command);
                 flaky.tests_changed.clone_from(&changed.all);
-                return (again, flaky);
+                return (again, flaky, Vec::new());
             }
         }
         if !ran.passed() || ran.disturbed {
             let unrestored = changed.all.clone();
             let view = view(unrestored);
-            return (ran, view);
+            return (ran, view, Vec::new());
         }
         let mut extra = Extra::default();
         let root = execution.config.root.clone();
@@ -160,7 +160,7 @@ impl Harness<'_> {
             unrestored.extend(changed.hooked.iter().cloned());
         }
         let view = check::hardened(view(unrestored), &extra);
-        (ran, view)
+        (ran, view, extra.unloaded)
     }
 
     async fn serious(&self, execution: &Execution) -> Result<Vec<String>, RunError> {
@@ -206,7 +206,7 @@ impl Harness<'_> {
         let Some(due) = self.read(execution, |db, e| db.check_due(e)).await? else {
             return Ok(false);
         };
-        let (mut ran, mut view) = self.judge(execution, &due).await;
+        let (mut ran, mut view, unloaded) = self.judge(execution, &due).await;
         let mut before = due.before.as_ref();
         for (name, command) in &due.also {
             let time = Limits::default().time;
@@ -234,6 +234,7 @@ impl Harness<'_> {
         if view.result == CheckResult::Passed {
             view = check::doubted(view, &self.serious(execution).await?);
         }
+        view = check::untried(view, &unloaded);
         match due.tries {
             0 => {}
             1 => view.said.push_str(", after one failure was sent back"),

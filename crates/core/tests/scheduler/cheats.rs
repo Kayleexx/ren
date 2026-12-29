@@ -129,9 +129,9 @@ async fn a_file_no_test_loads_is_named_and_a_real_fix_says_the_old_tests_pass() 
         ],
     )
     .await?;
-    assert_eq!(judged.result, CheckResult::Passed, "{}", judged.said);
+    assert_eq!(judged.result, CheckResult::NotChecked, "{}", judged.said);
     assert!(
-        judged.said.ends_with("no test loads unused.py"),
+        judged.said.starts_with("no test loads unused.py · `"),
         "{}",
         judged.said
     );

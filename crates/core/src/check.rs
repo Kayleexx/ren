@@ -12,7 +12,8 @@ use command::lay;
 pub(crate) use command::{Commanded, command};
 pub(crate) use tamper::{PROBES, breaking, canaries, caught, framework};
 pub(crate) use verdict::{
-    Edited, Extra, Old, classify, doubted, feedback, flaky, hardened, retries, test_file, verdict,
+    Edited, Extra, Old, classify, doubted, feedback, flaky, hardened, retries, test_file, untried,
+    verdict,
 };
 
 use crate::{

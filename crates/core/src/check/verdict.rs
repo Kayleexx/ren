@@ -191,9 +191,13 @@ pub(crate) fn hardened(mut view: CheckView, extra: &Extra) -> CheckView {
         );
         view.said.push_str(&text);
     }
-    if !extra.unloaded.is_empty() {
-        let text = format!(" · no test loads {}", listed(&extra.unloaded));
-        view.said.push_str(&text);
+    view
+}
+
+pub(crate) fn untried(mut view: CheckView, unloaded: &[String]) -> CheckView {
+    if view.result == CheckResult::Passed && !unloaded.is_empty() {
+        view.result = CheckResult::NotChecked;
+        view.said = format!("no test loads {} · {}", listed(unloaded), view.said);
     }
     view
 }

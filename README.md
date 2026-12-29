@@ -104,7 +104,7 @@ In `/settings`, choose **test check** and type the command that tests this proje
 
 To require more, type `lint: ruff check .` in the same place (up to four more; `lint:` removes it). All must pass. Only the first one is checked against tampering.
 
-Ren then runs it before the first change and again when the agent says it is done. If something newly fails, the agent gets the output and may try again, at most twice. A pass is then checked: your old tests run on the new code, a test that must fail is added to see that it is noticed (Python, Jest, Go and Rust), and a few changed files are broken on purpose to find ones no test loads.
+Ren then runs it before the first change and again when the agent says it is done. If something newly fails, the agent gets the output and may try again, at most twice. A pass is then checked: your old tests run on the new code, a test that must fail is added to see that it is noticed (Python, Jest, Go and Rust), and a few changed files are broken on purpose to find ones no test loads; if there is one, the result is **not checked**.
 
 The task ends as **Finished** (passed), **Not working yet**, or **Finished, not checked**, with the reason.
 
