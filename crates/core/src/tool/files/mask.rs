@@ -57,7 +57,7 @@ fn compiled(rules: &[(&str, Check)]) -> Vec<(Regex, Check)> {
 static HINT: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?-u)AKIA|ASIA|ABIA|ACCA|A3T|gh[pousr]_|github_pat_|glpat-|xox|sk-|sk_|rk_|AIza|eyJ|://",
-        r"|whsec_|(?i:key|secret|token|passw|passphrase|pwd|credential|bearer|basic)"
+        r"|whsec_|(?i:key|secret|token|passw|passphrase|_pass|pwd|credential|bearer|basic)"
     ))
     .ok()
 });
@@ -106,7 +106,7 @@ static RULES: LazyLock<Vec<(Regex, Check)>> = LazyLock::new(|| {
             Check::Always,
         ),
         (
-            r#"(?-u)(?m)^[ \t]*(?:export[ \t]+)?(?P<name>[A-Z0-9_]*(?:API_?KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY|CREDENTIALS?)[A-Z0-9_]*)[ \t]*=[ \t]*["']?(?P<value>[^ \t\r\n"'#$<{(\[*][^ \t\r\n"'#]{3,})"#,
+            r#"(?-u)(?m)^[ \t]*(?:export[ \t]+)?(?P<name>[A-Z0-9_]*(?:(?:API_?KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY|CREDENTIALS?)[A-Z0-9_]*|_PASS))[ \t]*=[ \t]*["']?(?P<value>[^ \t\r\n"'#$<{(\[*][^ \t\r\n"'#]{3,})"#,
             Check::Assigned,
         ),
         (
@@ -359,6 +359,8 @@ mod tests {
             "password: config.password",
             "password: optional",
             "Token::CloseCurlyBracket",
+            "BYPASS = disabled_for_now",
+            "TESTS_PASSED = everything",
         ] {
             assert_eq!(shown(text), text);
         }
@@ -378,6 +380,10 @@ mod tests {
             ),
             ("url postgres://app:s3cr3tpw@db/x", "s3cr3tpw"),
             ("DB_PASSWORD=hunter2", "hunter2"),
+            (
+                r#"SMTP_PASS = "Tr0ub4dor-fake-smtp""#,
+                "Tr0ub4dor-fake-smtp",
+            ),
             ("export API_KEY='abcd-efgh-1234'", "abcd-efgh-1234"),
             (
                 r#"{"client_secret": "9fA2kQ7xLm4Zp1Rt"}"#,
