@@ -10,7 +10,7 @@ Ren is written in Rust and runs on Linux. It is early software: useful today, an
 
 - **Keeps working.** A small background program, `rend`, does the work. Close the window and it carries on. If `rend` stops, open Ren again and unfinished tasks resume.
 - **Lets you review changes first.** Agents work on a draft. You see one review at the end, apply it or discard it, and can undo it.
-- **Runs several agents on one task.** They share one budget and one draft, and you review the combined result. Close to the limit, they stop using tools and answer with what they have; the answer says it was cut short, and `continue` carries on.
+- **Runs several agents on one task.** They share one budget, each helper works on its own copy, and you review the combined result. Close to the limit, they stop using tools and answer with what they have; the answer says it was cut short, and `continue` carries on.
 - **Runs commands and your tests in a locked box,** with no network.
 - **Remembers** facts, methods and past tasks, each with where it came from.
 - **Tells you when an answer stops being true,** because a file or page it relied on changed.
@@ -63,7 +63,9 @@ Letters you type are always text. Shortcuts use `alt`, and the bottom of each sc
 
 Type `/goal` and what you want. A card shows the budget; pick a size and press `enter`. The task page shows what must be true, who is helping and how much is used. There you can pause (`alt+p`), double the budget (`alt+r`), change the goal (`alt+e`) or stop it (`alt+s`). A goal's changes wait for your review, unless you press `alt+w` on the card to have them written when it finishes.
 
-**A goal started from that card writes its changes by itself** when it finishes with nothing on its list left undone, and its test check passes or none is set. Deletes, moves, risky files such as settings and scripts, and more than 20 files still wait for you. A goal started with `ren run --goal` leaves its changes for you to apply.
+Each item on the list says how far it can be trusted: **Checked** (you pressed `t`, "my test checks this part", and every test command passed), **Has a source** (Ren found what the agent cited) or **Model says so**. The agent can add items but cannot drop or reword one; you can.
+
+**A goal started from that card writes its changes by itself** only when a test command is set, it passes, and every item is **Checked**. Otherwise it waits for you, as do deletes, moves, risky files such as settings and scripts, and more than 20 files. A goal started with `ren run --goal` leaves its changes for you to apply.
 
 It stops and asks you when it is done, out of budget or time, waiting for permission, or stuck. A budget counts tokens read and written, not money.
 
@@ -78,9 +80,11 @@ Unless you allow it (below, or `alt+w` on a goal card), a task does not write in
 
 Nothing is chosen for you. `←` `→` picks, `enter` confirms, `esc` decides later.
 
+A task that stopped part way offers **Apply unfinished** instead (`ren apply <id> --partial`). A test pass belongs to the exact changes it ran on: if they or your test commands change, it reads **Not checked**.
+
 If you changed the same file meanwhile, both changes are kept when they are on different lines, and the tests run again on the result. If you both changed the same line, pick **Let the agent redo it** or **Keep mine**. If you change a file after opening the review, Ren asks you to look again. If another program has a file open for writing, nothing is written; close it and apply again.
 
-**Helpers** work in the same draft, without separate copies of your project. An agent that edits something another changed since it read it is told so and reads it again. The review says when one agent replaced or deleted what another wrote, or when a helper did not finish. **never** for editing files, running commands or downloading packages also binds the helpers that agent asks.
+**Helpers** each work on their own copy of the changes, merged line by line as they go. Where two changed the same lines, the later change is not applied: the agent is told to redo it, and the review lists what is still left out. The review also says when a helper did not finish. **never** for editing files, running commands or downloading packages also binds the helpers that agent asks.
 
 In `/permissions`, **Edit files** has three settings for each agent:
 
@@ -98,6 +102,8 @@ Ren never edits files outside the project, inside `.git`, or that it recognises 
 
 In `/settings`, choose **test check** and type the command that tests this project, such as `python3 -m unittest` or `cargo test`. It is off until you do.
 
+To require more, type `lint: ruff check .` in the same place (up to four more; `lint:` removes it). All must pass. Only the first one is checked against tampering.
+
 Ren then runs it before the first change and again when the agent says it is done. If something newly fails, the agent gets the output and may try again, at most twice. A pass is then checked: your old tests run on the new code, a test that must fail is added to see that it is noticed (Python, Jest, Go and Rust), and a few changed files are broken on purpose to find ones no test loads.
 
 The task ends as **Finished** (passed), **Not working yet**, or **Finished, not checked**, with the reason.
@@ -107,6 +113,8 @@ The task ends as **Finished** (passed), **Not working yet**, or **Finished, not 
 Agents can run commands, such as a build or a code generator, on your project plus the task's changes so far. What they change joins the review. Each command starts fresh, so ignored files such as build output do not last.
 
 There is no network unless the agent asks to download packages. Ren asks you first, and then only PyPI, npm and crates.io can be reached. **Run commands** and **Download packages** in `/permissions` change this.
+
+If you save a file while a command is changing it, both changes are kept when they are on different lines; otherwise your file stays and the command's change is listed in the review.
 
 **The box** used for tests and commands has no network and no home folder, and keeps nothing you did not review. It can use programs installed for the whole computer, and Rust from your home folder; tools installed only with `nvm` or `pyenv` are not there. Password and key files such as `.env` read as empty. It stops after 10 minutes, or when less than 2 GB of disk is free; until then a command may use most of your free space, which is given back when it ends. It limits processes, any one file to 4 GB, and (when systemd allows) memory.
 
@@ -163,6 +171,8 @@ ren shutdown                                  # stop the background program
 
 - Agents read inside the folder you started in. For anything outside it they ask first, unless you typed its path. Hidden folders, and folders that hold your home folder, are never opened.
 - A web address you typed or a search returned is opened. Any other address is asked about first. Addresses on your computer or private network are refused.
+- Once a chat has read a web page, downloaded a package or seen a masked secret, every web search and package download asks you, even if you allowed it before. BYPASS does not answer these. So after one download in a chat, the next one asks again.
+- Commands and tests cannot reach Ren's background program or its data.
 - A search or address is not sent if it holds what looks like a secret, or a long piece copied from a file.
 - Hidden files, key files and files named for secrets are never read, and Ren masks keys and passwords it sees in other files and in what tests and commands print. It goes by how they look, so **it will miss some**. Keep real secrets out of the folder if it matters.
 - With a local model and web search off, nothing leaves your machine except pages you ask for or approve.
@@ -182,7 +192,7 @@ A new version may upgrade the database, and older versions then refuse to open i
 - A pass means your command succeeded, not that the change is right. Code written to fake a result can fool it. Read the change.
 - ✓ means the agent answered, not that the answer is correct. Ren does not check facts.
 - Without a test command, nothing checks that a change works.
-- A renamed test counts as a new one.
+- When failures are compared before and after, a renamed test counts as a new one.
 
 **What can slip through**
 
@@ -191,15 +201,15 @@ A new version may upgrade the database, and older versions then refuse to open i
 - A web page can mislead a model.
 - A program already running as you can talk to `rend` directly.
 - A rule is an instruction the model can ignore. Use permissions for what must not happen.
+- The ask-first rule above does not follow your notes into a new chat, and a secret Ren does not recognise does not start it. What an agent reads still goes to your model provider.
+- A website you said yes to receives whatever the agent puts in its addresses for the rest of that task. Claude Code and Codex run their own tools, which Ren does not gate.
 
 **Agents and commands**
 
-- Helpers go two levels deep and can see each other's half-finished work.
-- A stopped task keeps what it had prepared. Look before you apply it.
-- A command's change to a file that is saved after the task started is dropped, so your edit stays. The agent is told to read the file and use its edit tool.
-- A command's changes over 10 MB per file, 200 MB or 20,000 files are not kept, and it cannot make your files runnable.
-- A review over 2,000 files or 500 MB can only be looked at or discarded.
-- One test command per project. Package downloads are tested against a stand-in, not the real registries.
+- Helpers go two levels deep. They merge line by line, so two changes that fit together as text can still break each other; the tests are what catch that.
+- A task's unapplied changes may take 500 MiB, and one command may change up to 100,000 files and folders. What does not fit is listed. A command cannot make your files runnable.
+- A diff over 1 MiB is shown in part, and lines are not compared when a file's old and new text pass 16 MiB together. Very large drafts are held in memory while you review and apply them.
+- Downloads from PyPI, npm and crates.io were tried by hand once, not in the automated tests. The box has no `uv`, and `pip` only in a virtual environment the command makes.
 
 **Other**
 
