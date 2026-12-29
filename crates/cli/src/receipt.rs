@@ -74,7 +74,6 @@ fn counted(n: usize, one: &str, many: &str) -> String {
     }
 }
 
-/// Proofs, the ones about the changes under review first.
 pub(crate) fn proofs(view: &DraftView) -> Vec<(&ProofView, Vec<String>)> {
     let mut ordered: Vec<&ProofView> = view.receipt.proofs.iter().collect();
     ordered.sort_by_key(|proof| (!tests(view, proof), !holds(view, proof), !proof.current));
@@ -189,7 +188,6 @@ fn heading(title: &str, markdown: bool) -> String {
     }
 }
 
-/// The sections as text or Markdown. Your own words are left out unless asked for.
 pub(crate) fn text(view: &DraftView, quotes: bool, markdown: bool) -> String {
     let mut text = String::new();
     if view.partial {

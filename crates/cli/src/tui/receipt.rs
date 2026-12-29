@@ -8,7 +8,6 @@ use ratatui::{
 
 const LABEL: usize = 16;
 
-/// What Ren flagged, in the order it is shown.
 pub(super) fn pickable(view: &DraftView) -> Vec<usize> {
     let items = &view.receipt.items;
     (0..items.len())
@@ -51,7 +50,6 @@ fn row(theme: &Theme, item: &ReceiptItem, picked: bool, width: usize) -> Vec<Lin
         .collect()
 }
 
-/// Lines the sections take in full and shortened.
 pub(super) fn heights(
     theme: &Theme,
     view: &DraftView,
@@ -62,7 +60,6 @@ pub(super) fn heights(
     (taken(false), taken(true))
 }
 
-/// The sections under the changed files. `room` is how many lines they may take.
 pub(super) fn sections(
     theme: &Theme,
     view: &DraftView,
@@ -164,7 +161,6 @@ fn build(
     lines
 }
 
-/// The picked item or everything Ren saw, then the model's own notes.
 pub(super) fn details(
     theme: &Theme,
     view: &DraftView,

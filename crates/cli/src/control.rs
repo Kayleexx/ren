@@ -22,7 +22,6 @@ async fn reviewed(context: &Context, run: RunId) -> Result<DraftView, ClientErro
     Ok(*expect_reply!(reply, Draft)?)
 }
 
-/// The receipt as Markdown, with no path that names your folders.
 pub(crate) async fn exported(
     context: &Context,
     run: String,

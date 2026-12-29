@@ -1,5 +1,4 @@
-//! IPC framing: newline-terminated JSON envelopes. A connection carries one request; only `Follow`
-//! answers it with more than one response. A response too large for one frame is sent as parts.
+//! IPC framing: newline-terminated JSON envelopes. A connection carries one request.
 
 use crate::{ErrorBody, Request, RequestId, Response};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
