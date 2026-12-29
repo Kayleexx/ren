@@ -225,6 +225,7 @@ fn report_to_parent(
         )?;
         return finish(tx, parent, RunState::Completed, Some(&report), None);
     }
+    let output = super::origin::report(tx, run)? + &output;
     answer_call(tx, parent, &session, &operation, &call, succeeded, &output)?;
     unblock(tx, parent)
 }

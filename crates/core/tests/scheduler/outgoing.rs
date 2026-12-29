@@ -172,3 +172,36 @@ async fn a_page_read_earlier_still_makes_a_later_change_ask_and_say_which() -> T
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_handoff_and_its_report_say_that_the_web_was_read() -> TestResult {
+    let (base, _) = engine()?;
+    let calls = |name: &str, arguments: serde_json::Value| {
+        json!({ "response": { "finish_reason": "tool_calls",
+            "tool_calls": [{ "id": "c1", "name": name, "arguments": arguments }] } })
+    };
+    let task = json!({ "agent": "sora", "task": "summarise what you were given" });
+    let search = json!({ "query": "harbour depot opening hours" });
+    let script = json!([
+        { "role": "user", "contains": "@main had read web pages", "reply": reply("noted") },
+        { "role": "user", "contains": "look into", "reply": calls("web_search", search) },
+        { "role": "tool", "contains": "the agent reporting had read web pages",
+          "reply": reply("labelled both ways") },
+        { "role": "tool", "seen": "look into", "reply": calls("delegate", task) },
+        { "reply": reply("unlabelled") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    client.agent("sora").await?;
+    client.permit("main", "delegate", Permission::Allow).await?;
+    let service = Some(base);
+    client.call(Request::SetWebSearch { service }).await?;
+    let run = client.submit("main", "look into the depot").await?;
+    let report = client.finished(run).await?;
+    assert_eq!(
+        report.run.result.as_deref(),
+        Some("labelled both ways"),
+        "{report:?}"
+    );
+    Ok(())
+}

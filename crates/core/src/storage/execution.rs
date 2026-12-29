@@ -629,6 +629,7 @@ pub(super) fn begin(
          AND json_extract(body_json, '$.run_requested') = ?2",
         params![agent, run.to_string(), tx.now().0],
     )?;
+    let input = super::origin::handoff(tx, run, &input)?;
     append(tx, session, run, &Message::new(Role::User, input), None)?;
     tx.event(EventKind::RunStarted { run })?;
     Ok(())

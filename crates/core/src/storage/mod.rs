@@ -33,6 +33,7 @@ mod memory;
 mod migrate;
 mod notice;
 mod objective;
+mod origin;
 mod permit;
 mod policy;
 mod progress;

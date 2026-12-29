@@ -4,7 +4,7 @@
 mod calc;
 pub(crate) mod evidence;
 mod files;
-pub(crate) use files::{GENERATED, Overrides, hidden, holds_secrets};
+pub(crate) use files::{GENERATED, MASKED, Overrides, hidden, holds_secrets};
 
 pub(crate) use files::{
     Allowed, CHANGED, CHANGED_SINCE, MAX_REFERENCES, MISSING, OPEN, Place, Standing, Taken, Took,

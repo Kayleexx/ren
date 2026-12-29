@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 
 pub(super) const BEFORE: usize = 16 * 1024;
 pub(super) const AFTER: usize = 4 * 1024;
-pub(super) const NOTE: &str =
+pub(crate) const NOTE: &str =
     "[some values that look like credentials are shown as *; others may not be]";
 
 const NOT_A_SECRET_NAME: [&str; 12] = [

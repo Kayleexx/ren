@@ -150,6 +150,7 @@ pub(in crate::storage) fn deliver(tx: &Tx<'_>, execution: &Execution) -> Result<
             "completed" => format!("Report from @{agent} (cite it as {call}):\n{text}"),
             _ => format!("@{agent} did not finish the work assigned in {call}: {text}"),
         };
+        let body = crate::storage::origin::report(tx, parse_id(child.clone())?)? + &body;
         append(
             tx,
             execution.session,
@@ -382,6 +383,7 @@ impl Database {
                 "Report from @{name}, reused: it already did this for this objective and nothing \
                  it relied on has changed (cite it as {call}):\n{result}"
             );
+            let output = crate::storage::origin::report(tx, child)? + &output;
             let session = execution.session.to_string();
             crate::storage::finish::answer_call(tx, execution.run, &session, &operation.to_string(), call, true, &output)?;
             Ok(true)
