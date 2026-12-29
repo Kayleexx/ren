@@ -122,7 +122,7 @@ Commands need bubblewrap 0.11 or newer. Tests also work on older versions, on a 
 
 ### Keep an answer honest
 
-Under a finished answer that read a file, choose **Tell me if this changes**. Finished goals are kept by themselves. Ren watches what the answer read and says:
+Under a finished answer that read a file, choose **Tell me if this changes**. Finished goals are kept by themselves, once their changes are in your files. Ren watches what the answer read and says:
 
 - **quotes unchanged**: the lines it quoted are still there. This does not prove the answer right.
 - **no longer true**: a quoted line is gone.
