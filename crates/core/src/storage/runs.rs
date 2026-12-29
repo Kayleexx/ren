@@ -4,7 +4,7 @@ use super::{
     Database, StorageError, Tx, execution::pin_config, finish::finish, freshness::age_reports,
     parse_id,
 };
-use crate::guard;
+use crate::{guard, tool::Tool};
 use protocol::{
     AgentId, AgentName, AgentView, CheckResult, CheckView, ErrorKind, EventKind, FailedCall,
     MessageId, MessageView, ReportView, RequestId, Role, RunId, RunView, SessionId, TaskId,
@@ -359,10 +359,11 @@ impl Database {
             let mut content: String = row.get(3)?;
             let calls: Option<String> = row.get(4)?;
             truncate(&mut content, MESSAGE_BYTES);
-            let calls: Vec<crate::model::ToolCall> = match calls {
+            let mut calls: Vec<crate::model::ToolCall> = match calls {
                 Some(json) => serde_json::from_str(&json)?,
                 None => Vec::new(),
             };
+            calls.retain(|call| call.name != Tool::NoteDecision.name());
             let tools = calls.iter().map(crate::model::ToolCall::summary).collect();
             let results: Vec<(String, Option<String>)> = if calls.is_empty() {
                 Vec::new()

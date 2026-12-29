@@ -7,7 +7,7 @@ fn words(from: &str) -> String {
         .join(" ")
 }
 
-async fn said(client: &Client) -> TestResult<Vec<protocol::MessageView>> {
+pub(super) async fn said(client: &Client) -> TestResult<Vec<protocol::MessageView>> {
     match client
         .call(Request::Conversation {
             workspace: client.workspace,

@@ -84,6 +84,12 @@ async fn ren_decides_the_basis_and_hashes_only_files_the_task_saw() -> TestResul
         .await?;
     let task = "retry the upload with three attempts please\n```\nalways log every failure\n```";
     let run = done(&client, task).await?.run.id;
+    let shown: Vec<String> = super::replies::said(&client)
+        .await?
+        .into_iter()
+        .flat_map(|message| message.tools)
+        .collect();
+    assert_eq!(shown.len(), 2, "{shown:?}");
     let found = rows(
         &fixture,
         "SELECT choice, kind, basis, quote,

@@ -766,6 +766,9 @@ impl Harness<'_> {
     }
 
     fn publish_tool(&self, run: RunId, call: &str, status: ToolStatus) {
+        if call.starts_with(Tool::NoteDecision.name()) {
+            return;
+        }
         let call = call.to_owned();
         self.hub.publish(run, Update::Tool { call, status });
     }
