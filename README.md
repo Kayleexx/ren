@@ -125,12 +125,13 @@ Commands need bubblewrap 0.11 or newer. Tests also work on older versions, on a 
 Under a finished answer that read a file, choose **Tell me if this changes**. Finished goals are kept by themselves. Ren watches what the answer read and says:
 
 - **quotes unchanged**: the lines it quoted are still there. This does not prove the answer right.
-- **no longer true**: a quoted line is gone, or a file the task changed is different now.
-- **can't verify**: Ren cannot tell.
+- **no longer true**: a quoted line is gone.
+- **files changed since**: what it read is different now, and Ren cannot say whether the answer still holds.
+- **nothing to compare**: the answer gave Ren nothing to check.
 
 No model is called for this. `alt+r` on the task redoes it; `alt+a` lets it redo itself with a local model, at most 3 times a day.
 
-`ren check` does the same from the shell and exits 3 if an answer is no longer true. To stop a push that breaks one, save this as `.git/hooks/pre-push` and make it executable:
+`ren check` does the same from the shell and exits 3 if an answer is no longer true. The last two pass unless you add `--strict`. To stop a push that breaks one, save this as `.git/hooks/pre-push` and make it executable:
 
 ```sh
 #!/bin/sh
