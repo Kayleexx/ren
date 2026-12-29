@@ -169,8 +169,10 @@ pub(crate) fn cost(cost: &Cost) -> String {
     if cost.cached > 0 {
         parts.push(format!("({} cached)", amount(cost.cached)));
     }
-    if cost.estimated > 0 {
+    if cost.estimated > 0 && parts.is_empty() {
         parts.push(format!("{} estimated", amount(cost.estimated)));
+    } else if cost.estimated > 0 {
+        parts.push(format!("plus {} estimated", grouped(cost.estimated)));
     }
     let used = parts.join(" ");
     format!(
@@ -278,4 +280,26 @@ fn line(item: &ReceiptItem, quotes: bool, markdown: bool) -> String {
         said.push_str(&format!("  - {detail}\n"));
     }
     said
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reported_and_estimated_tokens_read_as_two_parts_of_one_sum() {
+        let spent = Cost {
+            calls: 2,
+            reported: 45_000,
+            cached: 0,
+            estimated: 6_000,
+            seconds: 5,
+            price: None,
+        };
+        let said = cost(&spent);
+        assert!(
+            said.contains("45k tokens plus 6k estimated"),
+            "{said}"
+        );
+    }
 }
