@@ -773,7 +773,8 @@ impl Sandbox {
 
 const GONE: &str = "it is no longer there";
 pub(crate) const CHANGED_SINCE: &str = "it was changed after Ren edited it";
-pub(crate) const CHANGED: &str = "the file changed after you read it; read it again";
+pub(crate) const CHANGED: &str =
+    "the file changed after you read it; read it again without offset or limit";
 const NETWORK: &str = "files on a network folder are not edited";
 pub(crate) const OPEN: &str = "another program has it open for writing";
 const AFTER: &str = "another program changed it just after Ren wrote it";

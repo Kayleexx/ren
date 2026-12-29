@@ -365,7 +365,7 @@ async fn a_file_you_changed_during_the_task_waits_for_you() -> TestResult {
     let ask = step("a1", "delegate", json!({ "agent": "sora", "task": "look" }));
     let script = json!([
         { "role": "tool", "contains": "changed app.txt", "reply": reply("done") },
-        { "role": "tool", "contains": "read it again", "reply": read.clone() },
+        { "role": "tool", "contains": "read it again without offset or limit", "reply": read.clone() },
         { "role": "tool", "seen": "read it again", "reply": step("e2", "edit_file", change.clone()) },
         { "role": "tool", "contains": "denied", "reply": step("e1", "edit_file", change) },
         { "role": "tool", "reply": ask },
