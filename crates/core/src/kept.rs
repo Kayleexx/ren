@@ -68,7 +68,9 @@ pub(crate) fn same_but_for<'a>(
         })
         .map(|(path, _)| path)
         .collect();
-    if ours.is_empty() || tool == tool::Tool::ReadFile.name() {
+    if tool == tool::Tool::ReadFile.name()
+        || ours.is_empty() && tool != tool::Tool::ListFiles.name()
+    {
         return !ours.is_empty();
     }
     let listed: Vec<String> = ours
@@ -93,6 +95,9 @@ pub(crate) fn same_but_for<'a>(
                     !listed.iter().any(|name| name == line)
                         && *line != "(empty)"
                         && !(line.starts_with('[') && line.ends_with(" more entries]"))
+                        && !line
+                            .strip_suffix('/')
+                            .is_some_and(|folder| tool::GENERATED.contains(&folder))
                 } else {
                     !line.starts_with("no matches")
                         && !ours.iter().any(|path| {
@@ -680,6 +685,27 @@ mod tests {
         std::fs::remove_file(&place.file)?;
         let view = check(&place.sandbox, kept, &mut Seen::new(), &[], Timestamp(0));
         assert_eq!(view.holding, Holding::Broken);
+        Ok(())
+    }
+
+    #[test]
+    fn a_cache_folder_appearing_is_not_a_change() -> TestResult {
+        let place = place("timeout = 30\n")?;
+        let listed = serde_json::json!({});
+        let kept = answer(&place, "list_files", listed, "what is here");
+        let folder = place.file.parent().ok_or("no folder")?;
+        std::fs::create_dir(folder.join("__pycache__"))?;
+        let view = check(
+            &place.sandbox,
+            kept.clone(),
+            &mut Seen::new(),
+            &[],
+            Timestamp(0),
+        );
+        assert!(view.items.iter().all(|i| i.changed.is_empty()), "{view:?}");
+        std::fs::write(folder.join("new.conf"), "x")?;
+        let view = check(&place.sandbox, kept, &mut Seen::new(), &[], Timestamp(0));
+        assert!(view.items.iter().any(|i| !i.changed.is_empty()), "{view:?}");
         Ok(())
     }
 
