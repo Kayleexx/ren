@@ -481,3 +481,22 @@ fn a_partial_apply_says_what_was_written_has_not_been_tested_alone() -> TestResu
     );
     Ok(())
 }
+
+#[test]
+fn keeping_your_lines_says_first_that_the_rest_is_untested_on_its_own() -> TestResult {
+    let mut conflicted = view();
+    conflicted.files[0].conflict = Some("you both changed line 1".into());
+    let app = reviewing(conflicted)?;
+    let shown = screen(&app, 80, 30)?;
+    assert!(
+        shown.contains("Keep mine applies only the other files, untested"),
+        "{shown}"
+    );
+    let mut only = view();
+    only.files.truncate(1);
+    only.files[0].conflict = Some("you both changed line 1".into());
+    let app = reviewing(only)?;
+    let shown = screen(&app, 80, 30)?;
+    assert!(!shown.contains("applies only the other"), "{shown}");
+    Ok(())
+}

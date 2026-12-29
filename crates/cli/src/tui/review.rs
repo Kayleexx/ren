@@ -360,6 +360,10 @@ fn summary(
             notes.extend(filled(&said, width, theme.error));
         }
     }
+    if conflicted(view) && view.files.iter().any(|file| file.conflict.is_none()) {
+        let said = "Keep mine applies only the other files, untested without these.";
+        notes.extend(filled(said, width, theme.attention));
+    }
     let mut below = Vec::new();
     let proofs = &view.receipt.proofs;
     let check = match &view.check {
