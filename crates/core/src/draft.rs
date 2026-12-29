@@ -9,6 +9,7 @@ const TOGETHER: &str = "it moves together with a file that cannot change";
 pub(crate) const QUOTA: u64 = 500 * 1024 * 1024;
 const SHOWN_FILE: usize = 1024 * 1024;
 const SHOWN_ALL: usize = 64 * 1024 * 1024;
+const DIFFED: usize = 16 * 1024 * 1024;
 
 pub(crate) struct Plan {
     pub files: Vec<DraftFile>,
@@ -106,7 +107,7 @@ pub(crate) fn plan(sandbox: &Sandbox, files: &[Drafted]) -> Plan {
 }
 
 fn cut(diff: &mut String, room: usize) {
-    if diff.len() <= room {
+    if diff.len() <= room + 200 {
         return;
     }
     let mut at = room;
@@ -188,6 +189,11 @@ pub(crate) fn diff(base: Option<&[u8]>, content: Option<&[u8]>) -> (String, u32,
     let (Ok(base), Ok(content)) = (std::str::from_utf8(base), std::str::from_utf8(content)) else {
         return ("(not text)\n".to_owned(), 0, 0);
     };
+    if base.len() + content.len() > DIFFED {
+        let lines = |text: &str| u32::try_from(text.lines().count()).unwrap_or(u32::MAX);
+        let why = "(too large to show line by line)\n".to_owned();
+        return (why, lines(content), lines(base));
+    }
     let patch = diffy::create_patch(base, content);
     let (mut out, mut added, mut removed) = (String::new(), 0, 0);
     for (place, hunk) in patch.hunks().iter().enumerate() {
@@ -213,7 +219,9 @@ pub(crate) fn diff(base: Option<&[u8]>, content: Option<&[u8]>) -> (String, u32,
             }
         }
     }
-    (crate::tool::hidden(&out), added, removed)
+    let mut out = crate::tool::hidden(&out);
+    cut(&mut out, SHOWN_FILE);
+    (out, added, removed)
 }
 
 fn spare(draft: &str, place: usize) -> String {

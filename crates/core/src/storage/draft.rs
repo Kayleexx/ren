@@ -231,8 +231,18 @@ impl Database {
                 .unsigned_abs();
                 for file in files {
                     let size = |side: &Option<Vec<u8>>| side.as_ref().map_or(0, Vec::len) as u64;
-                    used += size(&file.base) + size(&file.content);
-                    if used > QUOTA {
+                    let had = tx
+                        .query_row(
+                            "SELECT coalesce(length(base), 0) + coalesce(length(content), 0)
+                                 FROM draft_files WHERE draft_id = ?1 AND path = ?2",
+                            params![draft, file.path],
+                            |row| row.get::<_, i64>(0),
+                        )
+                        .optional()?
+                        .unwrap_or_default()
+                        .unsigned_abs();
+                    let after = used.saturating_sub(had) + size(&file.base) + size(&file.content);
+                    if after > QUOTA {
                         said.push_str(&format!(
                             "\n[not kept: {} does not fit; a task's unapplied changes may take \
                              500 MiB, so apply or discard these first]",
@@ -258,6 +268,7 @@ impl Database {
                         ..file.clone()
                     };
                     put_file(tx, &draft, execution.run, operation, &merged)?;
+                    used = after;
                     seen::wrote(tx, &draft, execution.run, &file.path, before, mine)?;
                     let shown = if own { &file.content } else { &merged.content };
                     kept.push((merged.path.clone(), shown.clone()));

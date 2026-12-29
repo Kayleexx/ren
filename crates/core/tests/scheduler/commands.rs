@@ -456,3 +456,33 @@ async fn a_file_past_the_disk_quota_is_refused_and_said() -> TestResult {
     assert_eq!(report.run.changed, 1, "{report:?}");
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "writes a 270 MiB file; run by hand"]
+async fn a_large_file_rewritten_is_counted_once_against_the_quota() -> TestResult {
+    if !boxed() {
+        return Ok(());
+    }
+    let script = json!([
+        { "role": "tool", "contains": "two", "reply": reply("done") },
+        { "role": "tool", "contains": "one",
+          "reply": command("c2", "printf x >> big.bin; echo two") },
+        { "role": "user", "reply": command("c1", "truncate -s 270M big.bin; echo one") }
+    ]);
+    let project = Project::new(script, &[]).await?;
+    project
+        .client
+        .permit("main", "run_command", Permission::Allow)
+        .await?;
+    let run = project.client.submit("main", "work on it").await?;
+    project.client.finished(run).await?;
+    let apply = Request::Apply {
+        run,
+        keep_mine: false,
+        partial: false,
+    };
+    project.client.call(apply).await?;
+    let size = std::fs::metadata(project.at("big.bin"))?.len();
+    assert_eq!(size, 270 * 1024 * 1024 + 1);
+    Ok(())
+}
