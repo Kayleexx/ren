@@ -461,6 +461,11 @@ pub(super) fn halt(
     why: Limit,
     detail: Option<&str>,
 ) -> Result<(), StorageError> {
+    let spent_out = match why {
+        Limit::Stalled => reached(tx, execution.run, 0)?,
+        _ => None,
+    };
+    let (why, detail) = spent_out.map_or((why, detail), |limit| (limit, None));
     match scope(tx, execution.run)? {
         Scope::Objective(root) => {
             stop(tx, root, why.stop())?;

@@ -640,3 +640,36 @@ async fn a_limit_grows_only_while_parts_are_being_finished() -> TestResult {
     assert_eq!(stopped.budget.calls, Some(2));
     Ok(())
 }
+
+#[tokio::test]
+async fn a_goal_that_stalls_on_its_last_step_says_it_used_its_budget() -> TestResult {
+    let stuck = || {
+        json!([
+            { "contains": "No requirements recorded",
+              "reply": call("p1", "progress", json!({ "id": "r1", "text": "decide", "state": "pending" })) },
+            { "contains": "r1 [pending]", "reply": reply("I am still thinking about the answer.") }
+        ])
+    };
+    let mut steps = 60;
+    let mut stops = Vec::new();
+    for _ in 0..2 {
+        let fixture = Fixture::new(Machine::with(4, 8 * GIB), stuck())?;
+        let client = fixture.start().await?;
+        let run = client
+            .start("main", "pick a storage engine", Some(budget(steps)))
+            .await?;
+        let report = client
+            .until(run, |r| {
+                r.objective.as_ref().is_some_and(|o| o.stop.is_some())
+            })
+            .await?;
+        let objective = report.objective.ok_or("no objective")?;
+        steps = objective.spent.calls;
+        stops.push(objective.stop);
+    }
+    assert_eq!(
+        stops,
+        [Some(ObjectiveStop::Stalled), Some(ObjectiveStop::Budget)]
+    );
+    Ok(())
+}
