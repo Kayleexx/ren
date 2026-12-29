@@ -12,6 +12,28 @@ import time
 from owned import Owned
 
 
+TURNS, PER_TURN = 25, 8
+
+
+def chain(work):
+    rules = []
+    for index in range(TURNS * PER_TURN):
+        (work / f"f{index}.txt").write_text(f"evidence {index} " + "x" * 200 + f" end-{index}.\n")
+
+    def turn(number):
+        calls = [
+            {"id": f"c{index}", "name": "read_file", "arguments": {"path": f"f{index}.txt"}}
+            for index in range(number * PER_TURN, (number + 1) * PER_TURN)
+        ]
+        return {"response": {"finish_reason": "tool_calls", "tool_calls": calls}}
+
+    rules.append({"role": "user", "contains": "go", "reply": turn(0)})
+    for number in range(1, TURNS):
+        rules.append({"role": "tool", "contains": f"end-{number * PER_TURN - 1}.", "reply": turn(number)})
+    rules.append({"role": "tool", "reply": {"response": {"finish_reason": "stop", "content": "done"}}})
+    return rules
+
+
 class Daemon:
     def __init__(self, owned, bindir, base, calls, delay=0):
         self.owned, self.bindir = owned, bindir
@@ -91,8 +113,9 @@ class Daemon:
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("bindir", type=pathlib.Path)
-    parser.add_argument("--calls", type=int, nargs="+", default=[1, 8, 16])
-    parser.add_argument("--operations", type=int, nargs="+", default=[1600, 9600])
+    parser.add_argument("--calls", type=int, nargs="*", default=[1, 8, 16])
+    parser.add_argument("--operations", type=int, nargs="*", default=[1600, 9600])
+    parser.add_argument("--long", type=int, nargs="*", default=[1, 4, 16], help="agents each doing 200 results over 25 turns")
     parser.add_argument("--history", type=int, default=5, help="rounds of 200 runs on one growing database")
     options = parser.parse_args()
     bindir = options.bindir.resolve()
@@ -110,6 +133,33 @@ def main():
                 daemon.ren("new", f"a{number}", "Reads files.")
             times.sort()
             print(f"{calls:>2} calls a turn: median {statistics.median(times):.1f} ms, slowest {times[-1]:.1f} ms")
+            daemon.stop()
+        for agents in options.long:
+            daemon = Daemon(owned, bindir, base / f"long{agents}", 1)
+            daemon.script.write_text(json.dumps(chain(daemon.work)))
+            for number in range(agents):
+                daemon.ren("new", f"a{number}", "Reads files.")
+            start = time.monotonic()
+            for number in range(agents):
+                daemon.ren("run", f"a{number}", "go", "--detach")
+            waited = []
+            while True:
+                asked = time.monotonic()
+                daemon.ren("work")
+                waited.append((time.monotonic() - asked) * 1000)
+                ended = daemon.rows("SELECT count(*) FROM runs WHERE status IN ('completed', 'failed')")[0][0]
+                if ended >= agents:
+                    break
+                if time.monotonic() - start > 900:
+                    raise SystemExit("never finished")
+                time.sleep(0.1)
+            elapsed = time.monotonic() - start
+            done = daemon.rows("SELECT count(*) FROM tool_operations WHERE status = 'succeeded'")[0][0]
+            waited.sort()
+            print(
+                f"long: {agents} agents, {done} results in {elapsed:.2f} s ({done / elapsed:.0f}/s); "
+                f"`ren work` while busy median {statistics.median(waited):.1f} ms, p95 {waited[len(waited) * 95 // 100]:.1f} ms"
+            )
             daemon.stop()
         for operations in options.operations:
             calls = 8

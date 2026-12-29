@@ -399,6 +399,20 @@ impl Database {
         })
     }
 
+    pub fn finish_tools(
+        &mut self,
+        execution: &Execution,
+        finished: &[(OperationId, String, bool, String)],
+    ) -> Result<(), StorageError> {
+        self.write(|tx| {
+            owned(tx, execution)?;
+            for (operation, call_id, succeeded, output) in finished {
+                settle_tool(tx, execution, *operation, call_id, *succeeded, output)?;
+            }
+            Ok(())
+        })
+    }
+
     /// Ends the run with a reason the user can act on, if this execution still owns it.
     pub fn fail(&mut self, execution: &Execution, reason: &str) -> Result<(), StorageError> {
         self.write(|tx| {

@@ -37,6 +37,7 @@ const MAX_CALLS_PER_TURN: usize = 16;
 const MAX_CALLS_ACCEPTED: usize = 64;
 const MAX_ANSWER_BYTES: usize = 256 * 1024;
 const MAX_TOOL_OUTPUT: usize = 32 * 1024;
+const GATHER: Duration = Duration::from_millis(20);
 const TOOL_TIMEOUT: Duration = Duration::from_secs(15);
 const LONG_ID: usize = 12;
 const MAX_NAMED: usize = 40;
@@ -375,6 +376,7 @@ impl Harness<'_> {
         let mut running = JoinSet::new();
         let room = turn_room(execution);
         let mut shown = 0;
+        let mut ran = Vec::new();
         loop {
             while running.len() < self.governor.tool_width() {
                 let Some((operation, call)) = waiting.next() else {
@@ -400,25 +402,51 @@ impl Harness<'_> {
                     (operation, call, outcome)
                 });
             }
-            let Some(done) = running.join_next().await else {
-                return Ok(());
+            let next = if ran.is_empty() {
+                running.join_next().await
+            } else {
+                tokio::time::timeout(GATHER, running.join_next())
+                    .await
+                    .unwrap_or_default()
             };
-            let (operation, call, outcome) =
-                done.map_err(|error| RunError::Failed(format!("tool crashed: {error}")))?;
-            let outcome = outcome.and_then(|output| {
-                if shown > 0 && shown + output.len() > room {
-                    return Err(overfull());
+            if let Some(done) = next {
+                let (operation, call, outcome) =
+                    done.map_err(|error| RunError::Failed(format!("tool crashed: {error}")))?;
+                let outcome = outcome.and_then(|output| {
+                    if shown > 0 && shown + output.len() > room {
+                        return Err(overfull());
+                    }
+                    shown += output.len();
+                    Ok(output)
+                });
+                let succeeded = outcome.is_ok();
+                let output = self.clean(&outcome.unwrap_or_else(|error| format!("error: {error}")));
+                ran.push((operation, call, succeeded, output));
+                if !running.is_empty() || waiting.len() > 0 {
+                    continue;
                 }
-                shown += output.len();
-                Ok(output)
-            });
-            let succeeded = outcome.is_ok();
-            let output = self.clean(&outcome.unwrap_or_else(|error| format!("error: {error}")));
-            let call_id = call.id.clone();
-            self.read(execution, move |db, e| {
-                db.finish_tool(e, operation, &call_id, succeeded, &output)
+            }
+            if ran.is_empty() {
+                return Ok(());
+            }
+            self.record(execution, std::mem::take(&mut ran)).await?;
+        }
+    }
+
+    async fn record(
+        &self,
+        execution: &Execution,
+        ran: Vec<(OperationId, ToolCall, bool, String)>,
+    ) -> Result<(), RunError> {
+        let finished: Vec<_> = ran
+            .iter()
+            .map(|(operation, call, succeeded, output)| {
+                (*operation, call.id.clone(), *succeeded, output.clone())
             })
+            .collect();
+        self.read(execution, move |db, e| db.finish_tools(e, &finished))
             .await?;
+        for (_, call, succeeded, _) in ran {
             let status = if succeeded {
                 ToolStatus::Succeeded
             } else {
@@ -426,6 +454,7 @@ impl Harness<'_> {
             };
             self.publish_tool(execution.run, &call.summary(), status);
         }
+        Ok(())
     }
 
     async fn browse(&self, run: RunId, tool: Tool, call: &ToolCall) -> Result<Browse, RunError> {
