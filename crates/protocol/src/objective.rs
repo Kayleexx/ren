@@ -121,14 +121,18 @@ impl ObjectiveStop {
     pub const fn explain(self) -> &'static str {
         match self {
             Self::Paused => "paused by you",
-            Self::Budget => "used its approved budget; raise it to continue",
+            Self::Budget => {
+                "used its approved budget; raise it to continue, or stop it to review any changes"
+            }
             Self::Stalled => {
-                "stuck: it stopped making progress; resume to try again or revise the goal"
+                "stuck: it stopped making progress; resume it, revise it, or stop it to review any changes"
             }
             Self::Unavailable => {
-                "the model server stayed unavailable; nothing is lost, resume to try again"
+                "the model server stayed unavailable; nothing is lost: resume it, or stop it to review any changes"
             }
-            Self::Deadline => "the deadline passed; raise the budget to continue",
+            Self::Deadline => {
+                "the deadline passed; raise the budget to continue, or stop it to review any changes"
+            }
         }
     }
 }

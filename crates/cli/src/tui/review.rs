@@ -88,7 +88,7 @@ fn label(button: Button, agent: &AgentName) -> String {
         Button::Look => "Look".to_owned(),
         Button::Ask => "Ask for changes".to_owned(),
         Button::Discard => "Discard".to_owned(),
-        Button::Redo => format!("Let @{agent} redo it"),
+        Button::Redo => format!("Discard and let @{agent} redo it"),
         Button::Keep => "Keep mine".to_owned(),
         Button::Unfinished => "Apply unfinished".to_owned(),
     }

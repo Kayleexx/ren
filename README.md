@@ -82,7 +82,7 @@ Nothing is chosen for you. `←` `→` picks, `enter` confirms, `esc` decides la
 
 A task that stopped part way offers **Apply unfinished** instead (`ren apply <id> --partial`). A test pass belongs to the exact changes it ran on: if they or your test commands change, it reads **Not checked**.
 
-If you changed the same file meanwhile, both changes are kept when they are on different lines, and the tests run again on the result. If you both changed the same line, pick **Let the agent redo it** or **Keep mine**. If you change a file after opening the review, Ren asks you to look again. If another program has a file open for writing, nothing is written; close it and apply again.
+If you changed the same file meanwhile, both changes are kept when they are on different lines, and the tests run again on the result. If you both changed the same line, pick **Discard and let the agent redo it** or **Keep mine**. If you change a file after opening the review, Ren asks you to look again. If another program has a file open for writing, nothing is written; close it and apply again.
 
 **Helpers** each work on their own copy of the changes, merged line by line as they go. Where two changed the same lines, the later change is not applied: the agent is told to redo it, and the review lists what is still left out. Your test commands run on the combined changes; with none, the review says they were not tested together. The review also says when a helper did not finish. **never** for editing files, running commands or downloading packages also binds the helpers that agent asks.
 
