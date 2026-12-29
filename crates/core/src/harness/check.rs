@@ -21,12 +21,25 @@ impl Harness<'_> {
         overrides: &[(String, Option<Vec<u8>>)],
         time: Duration,
     ) -> Ran {
+        let waiting = self.sandbox.layer().all();
+        self.run_over(waiting, execution, command, why, overrides, time)
+            .await
+    }
+
+    async fn run_over(
+        &self,
+        mut drafted: Vec<(String, Option<Vec<u8>>)>,
+        execution: &Execution,
+        command: &str,
+        why: &str,
+        overrides: &[(String, Option<Vec<u8>>)],
+        time: Duration,
+    ) -> Ran {
         let status = |reason| {
             self.hub.publish(execution.run, Update::Waiting { reason });
         };
         status(Some(why.to_owned()));
         let home = std::env::var_os("HOME").map(PathBuf::from);
-        let mut drafted = self.sandbox.layer().all();
         let reviewed = crate::receipt::draft_hash(&drafted);
         drafted.retain(|(path, _)| !overrides.iter().any(|(over, _)| over == path));
         drafted.extend_from_slice(overrides);
@@ -189,7 +202,9 @@ impl Harness<'_> {
         };
         let why = "running your tests before the first change";
         let time = Limits::default().time;
-        let ran = self.run_check(execution, &command, why, &[], time).await;
+        let ran = self
+            .run_over(Vec::new(), execution, &command, why, &[], time)
+            .await;
         self.read(execution, move |db, e| {
             db.record_baseline(e, &command, &ran)
         })

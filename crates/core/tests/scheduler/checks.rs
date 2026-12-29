@@ -351,3 +351,45 @@ async fn an_unfinished_task_is_never_said_to_pass_after_your_own_edit() -> TestR
     assert!(check.said.contains("did not finish"), "{check:?}");
     Ok(())
 }
+
+#[tokio::test]
+async fn tests_before_the_first_change_run_on_your_files_not_on_waiting_changes() -> TestResult {
+    let script = json!([
+        { "role": "tool", "contains": "changed ", "reply": reply("changed it") },
+        { "role": "tool", "contains": "bad", "reply": change("e1", "app.txt", "bad", "worse") },
+        { "role": "tool", "contains": "worse", "reply": change("e2", "app.txt", "worse", "good") },
+        { "role": "user", "contains": "make it good", "reply": read("app.txt") },
+        { "role": "user", "contains": "now fix it", "reply": read("app.txt") },
+        { "reply": reply("it stays worse") }
+    ]);
+    let project = Project::new(
+        "bad\n",
+        Some("sed 's/^/saw /' app.txt; grep -q good app.txt"),
+        script,
+    )
+    .await?;
+    project
+        .client
+        .permit("main", "edit_files", Permission::Ask)
+        .await?;
+    let first = project.done().await?;
+    if checked(&first)?.is_none() {
+        return Ok(());
+    }
+    let run = project.client.submit("main", "now fix it").await?;
+    let report = project.client.finished(run).await?;
+    let db = rusqlite::Connection::open(project.fixture.data().join("ren.db"))?;
+    let before: String = db.query_row(
+        "SELECT ran_json FROM task_checks WHERE run_id = ?1 AND place = 0",
+        [report.run.id.to_string()],
+        |row| row.get(0),
+    )?;
+    let ran: serde_json::Value = serde_json::from_str(&before)?;
+    assert!(
+        ran["output"]
+            .as_str()
+            .is_some_and(|out| out.contains("saw bad")),
+        "{ran}"
+    );
+    Ok(())
+}
