@@ -219,8 +219,10 @@ pub(super) fn conversation(
                     Some(l) if l.answered => "working",
                     _ => "waiting for the model",
                 };
-                let status = format!("{}{clock}", waiting.unwrap_or(doing));
-                push(&mut lines, &status, "  ", theme.muted);
+                if !app.offline {
+                    let status = format!("{}{clock}", waiting.unwrap_or(doing));
+                    push(&mut lines, &status, "  ", theme.muted);
+                }
             }
             RunState::Completed => {}
         }

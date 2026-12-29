@@ -113,7 +113,7 @@ fn the_review_leads_with_rens_checks_and_says_what_was_not_checked() -> TestResu
         "LOOK AT THESE",
         "!  removed test test_gives_up",
         "Ren saw",
-        "Ren looked for lost or weaker tests, removed or doubled names",
+        "Ren looked for lost or weaker tests, removed or doubled functions",
         "It did not check that the change does what you asked.",
         "TESTS    `python3 -m unittest` passed",
         "on your project + these 3 files",

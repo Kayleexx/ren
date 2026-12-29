@@ -30,7 +30,7 @@ pub(crate) fn details(item: &ReceiptItem) -> Vec<String> {
     lines
 }
 
-pub(crate) const LOOKED_FOR: &str = "Ren looked for lost or weaker tests, removed or doubled names, new dependencies and leftover files.";
+pub(crate) const LOOKED_FOR: &str = "Ren looked for lost or weaker tests, removed or doubled functions and classes, new dependencies and leftover files.";
 pub(crate) const NOT_CHECKED: &str = "It did not check that the change does what you asked.";
 pub(crate) const ACCOUNT: &str = "THE MODEL'S OWN ACCOUNT, NOT CHECKED";
 const LISTED_UNREAD: usize = 3;

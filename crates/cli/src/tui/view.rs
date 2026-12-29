@@ -407,7 +407,7 @@ fn footer_line(app: &App, theme: &Theme, width: u16) -> (Line<'static>, u16, Str
         View::Work if app.conversation.is_empty() && app.runs.is_empty() => {
             format!("down picks an example {sep} / actions {sep} ? help {sep} ctrl+d leave")
         }
-        View::Work if app.active_run().is_some_and(|run| !app.held(run.id)) => {
+        View::Work if !app.offline && app.active_run().is_some_and(|run| !app.held(run.id)) => {
             format!("ctrl+c stop {sep} ctrl+k find anything {sep} ctrl+d leave, work goes on")
         }
         View::Work => {

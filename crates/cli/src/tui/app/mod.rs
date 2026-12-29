@@ -178,9 +178,10 @@ pub(super) fn elapsed(then: Timestamp) -> u64 {
 
 impl App {
     pub(in crate::tui) fn at_work(&self, agent: &AgentName) -> bool {
-        self.runs
-            .iter()
-            .any(|r| r.agent == *agent && matches!(r.status, RunState::Queued | RunState::Running))
+        !self.offline
+            && self.runs.iter().any(|r| {
+                r.agent == *agent && matches!(r.status, RunState::Queued | RunState::Running)
+            })
     }
 
     pub(in crate::tui) fn held(&self, run: RunId) -> bool {

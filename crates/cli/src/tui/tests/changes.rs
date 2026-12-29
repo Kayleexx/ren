@@ -576,3 +576,18 @@ fn a_stopped_task_whose_changes_were_discarded_says_so() -> TestResult {
     assert!(shown.contains("changes discarded"), "{shown}");
     Ok(())
 }
+
+#[test]
+fn nothing_is_said_to_be_working_once_ren_in_the_background_is_gone() -> TestResult {
+    let mut app = app()?;
+    app.runs = vec![task(0, "main", RunState::Running)?];
+    answered(&mut app, &["partly written"]);
+    app.conversation[0].run_status = RunState::Running;
+    app.offline = true;
+    let shown = screen(&app, 110, 30)?;
+    assert!(shown.contains("lost touch"), "{shown}");
+    for claim in ["working", "work goes on", "waiting for the model"] {
+        assert!(!shown.contains(claim), "{claim}: {shown}");
+    }
+    Ok(())
+}
