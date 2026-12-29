@@ -467,18 +467,27 @@ pub(super) fn made(
             theme.muted,
         ),
     ];
-    for edit in edits {
-        let new = if edit.creates { " new" } else { "" };
+    for (place, edit) in edits.iter().enumerate() {
+        let same = |other: &&EditView| other.path == edit.path && other.undone == edit.undone;
+        if edits[..place].iter().any(|other| same(&other)) {
+            continue;
+        }
+        let times = edits.iter().filter(same).count();
+        let new = if edits.iter().filter(same).any(|other| other.creates) {
+            " new"
+        } else {
+            ""
+        };
         let undone = if edit.undone {
             format!(" {sep} undone")
         } else {
             String::new()
         };
-        let text = format!(
-            "{}{new}   {}{undone}",
-            output::visible(&edit.path),
-            counts(theme, edit)
-        );
+        let size = match times {
+            1 => counts(theme, edit),
+            n => format!("{n} changes"),
+        };
+        let text = format!("{}{new}   {size}{undone}", output::visible(&edit.path));
         let style = if edit.undone {
             theme.muted
         } else {

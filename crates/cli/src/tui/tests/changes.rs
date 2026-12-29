@@ -591,3 +591,20 @@ fn nothing_is_said_to_be_working_once_ren_in_the_background_is_gone() -> TestRes
     }
     Ok(())
 }
+
+#[test]
+fn a_file_edited_several_times_is_listed_once() -> TestResult {
+    let mut app = app()?;
+    let run = task(0, "main", RunState::Completed)?;
+    app.runs = vec![run.clone()];
+    let mut page = report(run.clone());
+    page.edits = vec![edit(None), edit(None), edit(None)];
+    page.edits[2].path = "src/made.rs".into();
+    app.open(run.id, false);
+    app.update(Msg::Opened(Ok(page)));
+    let shown = screen(&app, 80, 30)?;
+    assert_eq!(shown.matches("src/config.rs").count(), 1, "{shown}");
+    assert!(shown.contains("src/config.rs   2 changes"), "{shown}");
+    assert!(shown.contains("src/made.rs   +1"), "{shown}");
+    Ok(())
+}
