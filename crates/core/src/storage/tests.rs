@@ -767,3 +767,25 @@ fn an_open_draft_from_the_main_branch_keeps_its_files_but_not_its_pass() -> Test
     assert_eq!(command, "cargo test");
     Ok(())
 }
+
+#[test]
+fn what_a_chat_has_read_is_found_without_scanning_every_task() -> TestResult {
+    let (_temp, lock) = data()?;
+    let (database, _) = Database::open(&lock)?;
+    let mut statement = database
+        .connection
+        .prepare(&format!("EXPLAIN QUERY PLAN {}", super::origin::SEEN))?;
+    let steps = statement
+        .query_map(["run", "mask", "unrun"], |row| row.get::<_, String>(3))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let whole: Vec<&String> = steps
+        .iter()
+        .filter(|step| {
+            ["SCAN o", "SCAN r", "SCAN d", "SCAN k", "SCAN g"]
+                .iter()
+                .any(|table| step.as_str() == *table || step.starts_with(&format!("{table} ")))
+        })
+        .collect();
+    assert!(whole.is_empty(), "{steps:#?}");
+    Ok(())
+}

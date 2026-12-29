@@ -3,18 +3,19 @@ use crate::tool::MASKED;
 use protocol::RunId;
 use rusqlite::{Connection, OptionalExtension, params};
 
-const SEEN: &str = "WITH RECURSIVE up (id, parent) AS (
+pub(super) const SEEN: &str = "WITH RECURSIVE up (id, parent) AS (
          SELECT id, parent_run FROM runs WHERE id = ?1
          UNION ALL SELECT r.id, r.parent_run FROM runs r JOIN up ON r.id = up.parent),
      chat (session) AS (SELECT r.session_id FROM runs r JOIN up ON up.id = r.id
          WHERE up.parent IS NULL),
      seen (id) AS (SELECT id FROM up
-         UNION SELECT r.id FROM runs r JOIN chat ON r.session_id = chat.session
-         UNION SELECT r.id FROM runs r JOIN seen s ON r.parent_run = s.id
+         UNION SELECT r.id FROM chat CROSS JOIN runs r ON r.session_id = chat.session
+         UNION SELECT r.id FROM seen s CROSS JOIN runs r ON r.parent_run = s.id
              WHERE r.status IN ('completed', 'failed', 'cancelled')),
      did (tool, status, packages, said) AS (SELECT o.tool, o.status,
              json_extract(o.arguments_json, '$.packages'), coalesce(o.outcome_json, '')
-         FROM seen JOIN tasks k ON k.run_id = seen.id JOIN tool_operations o ON o.task_id = k.id
+         FROM seen CROSS JOIN tasks k ON k.run_id = seen.id
+         CROSS JOIN tool_operations o ON o.task_id = k.id
          WHERE o.status IN ('succeeded', 'failed')
              AND instr(coalesce(o.outcome_json, ''), ?3) != 2
              AND NOT EXISTS (SELECT 1 FROM approvals a
@@ -24,17 +25,17 @@ const SEEN: &str = "WITH RECURSIVE up (id, parent) AS (
              AND status = 'succeeded' OR tool = 'run_command' AND packages = 1),
          EXISTS (SELECT 1 FROM did WHERE tool IN ('read_file', 'search_files', 'run_command')
              AND (instr(said, ?2) > 0 OR instr(said, '[redacted]') > 0))
-             OR EXISTS (SELECT 1 FROM seen JOIN runs r ON r.id = seen.id
+             OR EXISTS (SELECT 1 FROM seen CROSS JOIN runs r ON r.id = seen.id
                  WHERE instr(r.attached, '[redacted]') > 0),
          EXISTS (SELECT 1 FROM did WHERE tool IN ('read_file', 'search_files', 'run_command'))
-             OR EXISTS (SELECT 1 FROM seen JOIN runs r ON r.id = seen.id
+             OR EXISTS (SELECT 1 FROM seen CROSS JOIN runs r ON r.id = seen.id
                  WHERE r.attached IS NOT NULL),
-         EXISTS (SELECT 1 FROM seen JOIN run_dependencies d ON d.run_id = seen.id
-             JOIN memories m ON m.id = substr(d.key, 5)
+         EXISTS (SELECT 1 FROM seen CROSS JOIN run_dependencies d ON d.run_id = seen.id
+             CROSS JOIN memories m ON m.id = substr(d.key, 5)
              WHERE d.key LIKE 'mem:%' AND m.outside)
-             OR EXISTS (SELECT 1 FROM seen JOIN knowledge_reads g ON g.run_id = seen.id
-                 WHERE g.has_claims AND EXISTS (SELECT 1 FROM memories m
-                     WHERE m.outside AND instr(m.content, 'graph: ')))";
+             OR EXISTS (SELECT 1 FROM seen CROSS JOIN knowledge_reads g ON g.run_id = seen.id
+                 WHERE g.has_claims) AND EXISTS (SELECT 1 FROM memories m
+                     WHERE m.outside AND instr(m.content, 'graph: '))";
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Read {
