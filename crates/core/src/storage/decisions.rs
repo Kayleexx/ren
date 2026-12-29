@@ -2,7 +2,7 @@ use super::{
     Database, Drafted, Execution, StorageError, Tx,
     edits::ABOVE,
     execution::{owned, settle_tool},
-    parse_id, recall,
+    recall,
     repair::TOKENS,
     trust,
 };
@@ -231,17 +231,6 @@ impl Database {
             files,
             noted,
         }))
-    }
-
-    pub fn root_run(&mut self, run: RunId) -> Result<RunId, StorageError> {
-        self.write(|tx| {
-            let root: String = tx.query_row(
-                &format!("{ABOVE} SELECT id FROM above WHERE parent IS NULL"),
-                [run.to_string()],
-                |row| row.get(0),
-            )?;
-            parse_id(root)
-        })
     }
 }
 
