@@ -400,7 +400,7 @@ pub async fn verify(
                     .to_owned(),
             );
         } else {
-            findings.push("server reachable, key accepted and the model is listed".to_owned());
+            findings.push("server reachable and the model is listed".to_owned());
         }
         if let Some(model) = found {
             effective = model.context_tokens.map(|reported| {
