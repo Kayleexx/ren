@@ -709,3 +709,31 @@ fn ctrl_c_stops_the_task_at_work_and_not_the_one_waiting_its_turn() -> TestResul
     }
     Ok(())
 }
+
+#[test]
+fn a_task_page_beside_the_list_still_opens_what_needs_you() -> TestResult {
+    let mut app = app()?;
+    let done = task(1, "main", RunState::Completed)?;
+    app.attention.apply(Some(protocol::ActivityView {
+        reviews: vec![done.clone()],
+        broken: Vec::new(),
+        stopped: Vec::new(),
+        proposals: 0,
+        cursor: protocol::EventCursor(5),
+        approvals: Vec::new(),
+        items: Vec::new(),
+    }));
+    app.runs = vec![done.clone()];
+    app.view = View::Runs;
+    app.overlay = Some(Overlay::Task(crate::tui::tasks::TaskPage::new(report(
+        done,
+    ))));
+    let shown = screen(&app, 110, 30)?;
+    assert!(!shown.contains("enter open"), "{shown}");
+    let effects = control(&mut app, 'a');
+    assert!(
+        matches!(&effects[..], [Effect::Draft(_)]),
+        "{effects:?}\n{shown}"
+    );
+    Ok(())
+}

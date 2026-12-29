@@ -153,6 +153,10 @@ impl App {
         }
         if control && matches!(self.overlay, Some(Overlay::Task(_))) {
             match key.code {
+                KeyCode::Char('a') if self.attention.needs() > 0 => {
+                    self.overlay = None;
+                    return self.next_need();
+                }
                 KeyCode::Char('r') => return self.act("raw", ""),
                 KeyCode::Char('y') => {
                     if let Some(Overlay::Task(page)) = self.overlay.take() {
