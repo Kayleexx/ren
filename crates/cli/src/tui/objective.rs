@@ -18,6 +18,14 @@ pub(super) fn steer(
     use protocol::ObjectiveAction::{Confirm, Pause, Raise, Resume};
     let live = unfinished(run.status);
     match key {
+        'p' if live
+            && matches!(
+                objective.stop,
+                Some(protocol::ObjectiveStop::Budget | protocol::ObjectiveStop::Deadline)
+            ) =>
+        {
+            None
+        }
         'p' if live && objective.stop.is_some() => Some(Resume),
         'p' if live => Some(Pause),
         'r' if live => {

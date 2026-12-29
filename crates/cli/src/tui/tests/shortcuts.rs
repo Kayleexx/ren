@@ -367,6 +367,11 @@ fn screens() -> Vec<Case> {
             || goal(RunState::Waiting, Some(ObjectiveStop::Stalled)),
             "cdeoprs",
         ),
+        (
+            "goal at its limit",
+            || goal(RunState::Waiting, Some(ObjectiveStop::Budget)),
+            "cdeors",
+        ),
         ("done goal", || goal(RunState::Completed, None), "cdokxy"),
         ("goal parts", || plan(false), "tx"),
         ("goal part going", || plan(true), "x"),
