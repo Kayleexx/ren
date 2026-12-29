@@ -296,7 +296,7 @@ fn notice(app: &App, theme: &Theme, width: u16) -> Option<Line<'static>> {
     let (text, style) = if app.offline {
         let sep = theme.glyphs.sep;
         let text = format!(
-            "lost touch with Ren in the background {sep} it reconnects by itself {sep} ctrl+r starts it"
+            "lost touch with Ren in the background {sep} ctrl+r starts it again"
         );
         (text, theme.error)
     } else if app.sending {
