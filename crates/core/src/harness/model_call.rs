@@ -356,8 +356,8 @@ fn said_nothing(response: &ModelResponse) -> bool {
 fn problem(response: &ModelResponse, request: &ModelRequest) -> Option<ModelError> {
     if response.finish_reason == FinishReason::Length {
         return Some(ModelError::CutOff(format!(
-            "the model hit its output limit of {} tokens before finishing; \
-             raise max_output_tokens or the server's context length",
+            "the model ran out of room before finishing its reply ({} tokens); \
+             ask for smaller steps, or load the model with a larger context",
             request.max_output_tokens
         )));
     }
