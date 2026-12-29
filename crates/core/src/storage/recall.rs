@@ -558,6 +558,9 @@ impl Database {
                             let model = execution.config.model.identity();
                             save(tx, &id, None, &note, Some(&model), None)?;
                             evidence(tx, &id, 1, Some(&run), "", None)?;
+                            if !trust::supported(&note.content, &said) {
+                                super::origin::carry(tx, &id, &[execution.run])?;
+                            }
                             if !review {
                                 retire(tx, &id, &note)?;
                             }
@@ -672,5 +675,6 @@ pub(super) fn experience(tx: &Tx<'_>, run: RunId, answer: &str) -> Result<(), St
     };
     save(tx, &id, None, &note, None, None)?;
     evidence(tx, &id, 1, Some(&run.to_string()), "", None)?;
+    super::origin::carry(tx, &id, &[run])?;
     archive_old_experiences(tx, &note)
 }

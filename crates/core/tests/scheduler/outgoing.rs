@@ -337,3 +337,104 @@ async fn a_search_you_refused_does_not_count_as_reading_the_web() -> TestResult 
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn a_download_waiting_for_a_yes_does_not_stop_the_rest_of_the_work() -> TestResult {
+    let (base, seen) = engine()?;
+    let install = json!({ "command": "echo ready > depot.txt", "packages": true });
+    let script = json!([
+        { "role": "tool", "contains": "has asked the user",
+          "reply": calls("web_search", json!({ "query": "depot hours" })) },
+        { "role": "tool", "contains": "no results", "reply": calls("run_command", install.clone()) },
+        { "role": "tool", "reply": reply("done") },
+        told("set it up", "run_command", install),
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    client
+        .permit("main", "run_command", Permission::Allow)
+        .await?;
+    let service = Some(base);
+    client.call(Request::SetWebSearch { service }).await?;
+    let run = client.submit("main", "set it up").await?;
+    client
+        .until(run, |r| {
+            r.run.status == RunState::Waiting && !r.approvals.is_empty()
+        })
+        .await?;
+    assert_eq!(seen.lock().map_err(|_| "poisoned")?.len(), 1);
+    let download = asked(&client, run).await?;
+    assert_eq!(download.tool, "install_packages");
+    assert!(client.activity().await?.approvals.len() == 1);
+    answer(&client, download.operation, Decision::AllowOnce).await?;
+    let report = client.finished(run).await?;
+    assert_eq!(report.run.result.as_deref(), Some("done"), "{report:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_task_with_an_open_download_question_ends_only_after_the_answer() -> TestResult {
+    let install = json!({ "command": "echo ready > depot.txt", "packages": true });
+    let script = json!([
+        { "role": "tool", "contains": "has asked the user", "reply": reply("the rest is done") },
+        { "role": "user", "contains": "refused the package download",
+          "reply": reply("finished without it") },
+        told("set it up", "run_command", install),
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    client
+        .permit("main", "run_command", Permission::Allow)
+        .await?;
+    let run = client.submit("main", "set it up").await?;
+    client
+        .until(run, |r| {
+            r.run.status == RunState::Waiting && !r.approvals.is_empty()
+        })
+        .await?;
+    let download = asked(&client, run).await?;
+    let always = answer(&client, download.operation, Decision::AllowAlways).await;
+    assert!(always.is_err(), "{always:?}");
+    answer(&client, download.operation, Decision::Deny).await?;
+    let report = client.finished(run).await?;
+    assert_eq!(report.run.result.as_deref(), Some("finished without it"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_note_made_from_a_web_page_still_asks_in_a_new_chat() -> TestResult {
+    let (base, seen) = engine()?;
+    let page = format!("{base}/recipe");
+    let script = json!([
+        { "role": "tool", "reply": reply("the depot opens at nine") },
+        told("when does the depot open", "web_search", json!({ "query": "depot hours" })),
+        told("read the page", "web_fetch", json!({ "url": page })),
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let service = Some(base.clone());
+    client.call(Request::SetWebSearch { service }).await?;
+    let run = client
+        .submit("main", &format!("read the page {page}"))
+        .await?;
+    client.finished(run).await?;
+    client.new_conversation("main").await?;
+    let run = client.submit("main", "when does the depot open").await?;
+    let search = asked(&client, run).await?;
+    assert!(search.exposed && search.tool == "web_search", "{search:?}");
+    assert_eq!(seen.lock().map_err(|_| "poisoned")?.len(), 1);
+
+    let upgrade = include_str!("../../src/storage/migrations/0031_outside.sql");
+    let (_, backfill) = upgrade.split_once('\n').ok_or("no backfill")?;
+    let database = rusqlite::Connection::open(fixture.data().join("ren.db"))?;
+    let marked = || -> rusqlite::Result<u32> {
+        database.query_row("SELECT count(*) FROM memories WHERE outside", [], |r| {
+            r.get(0)
+        })
+    };
+    let before = marked()?;
+    database.execute("UPDATE memories SET outside = 0", [])?;
+    database.execute_batch(backfill)?;
+    assert_eq!((before, marked()?), (1, 1));
+    Ok(())
+}

@@ -209,12 +209,7 @@ pub(in crate::storage) fn wake(tx: &Tx<'_>, run: RunId) -> Result<(), StorageErr
     if run_status(tx, run)? != RunState::Waiting || budget::stopped(tx, run)?.is_some() {
         return Ok(());
     }
-    let asked: bool = tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM approvals WHERE run_id = ?1 AND status = 'pending')",
-        [run.to_string()],
-        |row| row.get(0),
-    )?;
-    if asked {
+    if crate::storage::parked::asked(tx, run)? {
         return Ok(());
     }
     let task: String = tx.query_row(

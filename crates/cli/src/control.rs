@@ -279,9 +279,12 @@ pub(crate) async fn question(
     );
     Ok(match approval.kind {
         ApprovalKind::Permission if approval.exposed => format!(
-            "asks permission: {what}\n  this chat has read web pages or secret-looking values, so \
+            "asks permission: {what}\n  this chat has seen web pages or secret-looking values, so \
              anything sent out needs your yes\n  ren approve {id}\n  ren deny {id}"
         ),
+        ApprovalKind::Permission if approval.once_only() => {
+            format!("asks permission: {what}\n  ren approve {id}\n  ren deny {id}")
+        }
         ApprovalKind::Permission
             if approval.tool == "web_fetch"
                 && let Some(address) = &approval.target =>

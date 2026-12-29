@@ -442,6 +442,12 @@ pub struct ApprovalView {
     pub exposed: bool,
 }
 
+impl ApprovalView {
+    pub fn once_only(&self) -> bool {
+        self.exposed || matches!(self.tool.as_str(), "web_search" | "install_packages")
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EditView {
     pub path: String,

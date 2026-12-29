@@ -34,6 +34,7 @@ mod migrate;
 mod notice;
 mod objective;
 mod origin;
+mod parked;
 mod permit;
 mod policy;
 mod progress;

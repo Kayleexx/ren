@@ -262,12 +262,7 @@ pub(super) fn unblock(tx: &Tx<'_>, run: RunId) -> Result<(), StorageError> {
     {
         return Ok(());
     }
-    let asked: bool = tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM approvals WHERE run_id = ?1 AND status = 'pending')",
-        [run.to_string()],
-        |row| row.get(0),
-    )?;
-    if asked {
+    if super::parked::asked(tx, run)? {
         return Ok(());
     }
     let task: String = tx.query_row(

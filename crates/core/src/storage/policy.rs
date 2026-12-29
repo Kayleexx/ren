@@ -9,7 +9,7 @@ use super::{
     execution::{owned, run_status},
     finish::{answer_call, finish, unblock},
     freshness::{self, Boundary, Redo, Verdict},
-    notice, parse_id,
+    notice, parked, parse_id,
 };
 use crate::tool::{Effect, Tool};
 use protocol::{
@@ -25,6 +25,8 @@ pub enum Authorization {
     Denied,
     /// The user has been asked.
     Asked,
+    Parked,
+    Declined,
     /// Something the run already relied on was withdrawn; it has ended.
     Revoked,
     Outdated(&'static str),
@@ -210,6 +212,25 @@ pub(super) fn authorize_in(
                 notice::depend(tx, execution.run, &grant_key(&agent, &key))?;
             }
             None => ask = true,
+        }
+    }
+    if packages && ask {
+        match parked::claim(tx, execution.run, operation)? {
+            parked::Download::Refused => return Ok(Authorization::Declined),
+            parked::Download::Park => {
+                tx.execute(
+                    "INSERT INTO approvals VALUES (?1, ?2, 'permission', 'pending', ?3, ?4)",
+                    params![
+                        operation.to_string(),
+                        execution.run.to_string(),
+                        tx.now().0,
+                        target
+                    ],
+                )?;
+                notice::depend(tx, execution.run, &grant_key(&agent, tool))?;
+                return Ok(Authorization::Parked);
+            }
+            parked::Download::Proceed => {}
         }
     }
     if ask {
@@ -400,14 +421,15 @@ impl Database {
         decision: Decision,
     ) -> Result<RunId, StorageError> {
         self.write(|tx| {
-            let found: Option<(String, String, String, String, String, String)> = tx
+            let found: Option<(String, String, String, String, String, String, bool)> = tx
                 .query_row(
-                    "SELECT a.run_id, a.kind, r.session_id, o.call_id, o.tool, s.agent_id
+                    "SELECT a.run_id, a.kind, r.session_id, o.call_id, o.tool, s.agent_id,
+                         coalesce(instr(o.outcome_json, ?2) = 2, 0)
                      FROM approvals a JOIN runs r ON r.id = a.run_id
                      JOIN sessions s ON s.id = r.session_id
                      JOIN tool_operations o ON o.id = a.operation_id
                      WHERE a.operation_id = ?1 AND a.status = 'pending'",
-                    [operation.to_string()],
+                    params![operation.to_string(), parked::NOT_RUN],
                     |row| {
                         Ok((
                             row.get(0)?,
@@ -416,11 +438,12 @@ impl Database {
                             row.get(3)?,
                             row.get(4)?,
                             row.get(5)?,
+                            row.get(6)?,
                         ))
                     },
                 )
                 .optional()?;
-            let Some((run, kind, session, call, tool, agent)) = found else {
+            let Some((run, kind, session, call, tool, agent, waiting)) = found else {
                 return Err(StorageError::rejected(
                     ErrorKind::NotFound,
                     "that question was already answered or no longer applies",
@@ -432,15 +455,16 @@ impl Database {
             if edits && kind == ApprovalKind::Outcome {
                 edits::explained_by_user(tx, operation, decision == Decision::Happened)?;
             }
-            if decision == Decision::AllowAlways
-                && sends(tx, operation, &tool)?
-                && exposed(tx, run)?
-            {
+            if decision == Decision::AllowAlways && sends(tx, operation, &tool)? {
                 return Err(StorageError::rejected(
                     ErrorKind::InvalidInput,
-                    "this chat has read web pages or secret-looking values, so what leaves your \
-                     computer cannot be allowed for good",
+                    "Ren asks again once a chat has searched or downloaded, so this cannot be \
+                     allowed for good",
                 ));
+            }
+            if waiting {
+                parked::answer(tx, operation, parse_id(session)?, run, decision)?;
+                return Ok(run);
             }
             let site = if tool == Tool::WebFetch.name() {
                 let address: Option<String> = tx.query_row(

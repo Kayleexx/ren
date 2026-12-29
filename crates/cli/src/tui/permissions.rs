@@ -171,7 +171,7 @@ pub(super) fn explained(tool: &str) -> (&str, &'static str) {
         ),
         "web_search" => (
             "Search the web",
-            "Look things up when the project does not say.",
+            "Asks again once a chat has seen web pages or secrets.",
         ),
         "web_fetch" => (
             "Read web pages",
@@ -188,7 +188,7 @@ pub(super) fn explained(tool: &str) -> (&str, &'static str) {
         ),
         "install_packages" => (
             "Download packages",
-            "Commands may fetch from package registries, nowhere else.",
+            "Package registries only. Asks again after a chat's first one.",
         ),
         "shared_memory" => (
             "Read shared notes",

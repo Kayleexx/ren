@@ -5,7 +5,7 @@ use super::{
     Database, StorageError, Tx,
     finish::finish,
     freshness::{self, Boundary, Redo, Verdict},
-    learn, parse_id,
+    learn, parked, parse_id,
     policy::{Authorization, authorize_in, enforce_in},
     progress,
     recall::experience,
@@ -265,6 +265,13 @@ impl Database {
                 freshness::rewind(tx, execution.run, &redo, Some(invocation))?;
                 return Ok(Committed::Outdated(redo.reason));
             }
+            if let Some(held) = parked::at_the_end(tx, execution, invocation, response)? {
+                return Ok(if held {
+                    Committed::Ended
+                } else {
+                    Committed::Continue
+                });
+            }
             if super::objective::asynchronous(tx, execution.run)?
                 && !super::finish::unfinished_children(tx, execution.run)?.is_empty()
             {
@@ -354,6 +361,14 @@ impl Database {
                     match authorize_in(tx, execution, record.id, tool)? {
                         Authorization::Allowed => Gate::Run(record.id),
                         Authorization::Asked => Gate::Asked,
+                        Authorization::Parked => {
+                            refuse(tx, execution, record.id, &request.call.id, parked::ASKED)?;
+                            Gate::Asked
+                        }
+                        Authorization::Declined => {
+                            refuse(tx, execution, record.id, &request.call.id, parked::REFUSED)?;
+                            Gate::Refused
+                        }
                         Authorization::Outdated(reason) => Gate::Outdated(reason),
                         Authorization::Revoked => Gate::Revoked,
                         Authorization::Denied => {

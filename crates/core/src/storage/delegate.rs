@@ -222,13 +222,7 @@ impl Database {
     pub fn suspend(&mut self, execution: &Execution) -> Result<bool, StorageError> {
         self.write(|tx| {
             owned(tx, execution)?;
-            let asked: bool = tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM approvals
-                 WHERE run_id = ?1 AND status = 'pending')",
-                [execution.run.to_string()],
-                |row| row.get(0),
-            )?;
-            let reason = if asked {
+            let reason = if super::parked::asked(tx, execution.run)? {
                 WaitReason::Permission
             } else if !super::objective::asynchronous(tx, execution.run)?
                 && !unfinished_children(tx, execution.run)?.is_empty()

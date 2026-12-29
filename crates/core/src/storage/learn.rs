@@ -974,6 +974,10 @@ fn publish(tx: &Tx<'_>, job: &LearnJob, candidate: &Candidate) -> Result<bool, S
         ""
     };
     evidence(tx, &id, 1, run, origin, quote)?;
+    if !heard {
+        let read = job.runs.iter().map(|(id, _)| parse_id(id.clone()));
+        super::origin::carry(tx, &id, &read.collect::<Result<Vec<_>, _>>()?)?;
+    }
     if let Some(quote) = quote.filter(|_| !heard) {
         let runs: Vec<&str> = job.runs.iter().map(|(id, _)| id.as_str()).collect();
         sources::link(tx, &id, &runs, quote)?;

@@ -29,10 +29,13 @@ fn a_command_downloads_through_the_daemon_and_from_nowhere_else() -> TestResult 
     fs::write(
         &script,
         json!([
+            { "role": "tool", "contains": "has asked the user", "reply": done("waiting") },
             { "role": "tool", "contains": "again", "seen": "403 Forbidden by Ren",
               "reply": done("downloaded") },
             { "role": "tool", "contains": "package-bytes", "reply": asked("c2", "echo again") },
             { "role": "tool", "reply": done("did not download") },
+            { "role": "user", "contains": "allowed the package download", "seen": "package-bytes",
+              "reply": asked("c2", "echo again") },
             { "role": "user", "reply": asked("c1", &line) }
         ])
         .to_string(),
@@ -49,7 +52,12 @@ fn a_command_downloads_through_the_daemon_and_from_nowhere_else() -> TestResult 
     let question = &questions["blocked"][0];
     let operation = question["operation"].as_str().ok_or("no question")?;
     let run = question["run"].as_str().ok_or("no run")?;
-    ren.ok(&["approve", operation, "--always"])?;
+    assert!(
+        !ren.run(&["approve", operation, "--always"])?
+            .status
+            .success()
+    );
+    ren.ok(&["approve", operation])?;
     let again = ren.run(&["--json", "continue", run])?;
     assert_eq!(
         again.status.code(),

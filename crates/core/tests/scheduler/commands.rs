@@ -208,7 +208,8 @@ async fn package_downloads_ask_first() -> TestResult {
         json!({ "command": "echo made > new.txt", "packages": true }),
     );
     let script = json!([
-        { "role": "tool", "contains": "denied", "reply": reply("kept off") },
+        { "role": "tool", "contains": "has asked the user", "reply": reply("nothing else to do") },
+        { "role": "user", "contains": "refused the package download", "reply": reply("kept off") },
         { "role": "user", "reply": asked }
     ]);
     let project = Project::new(script, &[]).await?;

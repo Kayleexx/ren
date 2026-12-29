@@ -131,9 +131,24 @@ fn questions_news_and_delegated_work_come_from_records_and_need_a_deliberate_ans
         }
     }
     let exposed = screen(&app, 100, 30)?;
-    assert!(exposed.contains("has read web pages"), "{exposed}");
+    assert!(exposed.contains("has seen web pages"), "{exposed}");
     assert!(!exposed.contains("Always yes"), "{exposed}");
     assert!(alt(&mut app, 'a').is_empty(), "there is no standing yes");
+    for approval in app
+        .attention
+        .activity
+        .iter_mut()
+        .flat_map(|a| &mut a.approvals)
+    {
+        approval.exposed = false;
+        approval.tool = "install_packages".to_owned();
+    }
+    let download = screen(&app, 100, 30)?;
+    assert!(!download.contains("Always yes"), "{download}");
+    assert!(
+        alt(&mut app, 'a').is_empty(),
+        "a download has no standing yes"
+    );
     let effects = alt(&mut app, 'o');
     assert!(matches!(
         effects.as_slice(),

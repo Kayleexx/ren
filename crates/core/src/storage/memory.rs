@@ -646,6 +646,11 @@ impl Database {
                  WHERE memory_id = ?2",
                 params![target, id],
             )?;
+            tx.execute(
+                "UPDATE memories SET outside = 1
+                 WHERE id = ?1 AND (SELECT outside FROM memories WHERE id = ?2)",
+                params![target, id],
+            )?;
             retire(tx, &target, &after)?;
             Ok(())
         })
