@@ -352,7 +352,12 @@ async fn an_unfinished_task_is_never_said_to_pass_after_your_own_edit() -> TestR
     assert!(view.files.iter().any(|file| file.merged), "{view:?}");
     let check = view.check.ok_or("nothing is said about the check")?;
     assert_eq!(check.result, CheckResult::NotChecked, "{check:?}");
-    assert!(check.said.contains("did not finish"), "{check:?}");
+    assert!(
+        check
+            .said
+            .contains("did not finish and Ren has not tested it"),
+        "{check:?}"
+    );
     Ok(())
 }
 

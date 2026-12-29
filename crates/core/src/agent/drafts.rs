@@ -109,7 +109,7 @@ impl Runtime {
                 command: String::new(),
                 result: CheckResult::NotChecked,
                 said: format!(
-                    "{what} did not finish and nothing was tested, so look before you apply"
+                    "{what} did not finish and Ren has not tested it, so look before you apply"
                 ),
                 tests_changed: Vec::new(),
             }));
