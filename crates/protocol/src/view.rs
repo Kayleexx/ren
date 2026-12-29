@@ -248,8 +248,22 @@ impl RunView {
         let mut line = match self.ran.as_slice() {
             [] => "Ran nothing".to_owned(),
             ran => {
-                let shown: Vec<_> = ran.iter().map(|command| brief(command)).collect();
-                format!("Ran: {}", shown.join(", "))
+                let named = if ran.len() > 4 { 3 } else { ran.len() };
+                let shown: Vec<_> = ran
+                    .iter()
+                    .take(named)
+                    .map(|command| brief(command))
+                    .collect();
+                let mut said = format!("Ran: {}", shown.join(", "));
+                let more = &ran[named..];
+                if !more.is_empty() {
+                    said.push_str(&format!(" and {} more", more.len()));
+                    let dropped = " (not all files kept)";
+                    if more.iter().any(|command| command.ends_with(dropped)) {
+                        said.push_str(dropped);
+                    }
+                }
+                said
             }
         };
         for sent in &self.web {

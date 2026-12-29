@@ -459,11 +459,17 @@ fn a_tick_only_ever_means_answered_or_passed() -> Result<(), &'static str> {
 }
 
 #[test]
-fn what_ran_is_said_in_full() -> Result<(), &'static str> {
+fn what_ran_is_said_without_a_wall_of_commands() -> Result<(), &'static str> {
     let mut run = task(1, "main", RunState::Completed)?;
     assert_eq!(run.ran_line(), "Ran nothing");
     run.ran = vec!["make test (2 times)".into(), "make lint".into()];
     assert_eq!(run.ran_line(), "Ran: make test (2 times), make lint");
+    run.ran = (1..=20).map(|n| format!("step {n}")).collect();
+    run.ran.push("odd (not all files kept)".into());
+    assert_eq!(
+        run.ran_line(),
+        "Ran: step 1, step 2, step 3 and 18 more (not all files kept)"
+    );
     Ok(())
 }
 
