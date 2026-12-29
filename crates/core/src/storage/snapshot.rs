@@ -198,9 +198,12 @@ fn ends(text: &str, chars: usize) -> String {
 }
 
 fn paused(tx: &Tx<'_>, execution: &Execution) -> Result<Option<String>, StorageError> {
-    let found: Option<(String, String)> = tx
+    let found: Option<(String, String, bool)> = tx
         .query_row(
-            "SELECT r.input, t.id FROM sessions s INDEXED BY sessions_by_agent
+            "SELECT r.input, t.id, EXISTS (SELECT 1 FROM drafts d
+                 JOIN draft_files f ON f.draft_id = d.id
+                 WHERE d.session_id = r.session_id AND d.state = 'open')
+             FROM sessions s INDEXED BY sessions_by_agent
              CROSS JOIN runs r INDEXED BY runs_by_session
                  ON r.session_id = s.id AND r.status IN ('running', 'waiting')
              CROSS JOIN tasks t ON t.run_id = r.id
@@ -208,10 +211,10 @@ fn paused(tx: &Tx<'_>, execution: &Execution) -> Result<Option<String>, StorageE
                  AND r.hurried = 0 AND (SELECT hurried FROM runs WHERE id = ?2)
              ORDER BY r.status = 'running' DESC, r.rowid LIMIT 1",
             [execution.session.to_string(), execution.run.to_string()],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()?;
-    let Some((input, task)) = found else {
+    let Some((input, task, drafted)) = found else {
         return Ok(None);
     };
     let mut statement = tx.prepare_cached(
@@ -233,8 +236,13 @@ fn paused(tx: &Tx<'_>, execution: &Execution) -> Result<Option<String>, StorageE
     } else {
         format!("latest steps: {}", steps.join("; "))
     };
+    let where_it_is = if drafted {
+        " This chat's file changes are waiting for review and are not in the user's files yet."
+    } else {
+        ""
+    };
     Ok(Some(format!(
-        "Work of yours is paused while you answer: {asked}\n{done}. Do not continue it now."
+        "Work of yours is paused while you answer: {asked}\n{done}. Do not continue it now.{where_it_is}"
     )))
 }
 

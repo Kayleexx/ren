@@ -399,6 +399,32 @@ async fn a_queued_message_can_be_moved_ahead_and_is_told_about_the_paused_work()
 }
 
 #[tokio::test]
+async fn a_side_question_is_told_that_paused_changes_are_not_in_the_files_yet() -> TestResult {
+    let script = json!([
+        { "seen": "not in the user's files yet", "reply": reply("knows") },
+        { "role": "user", "contains": "long job",
+          "reply": calls("read_file", json!({ "path": "a.txt" })) },
+        { "role": "tool", "contains": "changed ", "delay_ms": 900,
+          "reply": calls("calculate", json!({ "expression": "1+1" })) },
+        { "role": "tool", "contains": "one", "reply": calls("edit_file",
+          json!({ "path": "a.txt", "old": "one", "new": "ONE" })) },
+        { "role": "tool", "delay_ms": 300, "reply": reply("long done") },
+        { "reply": reply("knows nothing") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    std::fs::write(fixture.temp.path().join("work/a.txt"), "one\n")?;
+    let client = fixture.start().await?;
+    let long = client.submit("main", "long job").await?;
+    client.until(long, |r| !r.edits.is_empty()).await?;
+    let asked = client.submit("main", "how far are you?").await?;
+    client.call(Request::Hurry { run: asked }).await?;
+    let answered = client.finished(asked).await?;
+    assert_eq!(answered.run.result.as_deref(), Some("knows"));
+    client.finished(long).await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn an_agent_that_does_not_exist_is_turned_down_without_asking_the_user() -> TestResult {
     let script = json!([
         { "role": "tool", "contains": "there is no agent you can ask named `shell`",
