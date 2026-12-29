@@ -419,3 +419,24 @@ fn help_names_the_bigger_job() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn asking_for_changes_writes_to_the_agent_that_made_them() -> TestResult {
+    let mut app = app()?;
+    let mut run = task(0, "sora", RunState::Completed)?;
+    run.draft = Some(DraftState::Open);
+    run.changed = 3;
+    app.runs = vec![run.clone()];
+    answered(&mut app, &["raised it"]);
+    app.review(run.id);
+    app.update(Msg::Drafted(run.id, Ok(view())));
+    assert_eq!(app.selected.as_str(), "main");
+    for key in [KeyCode::Right, KeyCode::Right, KeyCode::Right] {
+        press(&mut app, key);
+    }
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.selected.as_str(), "sora");
+    let shown = screen(&app, 100, 30)?;
+    assert!(shown.contains("Message @sora"), "{shown}");
+    Ok(())
+}

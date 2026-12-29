@@ -236,11 +236,16 @@ impl App {
                 vec![Effect::Discard(run, again)]
             }
             Button::Ask => {
+                let agent = self.known(run).map(|known| known.agent.clone());
+                let effects = match agent {
+                    Some(agent) if agent != self.selected => self.select(agent),
+                    _ => Vec::new(),
+                };
                 self.notice = Some(
                     "type what to change; these changes wait until you apply or discard them"
                         .to_owned(),
                 );
-                Vec::new()
+                effects
             }
             Button::Look => Vec::new(),
         }
