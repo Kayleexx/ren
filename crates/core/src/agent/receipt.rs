@@ -144,10 +144,8 @@ impl Runtime {
         });
         let older = u32::try_from(before - proofs.len()).unwrap_or(u32::MAX);
         let mut cost = recorded.cost;
-        cost.price = if recorded.unreported {
-            None
-        } else {
-            self.priced(
+        cost.price = self
+            .priced(
                 recorded
                     .models
                     .iter()
@@ -159,6 +157,7 @@ impl Runtime {
             .try_fold(0_u64, |total, (spend, (_, input, output))| {
                 let spent = match spend.price {
                     Price::Free | Price::Plan => 0,
+                    Price::Paid { .. } if recorded.unreported => return None,
                     Price::Paid {
                         input: per_input,
                         output: per_output,
@@ -171,8 +170,7 @@ impl Runtime {
                     Price::Unknown => return None,
                 };
                 Some(total.saturating_add(spent))
-            })
-        };
+            });
         Ok(Receipt {
             noted: recorded.noted,
             items,
