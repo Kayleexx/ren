@@ -375,7 +375,7 @@ fn problem(response: &ModelResponse, request: &ModelRequest) -> Option<ModelErro
     }
     if request.tools.is_empty() {
         return Some(ModelError::Terminal(
-            "the model requested tools although none were offered".to_owned(),
+            "the model kept asking for tools when Ren needed its answer".to_owned(),
         ));
     }
     None

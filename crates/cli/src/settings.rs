@@ -155,7 +155,10 @@ pub(crate) async fn run(context: &Context, args: Args) -> Result<(), ClientError
     let model = if args.no_verify {
         model
     } else {
-        let report = expect_reply!(context.client.call(Request::Probe { model }).await, Probed)?;
+        let probed = context.client.call(Request::Probe { model }).await;
+        let report = expect_reply!(probed, Probed).inspect_err(|_| {
+            eprintln!("nothing was saved; --no-verify saves it without checking the model");
+        })?;
         for finding in &report.findings {
             eprintln!("· {}", output::line(finding, 200));
         }
