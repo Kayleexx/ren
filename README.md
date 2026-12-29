@@ -84,17 +84,17 @@ A task that stopped part way offers **Apply unfinished** instead (`ren apply <id
 
 If you changed the same file meanwhile, both changes are kept when they are on different lines, and the tests run again on the result. If you both changed the same line, pick **Let the agent redo it** or **Keep mine**. If you change a file after opening the review, Ren asks you to look again. If another program has a file open for writing, nothing is written; close it and apply again.
 
-**Helpers** each work on their own copy of the changes, merged line by line as they go. Where two changed the same lines, the later change is not applied: the agent is told to redo it, and the review lists what is still left out. The review also says when a helper did not finish. **never** for editing files, running commands or downloading packages also binds the helpers that agent asks.
+**Helpers** each work on their own copy of the changes, merged line by line as they go. Where two changed the same lines, the later change is not applied: the agent is told to redo it, and the review lists what is still left out. Your test commands run on the combined changes; with none, the review says they were not tested together. The review also says when a helper did not finish. **never** for editing files, running commands or downloading packages also binds the helpers that agent asks.
 
 In `/permissions`, **Edit files** has three settings for each agent:
 
 - **ask me** (the default): you review everything.
-- **without asking**: changes are written into your project when the task ends, without a review. The whole task still waits for you instead if it deletes or moves a file, makes a risky change (build files, settings, scripts, secrets, very large changes), has read web pages (in this task or in an earlier turn still in view), met a change of yours or of another agent, or had a helper fail with no passing test.
+- **without asking**: changes are written into your project when the task ends, without a review. The whole task still waits for you instead if it deletes or moves a file, makes a risky change (build files, settings, scripts, secrets, very large changes), has read web pages (in this task or in an earlier turn still in view), met a change of yours or of another agent, or had a helper fail with no passing test. With no test command, the result says it was not checked.
 - **never**: the agent changes no files.
 
 `ren permissions` calls these `ask`, `allow` and `deny`.
 
-With **Edit files** chosen there, `alt+b` turns on **BYPASS**, which writes everything into your project without a review, risky files included. It warns first, shows a red label, and ends when you close the window, switch agent or start a new conversation.
+With **Edit files** chosen there, `alt+b` turns on **BYPASS**, which writes everything into your project without a review, risky files included. It warns first, shows a red label, and ends when you close the window, switch agent or start a new conversation. With no test command, the result says it was not checked.
 
 Ren never edits files outside the project, inside `.git`, or that it recognises as holding secrets. It cannot recognise every one.
 
@@ -112,7 +112,7 @@ The task ends as **Finished** (passed), **Not working yet**, or **Finished, not 
 
 Agents can run commands, such as a build or a code generator, on your project plus the task's changes so far. What they change joins the review. Each command starts fresh, so ignored files such as build output do not last.
 
-There is no network unless the agent asks to download packages. Ren asks you first, and then only PyPI, npm and crates.io can be reached. **Run commands** and **Download packages** in `/permissions` change this.
+There is no network unless the agent asks to download packages. Ren asks you first, and then only PyPI, npm and crates.io can be reached. While the question waits, the agent carries on with what does not need the answer. **Run commands** and **Download packages** in `/permissions` change this.
 
 If you save a file while a command is changing it, both changes are kept when they are on different lines; otherwise your file stays and the command's change is listed in the review.
 
@@ -139,7 +139,7 @@ exec ren check
 
 ### Memory
 
-Open **Memory** to search, add (`alt+a`), correct (`alt+e`), share (`alt+p`) or forget (`alt+f`) notes. A note saves itself only when it uses your own words; anything taken from a file or thought up by a model is a suggestion you accept (`alt+y`) or reject (`alt+n`).
+Open **Memory** to search, add (`alt+a`), correct (`alt+e`), share (`alt+p`) or forget (`alt+f`) notes. A note saves itself only when it uses your own words; anything taken from a file or thought up by a model is a suggestion you accept (`alt+y`) or reject (`alt+n`). Ren also keeps a short record of each task you ask for. A note or record made after reading a web page or a secret keeps the ask-first rule below in every chat that uses it.
 
 **Automatic learning** is off until you turn it on with `alt+l`. Ren says first which model it uses and who pays.
 
@@ -171,7 +171,7 @@ ren shutdown                                  # stop the background program
 
 - Agents read inside the folder you started in. For anything outside it they ask first, unless you typed its path. Hidden folders, and folders that hold your home folder, are never opened.
 - A web address you typed or a search returned is opened. Any other address is asked about first. Addresses on your computer or private network are refused.
-- Once a chat has read a web page, downloaded a package or seen a masked secret, every web search and package download asks you, even if you allowed it before. BYPASS does not answer these. So after one download in a chat, the next one asks again.
+- Once a chat has read a web page, downloaded a package, seen a masked secret or used a note made from any of these, every web search and package download asks you, even if you allowed it before. So after one download in a chat, the next one asks again, and neither question offers "always". BYPASS does not answer them.
 - Commands and tests cannot reach Ren's background program or its data.
 - A search or address is not sent if it holds what looks like a secret, or a long piece copied from a file.
 - Hidden files, key files and files named for secrets are never read, and Ren masks keys and passwords it sees in other files and in what tests and commands print. It goes by how they look, so **it will miss some**. Keep real secrets out of the folder if it matters.
@@ -196,13 +196,14 @@ A new version may upgrade the database, and older versions then refuse to open i
 
 **What can slip through**
 
-- Secrets written in unusual ways in ordinary files can be read, and your tests or commands can print them back to the model.
+- Ren recognises secrets by how they look. One written in an unusual way can be read, printed by your tests or commands, sent to your model provider, and does not start the ask-first rule.
 - Short, reworded or encoded pieces of a file can leave in a web search or address.
 - A web page can mislead a model.
 - A program already running as you can talk to `rend` directly.
 - A rule is an instruction the model can ignore. Use permissions for what must not happen.
-- The ask-first rule above does not follow your notes into a new chat, and a secret Ren does not recognise does not start it. What an agent reads still goes to your model provider.
-- A website you said yes to receives whatever the agent puts in its addresses for the rest of that task. Claude Code and Codex run their own tools, which Ren does not gate.
+- A website you said yes to receives whatever the agent puts in its addresses for the rest of that task.
+- Claude Code and Codex run their own tools, which Ren does not gate.
+- Whatever an agent reads goes to your model provider.
 
 **Agents and commands**
 
@@ -214,6 +215,7 @@ A new version may upgrade the database, and older versions then refuse to open i
 **Other**
 
 - Linux only.
+- Ren stores everything through one thread, so with many busy agents each write waits its turn.
 - Pages that need a browser or a login cannot be read.
 - File search skips ignored files and stops at 200,000 files or 8 seconds.
 - Memory search matches words, not meaning.
