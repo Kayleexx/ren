@@ -3,8 +3,8 @@
 use crate::client::ClientError;
 use crate::tui::{many, tokens, tokens_of};
 use protocol::{
-    BlockState, ContextView, DiffView, ErrorKind, Holding, KeptItem, KeptView, RepairView, RunView,
-    StepAction,
+    BlockState, ContextView, DiffView, DraftState, ErrorKind, Holding, KeptItem, KeptView,
+    RepairView, RunView, StepAction,
 };
 use serde::Serialize;
 use std::io::{ErrorKind as Io, Write};
@@ -121,8 +121,14 @@ pub(crate) fn run_line(run: &RunView) -> String {
     } else {
         note
     };
+    let kept = match run.draft {
+        Some(DraftState::Open) => "  (changes not applied)",
+        Some(DraftState::Discarded) => "  (changes discarded)",
+        Some(DraftState::Undone) => "  (changes undone)",
+        Some(DraftState::Applied) | None => "",
+    };
     format!(
-        "{:<10} {} {}@{:<12} {}{note}",
+        "{:<10} {} {}@{:<12} {}{note}{kept}",
         run.status.as_str(),
         run.id,
         if run.parent.is_some() { "└ " } else { "" },
@@ -391,6 +397,37 @@ pub(crate) fn objective_lines(view: &protocol::ObjectiveView, completed: bool) -
 mod tests {
     use super::*;
     use protocol::{AgentName, KeptItem, RunId, Timestamp};
+
+    #[test]
+    fn a_finished_task_whose_changes_were_dropped_says_so() {
+        let mut run = RunView {
+            unshown: false,
+            cut: false,
+            check: None,
+            id: RunId::new(uuid::Uuid::from_u128(1)),
+            agent: AgentName::main(),
+            input: "tidy".into(),
+            status: protocol::state::RunState::Completed,
+            result: None,
+            error: None,
+            created_at: Timestamp(0),
+            parent: None,
+            waiting: None,
+            changed: 1,
+            files: Vec::new(),
+            undone: 0,
+            ran: Vec::new(),
+            web: Vec::new(),
+            draft: Some(protocol::DraftState::Discarded),
+            repaired: false,
+            unmet: false,
+            outdated: false,
+            kept: None,
+        };
+        assert!(run_line(&run).contains("(changes discarded)"));
+        run.draft = Some(protocol::DraftState::Open);
+        assert!(run_line(&run).contains("(changes not applied)"));
+    }
 
     #[test]
     fn escape_sequences_are_neutralized() {
