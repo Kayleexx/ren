@@ -354,7 +354,7 @@ fn body(app: &App, page: &TaskPage, theme: &Theme, width: usize) -> Vec<Line<'st
     }
     head.push(Span::styled(format!("@{}", run.agent), theme.accent));
     let mut about = vec![format!("started {}", ago(elapsed(run.created_at)))];
-    if report.spent.model_calls > 0 {
+    if report.objective.is_none() && report.spent.model_calls > 0 {
         about.push(super::kit::many(report.spent.model_calls, "step"));
     }
     match report.repairs.len() {
