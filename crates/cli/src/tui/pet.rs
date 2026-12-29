@@ -349,6 +349,10 @@ impl Pet {
         Self::seeded(still, seed)
     }
 
+    pub(super) fn watched(&self) -> u64 {
+        since(self.now, self.born) / 1000
+    }
+
     fn seeded(still: bool, seed: u64) -> Self {
         let now = Instant::now();
         Self {

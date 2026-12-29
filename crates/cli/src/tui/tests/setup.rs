@@ -350,6 +350,10 @@ fn a_local_model_that_cannot_keep_up_is_pointed_out_but_never_replaced() -> Test
         "{shown}"
     );
     assert!(app.workspace.as_ref().is_some_and(|w| w.model == local));
+    let silent = Some("the local model has not replied for over a minute");
+    assert_ne!(app.struggling(), silent, "this window has only just opened");
+    app.pet.now += std::time::Duration::from_secs(61);
+    assert_eq!(app.struggling(), silent);
     // Waiting on the user or another agent is not the model's fault.
     app.runs[0].waiting = Some("waiting for your permission".to_owned());
     assert!(app.struggling().is_none());

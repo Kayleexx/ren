@@ -107,7 +107,7 @@ impl App {
         let age = elapsed(run.created_at);
         if self.pet.strained {
             Some("memory is nearly full")
-        } else if silent && age >= SILENT_TOO_LONG {
+        } else if silent && age.min(self.pet.watched()) >= SILENT_TOO_LONG {
             Some("the local model has not replied for over a minute")
         } else if age >= RUNNING_TOO_LONG {
             Some("this task has been running a long time")
