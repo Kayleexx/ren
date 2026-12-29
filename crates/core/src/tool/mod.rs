@@ -223,7 +223,7 @@ impl Tool {
                 "Replace text in a project file you have read.",
                 json!({ "path": path,
                         "old": { "type": "string",
-                                 "description": "exact current text, found once, no line numbers" },
+                                 "description": "exact text found once, no line numbers; empty for an empty file" },
                         "new": { "type": "string" } }),
                 json!(["path", "old", "new"]),
             ),

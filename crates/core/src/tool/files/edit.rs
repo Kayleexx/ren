@@ -377,9 +377,6 @@ impl Sandbox {
 
     pub(crate) fn stage_edit(&self, path: &str, old: &str, new: &str) -> Result<Staged, String> {
         let (relative, shown) = self.target(path)?;
-        if old.is_empty() {
-            return Err("`old` must be the exact text to replace".to_owned());
-        }
         if old.len().max(new.len()) > MAX_CHANGE {
             return Err("change at most 32 KB at a time".to_owned());
         }
@@ -391,6 +388,9 @@ impl Sandbox {
             .ok()
             .filter(|text| !text.contains('\0'))
             .ok_or("only UTF-8 text files can be edited")?;
+        if old.is_empty() && !was.is_empty() {
+            return Err("`old` must be the exact text to replace".to_owned());
+        }
         let returns = was.matches("\r\n").count();
         let windows = returns > 0 && returns == was.matches('\n').count();
         let ends = |text: &str| match windows {
@@ -406,7 +406,7 @@ impl Sandbox {
             .find(&old)
             .ok_or("`old` is not in the file; copy it exactly, without line numbers")?;
         let next = at + was[at..].chars().next().map_or(1, char::len_utf8);
-        if was[next..].contains(&old) {
+        if !old.is_empty() && was[next..].contains(&old) {
             return Err("`old` is in the file more than once; include more lines".to_owned());
         }
         let becomes = format!("{}{new}{}", &was[..at], &was[at + old.len()..]);

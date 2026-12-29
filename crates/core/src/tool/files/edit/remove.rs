@@ -72,6 +72,11 @@ impl Sandbox {
         match self.open(relative) {
             Err(error) if error == MISSING => {}
             Err(error) => return Err(error),
+            Ok(file) if file.metadata().is_ok_and(|meta| meta.len() == 0) => {
+                return Err(
+                    "the file exists and is empty; use edit_file with an empty `old`".to_owned(),
+                );
+            }
             Ok(_) => return Err("the file already exists".to_owned()),
         }
         let mut near = relative;

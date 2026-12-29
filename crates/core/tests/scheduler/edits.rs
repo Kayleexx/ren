@@ -519,3 +519,22 @@ async fn an_undo_that_a_newer_task_blocks_names_that_task() -> TestResult {
     assert_eq!(work.text("note.txt")?, NOTE);
     Ok(())
 }
+
+#[tokio::test]
+async fn an_empty_file_can_be_written_into_and_undone() -> TestResult {
+    let work = Work::new(json!([
+        { "role": "tool", "contains": "changed ", "reply": reply("done") },
+        { "role": "tool", "contains": "error", "reply": reply("not changed") },
+        { "role": "tool", "reply": change("empty.py", "", "version = 1\n") },
+        { "role": "user", "reply": read("empty.py") }
+    ]))
+    .await?;
+    std::fs::write(work.at("empty.py"), "")?;
+    let report = work.done("add the version").await?;
+    assert_eq!(report.run.result.as_deref(), Some("done"), "{report:?}");
+    work.apply(report.run.id).await?;
+    assert_eq!(work.text("empty.py")?, "version = 1\n");
+    work.undo(report.run.id).await?;
+    assert_eq!(work.text("empty.py")?, "");
+    Ok(())
+}
