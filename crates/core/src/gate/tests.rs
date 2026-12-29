@@ -74,7 +74,9 @@ async fn waiting_ends_when_patience_runs_out_or_the_server_asks_for_more() {
     let begun = Instant::now();
     gate.refuse("closed for an hour", Some(Duration::from_secs(3600)));
     let refused = enter(&gate, &mut None).await.map(|_| ());
-    assert!(refused.is_err_and(|reason| reason.starts_with("closed for an hour; next try in")));
+    assert!(refused.is_err_and(|reason| {
+        reason.starts_with("closed for an hour; it takes no more requests for")
+    }));
     assert_eq!(
         begun.elapsed(),
         Duration::ZERO,

@@ -25,7 +25,7 @@ struct Refusal {
 impl Refusal {
     fn too_long(&self) -> String {
         let left = self.until.duration_since(Instant::now()).as_secs();
-        format!("{}; next try in {left} s", self.reason)
+        format!("{}; it takes no more requests for {left} s", self.reason)
     }
 }
 

@@ -330,7 +330,10 @@ async fn resuming_before_the_server_allows_it_stops_again_without_asking() -> Te
         let objective = report.objective.ok_or("no objective")?;
         assert_eq!(objective.stop, Some(ObjectiveStop::Unavailable));
         let detail = objective.stop_detail.unwrap_or_default();
-        assert!(detail.starts_with("at capacity; next try in"), "{detail}");
+        assert!(
+            detail.starts_with("at capacity; it takes no more requests for"),
+            "{detail}"
+        );
         assert_eq!(report.spent.model_calls, 1);
     }
     Ok(())
