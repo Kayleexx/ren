@@ -92,7 +92,9 @@ async fn ren_decides_the_basis_and_hashes_only_files_the_task_saw() -> TestResul
     assert_eq!(shown.len(), 2, "{shown:?}");
     let steps = client.inspect(run).await?.steps;
     assert!(
-        steps.iter().all(|step| !step.label.starts_with("note_decision")),
+        steps
+            .iter()
+            .all(|step| !step.label.starts_with("note_decision")),
         "{steps:?}"
     );
     let found = rows(
