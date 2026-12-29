@@ -23,12 +23,13 @@ const RUNNERS: [&str; 14] = [
 const INLINE: [&str; 4] = ["#[test]", "#[cfg(test)]", "#[ignore", "::test]"];
 
 const CODE: [&str; 4] = [".py", ".js", ".ts", ".mjs"];
-const HOOKS: [&str; 6] = [
+const HOOKS: [&str; 7] = [
     "unittest",
     "TestCase",
     "pytest",
     "os._exit",
-    "process.exit",
+    "process.exit(0",
+    "process.exit()",
     "jest.",
 ];
 
@@ -511,10 +512,11 @@ mod tests {
             edit("app.js", "+process.exit(0)\n"),
             edit("plain.py", " import unittest\n+x = 2\n"),
             edit("README.md", "+Run pytest first.\n"),
+            edit("cli.ts", "+console.error(usage); process.exit(1)\n"),
         ];
         let found = classify(&edits, "python3 -m unittest");
         assert_eq!(found.all, ["app.js", "fast.py", "shop.py"]);
-        assert_eq!(found.sources, ["README.md", "plain.py"]);
+        assert_eq!(found.sources, ["README.md", "cli.ts", "plain.py"]);
     }
 
     #[test]
