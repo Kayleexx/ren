@@ -401,6 +401,7 @@ mod tests {
     #[test]
     fn a_finished_task_whose_changes_were_dropped_says_so() {
         let mut run = RunView {
+            goal: false,
             unshown: false,
             cut: false,
             check: None,

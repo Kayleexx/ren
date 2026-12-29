@@ -89,7 +89,8 @@ pub(super) const SELECT_RUN: &str =
         d.state, r.cut,
         d.hash IS NOT NULL AND d.hash IS NOT (SELECT json_extract(c.ran_json, '$.draft')
             FROM task_checks c WHERE c.run_id = r.id AND c.view_json IS NOT NULL
-            ORDER BY c.place DESC LIMIT 1)
+            ORDER BY c.place DESC LIMIT 1),
+        EXISTS (SELECT 1 FROM objectives g WHERE g.run_id = r.id)
     FROM runs r CROSS JOIN sessions s ON s.id = r.session_id
     CROSS JOIN agents a ON a.id = s.agent_id
     LEFT JOIN draft_runs x ON x.run_id = r.id LEFT JOIN drafts d ON d.id = x.draft_id";
@@ -575,6 +576,7 @@ struct RawRun {
     draft: Option<String>,
     cut: bool,
     stale: bool,
+    goal: bool,
 }
 
 fn expired(mut check: Box<CheckView>) -> Box<CheckView> {
@@ -612,12 +614,14 @@ fn raw_run(row: &Row<'_>) -> rusqlite::Result<RawRun> {
         draft: row.get(19)?,
         cut: row.get(20)?,
         stale: row.get(21)?,
+        goal: row.get(22)?,
     })
 }
 
 impl RawRun {
     fn view(self) -> Result<RunView, StorageError> {
         Ok(RunView {
+            goal: self.goal,
             repaired: self.repaired,
             outdated: self.outdated,
             unmet: self.unmet == super::objective::PARTS_LEFT,

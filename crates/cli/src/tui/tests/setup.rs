@@ -338,6 +338,7 @@ fn a_local_model_that_cannot_keep_up_is_pointed_out_but_never_replaced() -> Test
         draft: None,
         repaired: false,
         unmet: false,
+        goal: false,
         unshown: false,
         cut: false,
         check: None,

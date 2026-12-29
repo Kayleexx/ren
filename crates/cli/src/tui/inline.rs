@@ -217,12 +217,7 @@ impl App {
             .find(|m| m.run == run && m.role == Role::User)
             .map(|m| m.content.clone())
             .unwrap_or_default();
-        let goal = self
-            .conversation
-            .iter()
-            .filter(|m| m.run == run)
-            .flat_map(|m| &m.tools)
-            .any(|call| call.starts_with("progress"));
+        let goal = self.runs.iter().any(|r| r.id == run && r.goal);
         let again = if goal {
             format!("/goal {said}")
         } else {

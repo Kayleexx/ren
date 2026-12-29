@@ -57,6 +57,7 @@ fn avatars_follow_records_hide_with_the_mascot_and_stop_for_reduced_motion() -> 
         draft: None,
         repaired: false,
         unmet: false,
+        goal: false,
         unshown: false,
         cut: false,
         check: None,

@@ -425,6 +425,7 @@ fn slash_now_alone_moves_the_waiting_message_ahead() -> TestResult {
     let mut app = app()?;
     let run = RunId::new(Uuid::from_u128(4));
     app.runs = vec![protocol::RunView {
+        goal: false,
         unshown: false,
         cut: false,
         check: None,
@@ -497,6 +498,14 @@ fn a_busy_model_offers_to_wait_switch_or_stop() -> TestResult {
         matches!(effects.as_slice(), [Effect::Send(Request::Cancel { run })] if *run == id),
         "{effects:?}"
     );
+
+    app.runs[0].goal = true;
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Esc);
+    let shown = screen(&app, 110, 30)?;
+    assert!(shown.contains("/goal what port is it"), "{shown}");
     Ok(())
 }
 

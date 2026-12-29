@@ -154,6 +154,8 @@ pub struct RunView {
     pub draft: Option<DraftState>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cut: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub goal: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
