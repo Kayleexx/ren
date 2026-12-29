@@ -47,6 +47,7 @@ pub use redo::Redo;
 mod repair;
 mod replies;
 mod runs;
+mod seen;
 mod sessions;
 mod web;
 pub(crate) use web::Browsed;

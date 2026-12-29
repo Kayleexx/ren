@@ -48,7 +48,11 @@ impl Database {
                         .draft_files(draft)?
                         .iter()
                         .all(|file| file.risk.is_none() && file.content.is_some());
-                if !safe || self.partial(draft)? || !self.applies_itself(run, bypass)? {
+                if !safe
+                    || self.clashed(draft)?
+                    || self.partial(draft)?
+                    || !self.applies_itself(run, bypass)?
+                {
                     return Ok(None);
                 }
             }
@@ -79,6 +83,14 @@ impl Database {
             }
             Ok(Some(Permit(())))
         })
+    }
+
+    fn clashed(&self, draft: &str) -> Result<bool, StorageError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM clashes WHERE draft_id = ?1)",
+            [draft],
+            |row| row.get(0),
+        )?)
     }
 
     pub(crate) fn partial(&self, draft: &str) -> Result<bool, StorageError> {

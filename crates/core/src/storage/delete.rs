@@ -78,6 +78,8 @@ fn statements() -> Vec<String> {
             "draft_runs",
             "decisions",
             "proofs",
+            "seen_files",
+            "clashes",
         ]
         .map(|table| format!("DELETE FROM {table} WHERE run_id {gone}")),
     );

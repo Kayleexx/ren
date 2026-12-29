@@ -483,6 +483,7 @@ fn create_child(
             operation.to_string()
         ],
     )?;
+    super::seen::copy(tx, parent.run, run)?;
     tx.execute(
         "INSERT INTO tasks (id, run_id, status, created_at) VALUES (?1, ?2, 'ready', ?3)",
         params![

@@ -45,7 +45,7 @@ pub(crate) fn plan(sandbox: &Sandbox, files: &[Drafted]) -> Plan {
         busy: Vec::new(),
     };
     for file in files {
-        if file.base == file.content {
+        if file.base == file.content && file.left.is_empty() {
             continue;
         }
         let (diff, added, removed) = diff(file.base.as_deref(), file.content.as_deref());
@@ -63,6 +63,17 @@ pub(crate) fn plan(sandbox: &Sandbox, files: &[Drafted]) -> Plan {
             merged: false,
             conflict: None,
         };
+        for (by, mine) in &file.left {
+            let said = format!("a change by @{by} clashed and was left out");
+            shown.risk = Some(match shown.risk.take() {
+                Some(risk) => format!("{risk}; {said}"),
+                None => said,
+            });
+            let (left, ..) = self::diff(file.content.as_deref(), mine.as_deref());
+            shown
+                .diff
+                .push_str(&format!("\nleft out, by @{by}:\n{left}"));
+        }
         match sandbox.disk(&file.path) {
             Ok(disk) if disk == file.content => {}
             Ok(disk) => match becomes(file, disk.as_deref()) {
@@ -317,6 +328,7 @@ mod tests {
     fn drafted(base: Option<&str>, content: Option<&str>) -> Drafted {
         let bytes = |text: Option<&str>| text.map(|text| text.as_bytes().to_vec());
         Drafted {
+            left: Vec::new(),
             path: "a.txt".to_owned(),
             base: bytes(base),
             content: bytes(content),

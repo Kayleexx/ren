@@ -184,8 +184,15 @@ async fn a_clash_on_the_same_line_goes_back_to_the_helper_that_hit_it() -> TestR
     } else {
         ("+eins", "uno")
     };
-    let diff = &draft.files[0].diff;
+    let (diff, left) = draft.files[0]
+        .diff
+        .split_once("left out, by @")
+        .ok_or("the lost change is not listed")?;
     assert!(diff.contains(won) && !diff.contains(lost), "{draft:?}");
+    assert!(left.contains(lost), "{draft:?}");
+    team.applied(report.run.id).await?;
+    let now = std::fs::read_to_string(team.at("app.txt"))?;
+    assert!(now.contains(&won[1..]) && !now.contains(lost), "{now}");
     Ok(())
 }
 
@@ -351,6 +358,23 @@ fn after_the_other(last: &str, arguments: Value) -> Vec<Value> {
     ]
 }
 
+fn hand(id: &str, agent: &str, task: &str) -> Value {
+    step(id, "delegate", json!({ "agent": agent, "task": task }))
+}
+
+fn in_turn(first: Vec<Value>, second: Vec<Value>) -> Value {
+    let mut rules = first;
+    rules.extend(second);
+    rules.extend([
+        json!({ "role": "tool", "contains": "beta-finished", "reply": reply("all finished") }),
+        json!({ "role": "tool", "contains": "alpha-finished",
+            "reply": hand("d2", "mika", "task-beta") }),
+        json!({ "role": "user", "contains": "split it",
+            "reply": hand("d1", "sora", "task-alpha") }),
+    ]);
+    Value::Array(rules)
+}
+
 #[tokio::test]
 async fn one_helper_undoing_what_another_did_is_said_on_the_review() -> TestResult {
     let alpha = json!({ "path": "app.txt", "old": "one", "new": "first-way" });
@@ -360,7 +384,7 @@ async fn one_helper_undoing_what_another_did_is_said_on_the_review() -> TestResu
         ("edit_file", replaced, "@mika replaced what @sora wrote"),
         ("remove_file", deleted, "@mika deletes a file @sora changed"),
     ] {
-        let script = team(
+        let script = in_turn(
             helper("alpha", alpha.clone(), None),
             after_the_other(tool, arguments),
         );
@@ -492,5 +516,153 @@ async fn an_agent_near_the_budget_is_told_to_answer_with_no_tools() -> TestResul
         Some(Ending::NothingChanged),
         "{report:?}"
     );
+    Ok(())
+}
+
+fn late(mut rule: Value) -> Value {
+    rule["delay_ms"] = json!(1500);
+    rule
+}
+
+fn beta_after_alpha(steps: Vec<Value>) -> Vec<Value> {
+    let read = step("r", "read_file", json!({ "path": "app.txt" }));
+    let done = reply("beta-finished");
+    let mut rules =
+        vec![json!({ "role": "tool", "seen": "task-beta", "contains": "changed ", "reply": done })];
+    rules.extend(steps);
+    rules.extend([
+        json!({ "role": "tool", "seen": "task-beta", "reply": done }),
+        late(json!({ "role": "user", "contains": "task-beta", "reply": read })),
+    ]);
+    rules
+}
+
+#[tokio::test]
+async fn a_helper_does_not_see_what_its_sibling_is_doing_and_both_changes_land() -> TestResult {
+    let alpha = json!({ "path": "app.txt", "old": "one", "new": "uno" });
+    let edit = |new: &str| {
+        step(
+            "e",
+            "edit_file",
+            json!({ "path": "app.txt", "old": "two", "new": new }),
+        )
+    };
+    let beta = beta_after_alpha(vec![
+        json!({ "role": "tool", "seen": "task-beta", "contains": "uno", "reply": edit("leaked") }),
+        json!({ "role": "tool", "seen": "task-beta", "contains": "one", "reply": edit("dos") }),
+    ]);
+    let team = Team::new(team(helper("alpha", alpha, None), beta), None).await?;
+    let report = team.done().await?;
+    team.applied(report.run.id).await?;
+    assert_eq!(
+        std::fs::read_to_string(team.at("app.txt"))?,
+        "uno\nmid\ndos\n"
+    );
+    Ok(())
+}
+
+fn redoes(name: &str, mine: &str, theirs: &str) -> Vec<Value> {
+    let task = format!("task-{name}");
+    let done = reply(&format!("{name}-finished"));
+    let read = step("r", "read_file", json!({ "path": "app.txt" }));
+    let edit = |id: &str, old: &str| {
+        step(
+            id,
+            "edit_file",
+            json!({ "path": "app.txt", "old": old, "new": mine }),
+        )
+    };
+    vec![
+        json!({ "role": "tool", "seen": task, "contains": "changed ", "reply": done }),
+        json!({ "role": "tool", "seen": task, "contains": "read it again", "reply": read }),
+        json!({ "role": "tool", "seen": task, "contains": theirs, "reply": edit("e2", theirs) }),
+        json!({ "role": "tool", "seen": task, "contains": "one", "reply": edit("e1", "one") }),
+        json!({ "role": "tool", "seen": task, "reply": done }),
+        json!({ "role": "user", "contains": task, "reply": read }),
+    ]
+}
+
+#[tokio::test]
+async fn a_clash_that_is_redone_is_no_longer_listed() -> TestResult {
+    let script = team(
+        redoes("alpha", "uno", "eins"),
+        redoes("beta", "eins", "uno"),
+    );
+    let team = Team::new(script, None).await?;
+    let report = team.done().await?;
+    let draft = team.draft(report.run.id).await?;
+    let diff = &draft.files[0].diff;
+    assert!(!diff.contains("left out"), "{draft:?}");
+    assert!(diff.contains("+uno") || diff.contains("+eins"), "{draft:?}");
+    assert_eq!(draft.files[0].added, 1, "{draft:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_command_that_clashes_with_a_helper_is_listed() -> TestResult {
+    if !std::path::Path::new("/usr/bin/bwrap").exists() {
+        return Ok(());
+    }
+    let alpha = json!({ "path": "app.txt", "old": "one", "new": "uno" });
+    let command = json!({ "command": "sed -i s/one/eins/ app.txt" });
+    let beta = vec![
+        json!({ "role": "tool", "seen": "task-beta", "reply": reply("beta-finished") }),
+        json!({ "role": "user", "contains": "task-beta",
+            "reply": step("c", "run_command", command) }),
+    ];
+    let team = Team::new(team(helper("alpha", alpha, None), beta), None).await?;
+    for agent in ["main", "sora", "mika"] {
+        team.client
+            .permit(agent, "run_command", Permission::Allow)
+            .await?;
+    }
+    let report = team.done().await?;
+    let draft = team.draft(report.run.id).await?;
+    let (diff, left) = draft.files[0]
+        .diff
+        .split_once("left out, by @")
+        .ok_or_else(|| format!("not listed: {draft:?}"))?;
+    let (won, lost) = if diff.contains("+uno") {
+        ("+uno", "+eins")
+    } else {
+        ("+eins", "+uno")
+    };
+    assert!(diff.contains(won) && left.contains(lost), "{draft:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_helper_sees_what_its_own_helper_changed() -> TestResult {
+    let read = step("r", "read_file", json!({ "path": "app.txt" }));
+    let edit = |old: &str, new: &str| {
+        step(
+            "e",
+            "edit_file",
+            json!({ "path": "app.txt", "old": old, "new": new }),
+        )
+    };
+    let alpha = |contains: &str, then: Value| json!({ "role": "tool", "seen": "task-alpha", "contains": contains, "reply": then });
+    let rules = json!([
+        json!({ "role": "tool", "contains": "alpha-finished", "reply": reply("all finished") }),
+        alpha("changed ", reply("alpha-finished")),
+        alpha("beta-finished", read.clone()),
+        alpha("uno", edit("uno", "UNO")),
+        json!({ "role": "user", "contains": "task-alpha",
+            "reply": hand("d2", "mika", "task-beta") }),
+        json!({ "role": "tool", "seen": "task-beta", "contains": "changed ",
+            "reply": reply("beta-finished") }),
+        json!({ "role": "tool", "seen": "task-beta", "contains": "one",
+            "reply": edit("one", "uno") }),
+        json!({ "role": "user", "contains": "task-beta", "reply": read }),
+        json!({ "role": "user", "contains": "split it",
+            "reply": hand("d1", "sora", "task-alpha") }),
+    ]);
+    let team = Team::new(rules, None).await?;
+    team.client
+        .permit("sora", "delegate", Permission::Allow)
+        .await?;
+    let report = team.done().await?;
+    let draft = team.draft(report.run.id).await?;
+    assert!(draft.files[0].diff.contains("+UNO"), "{report:?} {draft:?}");
     Ok(())
 }

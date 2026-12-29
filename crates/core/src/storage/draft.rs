@@ -5,8 +5,9 @@ use super::{
     execution::{owned, settle_tool},
     parse_id,
     policy::permission_of,
+    seen,
 };
-use crate::tool::{Change, Overrides, Taken, Tool, digest};
+use crate::tool::{CHANGED, Change, Overrides, Taken, Tool, digest};
 use protocol::{DraftState, OperationId, Permission, RunId, WorkspaceId};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::PathBuf;
@@ -21,6 +22,7 @@ pub struct Drafted {
     pub put: Option<Vec<u8>>,
     pub step: Option<String>,
     pub from: Option<String>,
+    pub left: Vec<(String, Option<Vec<u8>>)>,
 }
 
 pub(crate) struct Finished<'a> {
@@ -78,7 +80,7 @@ pub(super) fn read(connection: &Connection, id: &str) -> Result<Draft, StorageEr
     )?)
 }
 
-fn open_of(connection: &Connection, run: RunId) -> Result<Option<String>, StorageError> {
+pub(super) fn open_of(connection: &Connection, run: RunId) -> Result<Option<String>, StorageError> {
     Ok(connection
         .query_row(
             &format!(
@@ -110,7 +112,7 @@ impl Database {
                      AND e.moved_from IS NOT NULL ORDER BY e.rowid DESC LIMIT 1)
              FROM draft_files f WHERE draft_id = ?1 ORDER BY path",
         )?;
-        let found = statement
+        let mut found = statement
             .query_map([draft], |row| {
                 Ok(Drafted {
                     path: row.get(0)?,
@@ -121,9 +123,22 @@ impl Database {
                     put: row.get(5)?,
                     step: row.get(6)?,
                     from: row.get(7)?,
+                    left: Vec::new(),
                 })
             })?
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut statement = self.connection.prepare_cached(
+            "SELECT c.path, a.name, c.content FROM clashes c JOIN runs r ON r.id = c.run_id
+                 JOIN sessions s ON s.id = r.session_id JOIN agents a ON a.id = s.agent_id
+             WHERE c.draft_id = ?1 ORDER BY c.rowid",
+        )?;
+        let mut rows = statement.query([draft])?;
+        while let Some(row) = rows.next()? {
+            let path: String = row.get(0)?;
+            if let Some(file) = found.iter_mut().find(|file| file.path == path) {
+                file.left.push((row.get(1)?, row.get(2)?));
+            }
+        }
         Ok(found)
     }
 
@@ -131,11 +146,7 @@ impl Database {
         let Some(draft) = open_of(&self.connection, run)? else {
             return Ok(Vec::new());
         };
-        Ok(self
-            .draft_files(&draft)?
-            .into_iter()
-            .map(|file| (file.path, file.content))
-            .collect())
+        seen::view(&self.connection, &draft, run)
     }
 
     pub fn draft_edit(
@@ -149,7 +160,13 @@ impl Database {
             owned(tx, execution)?;
             let change = edits::begin(tx, operation)?;
             let draft = opened(tx, execution, operation)?;
-            let outcome = put_change(tx, &draft, operation, &change, (disk, moved))?;
+            let outcome = put_change(
+                tx,
+                (&draft, execution.run),
+                operation,
+                &change,
+                (disk, moved),
+            )?;
             if outcome.is_ok() {
                 shown(tx, execution.run, &draft)?;
                 stamp(tx, &draft)?;
@@ -192,18 +209,29 @@ impl Database {
             let mut kept = Vec::new();
             if !files.is_empty() {
                 let draft = opened(tx, execution, operation)?;
+                let own = seen::keeps_own(tx, execution.run)?;
                 for file in files {
-                    match beside(tx, &draft, file)? {
-                        Some(file) => {
-                            put_file(tx, &draft, execution.run, operation, &file)?;
-                            kept.push(file);
-                        }
-                        None => said.push_str(&format!(
+                    let now =
+                        in_draft(tx, &draft, &file.path)?.unwrap_or_else(|| file.base.clone());
+                    let (before, mine) = (file.before.as_deref(), file.content.as_deref());
+                    let Some(both) = seen::merge(before, mine, now.as_deref()) else {
+                        seen::clashed(tx, &draft, execution.run, &file.path, mine, now.as_deref())?;
+                        said.push_str(&format!(
                             "\n[not kept: {} was changed by another agent meanwhile; \
                              read it and run again]",
                             file.path
-                        )),
-                    }
+                        ));
+                        continue;
+                    };
+                    let merged = Taken {
+                        before: now,
+                        content: both,
+                        ..file.clone()
+                    };
+                    put_file(tx, &draft, execution.run, operation, &merged)?;
+                    seen::wrote(tx, &draft, execution.run, &file.path, before, mine)?;
+                    let shown = if own { &file.content } else { &merged.content };
+                    kept.push((merged.path.clone(), shown.clone()));
                 }
                 if let Some(grown) = edits::grown_risky(tx, execution.run, operation)? {
                     let id = operation.to_string();
@@ -218,10 +246,7 @@ impl Database {
                 stamp(tx, &draft)?;
             }
             settle_tool(tx, execution, operation, call_id, succeeded, &said)?;
-            Ok(kept
-                .into_iter()
-                .map(|file| (file.path, file.content))
-                .collect())
+            Ok(kept)
         })
     }
 
@@ -470,28 +495,14 @@ fn opened(
     Ok(id)
 }
 
-fn beside(tx: &Tx<'_>, draft: &str, file: &Taken) -> Result<Option<Taken>, StorageError> {
-    let held: Option<Option<Vec<u8>>> = tx
+fn in_draft(tx: &Tx<'_>, draft: &str, path: &str) -> Result<Option<Option<Vec<u8>>>, StorageError> {
+    Ok(tx
         .query_row(
             "SELECT content FROM draft_files WHERE draft_id = ?1 AND path = ?2",
-            params![draft, file.path],
+            params![draft, path],
             |row| row.get(0),
         )
-        .optional()?;
-    let now = held.unwrap_or_else(|| file.base.clone());
-    if now == file.before {
-        return Ok(Some(file.clone()));
-    }
-    let (Some(before), Some(now), Some(content)) = (&file.before, &now, &file.content) else {
-        return Ok(None);
-    };
-    Ok(diffy::merge_bytes(before, content, now)
-        .ok()
-        .map(|merged| Taken {
-            before: Some(now.clone()),
-            content: Some(merged),
-            ..file.clone()
-        }))
+        .optional()?)
 }
 
 fn put_file(
@@ -606,43 +617,75 @@ fn drafted(tx: &Tx<'_>, draft: &str) -> Result<(), StorageError> {
     Ok(())
 }
 
+struct Written {
+    path: String,
+    base: Option<Vec<u8>>,
+    before: Option<Vec<u8>>,
+    mine: Option<Vec<u8>>,
+    now: Option<Vec<u8>>,
+}
+
 fn put_change(
     tx: &Tx<'_>,
-    draft: &str,
+    (draft, run): (&str, RunId),
     operation: OperationId,
     change: &Change,
     (disk, moved): (Option<Vec<u8>>, Option<Vec<u8>>),
 ) -> Result<Result<Overrides, String>, StorageError> {
-    let held = |path: &str| -> Result<Option<Option<Vec<u8>>>, StorageError> {
-        Ok(tx
-            .query_row(
-                "SELECT content FROM draft_files WHERE draft_id = ?1 AND path = ?2",
-                params![draft, path],
-                |row| row.get(0),
-            )
-            .optional()?)
+    let both = |path: &str, on_disk: &Option<Vec<u8>>| -> Result<_, StorageError> {
+        let now = in_draft(tx, draft, path)?.unwrap_or_else(|| on_disk.clone());
+        let before = seen::held(tx, draft, run, path)?.unwrap_or_else(|| on_disk.clone());
+        Ok((before, now))
     };
-    let there = held(&change.path)?.unwrap_or_else(|| disk.clone());
+    let (before, now) = both(&change.path, &disk)?;
     let writes = match &change.from {
-        None => match change.onto(there.as_deref()) {
-            Ok(content) => vec![(change.path.clone(), disk, content)],
+        None => match change.onto(before.as_deref()) {
+            Ok(mine) => vec![Written {
+                path: change.path.clone(),
+                base: disk,
+                before,
+                mine,
+                now,
+            }],
             Err(why) => return Ok(Err(why)),
         },
         Some(from) => {
-            if there.is_some() {
+            if before.is_some() {
                 return Ok(Err("a file with that name exists now".to_owned()));
             }
-            let source = held(from)?.unwrap_or_else(|| moved.clone());
+            let (source, source_now) = both(from, &moved)?;
             match change.onto(source.as_deref()) {
-                Ok(content) => vec![
-                    (from.clone(), moved, None),
-                    (change.path.clone(), disk, content),
+                Ok(mine) => vec![
+                    Written {
+                        path: from.clone(),
+                        base: moved,
+                        before: source,
+                        mine: None,
+                        now: source_now,
+                    },
+                    Written {
+                        path: change.path.clone(),
+                        base: disk,
+                        before,
+                        mine,
+                        now,
+                    },
                 ],
                 Err(why) => return Ok(Err(why)),
             }
         }
     };
-    for (path, base, content) in &writes {
+    let merged: Option<Vec<_>> = writes
+        .iter()
+        .map(|w| seen::merge(w.before.as_deref(), w.mine.as_deref(), w.now.as_deref()))
+        .collect();
+    let Some(merged) = merged else {
+        for w in &writes {
+            seen::clashed(tx, draft, run, &w.path, w.mine.as_deref(), w.now.as_deref())?;
+        }
+        return Ok(Err(CHANGED.to_owned()));
+    };
+    for (w, content) in writes.iter().zip(&merged) {
         tx.execute(
             "INSERT INTO draft_files (draft_id, path, base, content, risk, digest)
              VALUES (?1, ?2, ?3, ?4, (SELECT risk FROM edits WHERE operation_id = ?5), ?6)
@@ -651,22 +694,26 @@ fn put_change(
                  risk = coalesce(draft_files.risk, excluded.risk)",
             params![
                 draft,
-                path,
-                base,
+                w.path,
+                w.base,
                 content,
                 operation.to_string(),
                 content.as_deref().map(digest)
             ],
         )?;
+        let (before, mine) = (w.before.as_deref(), w.mine.as_deref());
+        seen::wrote(tx, draft, run, &w.path, before, mine)?;
     }
     tx.execute(
         "UPDATE edits SET draft_id = ?2 WHERE operation_id = ?1",
         params![operation.to_string(), draft],
     )?;
-    let deleted = change.from.is_none() && writes.iter().all(|(_, _, content)| content.is_none());
+    let deleted = change.from.is_none() && merged.iter().all(Option::is_none);
     crossed(tx, draft, operation, &change.path, deleted)?;
+    let own = seen::keeps_own(tx, run)?;
     Ok(Ok(writes
         .into_iter()
-        .map(|(path, _, content)| (path, content))
+        .zip(merged)
+        .map(|(w, both)| (w.path, if own { w.mine } else { both }))
         .collect()))
 }
