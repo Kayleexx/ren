@@ -125,8 +125,8 @@ impl ServerGate {
         crate::agent::lock(&self.set_aside).remove(&run)
     }
 
-    pub(crate) fn refusing(&self) -> bool {
-        self.refusal.borrow().is_some()
+    pub(crate) fn refusal(&self) -> Option<String> {
+        self.refusal.borrow().as_ref().map(|r| r.reason.clone())
     }
 
     pub(crate) async fn ready(

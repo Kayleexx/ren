@@ -486,3 +486,38 @@ async fn a_model_still_sending_or_still_loading_is_not_cut_off() -> TestResult {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn a_server_that_cannot_be_reached_is_not_called_busy() -> TestResult {
+    let gone = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+    let fixture = Fixture::new(
+        Machine::with(4, 8 * GIB),
+        json!([{ "reply": reply("unused") }]),
+    )?;
+    let client = fixture.start().await?;
+    let model = ModelSettings::openai(
+        protocol::ModelName::try_from("m".to_owned())?,
+        protocol::Endpoint::try_from(format!("http://{gone}/v1"))?,
+        None,
+    );
+    client
+        .call(Request::Setup {
+            root: fixture.temp.path().join("work"),
+            model,
+            make_default: true,
+        })
+        .await?;
+    let run = client.submit("main", "hello").await?;
+    let mut live = client.runtime.follow(run).await.map_err(|e| e.message)?;
+    while let Some(update) = timeout(DEADLINE, live.next()).await? {
+        if let protocol::Update::Waiting {
+            reason: Some(reason),
+        } = update
+            && reason.contains("trying again")
+        {
+            assert!(reason.starts_with("cannot connect to"), "{reason}");
+            return Ok(());
+        }
+    }
+    Err("never said it was trying again".into())
+}

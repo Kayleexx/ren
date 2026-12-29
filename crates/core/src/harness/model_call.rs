@@ -63,12 +63,11 @@ impl Harness<'_> {
             PATIENCE
         };
         loop {
-            let text = if self.gate.refusing() {
-                "the model server is busy; trying again shortly"
-            } else {
-                "waiting for the model to be free"
+            let text = match self.gate.refusal() {
+                Some(reason) => format!("{reason}; trying again shortly"),
+                None => "waiting for the model to be free".to_owned(),
             };
-            self.waiting(execution.run, Some(text));
+            self.waiting(execution.run, Some(&text));
             let turn = self.gate.ready(patience, since).await?;
             if let Some(pass) = self.gate.pass(turn, patient).await? {
                 return Ok(pass);
