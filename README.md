@@ -174,8 +174,8 @@ ren shutdown                                  # stop the background program
 - A web address you typed or a search returned is opened. Any other address is asked about first. Addresses on your computer or private network are refused.
 - Once a chat has read a web page, downloaded a package, seen a masked secret or used a note made from any of these, every web search and package download asks you, even if you allowed it before. So after one download in a chat, the next one asks again, and neither question offers "always". BYPASS does not answer them.
 - Commands and tests cannot reach Ren's background program or its data.
-- A search or address is not sent if it holds what looks like a secret, or a long piece copied from a file.
-- Hidden files, key files and files named for secrets are never read, and Ren masks keys and passwords it sees in other files and in what tests and commands print. It goes by how they look, so **it will miss some**. Keep real secrets out of the folder if it matters.
+- A search or address is not sent if it holds a key or password Ren knows by its shape, or a long piece copied from a file.
+- Hidden files, `.env`, `.pem`, `.key`, SSH keys, `credentials` files and settings files with `secret` in the name are never read. Other files, `token.txt` or `passwords.txt` included, are read, and Ren masks the keys and passwords it recognises in them and in what tests and commands print. It goes by how they look, so **it will miss some**. Keep real secrets out of the folder if it matters.
 - With a local model and web search off, nothing leaves your machine except pages you ask for or approve.
 
 ## Your data

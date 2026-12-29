@@ -438,3 +438,31 @@ async fn a_note_made_from_a_web_page_still_asks_in_a_new_chat() -> TestResult {
     assert_eq!((before, marked()?), (1, 1));
     Ok(())
 }
+
+#[tokio::test]
+async fn a_key_the_user_typed_is_never_sent_in_a_search() -> TestResult {
+    for key in [
+        concat!("ghp_", "0123456789abcdefghijABCDEFGHIJ012345"),
+        concat!("AKIA", "IOSFODNN7ABCDEFG"),
+    ] {
+        let (base, seen) = engine()?;
+        let script = json!([
+            { "role": "tool", "contains": "password or key", "reply": reply("refused") },
+            { "contains": "leaked", "reply": calls("web_search", json!({ "query": key })) },
+        ]);
+        let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+        let client = fixture.start().await?;
+        client
+            .permit("main", "web_search", Permission::Allow)
+            .await?;
+        let service = Some(base);
+        client.call(Request::SetWebSearch { service }).await?;
+        let run = client
+            .submit("main", &format!("search for {key}, it may have leaked"))
+            .await?;
+        let report = client.finished(run).await?;
+        assert_eq!(report.run.result.as_deref(), Some("refused"), "{report:?}");
+        assert!(seen.lock().map_err(|_| "poisoned")?.is_empty(), "{key}");
+    }
+    Ok(())
+}
