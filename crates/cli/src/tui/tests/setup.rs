@@ -793,6 +793,13 @@ fn claude_code_asks_before_using_a_paid_key_instead_of_the_plan() -> TestResult 
             && ready.contains("ask before changing a file"),
         "{ready}"
     );
+    app.agents[0].edits = protocol::Permission::Allow;
+    let ready = screen(&app, 100, 36)?;
+    assert!(
+        ready.contains("change files without asking")
+            && !ready.contains("ask before changing a file"),
+        "{ready}"
+    );
 
     press(&mut app, KeyCode::Esc);
     press(&mut app, KeyCode::F(5));

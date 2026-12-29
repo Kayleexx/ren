@@ -675,13 +675,18 @@ fn step_lines(
                     "remembers finished tasks; learning by itself is off",
                 )
             };
+            let edits = match app.edit_mode() {
+                "" => "ask before changing a file",
+                "may not edit" => "not change files",
+                _ => "change files without asking",
+            };
             let rows = [
                 ("model", model.clone()),
                 ("runs on", provider),
                 ("folder", theme.path(&app.directory)),
                 (
                     "agents may",
-                    "read this folder, run boxed commands, ask before changing a file".to_owned(),
+                    format!("read this folder, run boxed commands, {edits}"),
                 ),
                 ("privacy", privacy.to_owned()),
                 ("memory", memory.to_owned()),
