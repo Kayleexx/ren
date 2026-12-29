@@ -95,7 +95,12 @@ impl Plan {
         } else {
             "remove this part"
         };
-        chosen.then_some(('x', does)).into_iter().collect()
+        let tie = (chosen && !self.removing).then_some(('t', "my test checks this part"));
+        chosen
+            .then_some(('x', does))
+            .into_iter()
+            .chain(tie)
+            .collect()
     }
 
     pub(super) fn paste(&mut self, text: &str) {
@@ -159,6 +164,11 @@ impl Plan {
                     None if self.index == add => String::new(),
                     None => self.goal.clone(),
                 });
+            }
+            KeyCode::Char('t') => {
+                if let Some((id, _)) = chosen {
+                    return Planned::Send(protocol::ObjectiveAction::Tie { id: id.clone() });
+                }
             }
             KeyCode::Char('x') => match chosen {
                 Some((id, _)) if removing => return Planned::Send(Remove { id: id.clone() }),
@@ -260,6 +270,7 @@ impl Plan {
             shown.push(("down", KeyCode::Down));
             if self.index < add {
                 shown.push(("alt+x remove", KeyCode::Char('x')));
+                shown.push(("alt+t my test checks it", KeyCode::Char('t')));
             }
             shown.push(("back", KeyCode::Esc));
         }
@@ -354,11 +365,11 @@ pub(super) fn lines(
             _ if r.removed => "removed by you".to_owned(),
             (Some(agent), _) => format!("@{agent} is working on it"),
             (None, Some(Support::Current)) if run.status == RunState::Completed => {
-                "current when it finished".to_owned()
+                "has a source: current when it finished".to_owned()
             }
-            (None, Some(support)) => support.label().to_owned(),
+            (None, Some(support)) => support.said(),
             (None, None) if r.state == RequirementState::Unchecked => {
-                "not checked, nothing shows it".to_owned()
+                "model says so: not checked".to_owned()
             }
             (None, None) => r.state.as_str().to_owned(),
         };
@@ -471,19 +482,22 @@ fn changes_files(app: &App, direct: bool) -> (String, bool) {
                     changes when the goal finishes.";
         return (wait.to_owned(), false);
     };
+    let bypass = app.bypassing() || app.bypassed_elsewhere();
     let tested = app.workspace.as_ref().is_some_and(|w| w.test.is_some());
-    let holds = if app.bypassing() || app.bypassed_elsewhere() {
-        "Nothing waits for you."
-    } else if tested {
-        "Deletes, risky files such as settings and scripts, more than 20 files and a failing \
-         test check still wait for you."
+    if !bypass && !tested {
+        let wait =
+            format!("No test command is set, so a goal's changes wait for you, although {why}.");
+        return (wait, false);
+    }
+    let when = if bypass {
+        "when this finishes. Nothing waits for you."
     } else {
-        "No test check is set, so only deletes, risky files such as settings and scripts, and \
-         more than 20 files wait for you."
+        "when this finishes only if your test passes and checks every part. Otherwise, and \
+         for deletes and risky files, they wait for you."
     };
     let warning = format!(
-        "WRITES WITHOUT REVIEW ({why}): @{name}'s changes go into your files when this \
-         finishes. {holds} You can undo it afterwards."
+        "WRITES WITHOUT REVIEW ({why}): @{name}'s changes go into your files {when} You can \
+         undo it afterwards."
     );
     (warning, true)
 }
@@ -505,9 +519,11 @@ pub(super) fn card(
         false => rows.theme.attention,
     };
     lines.extend(rows.prose(&writes, tone));
+    let tested = app.workspace.as_ref().is_some_and(|w| w.test.is_some());
     lines.push(rows.muted(match direct {
         true => "alt+w  wait for my review instead",
-        false => "alt+w  write without review when it finishes",
+        false if tested => "alt+w  write without review when your test checks every part",
+        false => "writing without review needs a test command (/settings)",
     }));
     lines.push(Line::default());
     let Some(model) = app.model() else {

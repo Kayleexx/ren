@@ -1,7 +1,10 @@
 mod checked;
 mod code;
 
-use crate::{storage::Drafted, tool::Sandbox};
+use crate::{
+    storage::Drafted,
+    tool::{Sandbox, digest},
+};
 use protocol::{Basis, Mark, ReceiptItem};
 use sha2::{Digest, Sha256};
 use std::{
@@ -10,20 +13,24 @@ use std::{
 };
 
 pub(crate) fn draft_hash(files: &[(String, Option<Vec<u8>>)]) -> String {
-    let mut ordered: Vec<_> = files.iter().collect();
-    ordered.sort_by(|left, right| left.0.cmp(&right.0));
+    combined(
+        files
+            .iter()
+            .map(|(path, content)| (path.clone(), content.as_deref().map(digest)))
+            .collect(),
+    )
+}
+
+pub(crate) fn combined(mut files: Vec<(String, Option<String>)>) -> String {
+    files.sort();
     let mut hash = Sha256::new();
-    for (path, content) in ordered {
-        for part in [Some(path.as_bytes()), content.as_deref()] {
+    for (path, content) in files {
+        for part in [Some(path.as_str()), content.as_deref()] {
             hash.update(part.map_or(u64::MAX, |p| p.len() as u64).to_le_bytes());
             hash.update(part.unwrap_or_default());
         }
     }
-    hash.finalize()
-        .iter()
-        .fold(String::with_capacity(64), |hex, byte| {
-            format!("{hex}{byte:02x}")
-        })
+    digest(&hash.finalize())
 }
 
 const CODE: [&str; 9] = [

@@ -105,6 +105,7 @@ async fn what_a_command_changes_waits_for_review() -> TestResult {
         .call(Request::Apply {
             run,
             keep_mine: false,
+            partial: false,
         })
         .await?;
     assert_eq!(project.text("app.txt")?, "one\ntwo\n");
@@ -362,6 +363,7 @@ async fn a_file_you_saved_during_a_task_is_not_rewritten_from_memory() -> TestRe
     let apply = Request::Apply {
         run,
         keep_mine: false,
+        partial: false,
     };
     let _ = project.client.call(apply).await;
     assert_eq!(project.text("app.txt")?, "one\nmine\n", "{report:?}");

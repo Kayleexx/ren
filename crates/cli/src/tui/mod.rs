@@ -536,9 +536,18 @@ fn perform(
                 run,
                 expect_reply!(client.call(Request::Draft { run }).await, Draft).map(|view| *view),
             ),
-            Effect::Apply(run, keep_mine) => Msg::Applied(
+            Effect::Apply(run, keep_mine, partial) => Msg::Applied(
                 run,
-                expect_reply!(client.call(Request::Apply { run, keep_mine }).await, Undone),
+                expect_reply!(
+                    client
+                        .call(Request::Apply {
+                            run,
+                            keep_mine,
+                            partial
+                        })
+                        .await,
+                    Undone
+                ),
             ),
             Effect::Discard(run, again) => Msg::Discarded(
                 again,

@@ -512,6 +512,7 @@ fn a_change_no_check_stands_behind_is_not_called_ready_or_broken() -> TestResult
         Ok(protocol::DraftView {
             state: protocol::DraftState::Open,
             task: "raise it".into(),
+            partial: false,
             large: false,
             files: Vec::new(),
             check: Some(Box::new(protocol::CheckView {

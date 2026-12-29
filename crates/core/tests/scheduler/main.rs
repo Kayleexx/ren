@@ -36,6 +36,7 @@ mod commands;
 mod continuity;
 mod drafts;
 mod edits;
+mod honest;
 mod indexing;
 mod learning;
 mod models;

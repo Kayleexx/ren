@@ -90,6 +90,9 @@ pub enum ObjectiveAction {
     Remove {
         id: String,
     },
+    Tie {
+        id: String,
+    },
     Confirm,
 }
 
@@ -175,10 +178,20 @@ pub enum Support {
     Current,
     Reviewed,
     Disputed,
+    Found,
     Checked,
 }
 
 impl Support {
+    pub fn said(self) -> String {
+        match self {
+            Self::Checked => "checked: your test passed".to_owned(),
+            Self::Claimed => "model says so".to_owned(),
+            Self::Disputed => "model says so; another agent disagreed".to_owned(),
+            other => format!("has a source: {}", other.label()),
+        }
+    }
+
     pub const fn label(self) -> &'static str {
         match self {
             Self::Claimed => "said done, nothing to show for it",
@@ -186,7 +199,8 @@ impl Support {
             Self::Current => "shown by its work, unchanged at the end",
             Self::Reviewed => "another agent agreed, not proof",
             Self::Disputed => "another agent disagreed",
-            Self::Checked => "text found",
+            Self::Found => "text found",
+            Self::Checked => "your test passed",
         }
     }
 }
@@ -201,6 +215,8 @@ pub struct RequirementView {
     pub note: Option<String>,
     pub revision: u32,
     pub check: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tied: bool,
     #[serde(default)]
     pub removed: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

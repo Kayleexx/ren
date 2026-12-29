@@ -31,10 +31,10 @@ impl Inner {
     }
 
     pub(super) async fn reconcile_edits(&self) -> Result<(), StorageError> {
-        for open in self.store.call(|db| db.open_edits()).await? {
+        for (open, permit) in self.store.call(|db| db.open_edits()).await? {
             let data_dir = self.data_dir.clone();
             let (open, standing) = tokio::task::spawn_blocking(move || {
-                let standing = open.standing(&data_dir);
+                let standing = open.standing(permit, &data_dir);
                 (open, standing)
             })
             .await

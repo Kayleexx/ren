@@ -107,7 +107,13 @@ impl Team {
 
     async fn applied(&self, run: RunId) -> TestResult {
         let keep_mine = false;
-        self.client.call(Request::Apply { run, keep_mine }).await?;
+        self.client
+            .call(Request::Apply {
+                run,
+                keep_mine,
+                partial: false,
+            })
+            .await?;
         Ok(())
     }
 }

@@ -1,5 +1,5 @@
 use crate::{
-    storage::{Draft, DraftStep, Drafted, StorageError, Store},
+    storage::{Draft, DraftStep, Drafted, Permit, StorageError, Store, Why},
     tool::{OPEN, Sandbox, Standing, temporary},
 };
 use protocol::{DraftFile, DraftState, FileChange, LeftView, RunId, UndoView};
@@ -188,11 +188,11 @@ fn spare(draft: &str, place: usize) -> String {
     temporary(&format!("{draft}-{place}"))
 }
 
-fn step(sandbox: &Sandbox, file: &Drafted, temporary: &str) -> Result<(), String> {
+fn step(sandbox: &Sandbox, permit: Permit, file: &Drafted, temporary: &str) -> Result<(), String> {
     let (was, put) = (file.was.as_deref(), file.put.as_deref());
-    match sandbox.standing_of(&file.path, was, put, temporary)? {
+    match sandbox.standing_of(permit, &file.path, was, put, temporary)? {
         Standing::After => Ok(()),
-        Standing::Before => sandbox.transfer(&file.path, was, put, temporary),
+        Standing::Before => sandbox.transfer(permit, &file.path, was, put, temporary),
         Standing::Changed | Standing::Unknown => {
             Err("it was changed at the same moment".to_owned())
         }
@@ -216,21 +216,17 @@ pub(crate) async fn settle(
             };
             let files = db.draft_files(&draft.id)?;
             let applies = !draft.held && db.applies_itself(run, bypass)?;
-            Ok(Some((draft, files, applies)))
+            Ok(Some((run, draft, files, applies)))
         })
         .await?;
-    let Some((draft, files, applies)) = found else {
+    let Some((run, draft, files, applies)) = found else {
         return Ok(());
     };
     if files.iter().all(|file| file.base == file.content) {
         let id = draft.id.clone();
         return store.call(move |db| db.drop_draft(&id)).await;
     }
-    let safe = bypass
-        || files
-            .iter()
-            .all(|file| file.risk.is_none() && file.content.is_some());
-    if applies && safe {
+    if applies {
         let sandbox = Sandbox::new(draft.root.clone(), data_dir.to_owned());
         let planned = tokio::task::spawn_blocking(move || plan(&sandbox, &files))
             .await
@@ -242,10 +238,11 @@ pub(crate) async fn settle(
                 .all(|file| file.conflict.is_none() && !file.merged)
         {
             let (id, steps) = (draft.id.clone(), planned.steps);
-            if store.call(move |db| db.journal(&id, false, &steps)).await? {
-                carry(store, data_dir, draft).await?;
+            let why = Why::Automatic { run, bypass };
+            if let Some(permit) = store.call(move |db| db.journal(&id, &steps, why)).await? {
+                carry(store, data_dir, draft, permit).await?;
+                return Ok(());
             }
-            return Ok(());
         }
     }
     let id = draft.id;
@@ -256,6 +253,7 @@ pub(crate) async fn carry(
     store: &Store,
     data_dir: &Path,
     draft: Draft,
+    permit: Permit,
 ) -> Result<UndoView, StorageError> {
     let id = draft.id.clone();
     let undoing = draft.undoing || draft.state == DraftState::Applied;
@@ -281,7 +279,7 @@ pub(crate) async fn carry(
                 let done = if held {
                     Err(TOGETHER.to_owned())
                 } else {
-                    tokio::task::spawn_blocking(move || step(&sandbox, &file, &temporary))
+                    tokio::task::spawn_blocking(move || step(&sandbox, permit, &file, &temporary))
                         .await
                         .map_err(|_| StorageError::Closed)?
                 };

@@ -22,6 +22,7 @@ fn apply(run: RunId) -> Request {
     Request::Apply {
         run,
         keep_mine: false,
+        partial: false,
     }
 }
 
@@ -135,6 +136,7 @@ async fn your_own_edits_are_merged_and_the_same_line_is_never_overwritten() -> T
     let keep = Request::Apply {
         run,
         keep_mine: true,
+        partial: false,
     };
     let kept = project.moved(keep).await?;
     assert!(kept.undone.is_empty() && kept.left.len() == 1, "{kept:?}");
@@ -314,6 +316,7 @@ async fn a_change_you_kept_is_never_counted_as_applied() -> TestResult {
     let keep = Request::Apply {
         run,
         keep_mine: true,
+        partial: false,
     };
     project.moved(keep).await?;
     let report = project.client.inspect(run).await?;
@@ -345,6 +348,7 @@ async fn keeping_yours_never_leaves_half_of_a_move() -> TestResult {
         let keep = Request::Apply {
             run,
             keep_mine: true,
+            partial: false,
         };
         let kept = project.moved(keep).await?;
         assert!(kept.undone.is_empty(), "{theirs}: {kept:?}");
@@ -598,7 +602,7 @@ async fn a_file_you_changed_is_not_deleted_on_the_strength_of_an_old_read() -> T
 #[tokio::test]
 async fn a_file_another_program_is_writing_holds_the_whole_apply_and_undo() -> TestResult {
     let script = json!([
-        { "role": "tool", "contains": "changed other.txt", "reply": reply("done") },
+        { "role": "tool", "contains": "created other.txt", "reply": reply("done") },
         { "role": "tool", "contains": "changed app.txt",
           "reply": step("e2", "create_file", json!({ "path": "other.txt", "content": "new\n" })) },
         { "role": "tool", "reply": step("e1", "edit_file",
@@ -608,7 +612,9 @@ async fn a_file_another_program_is_writing_holds_the_whole_apply_and_undo() -> T
     let project = Project::new(script).await?;
     let other = project.fixture.temp.path().join("work/other.txt");
     let app = project.fixture.temp.path().join("work/app.txt");
-    let run = project.done().await?.run.id;
+    let done = project.done().await?;
+    assert_eq!(done.run.status, RunState::Completed, "{done:?}");
+    let run = done.run.id;
     let held = std::fs::OpenOptions::new().append(true).open(&app)?;
     let refused = project.moved(apply(run)).await?;
     assert!(refused.undone.is_empty(), "{refused:?}");

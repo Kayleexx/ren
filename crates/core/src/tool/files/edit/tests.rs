@@ -1,4 +1,5 @@
 use super::*;
+use crate::storage::Permit;
 use std::os::unix::fs::symlink;
 
 type Outcome = Result<(), Box<dyn std::error::Error>>;
@@ -49,7 +50,12 @@ fn an_edit_keeps_permissions_and_undo_brings_every_byte_back() -> Outcome {
             std::fs::metadata(&file)?.permissions().mode() & 0o7777,
             0o640
         );
-        assert_eq!(project.sandbox.undo(&staged.change, SPARE)?, Written::Done);
+        assert_eq!(
+            project
+                .sandbox
+                .undo(Permit::for_tests(), &staged.change, SPARE)?,
+            Written::Done
+        );
         assert_eq!(std::fs::read_to_string(&file)?, was);
         assert!(!project.spare().exists());
     }
@@ -192,19 +198,28 @@ fn a_later_change_is_never_overwritten_by_a_write_or_an_undo() -> Outcome {
     project.sandbox.write(&staged.change, SPARE)?;
     std::fs::write(&file, "two\nmine\n")?;
     assert!(matches!(
-        project.sandbox.undo(&staged.change, SPARE)?,
+        project
+            .sandbox
+            .undo(Permit::for_tests(), &staged.change, SPARE)?,
         Written::Left(_)
     ));
     assert_eq!(std::fs::read_to_string(&file)?, "two\nmine\n");
 
     let made = project.sandbox.stage_create("src/deep/er/new.rs", "x\n")?;
     project.sandbox.write(&made.change, SPARE)?;
-    assert_eq!(project.sandbox.undo(&made.change, SPARE)?, Written::Done);
+    assert_eq!(
+        project
+            .sandbox
+            .undo(Permit::for_tests(), &made.change, SPARE)?,
+        Written::Done
+    );
     assert!(!project.at("src/deep/er/new.rs").exists());
     project.sandbox.write(&made.change, SPARE)?;
     std::fs::write(project.at("src/deep/er/new.rs"), "mine\n")?;
     assert!(matches!(
-        project.sandbox.undo(&made.change, SPARE)?,
+        project
+            .sandbox
+            .undo(Permit::for_tests(), &made.change, SPARE)?,
         Written::Left(_)
     ));
     assert!(matches!(
@@ -223,14 +238,14 @@ fn a_change_that_slips_in_at_the_swap_is_put_back() -> Outcome {
     let project = Project::new()?;
     let file = project.at(FILE);
     std::fs::write(&file, "one\n")?;
-    let place = project.sandbox.place(FILE, false)?;
+    let place = project.sandbox.place(FILE, None)?;
     let read = place.read("a.rs")?.ok_or("missing")?;
     std::fs::write(&file, "mine\n")?;
-    let done = place.swap(Some(&read), Some(b"two\n"), SPARE)?;
+    let done = place.swap(Permit::for_tests(), Some(&read), Some(b"two\n"), SPARE)?;
     assert!(matches!(done, Written::Left(_)));
     assert_eq!(std::fs::read_to_string(&file)?, "mine\n");
     assert!(matches!(
-        place.swap(Some(&read), None, SPARE)?,
+        place.swap(Permit::for_tests(), Some(&read), None, SPARE)?,
         Written::Left(_)
     ));
     assert_eq!(std::fs::read_to_string(&file)?, "mine\n");
@@ -254,7 +269,9 @@ fn a_file_a_program_has_open_for_writing_is_left_alone() -> Outcome {
         matches!(&done, Written::Left(why) if why.contains("open for writing")),
         "{done:?}"
     );
-    let gone = project.sandbox.transfer(FILE, Some(b"one\n"), None, SPARE);
+    let gone = project
+        .sandbox
+        .transfer(Permit::for_tests(), FILE, Some(b"one\n"), None, SPARE);
     assert!(gone.is_err_and(|why| why.contains("open for writing")));
     assert_eq!(std::fs::read_to_string(&file)?, "one\n");
     assert!(!project.spare().exists());
@@ -265,12 +282,19 @@ fn a_file_a_program_has_open_for_writing_is_left_alone() -> Outcome {
     drop(reader);
     let held = writer(&file)?;
     assert!(matches!(
-        project.sandbox.undo(&staged.change, SPARE)?,
+        project
+            .sandbox
+            .undo(Permit::for_tests(), &staged.change, SPARE)?,
         Written::Left(_)
     ));
     assert_eq!(std::fs::read_to_string(&file)?, "two\n");
     drop(held);
-    assert_eq!(project.sandbox.undo(&staged.change, SPARE)?, Written::Done);
+    assert_eq!(
+        project
+            .sandbox
+            .undo(Permit::for_tests(), &staged.change, SPARE)?,
+        Written::Done
+    );
     Ok(())
 }
 
@@ -281,9 +305,9 @@ fn a_program_that_still_holds_the_old_file_after_the_swap_keeps_it() -> Outcome 
     std::fs::write(&file, "two\n")?;
     std::fs::write(&spare, "one\n")?;
     let held = writer(&spare)?;
-    let place = project.sandbox.place(FILE, false)?;
+    let place = project.sandbox.place(FILE, None)?;
     let was = place.read(SPARE)?.ok_or("missing")?;
-    let done = place.confirm(&was, Some(b"two\n"), SPARE)?;
+    let done = place.confirm(Permit::for_tests(), &was, Some(b"two\n"), SPARE)?;
     assert!(
         matches!(&done, Written::Left(why) if why.contains("open for writing")),
         "{done:?}"
@@ -294,6 +318,7 @@ fn a_program_that_still_holds_the_old_file_after_the_swap_keeps_it() -> Outcome 
     std::fs::write(&spare, "one\n")?;
     let late = writer(&spare)?;
     let found = project.sandbox.standing(
+        Permit::for_tests(),
         FILE,
         Some(&digest(b"one\n")),
         Some(&digest(b"two\n")),
@@ -311,9 +336,9 @@ fn what_was_written_is_read_back() -> Outcome {
     let (file, spare) = (project.at(FILE), project.spare());
     std::fs::write(&file, "theirs\n")?;
     std::fs::write(&spare, "one\n")?;
-    let place = project.sandbox.place(FILE, false)?;
+    let place = project.sandbox.place(FILE, None)?;
     let was = place.read(SPARE)?.ok_or("missing")?;
-    let done = place.confirm(&was, Some(b"two\n"), SPARE)?;
+    let done = place.confirm(Permit::for_tests(), &was, Some(b"two\n"), SPARE)?;
     assert!(
         matches!(&done, Written::Left(why) if why.contains("just after")),
         "{done:?}"
@@ -346,9 +371,10 @@ fn after_a_crash_the_files_themselves_say_what_happened() -> Outcome {
                 }
             }
         }
-        let found = project
-            .sandbox
-            .standing(FILE, Some(&one), Some(&two), SPARE)?;
+        let found =
+            project
+                .sandbox
+                .standing(Permit::for_tests(), FILE, Some(&one), Some(&two), SPARE)?;
         assert_eq!(found, wanted, "{now:?} {spare:?}");
         assert_eq!(
             std::fs::read_to_string(project.at(FILE)).ok().as_deref(),
@@ -369,7 +395,9 @@ fn after_a_crash_the_files_themselves_say_what_happened() -> Outcome {
                 }
             }
         }
-        let found = project.sandbox.standing(FILE, None, Some(&two), SPARE)?;
+        let found = project
+            .sandbox
+            .standing(Permit::for_tests(), FILE, None, Some(&two), SPARE)?;
         assert_eq!(found, wanted, "new: {now:?} {spare:?}");
         assert_eq!(
             std::fs::read_to_string(project.at(FILE)).ok().as_deref(),
@@ -378,7 +406,9 @@ fn after_a_crash_the_files_themselves_say_what_happened() -> Outcome {
     }
     std::fs::remove_file(project.at(FILE))?;
     std::fs::write(project.spare(), "mine")?;
-    let found = project.sandbox.standing(FILE, Some(&two), None, SPARE)?;
+    let found = project
+        .sandbox
+        .standing(Permit::for_tests(), FILE, Some(&two), None, SPARE)?;
     assert_eq!(found, Standing::Changed);
     assert_eq!(std::fs::read_to_string(project.at(FILE))?, "mine");
     Ok(())

@@ -84,6 +84,7 @@ impl Work {
             .call(Request::Apply {
                 run,
                 keep_mine: false,
+                partial: false,
             })
             .await?
         {
@@ -402,6 +403,8 @@ async fn a_goal_that_changes_what_it_read_finishes_and_its_result_holds() -> Tes
     let report = work.client.finished(run).await?;
     assert_eq!(report.run.status, RunState::Completed, "{report:?}");
     assert_eq!((report.redone, report.edits.len()), (0, 2));
+    assert_eq!(report.run.draft, Some(protocol::DraftState::Open));
+    work.apply(run).await?;
     let check = || Request::Check {
         workspace: work.client.workspace,
         run: Some(run),

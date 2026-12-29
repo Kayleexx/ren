@@ -244,8 +244,12 @@ async fn run(cli: Cli) -> Result<u8, ClientError> {
             )
             .await;
         }
-        Some(Command::Apply { run, keep_mine }) => {
-            return control::apply(&context, run, keep_mine).await;
+        Some(Command::Apply {
+            run,
+            keep_mine,
+            partial,
+        }) => {
+            return control::apply(&context, run, keep_mine, partial).await;
         }
         Some(Command::Discard { run }) => control::discard(&context, run).await?,
         Some(Command::Stop { run }) => control::stop(&context, run).await?,

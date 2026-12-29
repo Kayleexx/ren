@@ -84,6 +84,12 @@ pub(super) fn create(
     budget
         .validate()
         .map_err(|reason| StorageError::rejected(ErrorKind::InvalidInput, reason))?;
+    if budget.edits && !super::check::tested(tx, run)? {
+        return Err(StorageError::rejected(
+            ErrorKind::InvalidInput,
+            "writing without review needs a test command; set one, or keep the review",
+        ));
+    }
     tx.execute(
         "INSERT INTO objectives (run_id, goal, tokens, calls, active_ms, deadline_at, helpers,
              created_at, review, grows, edits)
@@ -694,6 +700,7 @@ impl Database {
                     )?;
                 }
                 ObjectiveAction::Revise { .. }
+                | ObjectiveAction::Tie { .. }
                 | ObjectiveAction::Add { .. }
                 | ObjectiveAction::Reword { .. }
                 | ObjectiveAction::Remove { .. } => {

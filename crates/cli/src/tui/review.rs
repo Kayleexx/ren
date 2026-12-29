@@ -51,6 +51,7 @@ enum Button {
     Discard,
     Redo,
     Keep,
+    Unfinished,
 }
 
 fn warned(view: &DraftView) -> bool {
@@ -70,10 +71,11 @@ fn conflicted(view: &DraftView) -> bool {
 }
 
 fn offered(view: &DraftView) -> &'static [Button] {
-    use Button::{Anyway, Apply, Ask, Discard, Keep, Look, Redo};
+    use Button::{Anyway, Apply, Ask, Discard, Keep, Look, Redo, Unfinished};
     match view.state {
         DraftState::Open if view.large => &[Look, Discard],
         DraftState::Open if conflicted(view) => &[Redo, Keep, Look, Discard],
+        DraftState::Open if view.partial => &[Look, Ask, Unfinished, Discard],
         DraftState::Open if warned(view) => &[Look, Ask, Anyway, Discard],
         DraftState::Open => &[Apply, Look, Ask, Discard],
         DraftState::Applied | DraftState::Undone | DraftState::Discarded => &[Look],
@@ -89,6 +91,7 @@ fn label(button: Button, agent: &AgentName) -> String {
         Button::Discard => "Discard".to_owned(),
         Button::Redo => format!("Let @{agent} redo it"),
         Button::Keep => "Keep mine".to_owned(),
+        Button::Unfinished => "Apply unfinished".to_owned(),
     }
 }
 
@@ -216,14 +219,17 @@ impl App {
             return Vec::new();
         }
         self.uncover();
+        let partial = review.view.as_ref().is_some_and(|view| view.partial);
         self.applying_passed = review
             .view
             .as_ref()
             .and_then(|view| view.check.as_ref())
             .is_some_and(|check| check.result == CheckResult::Passed);
         match button {
-            Button::Apply | Button::Anyway => vec![Effect::Apply(run, false)],
-            Button::Keep => vec![Effect::Apply(run, true)],
+            Button::Apply | Button::Anyway => vec![Effect::Apply(run, false, false)],
+            Button::Keep if partial => self.ask_unfinished(run, true),
+            Button::Unfinished => self.ask_unfinished(run, false),
+            Button::Keep => vec![Effect::Apply(run, true, false)],
             Button::Discard => vec![Effect::Discard(run, None)],
             Button::Redo => {
                 let task = review.view.as_ref().map(|view| view.task.clone());
@@ -297,6 +303,7 @@ fn standing(view: &DraftView) -> &'static str {
         DraftState::Discarded => "Discarded",
         DraftState::Open if view.large => "Too large to apply",
         DraftState::Open if conflicted(view) => "You changed the same lines",
+        DraftState::Open if view.partial => "Stopped part way",
         DraftState::Open if unchecked(view) => "Not checked",
         DraftState::Open if warned(view) => "Not working yet",
         DraftState::Open if view.check.is_none() => "Not tested",

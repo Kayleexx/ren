@@ -175,6 +175,8 @@ pub enum Request {
         run: RunId,
         #[serde(default)]
         keep_mine: bool,
+        #[serde(default)]
+        partial: bool,
     },
     Discard {
         run: RunId,

@@ -326,7 +326,17 @@ impl App {
                     KeyCode::Left => preset = preset.saturating_sub(1),
                     KeyCode::Right => preset = (preset + 1).min(protocol::Preset::ALL.len() - 1),
                     KeyCode::Tab => review = !review,
-                    KeyCode::Char('w') => direct = !direct,
+                    KeyCode::Char('w')
+                        if direct || self.workspace.as_ref().is_some_and(|w| w.test.is_some()) =>
+                    {
+                        direct = !direct;
+                    }
+                    KeyCode::Char('w') => {
+                        self.notice = Some(
+                            "writing without review needs a test command; set one in /settings"
+                                .to_owned(),
+                        );
+                    }
                     KeyCode::Enter => {
                         let Some(model) = self.model().cloned() else {
                             return vec![];

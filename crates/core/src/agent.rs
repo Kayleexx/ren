@@ -513,9 +513,11 @@ impl Runtime {
                     .map_err(storage_error)?,
             )),
             Request::Draft { run } => Response::Draft(Box::new(self.draft_view(run).await?)),
-            Request::Apply { run, keep_mine } => {
-                Response::Undone(self.apply(run, keep_mine).await?)
-            }
+            Request::Apply {
+                run,
+                keep_mine,
+                partial,
+            } => Response::Undone(self.apply(run, keep_mine, partial).await?),
             Request::Discard { run } => Response::Draft(Box::new(self.discard(run).await?)),
             Request::Undo { run } => Response::Undone(match self.unapply(run, false).await? {
                 Some(view) => view,

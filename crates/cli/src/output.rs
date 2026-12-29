@@ -299,7 +299,7 @@ pub(crate) fn objective_lines(view: &protocol::ObjectiveView, completed: bool) -
         lines.push(format!("  {why}{}", line(detail, 200)));
     }
     for r in &view.requirements {
-        let support = r.support.map_or("", |s| s.label());
+        let support = r.support.map_or(String::new(), |s| s.said());
         let earlier = if r.revision < view.goal_revision {
             ", earlier goal"
         } else {

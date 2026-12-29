@@ -80,6 +80,20 @@ impl App {
         vec![]
     }
 
+    pub(super) fn ask_unfinished(&mut self, run: RunId, keep_mine: bool) -> Vec<Effect> {
+        self.overlay = Some(Overlay::Sure(Box::new(Sure {
+            title: "This task stopped before it finished.".to_owned(),
+            text: "Its changes may be only half done. Apply them only if you want unfinished \
+                   work in your files."
+                .to_owned(),
+            no: "Not now",
+            yes: "Apply unfinished",
+            chosen: None,
+            then: Then::Do(vec![Effect::Apply(run, keep_mine, true)]),
+        })));
+        vec![]
+    }
+
     pub(super) fn deleted(&mut self, run: RunId, erased: &Erased) -> Vec<Effect> {
         let said = self
             .conversation

@@ -1,5 +1,5 @@
 use super::{
-    Database, Execution, RunConfig, StorageError, Tx,
+    Database, Execution, Permit, RunConfig, StorageError, Tx,
     attach::attached,
     execution::{owned, run_status},
     finish::{answer_call, unblock},
@@ -71,7 +71,7 @@ pub struct Latest {
     pub agent: AgentName,
 }
 
-fn change(row: &Row<'_>) -> Result<Change, rusqlite::Error> {
+pub(super) fn change(row: &Row<'_>) -> Result<Change, rusqlite::Error> {
     Ok(Change {
         path: row.get("path")?,
         from: row.get("moved_from")?,
@@ -348,7 +348,7 @@ pub(super) fn explained_by_user(
     Ok(())
 }
 
-fn root_of(config: &str) -> Result<PathBuf, StorageError> {
+pub(super) fn root_of(config: &str) -> Result<PathBuf, StorageError> {
     Ok(serde_json::from_str::<RunConfig>(config)?.root)
 }
 
@@ -444,24 +444,6 @@ impl Database {
             )?;
             Ok(())
         })
-    }
-
-    pub fn open_edits(&self) -> Result<Vec<Open>, StorageError> {
-        let mut statement = self.connection.prepare_cached(
-            "SELECT e.*, r.config_json FROM edits e JOIN runs r ON r.id = e.run_id
-             WHERE e.state IN ('writing', 'undoing') ORDER BY e.rowid",
-        )?;
-        let mut rows = statement.query([])?;
-        let mut found = Vec::new();
-        while let Some(row) = rows.next()? {
-            found.push(Open {
-                operation: parse_id(row.get("operation_id")?)?,
-                root: root_of(&row.get::<_, String>("config_json")?)?,
-                change: change(row)?,
-                undoing: row.get::<_, String>("state")? == "undoing",
-            });
-        }
-        Ok(found)
     }
 
     pub fn edits_of(&self, run: RunId) -> Result<Vec<EditView>, StorageError> {
@@ -571,15 +553,6 @@ impl Database {
             |row| row.get(0),
         );
         Ok(newer.optional()?)
-    }
-
-    pub fn start_undo(&mut self, operation: OperationId) -> Result<bool, StorageError> {
-        self.write(|tx| {
-            Ok(tx.execute(
-                "UPDATE edits SET state = 'undoing' WHERE operation_id = ?1 AND state = 'written'",
-                [operation.to_string()],
-            )? == 1)
-        })
     }
 
     pub fn settle_undo(&mut self, operation: OperationId, done: bool) -> Result<(), StorageError> {
@@ -720,7 +693,11 @@ pub(super) fn settle(
 }
 
 impl Open {
-    pub(crate) fn standing(&self, data_dir: &std::path::Path) -> Result<Standing, String> {
+    pub(crate) fn standing(
+        &self,
+        permit: Permit,
+        data_dir: &std::path::Path,
+    ) -> Result<Standing, String> {
         let sandbox = Sandbox::new(self.root.clone(), data_dir.to_owned());
         let (before, after) = (self.change.before.as_deref(), Some(&*self.change.after));
         let (from, to) = if self.undoing {
@@ -729,7 +706,7 @@ impl Open {
             (before, after)
         };
         let spare = temporary(&self.operation.to_string());
-        sandbox.standing(&self.change.path, from, to, &spare)
+        sandbox.standing(permit, &self.change.path, from, to, &spare)
     }
 }
 

@@ -368,7 +368,7 @@ pub(in crate::tui) enum Effect {
     Diff(OperationId),
     Undo(RunId),
     Draft(RunId),
-    Apply(RunId, bool),
+    Apply(RunId, bool, bool),
     Discard(RunId, Option<(AgentName, String)>),
     UndoPreview(RunId),
     Delete(RunId),

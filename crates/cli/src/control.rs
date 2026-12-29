@@ -70,9 +70,14 @@ pub(crate) async fn apply(
     context: &Context,
     run: String,
     keep_mine: bool,
+    partial: bool,
 ) -> Result<u8, ClientError> {
     let run = run_id(&run)?;
-    let request = Request::Apply { run, keep_mine };
+    let request = Request::Apply {
+        run,
+        keep_mine,
+        partial,
+    };
     let view = expect_reply!(context.client.call(request).await, Undone)?;
     if context.cli.json {
         output::json("applied", &view);

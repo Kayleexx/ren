@@ -40,6 +40,11 @@ fn budget(sent: &[Effect]) -> Option<protocol::Budget> {
     }
 }
 
+fn tested(app: &mut App) -> TestResult {
+    app.workspace.as_mut().ok_or("no workspace")?.test = Some("cargo test".to_owned());
+    Ok(())
+}
+
 fn goal_card(app: &mut App) {
     type_text(app, "/goal build a page");
     press(app, KeyCode::Enter);
@@ -61,13 +66,18 @@ fn a_goal_from_the_card_stops_at_review() -> TestResult {
 fn a_goal_writes_without_review_only_after_the_card_says_so() -> TestResult {
     let mut app = app()?;
     goal_card(&mut app);
+    alt(&mut app, 'w');
+    let shown = screen(&app, 80, 30)?;
+    assert!(shown.contains("needs a test command"), "{shown}");
+    assert!(!shown.contains("WRITES WITHOUT REVIEW"), "{shown}");
+    tested(&mut app)?;
     press(&mut app, KeyCode::Char('w'));
     assert!(!screen(&app, 80, 30)?.contains("WRITES WITHOUT REVIEW"));
     alt(&mut app, 'w');
     for width in [80, 110] {
         let shown = screen(&app, width, 30)?;
         assert!(shown.contains("WRITES WITHOUT REVIEW"), "{shown}");
-        assert!(shown.contains("No test check"), "{shown}");
+        assert!(shown.contains("every part"), "{shown}");
     }
     let sent = press(&mut app, KeyCode::Enter);
     assert_eq!(budget(&sent).map(|b| b.edits), Some(true), "{sent:?}");
@@ -80,6 +90,12 @@ fn an_agent_set_to_edit_without_asking_says_it_writes_without_review() -> TestRe
     app.runs = vec![task(1, "main", RunState::Completed)?];
     assert!(!screen(&app, 80, 24)?.contains("without review"));
     app.agents[0].edits = Permission::Allow;
+    goal_card(&mut app);
+    let shown = screen(&app, 100, 30)?;
+    assert!(shown.contains("wait for you"), "{shown}");
+    assert!(!shown.contains("WRITES WITHOUT REVIEW"), "{shown}");
+    press(&mut app, KeyCode::Esc);
+    tested(&mut app)?;
     for width in [60, 72, 80, 90, 110] {
         let shown = screen(&app, width, 24)?;
         assert!(shown.contains("writes without review"), "{shown}");

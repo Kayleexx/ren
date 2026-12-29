@@ -29,6 +29,9 @@ pub(super) enum Change {
         id: String,
         was: String,
     },
+    Tie {
+        id: String,
+    },
 }
 
 pub(super) struct Said {
@@ -57,7 +60,7 @@ pub(super) fn said(edits: &[Edit]) -> BTreeMap<&str, Said> {
     let mut said = BTreeMap::new();
     for edit in edits {
         let (id, text, removed) = match &edit.change {
-            Change::Goal { .. } => continue,
+            Change::Goal { .. } | Change::Tie { .. } => continue,
             Change::Add { id, text } | Change::Reword { id, text, .. } => (id, Some(text), false),
             Change::Remove { id, was } => (id, Some(was), true),
         };
@@ -87,6 +90,7 @@ pub(super) fn described(edit: &Edit) -> String {
         Change::Add { id, text } => format!("you added {id} \"{}\"", short(text)),
         Change::Reword { id, was, .. } => format!("you changed {id}; it was \"{}\"", short(was)),
         Change::Remove { id, was } => format!("you removed {id} \"{}\"", short(was)),
+        Change::Tie { id } => format!("you tied {id} to your test"),
     };
     format!("revision {}: {what}", edit.revision)
 }
@@ -131,6 +135,16 @@ pub(super) fn edit(tx: &Tx<'_>, root: RunId, action: &ObjectiveAction) -> Result
             was: held(id)?,
             id: id.clone(),
         },
+        ObjectiveAction::Tie { id } => {
+            held(id)?;
+            if !crate::storage::check::tested(tx, root)? {
+                return Err(StorageError::rejected(
+                    ErrorKind::InvalidInput,
+                    "set a test command first; then this part can be checked by it",
+                ));
+            }
+            Change::Tie { id: id.clone() }
+        }
         ObjectiveAction::Revise { goal, keep } => {
             let goal = goal.trim();
             if goal.is_empty() || goal.len() > protocol::MAX_TASK_BYTES {
@@ -166,7 +180,8 @@ pub(super) fn edit(tx: &Tx<'_>, root: RunId, action: &ObjectiveAction) -> Result
         _ => None,
     };
     let mut history = edits(tx, root)?;
-    let revision = revision(tx, root)? + 1;
+    let tie = matches!(change, Change::Tie { .. });
+    let revision = revision(tx, root)? + u32::from(!tie);
     history.push(Edit { revision, change });
     tx.execute(
         "UPDATE objectives SET revision = ?2, history = ?3,

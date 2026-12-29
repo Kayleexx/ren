@@ -368,8 +368,14 @@ async fn a_failed_check_says_what_was_wrong_and_a_correction_is_accepted() -> Te
         "{:?}",
         report.objective
     );
-    let settled = report.objective.map(|o| o.requirements[0].support);
-    assert_eq!(settled, Some(Some(Support::Checked)));
+    let settled = report
+        .objective
+        .ok_or("no objective")?
+        .requirements
+        .remove(0);
+    assert_eq!(settled.support, Some(Support::Found));
+    let note = settled.note.unwrap_or_default();
+    assert!(note.contains("violet"), "{note}");
     Ok(())
 }
 

@@ -719,3 +719,44 @@ fn web_search_is_listed_only_once_a_service_is_set() -> TestResult {
     assert!(listed(&db)?);
     Ok(())
 }
+
+#[test]
+fn an_open_draft_from_the_main_branch_keeps_its_files_but_not_its_pass() -> TestResult {
+    const MAIN: usize = 28;
+    let (_temp, lock) = data()?;
+    let path = lock.directory().database_path();
+    let mut old = Connection::open(&path)?;
+    migrate::apply(&mut old, &migrate::MIGRATIONS[..MAIN])?;
+    old.execute_batch(
+        "INSERT INTO workspaces (id, root, created_at) VALUES ('w', '/w', 0);
+         INSERT INTO agents (id, workspace_id, name, status, created_at)
+             VALUES ('a', 'w', 'main', 'ready', 7);
+         INSERT INTO sessions (id, agent_id, created_at) VALUES ('s', 'a', 7);
+         INSERT INTO drafts (id, session_id, root, state) VALUES ('open', 's', '/w', 'open');
+         INSERT INTO drafts (id, session_id, root, state) VALUES ('done', 's', '/w', 'applied');
+         INSERT INTO draft_files (draft_id, path, base, content)
+             VALUES ('open', 'app.txt', x'6f6e65', x'4f4e45');",
+    )?;
+    drop(old);
+
+    let (database, migration) = Database::open(&lock)?;
+    assert_eq!(
+        migration,
+        Migration::Upgraded {
+            from: MAIN as u32,
+            to: SCHEMA_VERSION
+        }
+    );
+    let files = database.draft_files("open")?;
+    assert_eq!(files[0].content.as_deref(), Some(&b"ONE"[..]));
+    let hash = |id: &str| -> Result<Option<String>, rusqlite::Error> {
+        database
+            .connection
+            .query_row("SELECT hash FROM drafts WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+    };
+    assert_eq!(hash("open")?.as_deref(), Some(""));
+    assert_eq!(hash("done")?, None);
+    Ok(())
+}

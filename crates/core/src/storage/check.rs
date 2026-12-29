@@ -83,6 +83,35 @@ fn record(
     Ok(())
 }
 
+pub(super) const STALE: &str = "EXISTS (SELECT 1 FROM draft_runs x JOIN drafts h
+             ON h.id = x.draft_id WHERE x.run_id = c.run_id AND h.hash IS NOT NULL
+             AND h.hash IS NOT json_extract(c.ran_json, '$.draft'))";
+
+pub(super) fn tested(tx: &Tx<'_>, run: RunId) -> Result<bool, StorageError> {
+    Ok(tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM runs r JOIN sessions s ON s.id = r.session_id
+             JOIN agents a ON a.id = s.agent_id
+             JOIN test_commands t ON t.workspace_id = a.workspace_id WHERE r.id = ?1)",
+        [run.to_string()],
+        |row| row.get(0),
+    )?)
+}
+
+pub(super) fn passes(tx: &Tx<'_>, run: RunId) -> Result<bool, StorageError> {
+    Ok(tx
+        .query_row(
+            &format!(
+                "SELECT json_extract(c.view_json, '$.result') = 'passed' AND NOT {STALE}
+                 FROM task_checks c WHERE c.run_id = ?1 AND c.view_json IS NOT NULL
+                 ORDER BY c.place DESC LIMIT 1"
+            ),
+            [run.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
 pub(super) fn feedback(tx: &Tx<'_>, run: RunId) -> Result<Vec<(i64, String)>, StorageError> {
     let mut statement = tx.prepare_cached(
         "SELECT after_seq, feedback FROM task_checks

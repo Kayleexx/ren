@@ -6,9 +6,9 @@ use super::{
 };
 use crate::guard;
 use protocol::{
-    AgentId, AgentName, AgentView, ErrorKind, EventKind, FailedCall, MessageId, MessageView,
-    ReportView, RequestId, Role, RunId, RunView, SessionId, TaskId, TaskText, Timestamp,
-    WorkspaceId,
+    AgentId, AgentName, AgentView, CheckResult, CheckView, ErrorKind, EventKind, FailedCall,
+    MessageId, MessageView, ReportView, RequestId, Role, RunId, RunView, SessionId, TaskId,
+    TaskText, Timestamp, WorkspaceId,
     state::{AgentState, RunState},
 };
 use rusqlite::{OptionalExtension, Row, params};
@@ -79,7 +79,10 @@ pub(super) const SELECT_RUN: &str =
          FROM under JOIN tasks k ON k.run_id = under.id
          JOIN tool_operations o ON o.task_id = k.id
          WHERE o.tool IN ('web_search', 'web_fetch') AND o.outcome_json IS NOT NULL),
-        d.state, r.cut
+        d.state, r.cut,
+        d.hash IS NOT NULL AND d.hash IS NOT (SELECT json_extract(c.ran_json, '$.draft')
+            FROM task_checks c WHERE c.run_id = r.id AND c.view_json IS NOT NULL
+            ORDER BY c.place DESC LIMIT 1)
     FROM runs r CROSS JOIN sessions s ON s.id = r.session_id
     CROSS JOIN agents a ON a.id = s.agent_id
     LEFT JOIN draft_runs x ON x.run_id = r.id LEFT JOIN drafts d ON d.id = x.draft_id";
@@ -539,6 +542,15 @@ struct RawRun {
     web: String,
     draft: Option<String>,
     cut: bool,
+    stale: bool,
+}
+
+fn expired(mut check: Box<CheckView>) -> Box<CheckView> {
+    if check.result != CheckResult::NotChecked {
+        check.result = CheckResult::NotChecked;
+        check.said = format!("the changes are not the ones `{}` ran on", check.command);
+    }
+    check
 }
 
 fn raw_run(row: &Row<'_>) -> rusqlite::Result<RawRun> {
@@ -564,6 +576,7 @@ fn raw_run(row: &Row<'_>) -> rusqlite::Result<RawRun> {
         web: row.get(18)?,
         draft: row.get(19)?,
         cut: row.get(20)?,
+        stale: row.get(21)?,
     })
 }
 
@@ -577,7 +590,10 @@ impl RawRun {
             changed: self.changed,
             files: serde_json::from_str(&self.files)?,
             undone: self.undone,
-            check: self.check.and_then(|json| serde_json::from_str(&json).ok()),
+            check: self
+                .check
+                .and_then(|json| serde_json::from_str(&json).ok())
+                .map(|check| if self.stale { expired(check) } else { check }),
             ran: counted(serde_json::from_str(&self.ran)?),
             web: sent(serde_json::from_str(&self.web)?),
             draft: self.draft.as_deref().map(super::draft::state),

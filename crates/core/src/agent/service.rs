@@ -94,16 +94,18 @@ impl Runtime {
             let mut view = UndoView::default();
             for open in inner.store.call(move |db| db.undoable(run)).await? {
                 let operation = open.operation;
-                if !inner.store.call(move |db| db.start_undo(operation)).await? {
+                let started = inner.store.call(move |db| db.start_undo(operation));
+                let Some(permit) = started.await? else {
                     continue;
-                }
+                };
                 let path = open.change.path.clone();
                 let sandbox = Sandbox::new(open.root, inner.data_dir.clone());
                 let spare = temporary(&operation.to_string());
-                let undone =
-                    tokio::task::spawn_blocking(move || sandbox.revert(&open.change, &spare))
-                        .await
-                        .map_err(|_| StorageError::Closed)?;
+                let undone = tokio::task::spawn_blocking(move || {
+                    sandbox.revert(permit, &open.change, &spare)
+                })
+                .await
+                .map_err(|_| StorageError::Closed)?;
                 let done = undone.is_ok();
                 inner
                     .store

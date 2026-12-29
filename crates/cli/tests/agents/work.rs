@@ -194,7 +194,7 @@ fn an_objective_is_started_inspected_and_a_failed_task_continued_from_the_comman
     let shown = ren.json(&["goal", &id, "show", "--json"])?;
     let requirement = &shown["goal"]["requirements"][0];
     assert_eq!(requirement["state"], "done", "{shown}");
-    assert_eq!(requirement["support"], "checked", "{shown}");
+    assert_eq!(requirement["support"], "found", "{shown}");
     for command in [vec!["goal", &id, "show"], vec!["inspect", &id]] {
         let said = ren.ok(&command)?;
         assert!(

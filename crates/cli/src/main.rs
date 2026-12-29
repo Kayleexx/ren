@@ -169,6 +169,8 @@ pub(crate) enum Command {
         run: String,
         #[arg(long, help = "Skip the files you changed in the same place")]
         keep_mine: bool,
+        #[arg(long, help = "Apply the changes of a task that stopped part way")]
+        partial: bool,
     },
     #[command(about = "Throw away a finished task's changes")]
     Discard {

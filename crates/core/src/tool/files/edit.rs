@@ -1,8 +1,9 @@
 use super::{MAX_DEPTH, MAX_FILE_BYTES, MISSING, Sandbox, ignore, mask};
+use crate::storage::Permit;
 use rustix::{
     fs::{
         AtFlags, CWD, Gid, Mode, OFlags, RenameFlags, ResolveFlags, fchmod, fchown, flistxattr,
-        fsync, mkdirat, openat, openat2, renameat_with, unlinkat,
+        fsync, openat, openat2,
     },
     io::Errno,
 };
@@ -94,7 +95,9 @@ const INSTRUCTIONS: [&str; 5] = [
 ];
 
 mod command;
+mod place;
 mod remove;
+use place::Place;
 
 pub(crate) use command::{Taken, Took};
 
@@ -286,11 +289,6 @@ impl Change {
     }
 }
 
-struct Place {
-    parent: File,
-    name: String,
-}
-
 struct Found {
     bytes: Vec<u8>,
     mode: u32,
@@ -358,7 +356,7 @@ impl Sandbox {
         .map(File::from)
     }
 
-    fn place(&self, path: &str, make: bool) -> Result<Place, String> {
+    fn place(&self, path: &str, make: Option<Permit>) -> Result<Place, String> {
         let (relative, _) = self.target(path)?;
         let name = relative
             .file_name()
@@ -369,21 +367,10 @@ impl Sandbox {
         if crate::watch::remote(&self.root.join(folder)) {
             return Err(NETWORK.to_owned());
         }
-        let mut opened = self.folder(folder);
-        if make && matches!(opened, Err(Errno::NOENT)) {
-            let mut held = self.folder(Path::new("")).map_err(refused)?;
-            let mut walked = PathBuf::new();
-            for part in folder.components() {
-                match mkdirat(&held, part.as_os_str(), Mode::from_raw_mode(0o777)) {
-                    Ok(()) => fsync(&held).map_err(refused)?,
-                    Err(Errno::EXIST) => {}
-                    Err(error) => return Err(refused(error)),
-                }
-                walked.push(part);
-                held = self.folder(&walked).map_err(refused)?;
-            }
-            opened = Ok(held);
-        }
+        let opened = match (self.folder(folder), make) {
+            (Err(Errno::NOENT), Some(permit)) => Ok(self.made(permit, folder)?),
+            (opened, _) => opened,
+        };
         let parent = opened.map_err(refused)?;
         Ok(Place { parent, name })
     }
@@ -439,7 +426,7 @@ impl Sandbox {
     }
 
     fn current(&self, relative: &Path, path: &str) -> Result<Option<Found>, String> {
-        let disk = match self.place(path, false) {
+        let disk = match self.place(path, None) {
             Ok(place) => place.read(&place.name)?,
             Err(error) if self.layer.get(relative).is_none() => return Err(error),
             Err(_) => None,
@@ -460,7 +447,7 @@ impl Sandbox {
         if matches!(self.folder(folder), Err(Errno::NOENT)) {
             return Ok(None);
         }
-        let place = self.place(path, false)?;
+        let place = self.place(path, None)?;
         Ok(place.read(&place.name)?.map(|found| found.bytes))
     }
 
@@ -595,14 +582,20 @@ impl Sandbox {
         false
     }
 
-    pub(crate) fn revert(&self, change: &Change, temporary: &str) -> Result<(), String> {
+    pub(crate) fn revert(
+        &self,
+        permit: Permit,
+        change: &Change,
+        temporary: &str,
+    ) -> Result<(), String> {
         let (before, after) = (change.before.as_deref(), Some(&*change.after));
-        let undone = self.undo(change, temporary);
-        self.outcome(undone, &change.path, (after, before), temporary)
+        let undone = self.undo(permit, change, temporary);
+        self.outcome(permit, undone, &change.path, (after, before), temporary)
     }
 
     fn outcome(
         &self,
+        permit: Permit,
         done: Result<Written, String>,
         path: &str,
         (from, to): (Option<&str>, Option<&str>),
@@ -611,7 +604,7 @@ impl Sandbox {
         match done {
             Ok(Written::Done) => Ok(()),
             Ok(Written::Left(why)) => Err(why),
-            Err(why) => match self.standing(path, from, to, temporary) {
+            Err(why) => match self.standing(permit, path, from, to, temporary) {
                 Ok(Standing::After) => Ok(()),
                 _ => Err(why),
             },
@@ -621,7 +614,8 @@ impl Sandbox {
     #[cfg(test)]
     fn write(&self, change: &Change, temporary: &str) -> Result<Written, String> {
         let _one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
-        let place = self.place(&change.path, change.before.is_none())?;
+        let permit = Permit::for_tests();
+        let place = self.place(&change.path, change.before.is_none().then_some(permit))?;
         let found = place.read(&place.name)?;
         let becomes = match change.onto(found.as_ref().map(|found| &found.bytes[..])) {
             Ok(becomes) => becomes,
@@ -630,12 +624,12 @@ impl Sandbox {
         if let Some(found) = &found {
             found.editable()?;
         }
-        place.swap(found.as_ref(), becomes.as_deref(), temporary)
+        place.swap(permit, found.as_ref(), becomes.as_deref(), temporary)
     }
 
-    fn undo(&self, change: &Change, temporary: &str) -> Result<Written, String> {
+    fn undo(&self, permit: Permit, change: &Change, temporary: &str) -> Result<Written, String> {
         let _one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
-        let place = self.place(&change.path, false)?;
+        let place = self.place(&change.path, None)?;
         let Some(found) = place.read(&place.name)? else {
             return Ok(Written::Left(GONE.to_owned()));
         };
@@ -644,14 +638,14 @@ impl Sandbox {
         }
         found.editable()?;
         let becomes = change.undone(&found.bytes)?;
-        place.swap(Some(&found), becomes.as_deref(), temporary)
+        place.swap(permit, Some(&found), becomes.as_deref(), temporary)
     }
 
     pub(crate) fn would_revert(&self, newest_first: &[&Change]) -> Result<(), String> {
         let Some(path) = newest_first.first().map(|change| &change.path) else {
             return Ok(());
         };
-        let place = self.place(path, false)?;
+        let place = self.place(path, None)?;
         let found = place.read(&place.name)?.ok_or(GONE)?;
         found.editable()?;
         let mut now = Some(found.bytes);
@@ -666,7 +660,7 @@ impl Sandbox {
     }
 
     pub(crate) fn open_elsewhere(&self, path: &str) -> bool {
-        self.place(path, false)
+        self.place(path, None)
             .is_ok_and(|place| place.held(&place.name))
     }
 
@@ -683,24 +677,26 @@ impl Sandbox {
 
     pub(crate) fn standing_of(
         &self,
+        permit: Permit,
         path: &str,
         was: Option<&[u8]>,
         put: Option<&[u8]>,
         temporary: &str,
     ) -> Result<Standing, String> {
         let (was, put) = (was.map(digest), put.map(digest));
-        self.standing(path, was.as_deref(), put.as_deref(), temporary)
+        self.standing(permit, path, was.as_deref(), put.as_deref(), temporary)
     }
 
     pub(crate) fn transfer(
         &self,
+        permit: Permit,
         path: &str,
         was: Option<&[u8]>,
         put: Option<&[u8]>,
         temporary: &str,
     ) -> Result<(), String> {
         let _one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
-        let place = self.place(path, was.is_none())?;
+        let place = self.place(path, was.is_none().then_some(permit))?;
         let found = place.read(&place.name)?;
         if found.as_ref().map(|found| &found.bytes[..]) != was {
             return Err(CHANGED_SINCE.to_owned());
@@ -711,7 +707,7 @@ impl Sandbox {
         if let Some(found) = &found {
             found.editable()?;
         }
-        match place.swap(found.as_ref(), put, temporary)? {
+        match place.swap(permit, found.as_ref(), put, temporary)? {
             Written::Done => Ok(()),
             Written::Left(why) => Err(why),
         }
@@ -719,6 +715,7 @@ impl Sandbox {
 
     pub(crate) fn standing(
         &self,
+        permit: Permit,
         path: &str,
         before: Option<&str>,
         after: Option<&str>,
@@ -734,14 +731,14 @@ impl Sandbox {
                 Standing::Unknown
             });
         }
-        let place = self.place(path, false)?;
+        let place = self.place(path, None)?;
         let hash = |name: &str| -> Result<Option<String>, String> {
             Ok(place.read(name)?.map(|found| digest(&found.bytes)))
         };
         let (now, spare) = (hash(&place.name)?, hash(temporary)?);
         let (now, spare) = (now.as_deref(), spare.as_deref());
         let clear = || match spare {
-            Some(_) => place.remove(temporary),
+            Some(_) => place.remove(permit, temporary),
             None => Ok(()),
         };
         if now == after {
@@ -754,9 +751,9 @@ impl Sandbox {
                     } else {
                         RenameFlags::NOREPLACE
                     };
-                    place.rename(temporary, &place.name, flags)?;
+                    place.rename(permit, temporary, &place.name, flags)?;
                     if now.is_some() {
-                        place.remove(temporary)?;
+                        place.remove(permit, temporary)?;
                     }
                     Ok(Standing::Changed)
                 }
@@ -833,184 +830,6 @@ impl Found {
             fchown(file, None, Some(Gid::from_raw(self.owner.1))).map_err(|_| theirs.to_owned())?;
         }
         fchmod(file, Mode::from_raw_mode(self.mode)).map_err(refused)
-    }
-}
-
-impl Place {
-    fn read(&self, name: &str) -> Result<Option<Found>, String> {
-        let opened = openat2(
-            &self.parent,
-            name,
-            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS,
-        );
-        let file = match opened {
-            Ok(file) => File::from(file),
-            Err(Errno::NOENT) => return Ok(None),
-            Err(error) => return Err(refused(error)),
-        };
-        let metadata = file.metadata().map_err(|error| error.to_string())?;
-        if !metadata.is_file() {
-            return Err("not a regular file".to_owned());
-        }
-        if metadata.nlink() > 1 {
-            return Err("the file is also linked under another name".to_owned());
-        }
-        let mut names = [0_u8; 4096];
-        let length = match flistxattr(&file, &mut names[..]) {
-            Ok(length) => length,
-            Err(Errno::OPNOTSUPP) => 0,
-            Err(_) => return Err("the file's attributes cannot be read".to_owned()),
-        };
-        if names[..length]
-            .split(|byte| *byte == 0)
-            .any(|name| !name.is_empty() && !name.starts_with(b"security."))
-        {
-            return Err("the file has extra attributes, which an edit would lose".to_owned());
-        }
-        let mut bytes = Vec::new();
-        (&file)
-            .take(MAX_FILE_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|error| error.to_string())?;
-        if bytes.len() as u64 > MAX_FILE_BYTES {
-            return Err("the file is larger than 2 MiB".to_owned());
-        }
-        Ok(Some(Found {
-            bytes,
-            mode: metadata.permissions().mode() & 0o7777,
-            owner: (metadata.uid(), metadata.gid()),
-        }))
-    }
-
-    fn held(&self, name: &str) -> bool {
-        let opened = openat(
-            &self.parent,
-            name,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-        );
-        match opened {
-            Ok(file) => open_for_writing(&File::from(file)),
-            Err(error) => error == Errno::WOULDBLOCK,
-        }
-    }
-
-    fn reread(&self, becomes: Option<&[u8]>) -> Written {
-        let lost = becomes
-            .is_some_and(|put| !matches!(self.read(&self.name), Ok(Some(now)) if now.bytes == put));
-        match lost {
-            true => Written::Left(AFTER.to_owned()),
-            false => Written::Done,
-        }
-    }
-
-    fn rename(&self, from: &str, to: &str, flags: RenameFlags) -> Result<(), String> {
-        renameat_with(&self.parent, from, &self.parent, to, flags).map_err(
-            |error| match error {
-                Errno::INVAL | Errno::NOSYS => "this disk cannot swap files safely".to_owned(),
-                other => refused(other),
-            },
-        )?;
-        fsync(&self.parent).map_err(refused)
-    }
-
-    fn remove(&self, name: &str) -> Result<(), String> {
-        unlinkat(&self.parent, name, AtFlags::empty())
-            .and_then(|()| fsync(&self.parent))
-            .map_err(refused)
-    }
-
-    fn fill(&self, name: &str, bytes: &[u8], like: Option<&Found>) -> Result<(), String> {
-        let mode = Mode::from_raw_mode(if like.is_some() { 0o600 } else { 0o666 });
-        let opened = openat(
-            &self.parent,
-            name,
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            mode,
-        );
-        let mut file = File::from(opened.map_err(refused)?);
-        let filled = file
-            .write_all(bytes)
-            .map_err(|error| error.to_string())
-            .and_then(|()| like.map_or(Ok(()), |like| like.dress(&file)))
-            .and_then(|()| fsync(&file).map_err(refused));
-        if filled.is_err() {
-            let _ = self.remove(name);
-        }
-        filled
-    }
-
-    fn swap(
-        &self,
-        was: Option<&Found>,
-        becomes: Option<&[u8]>,
-        temporary: &str,
-    ) -> Result<Written, String> {
-        if was.is_some() && self.held(&self.name) {
-            return Ok(Written::Left(OPEN.to_owned()));
-        }
-        if let Some(bytes) = becomes {
-            self.fill(temporary, bytes, was)?;
-        }
-        #[cfg(debug_assertions)]
-        crash("filled");
-        let (Some(was), name) = (was, self.name.as_str()) else {
-            return match self.rename(temporary, &self.name, RenameFlags::NOREPLACE) {
-                Ok(()) => Ok(self.reread(becomes)),
-                Err(error) => {
-                    self.remove(temporary)?;
-                    Err(error)
-                }
-            };
-        };
-        let (from, to, flags) = match becomes {
-            Some(_) => (temporary, name, RenameFlags::EXCHANGE),
-            None => (name, temporary, RenameFlags::NOREPLACE),
-        };
-        if let Err(error) = self.rename(from, to, flags) {
-            if becomes.is_some() {
-                self.remove(temporary)?;
-            }
-            return Err(error);
-        }
-        #[cfg(debug_assertions)]
-        crash("swapped");
-        self.confirm(was, becomes, temporary)
-    }
-
-    fn confirm(
-        &self,
-        was: &Found,
-        becomes: Option<&[u8]>,
-        temporary: &str,
-    ) -> Result<Written, String> {
-        let name = self.name.as_str();
-        let flags = match becomes {
-            Some(_) => RenameFlags::EXCHANGE,
-            None => RenameFlags::NOREPLACE,
-        };
-        let held = self.held(temporary);
-        let same = !held
-            && self
-                .read(temporary)
-                .is_ok_and(|taken| taken.is_some_and(|taken| taken.bytes == was.bytes));
-        if same {
-            self.remove(temporary)?;
-            #[cfg(debug_assertions)]
-            crash("cleared");
-            return Ok(self.reread(becomes));
-        }
-        self.rename(temporary, name, flags)?;
-        if becomes.is_some() {
-            self.remove(temporary)?;
-        }
-        let why = match held {
-            true => OPEN,
-            false => "it was changed at the same moment",
-        };
-        Ok(Written::Left(why.to_owned()))
     }
 }
 

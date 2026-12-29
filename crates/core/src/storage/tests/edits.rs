@@ -174,7 +174,7 @@ fn an_unclear_change_after_a_crash_is_left_for_the_user_to_say() -> Outcome {
 }
 
 #[test]
-fn a_goal_approved_with_its_edits_applies_them_by_itself() -> Outcome {
+fn a_goal_approved_with_its_edits_waits_for_a_pass_and_checked_items() -> Outcome {
     let (_temp, _lock, mut db, workspace) = configured()?;
     let approve = |db: &mut Database,
                    edits: bool,
@@ -198,8 +198,16 @@ fn a_goal_approved_with_its_edits_applies_them_by_itself() -> Outcome {
         )?;
         Ok(db.claim(run)?.ok_or("not claimed")?)
     };
+    let refused = approve(&mut db, true, 3)
+        .err()
+        .map(|error| error.to_string());
+    assert!(refused.is_some_and(|why| why.contains("test command")));
+    db.set_test_command(workspace, Some("true"))?;
     let covered = approve(&mut db, true, 1)?;
-    assert!(db.applies_itself(covered.run, false)?);
+    assert!(
+        !db.applies_itself(covered.run, false)?,
+        "nothing is shown yet"
+    );
     db.cancel(covered.run)?;
     let waits = approve(&mut db, false, 2)?;
     assert!(!db.applies_itself(waits.run, false)?);
@@ -268,7 +276,7 @@ fn an_undone_task_says_so_and_a_changed_one_names_its_files() -> Outcome {
         (run.files.as_slice(), run.undone),
         (&["a.rs".to_owned()][..], 0)
     );
-    assert!(db.start_undo(operation)?);
+    assert!(db.start_undo(operation)?.is_some());
     db.settle_undo(operation, true)?;
     let run = db.run(execution.run)?;
     assert_eq!((run.files.len(), run.changed, run.undone), (0, 0, 1));
@@ -288,10 +296,10 @@ fn an_undo_is_told_to_the_agent_and_ends_what_was_remembered_and_watched() -> Ou
     db.complete(&execution, invocation, &answer("It is pink now.", vec![]))?;
     db.set_kept(execution.run, true)?;
 
-    assert!(db.start_undo(operation)?);
+    assert!(db.start_undo(operation)?.is_some());
     db.settle_undo(operation, false)?;
     assert!(db.run(execution.run)?.kept.is_some());
-    assert!(db.start_undo(operation)?);
+    assert!(db.start_undo(operation)?.is_some());
     db.settle_undo(operation, true)?;
     assert_eq!(db.run(execution.run)?.kept, None);
     assert_eq!(

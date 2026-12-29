@@ -2,7 +2,7 @@ use super::{receipt::Reviewed, *};
 use crate::{
     check::{self, Limits, Place},
     draft::{self, Plan},
-    storage::{Draft, DraftStep, Drafted},
+    storage::{Draft, DraftStep, Drafted, Why},
 };
 use protocol::{
     CheckResult, CheckView, DraftState, DraftView, LOOK_AGAIN, LeftView, MixedView, state::RunState,
@@ -145,6 +145,9 @@ impl Runtime {
             rerun = Some((view.clone(), ran));
             check = Some(Box::new(view));
         }
+        let id = draft.id.clone();
+        let partial = self.inner.store.call(move |db| db.partial(&id)).await;
+        let partial = draft.state == DraftState::Open && partial.map_err(storage_error)?;
         let receipt = self
             .receipt(
                 run,
@@ -167,6 +170,7 @@ impl Runtime {
         }
         Ok(DraftView {
             state: draft.state,
+            partial,
             task: report.run.input,
             large,
             files: plan.files,
@@ -197,13 +201,26 @@ impl Runtime {
         check::run(command, place, Limits::default()).await
     }
 
-    pub(super) async fn apply(&self, run: RunId, keep_mine: bool) -> Result<UndoView, ErrorBody> {
+    pub(super) async fn apply(
+        &self,
+        run: RunId,
+        keep_mine: bool,
+        partial: bool,
+    ) -> Result<UndoView, ErrorBody> {
         let _one = self.inner.undoing.lock().await;
         let (draft, files) = self.open_draft(run).await?;
         if draft::large(&files) {
             return Err(refuse(
                 ErrorKind::InvalidInput,
                 "this is too large to apply; look at it, then discard it",
+            ));
+        }
+        let id = draft.id.clone();
+        let unfinished = self.inner.store.call(move |db| db.partial(&id)).await;
+        if unfinished.map_err(storage_error)? && !partial {
+            return Err(refuse(
+                ErrorKind::InvalidInput,
+                "this task stopped part way; add --partial to apply unfinished work",
             ));
         }
         let plan = self.planned(&draft, files).await?;
@@ -260,7 +277,9 @@ impl Runtime {
         if differs {
             self.retested(run, seen.and_then(|seen| seen.check)).await?;
         }
-        let mut view = self.carried(draft, false, plan.steps).await?;
+        let mut view = self
+            .carried(draft, Why::Asked { partial }, plan.steps)
+            .await?;
         view.left.extend(conflicts);
         Ok(view)
     }
@@ -294,7 +313,7 @@ impl Runtime {
     async fn carried(
         &self,
         draft: Draft,
-        undoing: bool,
+        why: Why,
         steps: Vec<DraftStep>,
     ) -> Result<UndoView, ErrorBody> {
         let inner = Arc::clone(&self.inner);
@@ -302,12 +321,12 @@ impl Runtime {
             let id = draft.id.clone();
             let started = inner
                 .store
-                .call(move |db| db.journal(&id, undoing, &steps))
+                .call(move |db| db.journal(&id, &steps, why))
                 .await?;
-            if !started {
+            let Some(permit) = started else {
                 return Ok(UndoView::default());
-            }
-            draft::carry(&inner.store, &inner.data_dir, draft).await
+            };
+            draft::carry(&inner.store, &inner.data_dir, draft, permit).await
         });
         carrying
             .await
@@ -379,7 +398,7 @@ impl Runtime {
                     });
                 }
             }
-            let mut view = self.carried(draft, true, steps).await?;
+            let mut view = self.carried(draft, Why::Undo, steps).await?;
             for left in &mut view.left {
                 if !agreed && mixed.iter().any(|(_, step)| step.path == left.path) {
                     left.why = LOOK_AGAIN.to_owned();
@@ -486,8 +505,8 @@ impl Runtime {
 
     pub(super) async fn reconcile_drafts(&self) -> Result<(), StorageError> {
         let unfinished = self.inner.store.call(|db| db.unfinished_drafts()).await?;
-        for draft in unfinished {
-            draft::carry(&self.inner.store, &self.inner.data_dir, draft).await?;
+        for (draft, permit) in unfinished {
+            draft::carry(&self.inner.store, &self.inner.data_dir, draft, permit).await?;
         }
         Ok(())
     }

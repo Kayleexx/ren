@@ -30,6 +30,7 @@ fn view() -> DraftView {
     DraftView {
         state: DraftState::Open,
         task: "add retry to the uploader".into(),
+        partial: false,
         large: false,
         files: vec![
             file("upload.py"),

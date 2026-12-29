@@ -192,6 +192,9 @@ fn heading(title: &str, markdown: bool) -> String {
 /// The sections as text or Markdown. Your own words are left out unless asked for.
 pub(crate) fn text(view: &DraftView, quotes: bool, markdown: bool) -> String {
     let mut text = String::new();
+    if view.partial {
+        text.push_str("This task stopped part way; its changes may be unfinished.\n");
+    }
     if markdown {
         if quotes && let Some(task) = view.task.lines().next() {
             text.push_str(&format!("# {task}\n"));

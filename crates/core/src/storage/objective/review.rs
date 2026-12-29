@@ -112,7 +112,7 @@ pub(super) fn apply(
     {
         let said = verdict(&report, &r.id);
         r.reviewed = said.is_some();
-        if said == Some(Support::Disputed) || r.support != Some(Support::Checked) {
+        if said == Some(Support::Disputed) || r.support != Some(Support::Found) {
             r.support = said.or(r.support);
         }
     }
