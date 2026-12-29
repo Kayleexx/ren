@@ -404,11 +404,15 @@ async fn a_goal_that_changes_what_it_read_finishes_and_its_result_holds() -> Tes
     assert_eq!(report.run.status, RunState::Completed, "{report:?}");
     assert_eq!((report.redone, report.edits.len()), (0, 2));
     assert_eq!(report.run.draft, Some(protocol::DraftState::Open));
-    work.apply(run).await?;
     let check = || Request::Check {
         workspace: work.client.workspace,
         run: Some(run),
     };
+    assert!(
+        matches!(work.client.call(check()).await?, Response::Kept(views) if views.is_empty()),
+        "nothing is watched while its changes are not in the files"
+    );
+    work.apply(run).await?;
     let Response::Kept(views) = work.client.call(check()).await? else {
         return Err("no answer".into());
     };

@@ -372,6 +372,8 @@ impl Database {
                  JOIN runs r ON r.id = k.run_id JOIN sessions s ON s.id = r.session_id
                  JOIN agents a ON a.id = s.agent_id
                  WHERE a.workspace_id = ?1 AND (?2 IS NULL OR r.id = ?2) AND r.withheld = 0
+                     AND NOT EXISTS (SELECT 1 FROM draft_runs x JOIN drafts d ON d.id = x.draft_id
+                         WHERE x.run_id = r.id AND d.state IN ('open', 'discarded'))
                  ORDER BY k.kept_at, r.rowid",
             )?;
             let found = statement
@@ -427,7 +429,9 @@ impl Database {
         let mut statement = self.connection.prepare_cached(
             "SELECT a.workspace_id, r.id FROM kept k JOIN runs r ON r.id = k.run_id
              JOIN sessions s ON s.id = r.session_id JOIN agents a ON a.id = s.agent_id
-             WHERE r.withheld = 0",
+             WHERE r.withheld = 0 AND NOT EXISTS (SELECT 1 FROM draft_runs x
+                 JOIN drafts d ON d.id = x.draft_id
+                 WHERE x.run_id = r.id AND d.state IN ('open', 'discarded'))",
         )?;
         let found = statement
             .query_map([], |row| {
