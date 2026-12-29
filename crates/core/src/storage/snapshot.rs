@@ -245,7 +245,7 @@ fn unfinished(tx: &Tx<'_>, execution: &Execution) -> Result<Option<String>, Stor
     }
     let found = tx
         .prepare_cached(
-            "SELECT r.id, substr(r.input, 1, 150), r.status FROM sessions s
+            "SELECT r.id, r.input, r.status FROM sessions s
              INDEXED BY sessions_by_agent
              CROSS JOIN runs r INDEXED BY runs_by_session ON r.session_id = s.id
              WHERE s.agent_id = ?1 AND s.delegated = 0 AND r.status IN ('failed', 'cancelled')
@@ -267,8 +267,8 @@ fn unfinished(tx: &Tx<'_>, execution: &Execution) -> Result<Option<String>, Stor
         if refusing && history::barred(tx, &agent, super::parse_id(id)?)? {
             continue;
         }
-        let input = input.replace('\n', " ");
-        lines.push_str(&format!("\n- {input} ({status})"));
+        let input = crate::tool::hidden(&input.replace('\n', " "));
+        lines.push_str(&format!("\n- {input:.150} ({status})"));
     }
     Ok((!lines.is_empty()).then(|| {
         format!("Unfinished from earlier conversations, not to be resumed unless asked:{lines}")

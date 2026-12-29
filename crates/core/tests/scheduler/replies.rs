@@ -90,3 +90,25 @@ async fn a_reply_is_saved_while_it_is_written_and_a_restart_starts_it_clean() ->
     assert!(said(&client).await?.iter().all(|m| !m.incomplete));
     Ok(())
 }
+
+#[tokio::test]
+async fn a_key_typed_into_a_stopped_task_is_not_repeated_in_a_new_chat() -> TestResult {
+    let key = concat!("ghp_", "0123456789abcdefghijABCDEFGHIJ012345");
+    let script = json!([
+        { "contains": "hello", "seen": "ghp_0123", "reply": reply("LEAKED") },
+        { "contains": "hello", "seen": "Unfinished from earlier", "reply": reply("noted") },
+        { "contains": "upload it", "reply": { "terminal_error": "cut off" } },
+        { "reply": reply("nothing carried") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client
+        .submit("main", &format!("upload it with {key}"))
+        .await?;
+    client.finished(run).await?;
+    client.new_conversation("main").await?;
+    let run = client.submit("main", "hello").await?;
+    let report = client.finished(run).await?;
+    assert_eq!(report.run.result.as_deref(), Some("noted"), "{report:?}");
+    Ok(())
+}
