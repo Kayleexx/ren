@@ -108,7 +108,9 @@ impl Runtime {
             check = Some(Box::new(CheckView {
                 command: String::new(),
                 result: CheckResult::NotChecked,
-                said: format!("{what} did not finish, so look before you apply"),
+                said: format!(
+                    "{what} did not finish and nothing was tested, so look before you apply"
+                ),
                 tests_changed: Vec::new(),
             }));
             output = None;
@@ -116,6 +118,7 @@ impl Runtime {
         let merged = plan.files.iter().any(|file| file.merged);
         let mut rerun = None;
         if let Some(command) = check.as_ref().map(|check| check.command.clone())
+            && !command.is_empty()
             && merged
             && plan.conflicts().is_empty()
         {

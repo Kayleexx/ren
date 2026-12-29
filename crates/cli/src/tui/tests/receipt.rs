@@ -451,7 +451,10 @@ fn one_step_right_and_enter_only_looks_and_never_changes_anything() -> TestResul
         let effects = press(&mut app, KeyCode::Enter);
         assert!(effects.is_empty(), "{effects:?}");
         let shown = screen(&app, 100, 30)?;
-        assert!(shown.contains("upload.py") && shown.contains("+x"), "{shown}");
+        assert!(
+            shown.contains("upload.py") && shown.contains("+x"),
+            "{shown}"
+        );
     }
     Ok(())
 }

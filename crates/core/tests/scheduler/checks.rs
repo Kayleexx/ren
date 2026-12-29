@@ -323,3 +323,32 @@ async fn a_follow_up_whose_tests_ran_on_unapplied_changes_says_they_are_unapplie
     assert_eq!(report.run.draft, Some(DraftState::Open), "{report:?}");
     Ok(())
 }
+
+#[tokio::test]
+async fn an_unfinished_task_is_never_said_to_pass_after_your_own_edit() -> TestResult {
+    let script = json!([
+        { "role": "tool", "contains": "changed ", "reply": { "terminal_error": "cut off" } },
+        { "role": "tool", "contains": "bad", "reply": change("e1", "app.txt", "bad", "good") },
+        { "role": "user", "reply": read("app.txt") }
+    ]);
+    let project = Project::new("bad\none\ntwo\nthree\nfour\nfive\n", None, script).await?;
+    project
+        .client
+        .permit("main", "edit_files", Permission::Ask)
+        .await?;
+    let stopped = project.done().await?;
+    let app = project.fixture.temp.path().join("work/app.txt");
+    std::fs::write(&app, "bad\none\ntwo\nthree\nfour\nmine\n")?;
+    let request = Request::Draft {
+        run: stopped.run.id,
+    };
+    let view = match project.client.call(request).await? {
+        Response::Draft(view) => *view,
+        other => return Err(format!("{other:?}").into()),
+    };
+    assert!(view.files.iter().any(|file| file.merged), "{view:?}");
+    let check = view.check.ok_or("nothing is said about the check")?;
+    assert_eq!(check.result, CheckResult::NotChecked, "{check:?}");
+    assert!(check.said.contains("did not finish"), "{check:?}");
+    Ok(())
+}
