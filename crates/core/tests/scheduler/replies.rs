@@ -130,3 +130,27 @@ async fn a_server_that_is_busy_for_a_few_seconds_does_not_end_the_task() -> Test
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_failed_turn_that_had_asked_a_helper_says_so_later() -> TestResult {
+    let script = json!([
+        { "contains": "how far", "seen": "had asked @sora (failed)]", "reply": reply("told") },
+        { "contains": "how far", "reply": reply("nothing was asked") },
+        { "role": "user", "contains": "have it looked at", "times": 1, "reply": { "response": {
+            "finish_reason": "tool_calls", "tool_calls": [{ "id": "d1", "name": "delegate",
+                "arguments": { "agent": "sora", "task": "look at it" } }] } } },
+        { "reply": { "terminal_error": "cut off" } }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    client.agent("sora").await?;
+    client
+        .permit("main", "delegate", protocol::Permission::Allow)
+        .await?;
+    let run = client.submit("main", "have it looked at").await?;
+    client.finished(run).await?;
+    let run = client.submit("main", "how far has it got?").await?;
+    let report = client.finished(run).await?;
+    assert_eq!(report.run.result.as_deref(), Some("told"), "{report:?}");
+    Ok(())
+}

@@ -140,10 +140,14 @@ fn joined(first: Option<String>, second: Option<String>) -> Option<String> {
 
 fn unanswered(tx: &Tx<'_>, execution: &Execution) -> Result<Option<String>, StorageError> {
     let mut statement = tx.prepare_cached(
-        "SELECT input FROM runs WHERE session_id = ?1 AND parent_run IS NULL AND withheld = 0
-             AND status IN ('cancelled', 'failed')
-             AND rowid < (SELECT rowid FROM runs WHERE id = ?2)
-         ORDER BY rowid DESC LIMIT ?3",
+        "SELECT r.input, (SELECT group_concat('@' || a.name || ' (' || c.status || ')', ', ')
+                 FROM runs c JOIN sessions s ON s.id = c.session_id
+                 JOIN agents a ON a.id = s.agent_id
+                 WHERE c.parent_run = r.id AND c.withheld = 0)
+         FROM runs r WHERE r.session_id = ?1 AND r.parent_run IS NULL AND r.withheld = 0
+             AND r.status IN ('cancelled', 'failed')
+             AND r.rowid < (SELECT rowid FROM runs WHERE id = ?2)
+         ORDER BY r.rowid DESC LIMIT ?3",
     )?;
     let inputs = statement
         .query_map(
@@ -152,13 +156,18 @@ fn unanswered(tx: &Tx<'_>, execution: &Execution) -> Result<Option<String>, Stor
                 execution.run.to_string(),
                 MAX_EARLIER as i64
             ],
-            |row| row.get::<_, String>(0),
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
         )?
         .collect::<Result<Vec<_>, _>>()?;
     let mut left = UNANSWERED_CHARS;
     let mut said: Vec<String> = inputs
         .iter()
-        .map(|input| ends(input, UNANSWERED_EACH))
+        .map(|(input, helped)| {
+            let helped = helped
+                .as_ref()
+                .map(|who| format!(" [that turn had asked {who}]"));
+            ends(input, UNANSWERED_EACH) + &helped.unwrap_or_default()
+        })
         .map_while(|input| {
             left = left.checked_sub(input.chars().count())?;
             Some(format!("- {input}"))
