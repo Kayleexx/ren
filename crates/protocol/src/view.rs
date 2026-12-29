@@ -156,6 +156,8 @@ pub struct RunView {
     pub cut: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub goal: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

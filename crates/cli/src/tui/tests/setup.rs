@@ -339,6 +339,7 @@ fn a_local_model_that_cannot_keep_up_is_pointed_out_but_never_replaced() -> Test
         repaired: false,
         unmet: false,
         goal: false,
+        left_out: Vec::new(),
         unshown: false,
         cut: false,
         check: None,

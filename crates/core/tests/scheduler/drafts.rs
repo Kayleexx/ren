@@ -322,6 +322,7 @@ async fn a_change_you_kept_is_never_counted_as_applied() -> TestResult {
     let report = project.client.inspect(run).await?;
     assert_eq!(report.run.files, ["b.txt"], "{report:?}");
     assert_eq!(report.run.changed, 1);
+    assert_eq!(report.run.left_out, ["app.txt"], "{report:?}");
     assert_eq!(report.edits.len(), 1, "{report:?}");
     project.moved(Request::Undo { run }).await?;
     let report = project.client.inspect(run).await?;

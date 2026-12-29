@@ -167,6 +167,7 @@ fn report(run: protocol::RunView) -> Box<protocol::RunReport> {
 fn task(n: u128, agent: &str, status: RunState) -> Result<protocol::RunView, &'static str> {
     Ok(protocol::RunView {
         goal: false,
+        left_out: Vec::new(),
         unshown: false,
         cut: false,
         check: None,

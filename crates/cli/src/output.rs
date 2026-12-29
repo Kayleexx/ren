@@ -402,6 +402,7 @@ mod tests {
     fn a_finished_task_whose_changes_were_dropped_says_so() {
         let mut run = RunView {
             goal: false,
+            left_out: Vec::new(),
             unshown: false,
             cut: false,
             check: None,

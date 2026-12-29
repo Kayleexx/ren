@@ -426,6 +426,7 @@ fn slash_now_alone_moves_the_waiting_message_ahead() -> TestResult {
     let run = RunId::new(Uuid::from_u128(4));
     app.runs = vec![protocol::RunView {
         goal: false,
+        left_out: Vec::new(),
         unshown: false,
         cut: false,
         check: None,

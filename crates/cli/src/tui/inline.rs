@@ -833,7 +833,12 @@ fn outcome(app: &App, theme: &Theme, run: &RunView) -> Option<(String, Style)> {
                 n if n > names.len() => format!(" and {} more", n - names.len()),
                 _ => String::new(),
             };
-            format!(". {did} {}{more}", names.join(", "))
+            let out: Vec<String> = run.left_out.iter().map(|path| visible(path)).collect();
+            let out = match out.is_empty() {
+                true => String::new(),
+                false => format!(". Not applied: {}", out.join(", ")),
+            };
+            format!(". {did} {}{more}{out}", names.join(", "))
         }
     };
     let back = match run.undone {

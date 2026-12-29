@@ -58,6 +58,7 @@ fn avatars_follow_records_hide_with_the_mascot_and_stop_for_reduced_motion() -> 
         repaired: false,
         unmet: false,
         goal: false,
+        left_out: Vec::new(),
         unshown: false,
         cut: false,
         check: None,

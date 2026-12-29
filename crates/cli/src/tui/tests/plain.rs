@@ -550,3 +550,22 @@ fn activity_offers_stop_only_for_a_task_that_can_be_stopped() -> TestResult {
     assert!(working.contains("alt+s stop"), "{working}");
     Ok(())
 }
+
+#[test]
+fn a_result_names_the_file_keeping_yours_left_out() -> TestResult {
+    let mut app = app()?;
+    let mut run = task(1, "main", RunState::Completed)?;
+    run.draft = Some(protocol::DraftState::Applied);
+    run.changed = 1;
+    run.files = vec!["server.py".into()];
+    run.left_out = vec!["store.py".into()];
+    app.runs = vec![run.clone()];
+    let theme = unicode(&app);
+    let said = crate::tui::inline::ended(&app, &theme, &run).map(|(said, _)| said);
+    assert!(
+        said.as_ref()
+            .is_some_and(|said| said.contains("Applied server.py. Not applied: store.py")),
+        "{said:?}"
+    );
+    Ok(())
+}
