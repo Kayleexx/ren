@@ -106,3 +106,56 @@ fn a_review_larger_than_one_message_still_opens() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn a_command_cannot_reach_the_daemon_or_its_database() -> TestResult {
+    if !Path::new("/usr/bin/bwrap").exists() && std::env::var_os("REN_SANDBOX_REQUIRED").is_none() {
+        return Ok(());
+    }
+    if !Path::new("/usr/bin/python3").exists() {
+        return Ok(());
+    }
+    let ren = Ren::at(tempfile::tempdir_in("/var/tmp")?)?;
+    let home = tempfile::tempdir_in("/var/tmp")?;
+    let data = ren.data();
+    let line = format!(
+        "python3 -I -c 'import socket, sys\ns = socket.socket(socket.AF_UNIX)\ntry:\n    \
+         s.connect(sys.argv[1]); print(\"reached\")\nexcept OSError:\n    print(\"no socket\")' \
+         {0:?}; test -e {1:?} || echo no database",
+        data.join("rend.sock"),
+        data.join("ren.db")
+    );
+    let script = ren.temp.path().join("script.json");
+    fs::write(
+        &script,
+        json!([
+            { "role": "tool", "contains": "no socket\nno database",
+              "reply": { "response": { "content": "shut out", "finish_reason": "stop" } } },
+            { "role": "tool", "contains": "Ren's own folder is inside the project",
+              "reply": { "response": { "content": "refused", "finish_reason": "stop" } } },
+            { "role": "user", "reply": { "response": { "finish_reason": "tool_calls",
+                "tool_calls": [{ "id": "c1", "name": "run_command",
+                    "arguments": { "command": line } }] } } }
+        ])
+        .to_string(),
+    )?;
+    let script = script.to_str().ok_or("path")?;
+    let around = ren.temp.path().to_path_buf();
+    for (folder, expected) in [(ren.work(), "shut out"), (around, "refused")] {
+        let ok = |arguments: &[&str]| -> TestResult<String> {
+            let mut command = ren.command(arguments);
+            let done = command
+                .env("HOME", home.path())
+                .current_dir(&folder)
+                .output()?;
+            assert!(done.status.success(), "{arguments:?}: {done:?}");
+            Ok(String::from_utf8(done.stdout)?)
+        };
+        ok(&["settings", "--script", script, "--no-verify"])?;
+        ok(&["permissions", "main", "run_command", "allow"])?;
+        let done = ok(&["--json", "run", "main", "probe"])?;
+        let done: Value = serde_json::from_str(done.lines().next().ok_or("no answer")?)?;
+        assert_eq!(done["run"]["result"], expected, "{done}");
+    }
+    Ok(())
+}
