@@ -151,6 +151,8 @@ impl Runtime {
         let id = draft.id.clone();
         let partial = self.inner.store.call(move |db| db.partial(&id)).await;
         let partial = draft.state == DraftState::Open && partial.map_err(storage_error)?;
+        let continued = self.inner.store.call(move |db| db.continued(run)).await;
+        let continued = draft.state == DraftState::Open && continued.map_err(storage_error)?;
         let receipt = self
             .receipt(
                 run,
@@ -174,6 +176,7 @@ impl Runtime {
         Ok(DraftView {
             state: draft.state,
             partial,
+            continued,
             task: report.run.input,
             files: plan.files,
             check,

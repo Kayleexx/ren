@@ -296,6 +296,10 @@ async fn a_continued_task_still_offers_what_the_stopped_one_left_unapplied() -> 
     assert_eq!(report.run.status, RunState::Completed, "{report:?}");
     assert_eq!(report.run.draft, Some(DraftState::Open), "{report:?}");
     assert_eq!(report.run.changed, 1, "{report:?}");
+    assert!(matches!(
+        project.client.call(Request::Draft { run }).await?,
+        Response::Draft(view) if view.continued
+    ));
     assert_eq!(project.text("app.txt")?, "bad\n");
     Ok(())
 }

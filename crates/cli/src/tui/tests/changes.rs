@@ -511,6 +511,7 @@ fn a_change_no_check_stands_behind_is_not_called_ready_or_broken() -> TestResult
     app.update(Msg::Drafted(
         run.id,
         Ok(protocol::DraftView {
+            continued: false,
             state: protocol::DraftState::Open,
             task: "raise it".into(),
             partial: false,
@@ -621,5 +622,34 @@ fn a_reason_to_wait_that_is_over_is_not_shown_again() -> TestResult {
     app.update(Msg::Update(run.id, Update::Waiting { reason: None }));
     let shown = screen(&app, 110, 30)?;
     assert!(!shown.contains("before the first change"), "{shown}");
+    Ok(())
+}
+
+#[test]
+fn a_continued_task_says_why_it_waits_when_writes_skip_review() -> TestResult {
+    let why = "Waiting for you: part of this was done by a task that stopped.";
+    let mut app = app()?;
+    let mut run = task(0, "main", RunState::Completed)?;
+    run.draft = Some(protocol::DraftState::Open);
+    run.changed = 1;
+    app.runs = vec![run.clone()];
+    app.agents[0].edits = Permission::Allow;
+    answered(&mut app, &["raised it"]);
+    let mut view = protocol::DraftView {
+        continued: true,
+        state: protocol::DraftState::Open,
+        task: "raise it".into(),
+        partial: false,
+        files: Vec::new(),
+        check: None,
+        output: None,
+        receipt: Default::default(),
+    };
+    app.review(run.id);
+    app.update(Msg::Drafted(run.id, Ok(view.clone())));
+    assert!(screen(&app, 80, 30)?.contains(why));
+    view.continued = false;
+    app.update(Msg::Drafted(run.id, Ok(view)));
+    assert!(!screen(&app, 80, 30)?.contains(why));
     Ok(())
 }

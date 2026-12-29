@@ -194,6 +194,8 @@ pub struct DraftView {
     pub task: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub partial: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub continued: bool,
     pub files: Vec<DraftFile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check: Option<Box<CheckView>>,

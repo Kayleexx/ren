@@ -322,7 +322,7 @@ fn filled(text: &str, width: usize, style: Style) -> impl Iterator<Item = Line<'
 
 fn summary(
     theme: &Theme,
-    view: &DraftView,
+    (view, skipped): (&DraftView, bool),
     known: Option<&RunView>,
     picked: Option<usize>,
     width: usize,
@@ -347,6 +347,10 @@ fn summary(
     lines.push(Line::default());
     let tail = 2 + wrap(keys(view), width).len();
     let mut notes = Vec::new();
+    if skipped {
+        let why = "Waiting for you: part of this was done by a task that stopped.";
+        notes.extend(filled(why, width, theme.attention));
+    }
     for file in &view.files {
         if let Some(why) = &file.conflict {
             let said = format!("{}: {why}", file.path);
@@ -481,7 +485,8 @@ pub(super) fn draw(
         lines.push(Line::styled(keys, theme.muted));
         return (lines, Vec::new());
     }
-    let mut lines = summary(theme, view, known, review.picked, width, room);
+    let skipped = view.continued && app.edit_mode().ends_with("writes without review");
+    let mut lines = summary(theme, (view, skipped), known, review.picked, width, room);
     lines.push(Line::default());
     let agent = known.map_or(&app.selected, |known| &known.agent);
     let names: Vec<String> = offered(view).iter().map(|b| label(*b, agent)).collect();

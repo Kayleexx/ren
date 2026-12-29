@@ -105,6 +105,14 @@ impl Database {
         )?)
     }
 
+    pub(crate) fn continued(&self, run: RunId) -> Result<bool, StorageError> {
+        Ok(self.connection.query_row(
+            "SELECT continues IS NOT NULL FROM runs WHERE id = ?1",
+            [run.to_string()],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(crate) fn applies_itself(
         &mut self,
         run: RunId,
