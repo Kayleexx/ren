@@ -398,6 +398,9 @@ fn footer_line(app: &App, theme: &Theme, width: u16) -> (Line<'static>, u16, Str
         _ if app.overlay.is_some() => {
             format!("esc back {sep} ctrl+k actions {sep} ctrl+d leave")
         }
+        View::Work if app.lounging() && !app.composer.is_empty() => {
+            format!("enter send {sep} ctrl+k actions")
+        }
         View::Work if app.lounging() => format!(
             "left/right choose {sep} down what happened {sep} enter open {sep} / actions {sep} ? help"
         ),

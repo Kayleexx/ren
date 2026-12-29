@@ -26,6 +26,13 @@ fn a_message_typed_on_home_is_never_taken_as_a_shortcut() -> TestResult {
     app.runs = vec![task(1, "sora", RunState::Completed)?];
     app.home = true;
     type_text(&mut app, "tell me");
+    let shown = drawn(&app, &unicode(&app), 120, 36)?;
+    assert!(
+        !shown.contains("enter open")
+            && !shown.contains("answer ↩")
+            && shown.contains("enter send ·"),
+        "{shown}"
+    );
     assert_eq!(app.composer.to_string(), "tell me");
     assert_eq!(app.view, View::Work);
     assert!(app.overlay.is_none());

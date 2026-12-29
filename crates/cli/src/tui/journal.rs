@@ -277,7 +277,10 @@ pub(super) fn draw(app: &App, theme: &Theme, frame: &mut Frame<'_>, area: Rect) 
         let second = Line::from(vec![
             Span::raw(" ".repeat(12)),
             Span::styled(
-                format!("{} {}", entry.link, theme.glyphs.enter),
+                match app.composer.is_empty() {
+                    true => format!("{} {}", entry.link, theme.glyphs.enter),
+                    false => entry.link.to_string(),
+                },
                 if chosen { theme.accent } else { theme.muted },
             ),
         ]);
