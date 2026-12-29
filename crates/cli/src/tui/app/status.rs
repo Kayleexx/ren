@@ -110,7 +110,7 @@ impl App {
         } else if silent && age >= SILENT_TOO_LONG {
             Some("the local model has not replied for over a minute")
         } else if age >= RUNNING_TOO_LONG {
-            Some("this task is slow on the local model")
+            Some("this task has been running a long time")
         } else {
             None
         }
