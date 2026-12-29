@@ -621,7 +621,12 @@ impl App {
                     self.pet.react(Act::Wake);
                 }
             }
-            Update::Waiting { reason } => live.waiting = reason,
+            Update::Waiting { reason } => {
+                if let Some(known) = self.runs.iter_mut().find(|known| known.id == run) {
+                    known.waiting.clone_from(&reason);
+                }
+                live.waiting = reason;
+            }
             // The question itself arrives with the next snapshot.
             Update::Blocked { reason } => {
                 live.waiting = Some(reason);

@@ -608,3 +608,18 @@ fn a_file_edited_several_times_is_listed_once() -> TestResult {
     assert!(shown.contains("src/made.rs   +1"), "{shown}");
     Ok(())
 }
+
+#[test]
+fn a_reason_to_wait_that_is_over_is_not_shown_again() -> TestResult {
+    let mut app = app()?;
+    let mut run = task(0, "main", RunState::Running)?;
+    run.waiting = Some("running your tests before the first change".to_owned());
+    app.runs = vec![run.clone()];
+    answered(&mut app, &["partly written"]);
+    app.conversation[0].run_status = RunState::Running;
+    assert!(screen(&app, 110, 30)?.contains("before the first change"));
+    app.update(Msg::Update(run.id, Update::Waiting { reason: None }));
+    let shown = screen(&app, 110, 30)?;
+    assert!(!shown.contains("before the first change"), "{shown}");
+    Ok(())
+}
