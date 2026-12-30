@@ -1,7 +1,9 @@
 mod command;
+pub(crate) mod find;
 mod hide;
 mod parse;
 mod proxy;
+pub(crate) mod removal;
 mod tamper;
 mod verdict;
 

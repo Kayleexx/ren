@@ -1,4 +1,4 @@
-use super::{Harness, RunError};
+use super::{Harness, RunError, proof};
 use crate::{
     check::{self, Extra, Limits, Old, Place, Ran},
     model::ModelResponse,
@@ -13,7 +13,7 @@ use tokio::time::Instant;
 const PROBING: Duration = Duration::from_secs(120);
 
 impl Harness<'_> {
-    async fn run_check(
+    pub(super) async fn run_check(
         &self,
         execution: &Execution,
         command: &str,
@@ -26,7 +26,7 @@ impl Harness<'_> {
             .await
     }
 
-    async fn run_over(
+    pub(super) async fn run_over(
         &self,
         mut drafted: Vec<(String, Option<Vec<u8>>)>,
         execution: &Execution,
@@ -93,8 +93,12 @@ impl Harness<'_> {
         unloaded
     }
 
-    async fn judge(&self, execution: &Execution, due: &Due) -> (Ran, CheckView, Vec<String>) {
-        let command = &due.command;
+    async fn judge(
+        &self,
+        execution: &Execution,
+        due: &Due,
+        command: &str,
+    ) -> (Ran, CheckView, Vec<String>) {
         let time = Limits::default().time;
         let started = Instant::now();
         let ran = self
@@ -197,7 +201,11 @@ impl Harness<'_> {
     }
 
     pub(super) async fn baseline(&self, execution: &Execution) -> Result<(), RunError> {
-        let Some(command) = self.read(execution, |db, e| db.baseline_due(e)).await? else {
+        let found = self.found_command(execution);
+        let due = self
+            .read(execution, move |db, e| db.baseline_due(e, found.as_deref()))
+            .await?;
+        let Some(command) = due else {
             return Ok(());
         };
         let why = "running your tests before the first change";
@@ -218,10 +226,27 @@ impl Harness<'_> {
         invocation: InvocationId,
         response: &ModelResponse,
     ) -> Result<bool, RunError> {
-        let Some(due) = self.read(execution, |db, e| db.check_due(e)).await? else {
+        let found = self.found_command(execution);
+        let due = self
+            .read(execution, move |db, e| db.check_due(e, found.as_deref()))
+            .await?;
+        let Some(due) = due else {
             return Ok(false);
         };
-        let (mut ran, mut view, unloaded) = self.judge(execution, &due).await;
+        let started = Instant::now();
+        let (mut ran, mut view, unloaded) = match &due.command {
+            Some(command) => self.judge(execution, &due, command).await,
+            None => {
+                let view = CheckView {
+                    command: String::new(),
+                    result: CheckResult::NotChecked,
+                    said: "the project has no tests".to_owned(),
+                    tests_changed: Vec::new(),
+                };
+                (Ran::unrun("no tests"), view, Vec::new())
+            }
+        };
+        let took = started.elapsed();
         let mut before = due.before.as_ref();
         for (name, command) in &due.also {
             let time = Limits::default().time;
@@ -262,15 +287,40 @@ impl Harness<'_> {
             view.said
                 .push_str(&format!("; its change to {names} was undone again"));
         }
+        let trusted = view.result == CheckResult::Passed || due.command.is_none();
+        let finding = self
+            .prove(execution, &due, trusted, took)
+            .await
+            .filter(|finding| trusted || finding.broken());
+        if due.command.is_none() && finding.is_none() {
+            return Ok(false);
+        }
+        if let Some(finding) = &finding {
+            view.result = if finding.broken() {
+                CheckResult::Failing
+            } else {
+                CheckResult::NotChecked
+            };
+            view.said = finding.said();
+        }
+        let asked = finding
+            .as_ref()
+            .filter(|_| due.tries == 0)
+            .and_then(proof::Finding::told);
         let written = due.written;
-        if ran.passed() || due.tries >= check::retries(before, &view, &ran) {
+        let failing = !ran.passed() && due.command.is_some();
+        let sent = failing && due.tries < check::retries(before, &view, &ran);
+        if !sent && asked.is_none() {
             self.read(execution, move |db, e| {
                 db.record_task_check(e, written, &view, &ran)
             })
             .await?;
             return Ok(false);
         }
-        let told = check::feedback(before, &view, &ran);
+        let told = match asked {
+            Some(told) if !sent => told,
+            _ => check::feedback(before, &view, &ran),
+        };
         self.hub.publish(
             execution.run,
             Update::Tool {

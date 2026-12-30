@@ -114,6 +114,7 @@ mod decisions;
 mod edits;
 mod model_call;
 mod objectives;
+mod proof;
 
 use model_call::Generated;
 

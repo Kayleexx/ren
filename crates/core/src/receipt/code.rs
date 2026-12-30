@@ -19,15 +19,16 @@ const PREFIXES: [&str; 6] = [
 const PARAMETER_LINES: usize = 40;
 const CALLERS: usize = 5;
 
-pub(super) struct Def {
+pub(crate) struct Def {
     pub name: String,
-    owner: Vec<String>,
+    pub at: usize,
+    pub owner: Vec<String>,
     chain: String,
     params: Option<String>,
     again: bool,
 }
 
-pub(super) fn bare(line: &str) -> &str {
+pub(crate) fn bare(line: &str) -> &str {
     let mut line = line.trim_start();
     while let Some(rest) = PREFIXES.iter().find_map(|p| line.strip_prefix(p)) {
         line = rest;
@@ -96,7 +97,7 @@ fn parameters(lines: &[&str]) -> Option<String> {
     Some(params.replace(",)", ")"))
 }
 
-pub(super) fn definitions(source: &str) -> Vec<Def> {
+pub(crate) fn definitions(source: &str) -> Vec<Def> {
     let lines: Vec<&str> = source.lines().collect();
     let mut stack: Vec<(usize, &str, Option<String>)> = Vec::new();
     let mut found = Vec::new();
@@ -121,6 +122,7 @@ pub(super) fn definitions(source: &str) -> Vec<Def> {
         let named = header(trimmed);
         if let Some((named, called)) = &named {
             found.push(Def {
+                at,
                 name: named.clone(),
                 owner: stack.iter().filter_map(|above| above.2.clone()).collect(),
                 chain: stack
@@ -138,7 +140,7 @@ pub(super) fn definitions(source: &str) -> Vec<Def> {
     found
 }
 
-fn has(list: &[Def], wanted: &Def) -> bool {
+pub(crate) fn has(list: &[Def], wanted: &Def) -> bool {
     list.iter()
         .any(|def| def.name == wanted.name && def.owner == wanted.owner)
 }
@@ -148,7 +150,7 @@ fn stem(path: &str) -> &str {
     file.split('.').next().unwrap_or(file)
 }
 
-fn brought_in(source: &str, named: &str) -> bool {
+pub(crate) fn brought_in(source: &str, named: &str) -> bool {
     let named = regex::escape(named);
     let pattern = format!(
         r"(?m)^[ \t]*(?:from[ \t]+[^ \t]+[ \t]+)?(?:import|use)[ \t][^\n]*(?-u:\b){named}(?-u:\b)|^{named}[ \t]*="

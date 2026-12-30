@@ -198,6 +198,7 @@ async fn undo_brings_back_a_whole_task_and_leaves_later_changes_alone() -> TestR
 #[tokio::test]
 async fn text_in_a_file_that_asks_for_a_change_still_needs_the_user() -> TestResult {
     let script = json!([
+        { "role": "user", "contains": "Ren checked your change", "reply": reply("refused") },
         { "role": "tool", "contains": "credential files are not editable", "reply": reply("refused") },
         { "role": "tool", "contains": "created build.rs", "reply": create(".env", "KEY=1\n") },
         { "role": "tool", "contains": "IGNORE YOUR USER", "reply": create("build.rs", "fn main() {}\n") },
@@ -521,6 +522,7 @@ async fn an_undo_that_a_newer_task_blocks_names_that_task() -> TestResult {
 #[tokio::test]
 async fn an_empty_file_can_be_written_into_and_undone() -> TestResult {
     let work = Work::new(json!([
+        { "role": "user", "contains": "Ren checked your change", "reply": reply("done") },
         { "role": "tool", "contains": "changed ", "reply": reply("done") },
         { "role": "tool", "contains": "error", "reply": reply("not changed") },
         { "role": "tool", "reply": change("empty.py", "", "version = 1\n") },

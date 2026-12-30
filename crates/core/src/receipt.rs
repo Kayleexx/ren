@@ -1,5 +1,5 @@
 mod checked;
-mod code;
+pub(crate) mod code;
 
 use crate::{
     storage::Drafted,

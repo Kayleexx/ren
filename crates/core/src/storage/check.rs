@@ -24,14 +24,16 @@ const MINE: &str = "WITH RECURSIVE same (id) AS (SELECT ?1 UNION
     mine (id) AS (SELECT id FROM same UNION
         SELECT r.id FROM runs r JOIN mine m ON r.parent_run = m.id)";
 
-const APPROVED: &str = "SELECT t.command FROM runs r JOIN sessions s ON s.id = r.session_id
-    JOIN agents a ON a.id = s.agent_id JOIN test_commands t ON t.workspace_id = a.workspace_id
+const CHECKABLE: &str =
+    "SELECT (SELECT command FROM test_commands WHERE workspace_id = a.workspace_id)
+    FROM runs r JOIN sessions s ON s.id = r.session_id JOIN agents a ON a.id = s.agent_id
     WHERE r.id = ?1 AND (r.parent_run IS NULL
         OR EXISTS (SELECT 1 FROM runs p WHERE p.id = r.parent_run AND p.asked = 1))";
 
 #[derive(Debug)]
 pub(crate) struct Due {
-    pub command: String,
+    pub command: Option<String>,
+    pub goal: String,
     pub also: Vec<(String, String)>,
     pub before: Option<Ran>,
     pub edits: Vec<Edited>,
@@ -53,10 +55,17 @@ fn root_of(tx: &Tx<'_>, run: RunId) -> Result<RunId, StorageError> {
     parse_id(root)
 }
 
-fn approved(tx: &Tx<'_>, run: RunId) -> Result<Option<String>, StorageError> {
+fn approved(
+    tx: &Tx<'_>,
+    run: RunId,
+    found: Option<&str>,
+) -> Result<Option<Option<String>>, StorageError> {
     Ok(tx
-        .query_row(APPROVED, [run.to_string()], |row| row.get(0))
-        .optional()?)
+        .query_row(CHECKABLE, [run.to_string()], |row| {
+            row.get::<_, Option<String>>(0)
+        })
+        .optional()?
+        .map(|set| set.or_else(|| found.map(str::to_owned))))
 }
 
 fn record(
@@ -224,11 +233,12 @@ impl Database {
     pub(crate) fn baseline_due(
         &mut self,
         execution: &Execution,
+        found: Option<&str>,
     ) -> Result<Option<String>, StorageError> {
         self.write(|tx| {
             owned(tx, execution)?;
             let root = root_of(tx, execution.run)?;
-            let Some(command) = approved(tx, root)? else {
+            let Some(command) = approved(tx, root, found)?.flatten() else {
                 return Ok(None);
             };
             let done: bool = tx.query_row(
@@ -266,14 +276,19 @@ impl Database {
         })
     }
 
-    pub(crate) fn check_due(&mut self, execution: &Execution) -> Result<Option<Due>, StorageError> {
+    pub(crate) fn check_due(
+        &mut self,
+        execution: &Execution,
+        found: Option<&str>,
+    ) -> Result<Option<Due>, StorageError> {
         self.write(|tx| {
             owned(tx, execution)?;
             let run = execution.run.to_string();
             let root = root_of(tx, execution.run)?.to_string();
-            let Some(command) = approved(tx, execution.run)? else {
+            let Some(command) = approved(tx, execution.run, found)? else {
                 return Ok(None);
             };
+            let recorded = command.clone().unwrap_or_default();
             let (written, checked, tries): (Option<i64>, Option<i64>, u32) = tx.query_row(
                 "SELECT (SELECT max(written) FROM edits WHERE state = 'written'
                          AND (run_id = ?1 OR draft_id IN (SELECT d.id FROM drafts d
@@ -283,7 +298,7 @@ impl Database {
                           WHERE run_id = ?1 AND place > 0 AND command = ?2),
                      (SELECT count(*) FROM task_checks
                           WHERE run_id = ?1 AND feedback IS NOT NULL)",
-                params![run, command, root],
+                params![run, recorded, root],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )?;
             let changed: bool = tx.query_row(
@@ -304,10 +319,18 @@ impl Database {
                         "{SAME} SELECT c.ran_json FROM task_checks c JOIN same ON same.id = c.run_id
                          WHERE c.place = 0 AND c.command = ?2 LIMIT 1"
                     ),
-                    params![root, command],
+                    params![root, recorded],
                     |row| row.get(0),
                 )
                 .optional()?;
+            let goal: String = tx.query_row(
+                &format!(
+                    "{SAME} SELECT coalesce(group_concat(goal, char(10)), '') FROM objectives
+                         WHERE run_id IN same AND goal != 'continue'"
+                ),
+                [&root],
+                |row| row.get(0),
+            )?;
             let draft = "(SELECT d.id FROM drafts d JOIN draft_runs x ON x.draft_id = d.id
                  WHERE x.run_id IN same AND d.state = 'open'
                  UNION SELECT d.id FROM drafts d JOIN runs r ON r.session_id = d.session_id
@@ -371,6 +394,7 @@ impl Database {
                 also,
                 undone,
                 command,
+                goal,
                 before: before.and_then(|json| serde_json::from_str(&json).ok()),
                 edits,
                 base,
