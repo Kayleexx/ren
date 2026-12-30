@@ -94,9 +94,7 @@ fn build(
     let at = picked.and_then(|n| flagged.get(n)).copied();
     let items = &view.receipt.items;
     let mut lines = Vec::new();
-    if flagged.is_empty() {
-        lines.push(Line::styled("Ren's checks flagged nothing", theme.muted));
-    } else {
+    if !flagged.is_empty() {
         lines.push(Line::styled("LOOK AT THESE", theme.muted));
         let from = at
             .and_then(|at| flagged.iter().position(|n| *n == at))
@@ -109,11 +107,6 @@ fn build(
             lines.push(Line::styled(more, theme.attention));
         }
     }
-    let limits = match short {
-        true => "    Not checked: whether it does what you asked".to_owned(),
-        false => format!("    {} {}", receipt::LOOKED_FOR, receipt::NOT_CHECKED),
-    };
-    lines.extend(filled(&limits, width, theme.muted));
     if let Some(unread) = receipt::unread(view) {
         lines.extend(filled(&format!("    {unread}"), width, theme.muted));
     }

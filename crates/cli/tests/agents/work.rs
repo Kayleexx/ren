@@ -336,6 +336,9 @@ fn a_change_written_without_review_says_it_was_not_checked() -> TestResult {
     let work = ren.json(&["work", "--json"])?;
     let run = work["runs"][0]["id"].as_str().ok_or("no run")?;
     let told = ren.ok(&["inspect", run])?;
-    assert!(told.contains("not checked: no test check is set"), "{told}");
+    assert!(
+        told.contains("Not checked: no test was run on it"),
+        "{told}"
+    );
     Ok(())
 }

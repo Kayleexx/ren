@@ -111,8 +111,7 @@ def file_changes():
     shows("has changes to review")
     assert paint.read_text() == "heliotrope\nstays\n"
     keys("C-a")
-    shows("Not tested")
-    shows("Ren's checks flagged nothing")
+    shows("Not checked")
     shows("The model's own account: 1 note, not checked")
     assert "indigo, not violet" not in screen(), screen()
     shows("COST")
@@ -120,11 +119,11 @@ def file_changes():
     shows("?  indigo, not violet")
     shows("why: no shade was given")
     keys("Escape")
-    shows("Not tested")
+    shows("Not checked")
     enter()
     time.sleep(0.3)
     assert paint.read_text() == "heliotrope\nstays\n", "enter alone must not apply"
-    keys("Right", "Right", "Enter")
+    keys("Right", "Right", "Right", "Enter")
     shows("applied 1 file")
     assert paint.read_text() == "indigo\nstays\n"
     shows("Undo its changes")
@@ -161,7 +160,7 @@ def file_changes():
     shows("has changes to review")
     assert paint.read_text() == "heliotrope\nstays\n"
     keys("C-a")
-    shows("Not tested")
+    shows("Not checked")
     keys("Right", "Right", "Right", "Right", "Enter")
     shows("your files are as they were")
     assert paint.read_text() == "heliotrope\nstays\n"
@@ -897,8 +896,8 @@ def deleting_a_task():
     send("repaint the shed")
     shows("has changes to review")
     keys("C-a")
-    shows("Not tested")
-    keys("Right", "Right", "Enter")
+    shows("Not checked")
+    keys("Right", "Right", "Right", "Enter")
     shows("applied 1 file")
     copies = lambda: [p for p in (base / "data").rglob("*") if p.is_file() and b"vermilion" in p.read_bytes()]
     assert stored("repaint the shed") and copies(), "the task and its saved copy must be there first"

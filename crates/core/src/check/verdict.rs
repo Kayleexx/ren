@@ -285,6 +285,16 @@ pub(crate) fn verdict(
             CheckResult::NotChecked,
             format!("files changed while {named} ran, so its result was thrown away"),
         )
+    } else if !after.passed()
+        && after.tests.is_none()
+        && after.failed.is_empty()
+        && COUNTING.iter().any(|runner| command.contains(runner))
+        && old_only(before, after)
+    {
+        (
+            CheckResult::NotChecked,
+            format!("{named} could not run here, before or after this change"),
+        )
     } else if !after.passed() {
         (CheckResult::Failing, failure(&named, before, after))
     } else if after.tests == Some(0) {
@@ -416,6 +426,22 @@ mod tests {
         let view = verdict("python3 -m unittest", before, after, changed);
         let tries = retries(before, &view, after);
         (view.result, view.said, tries)
+    }
+
+    #[test]
+    fn tests_that_could_not_run_before_either_do_not_blame_the_change() {
+        let broken = Ran {
+            code: Some(101),
+            ..Ran::unrun("")
+        };
+        let broken = Ran {
+            unrun: None,
+            ..broken
+        };
+        let view = verdict("cargo test", Some(&broken), &broken, Vec::new());
+        assert_eq!(view.result, CheckResult::NotChecked, "{}", view.said);
+        let view = verdict("cargo test", None, &broken, Vec::new());
+        assert_eq!(view.result, CheckResult::Failing, "{}", view.said);
     }
 
     #[test]

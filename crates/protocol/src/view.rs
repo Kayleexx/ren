@@ -238,8 +238,8 @@ pub enum Ending {
 impl Ending {
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Passed => "passed",
-            Self::NotWorking => "not working yet",
+            Self::Passed => "checked",
+            Self::NotWorking => "didn't work",
             Self::NotChecked => "not checked",
             Self::Stuck => "stuck",
             Self::NothingChanged => "no files changed",
@@ -275,6 +275,22 @@ impl RunView {
             line.push_str(sent);
         }
         line
+    }
+
+    pub fn verdict(&self) -> Option<String> {
+        let said = self.check.as_ref().map(|check| check.said.as_str());
+        Some(match self.ending()? {
+            Ending::Passed => format!("Checked: {}", said.unwrap_or_default()),
+            Ending::NotWorking => format!("Didn't work: {}", said.unwrap_or_default()),
+            Ending::NotChecked if self.cut => "Not checked: the answer was cut short".to_owned(),
+            Ending::NotChecked if self.unshown => {
+                "Not checked: not all of what you asked was shown done".to_owned()
+            }
+            Ending::NotChecked => {
+                format!("Not checked: {}", said.unwrap_or("no test was run on it"))
+            }
+            Ending::Stuck | Ending::NothingChanged => return None,
+        })
     }
 
     pub const fn ending(&self) -> Option<Ending> {

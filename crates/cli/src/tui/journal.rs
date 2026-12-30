@@ -161,17 +161,17 @@ pub(super) fn entries(app: &App) -> Vec<Entry> {
                     format!("made changes you undid, {task}{parent}")
                 } else {
                     match run.ending() {
-                        Some(Ending::Passed) => format!("finished, tests passed, {task}{parent}"),
+                        Some(Ending::Passed) => format!("checked {task}{parent}"),
                         Some(Ending::NotWorking) => {
-                            format!("is not working yet, {task}{parent}")
+                            format!("didn't work: {task}{parent}")
                         }
                         Some(Ending::Stuck) => {
                             format!("got stuck with parts not done, {task}{parent}")
                         }
                         Some(Ending::NotChecked) => {
-                            format!("finished, not checked, {task}{parent}")
+                            format!("not checked: {task}{parent}")
                         }
-                        _ => format!("finished {task}{parent}"),
+                        _ => format!("answered {task}{parent}"),
                     }
                 },
                 "read the answer",

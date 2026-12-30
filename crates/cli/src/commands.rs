@@ -651,15 +651,17 @@ pub(crate) async fn follow(
                                     run.id
                                 );
                             }
-                            if let Some(check) = &run.check {
-                                eprintln!("{}", output::clean(&check.said));
-                                if !check.tests_changed.is_empty() {
-                                    let names = check.tests_changed.join(", ");
-                                    eprintln!(
-                                        "read these, they change how it is tested: {}",
-                                        output::clean(&names)
-                                    );
-                                }
+                            if let Some(verdict) = run.verdict() {
+                                eprintln!("{}", output::clean(&verdict));
+                            }
+                            if let Some(check) = &run.check
+                                && !check.tests_changed.is_empty()
+                            {
+                                let names = check.tests_changed.join(", ");
+                                eprintln!(
+                                    "read these, they change how it is tested: {}",
+                                    output::clean(&names)
+                                );
                             }
                             if run.cut {
                                 eprintln!(
@@ -679,11 +681,6 @@ pub(crate) async fn follow(
                                     "not all of the goal was {what}; `ren goal {} show` lists it",
                                     run.id
                                 );
-                            } else if ending == Some(Ending::NotChecked)
-                                && run.check.is_none()
-                                && !run.cut
-                            {
-                                eprintln!("finished, not checked: no test check is set");
                             }
                         }
                         u8::from(

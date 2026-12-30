@@ -77,7 +77,7 @@ fn another_agent_finishing_is_announced_without_switching() -> TestResult {
     assert!(
         app.notice
             .as_deref()
-            .is_some_and(|n| n.starts_with("@sora finished"))
+            .is_some_and(|n| n.starts_with("@sora answered"))
     );
     assert_eq!(app.selected.as_str(), "main");
     Ok(())

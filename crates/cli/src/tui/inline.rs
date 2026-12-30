@@ -884,18 +884,20 @@ fn outcome(app: &App, theme: &Theme, run: &RunView) -> Option<(String, Style)> {
             let test = said
                 .as_ref()
                 .map_or(String::new(), |said| format!(". {said}"));
+            let why = said
+                .clone()
+                .unwrap_or_else(|| "no test was run on it".to_owned());
             let edited = edited_tests(run);
             match run.ending() {
                 Some(Ending::Passed) => (
-                    format!(
-                        "{} Finished{took}{test}{edited}{changed}. Not checked: what these tests \
-                         do not cover{undone}",
-                        g.done
-                    ),
+                    format!("{} Checked{took}: {why}{edited}{changed}{undone}", g.done),
                     theme.accent,
                 ),
                 Some(Ending::NotWorking) => (
-                    format!("{} Not working yet{test}{edited}{changed}{undone}", g.alert),
+                    format!(
+                        "{} Didn't work{took}: {why}{edited}{changed}{undone}",
+                        g.alert
+                    ),
                     theme.attention,
                 ),
                 Some(Ending::Stuck) => (
@@ -908,17 +910,16 @@ fn outcome(app: &App, theme: &Theme, run: &RunView) -> Option<(String, Style)> {
                 ),
                 _ if run.unshown => (
                     format!(
-                        "{} Finished{took}, but not all of it is checked{test}{edited}{changed}\
-                         {undone}",
+                        "{} Not checked{took}: not all of what you asked was shown done{edited}\
+                         {changed}{undone}",
                         g.offline
                     ),
                     theme.attention,
                 ),
                 Some(Ending::NotChecked) => (
                     format!(
-                        "{} Finished{took}, not checked: {}{edited}{changed}{undone}",
-                        g.offline,
-                        said.unwrap_or_else(|| "no test check is set".to_owned())
+                        "{} Not checked{took}: {why}{edited}{changed}{undone}",
+                        g.offline
                     ),
                     theme.attention,
                 ),

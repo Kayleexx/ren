@@ -114,8 +114,6 @@ fn the_review_leads_with_rens_checks_and_says_what_was_not_checked() -> TestResu
         "LOOK AT THESE",
         "!  removed test test_gives_up",
         "Ren saw",
-        "Ren looked for lost or weaker tests, removed or doubled functions",
-        "It did not check that the change does what you asked.",
         "TESTS    `python3 -m unittest` passed",
         "on your project + these 3 files",
         "RAN      the model ran, passed: ruff format",
@@ -174,26 +172,21 @@ fn nothing_flagged_does_not_read_as_correct() -> TestResult {
     let app = reviewing(clean.clone())?;
     let shown = screen(&app, 100, 40)?;
     for wanted in [
-        "Not tested",
-        "Ren's checks flagged nothing",
-        "It did not check that the change does what you asked.",
+        "Not checked",
         "Ren's checks did not read: build.sh, data.c",
         "The model noted nothing",
-        "no test check is set",
+        "no test was run on it",
     ] {
         assert!(shown.contains(wanted), "{wanted}\n{shown}");
     }
-    assert!(!shown.contains("Ready to apply"), "{shown}");
+    assert!(!shown.contains("flagged nothing"), "{shown}");
     let small = screen(&reviewing(clean.clone())?, 80, 24)?;
-    for wanted in [
-        "flagged nothing",
-        "Not checked: whether it does what you asked",
-        "build.sh",
-    ] {
+    for wanted in ["Not checked", "build.sh"] {
         assert!(small.contains(wanted), "{wanted}\n{small}");
     }
     let told = crate::receipt::text(&clean, false, false);
-    for wanted in ["- nothing flagged", "It did not check", "build.sh"] {
+    assert!(!told.contains("nothing flagged"), "{told}");
+    for wanted in ["It did not check", "build.sh"] {
         assert!(told.contains(wanted), "{wanted}\n{told}");
     }
     Ok(())
@@ -233,7 +226,6 @@ fn a_small_screen_keeps_what_needs_a_look_and_the_buttons() -> TestResult {
     for wanted in [
         "!  removed test",
         "!  new dependency: tenacity",
-        "Not checked: whether it does what you asked",
         "The model's own account: 4 notes, not checked",
         "requirements.txt: look closely",
         "on your project + these 3 files",

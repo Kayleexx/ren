@@ -210,9 +210,6 @@ pub(crate) fn text(view: &DraftView, quotes: bool, markdown: bool) -> String {
     text.push_str(&heading("Ren's checks", markdown));
     let (model, seen): (Vec<&ReceiptItem>, Vec<&ReceiptItem>) =
         view.receipt.items.iter().partition(|item| models(item));
-    if seen.is_empty() {
-        text.push_str("- nothing flagged\n");
-    }
     for item in seen {
         text.push_str(&line(item, quotes, markdown));
     }

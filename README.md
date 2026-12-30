@@ -89,24 +89,30 @@ If you changed the same file meanwhile, both changes are kept when they are on d
 In `/permissions`, **Edit files** has three settings for each agent:
 
 - **ask me** (the default): you review everything.
-- **without asking**: changes are written into your project when the task ends, without a review. The whole task still waits for you instead if it deletes or moves a file, makes a risky change (build files, settings files, scripts, new text that looks like a secret, very large changes; a line that already holds a key is never edited), has read web pages (in this task or in an earlier turn still in view), met a change of yours or of another agent, or had a helper fail with no passing test. With no test command, the result says it was not checked.
+- **without asking**: changes are written into your project when the task ends, without a review. The whole task still waits for you instead if it deletes or moves a file, makes a risky change (build files, settings files, scripts, new text that looks like a secret, very large changes; a line that already holds a key is never edited), has read web pages (in this task or in an earlier turn still in view), met a change of yours or of another agent, or had a helper fail with no passing test.
 - **never**: the agent changes no files.
 
 `ren permissions` calls these `ask`, `allow` and `deny`.
 
-With **Edit files** chosen there, `alt+b` turns on **BYPASS**, which writes everything into your project without a review, risky files included. It warns first, shows a red label, and ends when you close the window, switch agent or start a new conversation. With no test command, the result says it was not checked.
+With **Edit files** chosen there, `alt+b` turns on **BYPASS**, which writes everything into your project without a review, risky files included. It warns first, shows a red label, and ends when you close the window, switch agent or start a new conversation.
 
 Ren never edits files outside the project, inside `.git`, or that it recognises as holding secrets. It cannot recognise every one.
 
-### Check changes with your tests
+### How changes are checked
 
-In `/settings`, choose **test check** and type the command that tests this project, such as `python3 -m unittest` or `cargo test`. It is off until you do.
+Every result reads **Checked**, **Not checked** with the reason, or **Didn't work**.
 
-To require more, type `lint: ruff check .` in the same place (up to four more; `lint:` removes it). All must pass. Only the first one is checked against tampering.
+You set nothing up. Ren runs your project's own tests in the locked box (from a `Makefile`, `package.json`, `Cargo.toml`, `go.mod` or Python test files). A change that can be started as a program is also started, to see that it does not crash. To use a different command, choose **test check** in `/settings`; to require more, type `lint: ruff check .` there (up to four more).
 
-Ren then runs it on your files before the first change, and again on the changes when the agent says it is done. If something newly fails, the agent gets the output and may try again, at most twice. A pass is then checked: your old tests run on the new code, a test that must fail is added to see that it is noticed (Python, Jest, Go and Rust), and a few changed files are broken on purpose to find ones no test loads; if there is one, the result is **not checked**.
+**Checked** means:
 
-The task ends as **Finished** (passed), **Not working yet**, or **Finished, not checked**, with the reason.
+- the tests pass with the change;
+- for a fix or feature, a new or changed test fails without it;
+- for each function, option, export or condition the change removed, some test fails when it is put back.
+
+If one of these is missing, Ren first sends the work back to the agent once, to restore what was removed or add the test. After that it says **Not checked** and names it. A project with no tests gets a small one.
+
+Your old tests are also run on the new code, and a few changed files are broken on purpose to find ones no test loads.
 
 ### Commands
 
@@ -190,9 +196,9 @@ A new version may upgrade the database, and older versions then refuse to open i
 
 **What a result means**
 
-- A pass means your command succeeded, not that the change is right. Code written to fake a result can fool it. Read the change.
+- **Checked** means the tests noticed the change, not that the change is right. Tests only see what they test, and code written to fake a result can fool them. Read the change.
 - ✓ means the agent answered, not that the answer is correct. Ren does not check facts.
-- Without a test command, nothing checks that a change works.
+- Removed behaviour is found by reading the code (Python, JavaScript, TypeScript, Rust and Go best). Behaviour changed without removing anything is only caught by a test.
 - When failures are compared before and after, a renamed test counts as a new one.
 
 **What can slip through**

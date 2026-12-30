@@ -260,7 +260,7 @@ fn a_finished_task_offers_undo_and_says_what_was_left_alone() -> TestResult {
     answered(&mut app, &["raised it"]);
     let shown = screen(&app, 100, 30)?;
     assert!(
-        shown.contains("Finished, not checked: no test check is set. Changed a.rs, b.rs")
+        shown.contains("Not checked: no test was run on it. Changed a.rs, b.rs")
             && shown.contains("Undo its changes")
     );
     press(&mut app, KeyCode::Right);
