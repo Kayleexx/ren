@@ -547,11 +547,19 @@ def click_on(text, nth=0):
 
 
 def goal_change_and_needs_you():
-    run = ren("run", "main", "ship-the-docs", "--goal", "--calls", "1", "--detach").split()[-1]
+    run = ren("run", "main", "ship-the-docs", "--goal", "--detach").split()[-1]
+    deadline = time.time() + 20
+    while "check the changelog" not in ren("goal", run, "show"):
+        assert time.time() < deadline, ren("goal", run, "show")
+        time.sleep(0.1)
+    ren("goal", run, "pause")
     start()
-    shows("goal stopped")
-    keys("C-a")
-    shows("used its approved budget")
+    shows("stopped until you decide")
+    keys("C-l")
+    shows("ship-the-docs")
+    click_on("ship-the-docs")
+    keys("Enter")
+    shows("paused by you")
     shows("check the changelog")
     keys("M-e")
     shows("change the goal")
@@ -571,26 +579,20 @@ def goal_change_and_needs_you():
     seen = ren("goal", run, "show")
     assert "removed" in seen and "u1" in seen and "you removed r2" in seen, seen
     keys("Escape")
+    keys("Escape")
     send("while-blocked")
     shows("answered meanwhile")
-    assert "used its approved budget" in ren("goal", run, "show")
+    assert "paused by you" in ren("goal", run, "show")
     spent = lambda: (ren("goal", run, "show").split(" steps,")[0].split()[-3:], len(runs()))
     before = spent()
-    send("/activity")
-    shows("NEEDS YOU")
-    click_on("l later")
-    shows("LATER")
-    wait(lambda s: "NEEDS YOU" not in s and "goal stopped" not in s, "it to be put off")
-    keys("Escape")
     detach()
     start()
-    send("/activity")
-    shows("LATER")
-    keys("M-l")
-    shows("NEEDS YOU")
+    keys("C-l")
+    shows("ship-the-docs")
+    click_on("ship-the-docs")
     keys("Enter")
-    shows("used its approved budget")
-    assert spent() == before, "looking, putting off and restoring must not call the model"
+    shows("paused by you")
+    assert spent() == before, "looking and reopening must not call the model"
     keys("M-e")
     shows("change the goal")
     keys("Down", "Down", "Down")
@@ -608,7 +610,7 @@ def goal_change_and_needs_you():
     assert "you kept r1" in seen, seen
     keys("Escape")
     ren("stop", run)
-    wait(lambda s: "goal stopped" not in s, "a cancelled objective to stop needing you")
+    wait(lambda s: "stopped until you decide" not in s, "a cancelled job to stop waiting")
 
 
 def mouse_navigation():

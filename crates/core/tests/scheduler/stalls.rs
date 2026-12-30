@@ -594,3 +594,19 @@ async fn a_question_is_answered_with_no_list_to_read() -> TestResult {
     assert_eq!(report.run.kept, None);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_list_the_agent_was_not_offered_does_not_appear() -> TestResult {
+    let listed = json!({ "updates": [{ "id": "r1", "text": "answer", "state": "pending" }] });
+    let script = json!([
+        { "role": "tool", "reply": reply("8080") },
+        { "reply": calls("progress", listed) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client.submit("main", "what port is it").await?;
+    let report = client.finished(run).await?;
+    assert_eq!(report.run.result.as_deref(), Some("8080"), "{report:?}");
+    assert!(report.objective.is_none(), "{report:?}");
+    Ok(())
+}

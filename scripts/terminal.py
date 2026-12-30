@@ -50,12 +50,14 @@ script = [
     {
         "role": "user",
         "contains": "ship-the-docs",
+        "times": 1,
         "reply": {"response": {"finish_reason": "tool_calls", "tool_calls": [{"id": "g1", "name": "progress", "arguments": {"updates": [
             {"id": "r1", "text": "check the readme", "state": "pending"},
             {"id": "r2", "text": "check the changelog", "state": "pending"},
         ]}}]}},
     },
     {"role": "tool", "reply": {"response": {"finish_reason": "stop", "content": "wrapped up after help"}}},
+    say("wrapped up", "ship-the-docs", 3000),
     say("sharing report north", "team-sharing-north"),
     say("sharing report south", "team-sharing-south"),
     say("answer-golf", "golf-question"),

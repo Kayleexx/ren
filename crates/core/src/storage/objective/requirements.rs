@@ -676,7 +676,9 @@ impl Database {
                     |row| row.get(0),
                 )
                 .optional()?;
+            let kept = super::job(tx, root)?;
             match updates(arguments) {
+                _ if !kept => lines.push("error: this task keeps no list; answer it".to_owned()),
                 Err(error) => lines.push(format!("error: {error}")),
                 Ok(updates) => {
                     let goal = super::edits::goal_revision(&super::edits::edits(tx, root)?);
