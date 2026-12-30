@@ -462,6 +462,28 @@ pub async fn verify(
             "generated a reply as `{}`",
             response.model.as_deref().unwrap_or("(server did not say)")
         ));
+        if *tools {
+            if super::probe::edits(&model).await? {
+                findings.push("passed a test file edit".to_owned());
+            } else {
+                let url = endpoint.join("models");
+                let list = json_call(client, url, None, None, DISCOVERY_TIMEOUT).await;
+                let list = list.unwrap_or_default();
+                let others: Vec<&str> = list["data"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|entry| entry["id"].as_str())
+                    .collect();
+                let instead = super::probe::better(&wanted, &others)
+                    .map_or(String::new(), |name| {
+                        format!("; `{name}`, which you have, is bigger")
+                    });
+                findings.push(format!(
+                    "warning: failed a simple file edit, so long jobs will likely fail{instead}"
+                ));
+            }
+        }
         if *server == ServerKind::LmStudio {
             let url = native(endpoint, "api/v0/models");
             let list = json_call(client, url, None, None, DISCOVERY_TIMEOUT).await?;

@@ -7,6 +7,7 @@ mod claude_code;
 pub mod local;
 mod mock;
 mod openai;
+mod probe;
 pub(crate) mod remote;
 mod responses;
 mod transport;
