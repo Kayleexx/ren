@@ -232,10 +232,53 @@ fn lost(edit: &Edit<'_>, deleted: &[&str], added: &[&str], keys: &[Regex]) -> Op
         .map(|line| format!("`{}`", shown(line)))
 }
 
-fn hunked(edit: &Edit<'_>, skip: &[(usize, usize)], keys: &[Regex]) -> Vec<Candidate> {
+fn added_lines(edit: &Edit<'_>) -> Vec<String> {
+    let mut options = diffy::DiffOptions::new();
+    options.set_context_len(0);
+    let (old, new) = (
+        joined(&edit.old.lines().collect::<Vec<_>>()),
+        joined(&edit.new.lines().collect::<Vec<_>>()),
+    );
+    options
+        .create_patch(&old, &new)
+        .hunks()
+        .iter()
+        .flat_map(|hunk| hunk.lines())
+        .filter_map(|line| match line {
+            diffy::Line::Insert(text) => Some(text.trim()),
+            _ => None,
+        })
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn new_helpers<'a>(edit: &Edit<'a>) -> Vec<(String, Vec<&'a str>)> {
+    let was: BTreeSet<String> = definitions(edit.old)
+        .into_iter()
+        .map(|def| def.name)
+        .collect();
+    let new: Vec<&str> = edit.new.lines().collect();
+    definitions(edit.new)
+        .into_iter()
+        .filter(|def| !was.contains(&def.name))
+        .map(|def| {
+            let (start, end) = block(&new, def.at);
+            (def.name, new[start..end].to_vec())
+        })
+        .collect()
+}
+
+fn hunked(
+    edit: &Edit<'_>,
+    skip: &[(usize, usize)],
+    keys: &[Regex],
+    arrived: &BTreeSet<String>,
+) -> Vec<Candidate> {
     let old: Vec<&str> = edit.old.lines().collect();
     let new: Vec<&str> = edit.new.lines().collect();
     let (was, is) = (joined(&old), joined(&new));
+    let helpers = new_helpers(edit);
     let mut options = diffy::DiffOptions::new();
     options.set_context_len(0);
     let patch = options.create_patch(&was, &is);
@@ -258,10 +301,7 @@ fn hunked(edit: &Edit<'_>, skip: &[(usize, usize)], keys: &[Regex]) -> Vec<Candi
         let Some(added) = new.get(to..to + after.len()) else {
             continue;
         };
-        let Some(what) = lost(edit, deleted, added, keys) else {
-            continue;
-        };
-        let enclosing = definitions(edit.old)
+        let held = definitions(edit.old)
             .into_iter()
             .rev()
             .find(|def| {
@@ -272,11 +312,37 @@ fn hunked(edit: &Edit<'_>, skip: &[(usize, usize)], keys: &[Regex]) -> Vec<Candi
                 let now = definitions(edit.new)
                     .into_iter()
                     .find(|found| found.name == def.name && found.owner == def.owner)?;
-                let (start, end) = block(&new, now.at);
-                let restored = text_of(&old, def.at);
-                let restored: Vec<&str> = restored.lines().collect();
-                Some(spliced(&new, start, end, &restored))
+                Some((def.at, block(&new, now.at)))
             });
+        let delegated: Vec<&str> = held
+            .iter()
+            .flat_map(|(_, (start, end))| {
+                let calls = new[*start..*end].join("\n");
+                helpers
+                    .iter()
+                    .filter(move |(name, _)| calls.contains(&format!("{name}(")))
+                    .flat_map(|(_, body)| body.iter().copied())
+            })
+            .collect();
+        let what = if delegated.is_empty() {
+            let left: Vec<&str> = deleted
+                .iter()
+                .copied()
+                .filter(|line| !arrived.contains(line.trim()))
+                .collect();
+            lost(edit, &left, added, keys)
+        } else {
+            let added: Vec<&str> = added.iter().copied().chain(delegated).collect();
+            lost(edit, deleted, &added, keys)
+        };
+        let Some(what) = what else {
+            continue;
+        };
+        let enclosing = held.map(|(at, (start, end))| {
+            let restored = text_of(&old, at);
+            let restored: Vec<&str> = restored.lines().collect();
+            spliced(&new, start, end, &restored)
+        });
         candidates.push(Candidate {
             what,
             path: edit.path.to_owned(),
@@ -291,6 +357,16 @@ pub(crate) fn candidates(edits: &[Edit<'_>]) -> Vec<Candidate> {
     let keys = compiled(&KEYS);
     let exports = compiled(&EXPORTS);
     let mut all = Vec::new();
+    let arrived: BTreeSet<String> = edits
+        .iter()
+        .flat_map(|edit| {
+            let moved = new_helpers(edit)
+                .into_iter()
+                .flat_map(|(_, body)| body)
+                .map(|line| line.trim().to_owned());
+            added_lines(edit).into_iter().chain(moved)
+        })
+        .collect();
     for edit in edits {
         let old: Vec<&str> = edit.old.lines().collect();
         let mut skip = Vec::new();
@@ -317,7 +393,7 @@ pub(crate) fn candidates(edits: &[Edit<'_>]) -> Vec<Candidate> {
                 whole: None,
             });
         }
-        all.extend(hunked(edit, &skip, &keys));
+        all.extend(hunked(edit, &skip, &keys, &arrived));
     }
     let mut seen = BTreeSet::new();
     all.retain(|c| seen.insert((c.path.clone(), c.variant.clone())));
@@ -395,6 +471,28 @@ mod tests {
             named("a.js", "const n = input || 10;\n", "const n = input;\n"),
             ["`const n = input || 10;`"]
         );
+    }
+
+    #[test]
+    fn a_condition_moved_into_new_code_is_not_a_removal() {
+        let old =
+            "def a(x):\n    if x:\n        return 1\n\n\ndef b(x):\n    if x:\n        return 2\n";
+        let moved = "def h(x, n):\n    if x:\n        return n\n\n\ndef a(x):\n    return h(x, 1)\n\n\ndef b(x):\n    return h(x, 2)\n";
+        assert!(named("a.py", old, moved).is_empty());
+        let dropped = "def a(x):\n    return 1\n\n\ndef b(x):\n    if x:\n        return 2\n";
+        assert_eq!(named("a.py", old, dropped), ["`if x`"]);
+    }
+
+    #[test]
+    fn merging_copies_into_a_helper_keeps_every_case_and_dropping_one_does_not() {
+        let old = "def a(x):\n    if x:\n        return 1\n    if not x:\n        return 0\n\n\ndef b(x):\n    if x:\n        return 2\n    if not x:\n        return 0\n";
+        let call = "def a(x):\n    return h(x, 1)\n\n\ndef b(x):\n    return h(x, 2)\n";
+        let kept = format!(
+            "def h(x, n):\n    if bool(x):\n        return n\n    if not x:\n        return 0\n\n\n{call}"
+        );
+        assert!(named("a.py", old, &kept).is_empty());
+        let dropped = format!("def h(x, n):\n    if x:\n        return n\n\n\n{call}");
+        assert!(!named("a.py", old, &dropped).is_empty());
     }
 
     #[test]
