@@ -536,3 +536,86 @@ async fn an_empty_file_can_be_written_into_and_undone() -> TestResult {
     assert_eq!(work.text("empty.py")?, "");
     Ok(())
 }
+
+const TWO_PARTS: &str = "Rename the colour to indigo. Keep the other line as it is.";
+
+#[tokio::test]
+async fn parts_the_agent_never_confirmed_are_named_and_held() -> TestResult {
+    let mut script = vec![json!({ "seen": "are still open", "reply": reply("all done") })];
+    script.extend(one_edit("note.txt").as_array().cloned().unwrap_or_default());
+    let work = Work::new(script.into()).await?;
+    work.auto().await?;
+    let report = work.done(TWO_PARTS).await?;
+    assert!(report.run.unmet, "{report:?}");
+    assert_eq!(
+        report.run.missing,
+        [
+            "Rename the colour to indigo.",
+            "Keep the other line as it is."
+        ]
+    );
+    assert_eq!(report.run.draft, Some(DraftState::Open));
+    assert_eq!(work.text("note.txt")?, NOTE);
+    Ok(())
+}
+
+#[tokio::test]
+async fn parts_the_agent_confirmed_leave_nothing_missing() -> TestResult {
+    let both = json!({ "updates": [
+        { "id": "p1", "text": "renamed", "state": "done", "evidence": ["e1"] },
+        { "id": "p2", "state": "dropped" }
+    ] });
+    let kept = json!({ "updates": [
+        { "id": "p1", "state": "done", "evidence": ["e1"] },
+        { "id": "p2", "state": "done", "evidence": ["e1"] }
+    ] });
+    let mut script = vec![
+        json!({ "seen": "only the user can", "times": 1, "reply": calls("progress", kept) }),
+        json!({ "seen": "recorded p2", "reply": reply("both done") }),
+        json!({ "seen": "are still open", "times": 1, "reply": step("p0", "progress", both) }),
+    ];
+    script.extend(one_edit("note.txt").as_array().cloned().unwrap_or_default());
+    let work = Work::new(script.into()).await?;
+    let report = work.done(TWO_PARTS).await?;
+    assert!(!report.run.unmet, "{report:?}");
+    assert!(report.run.missing.is_empty(), "{report:?}");
+    let listed = report.objective.ok_or("no list")?.requirements;
+    assert_eq!(listed[0].text, "Rename the colour to indigo.");
+    assert_eq!(listed[1].text, "Keep the other line as it is.");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_request_that_changes_nothing_gets_no_list() -> TestResult {
+    let work = Work::new(json!([{ "reply": reply("8080") }])).await?;
+    let report = work.done("What port is it? Say only the number.").await?;
+    assert!(report.objective.is_none(), "{report:?}");
+    assert_eq!(report.spent.model_calls, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn continuing_a_job_keeps_the_parts_first_asked_for() -> TestResult {
+    let mut script = vec![
+        json!({ "role": "tool", "contains": "changed ", "times": 1,
+            "reply": { "terminal_error": "the key was refused" } }),
+        json!({ "role": "tool", "contains": "indigo", "reply": reply("done") }),
+        json!({ "seen": "are still open", "reply": reply("all done") }),
+    ];
+    script.extend(one_edit("note.txt").as_array().cloned().unwrap_or_default());
+    let work = Work::new(script.into()).await?;
+    let failed = work.done(TWO_PARTS).await?.run.id;
+    let report = work
+        .client
+        .finished(work.client.carried_on(failed).await?)
+        .await?;
+    assert_eq!(
+        report.run.missing,
+        [
+            "Rename the colour to indigo.",
+            "Keep the other line as it is."
+        ],
+        "{report:?}"
+    );
+    Ok(())
+}

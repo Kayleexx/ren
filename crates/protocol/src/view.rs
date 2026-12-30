@@ -136,6 +136,8 @@ pub struct RunView {
     pub unmet: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unshown: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check: Option<Box<CheckView>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

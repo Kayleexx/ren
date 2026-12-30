@@ -283,7 +283,8 @@ impl Database {
                 return Ok(Committed::Continue);
             }
             if super::objective::coordinator(tx, execution.run)?
-                && (noted
+                && (super::objective::ask_parts(tx, execution.run)?
+                    || noted
                     || super::objective::outdated(tx, execution.run, &invocation.to_string())?
                     || super::objective::outstanding(tx, execution.run)?
                     || super::objective::review_pending(tx, execution)?)

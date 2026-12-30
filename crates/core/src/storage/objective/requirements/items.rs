@@ -286,10 +286,19 @@ pub(super) fn checks(tx: &Tx<'_>, root: RunId) -> Result<BTreeMap<String, bool>,
 }
 
 pub(in crate::storage) fn outstanding(tx: &Tx<'_>, root: RunId) -> Result<bool, StorageError> {
-    let goal = super::edits::goal_revision(&super::edits::edits(tx, root)?);
+    let history = super::edits::edits(tx, root)?;
+    let goal = super::edits::goal_revision(&history);
     let checks = checks(tx, root)?;
+    let noted = history
+        .iter()
+        .filter_map(|edit| match &edit.change {
+            super::edits::Change::Asked { id, .. } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect::<BTreeSet<_>>();
     Ok(requirements(tx, root)?.iter().any(|r| {
         r.revision >= goal
+            && !noted.contains(r.id.as_str())
             && (r.state == RequirementState::Pending
                 || (r.state == RequirementState::Done
                     && r.check.is_some()

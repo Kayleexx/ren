@@ -15,6 +15,7 @@ fn renders_draft_memory_offline_and_sanitizes_output() -> TestResult {
         runs: vec![protocol::RunView {
             left_out: Vec::new(),
             unshown: false,
+            missing: Vec::new(),
             cut: false,
             check: None,
             id: run,

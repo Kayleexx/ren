@@ -787,6 +787,14 @@ fn refused_edit(app: &App, run: RunId, why: &str) -> bool {
     })
 }
 
+fn left_to_do(run: &protocol::RunView) -> String {
+    if run.missing.is_empty() {
+        return "some parts are not done".to_owned();
+    }
+    let parts: String = visible(&run.missing.join("; ")).chars().take(200).collect();
+    format!("not done: {parts}")
+}
+
 fn edited_tests(run: &RunView) -> String {
     let Some(paths) = run.check.as_ref().map(|check| &check.tests_changed) else {
         return String::new();
@@ -892,8 +900,9 @@ fn outcome(app: &App, theme: &Theme, run: &RunView) -> Option<(String, Style)> {
                 ),
                 Some(Ending::Stuck) => (
                     format!(
-                        "{} Stuck: some parts are not done{test}{edited}{changed}{undone}",
-                        g.alert
+                        "{} Stuck: {}{test}{edited}{changed}{undone}",
+                        g.alert,
+                        left_to_do(run)
                     ),
                     theme.attention,
                 ),

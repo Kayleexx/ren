@@ -168,6 +168,7 @@ fn task(n: u128, agent: &str, status: RunState) -> Result<protocol::RunView, &'s
     Ok(protocol::RunView {
         left_out: Vec::new(),
         unshown: false,
+        missing: Vec::new(),
         cut: false,
         check: None,
         id: RunId::new(Uuid::from_u128(n)),

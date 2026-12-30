@@ -32,11 +32,13 @@ type Row = (
     bool,
 );
 
+mod asked;
 mod edits;
 mod helpers;
 mod requirements;
 mod review;
 
+pub(super) use asked::{ask_parts, missing, unasked};
 pub(super) use helpers::{
     active_helpers, assigned, deliver, parked, reported, same_work, taken, undelivered, wake,
 };
@@ -183,15 +185,7 @@ pub(super) fn job(connection: &Connection, run: RunId) -> Result<bool, StorageEr
 }
 
 fn enumerated(request: &str) -> bool {
-    let item = |line: &&str| {
-        let line = line.trim_start();
-        let numbered = line.trim_start_matches(|c: char| c.is_ascii_digit());
-        line.starts_with("- ")
-            || line.starts_with("* ")
-            || numbered.len() < line.len()
-                && (numbered.starts_with(". ") || numbered.starts_with(") "))
-    };
-    request.lines().filter(item).count() > 1
+    request.lines().filter_map(asked::item).count() > 1
 }
 
 pub(super) fn coordinating(tx: &Tx<'_>, run: RunId) -> Result<bool, StorageError> {
@@ -525,7 +519,11 @@ fn view(tx: &Tx<'_>, root: RunId, detailed: bool) -> Result<Option<ObjectiveView
         goal,
         revision,
         goal_revision: edits::goal_revision(&history),
-        history: history.iter().map(edits::described).collect(),
+        history: history
+            .iter()
+            .filter(|edit| !edit.is_asked())
+            .map(edits::described)
+            .collect(),
         budget: Budget {
             tokens: tokens.unsigned_abs(),
             calls: calls.map(i64::unsigned_abs),

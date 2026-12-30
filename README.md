@@ -67,7 +67,7 @@ Just type what you want. A question gets an answer; anything bigger is a job, an
 - A busy or unreachable model never ends it. It says **waiting for the model** and resumes by itself. `ctrl+c` still stops it.
 - It ends in one review. If it runs out of time or budget, or gets stuck, it says why, keeps the work for you to review, and **continue** picks it up.
 
-For a job with several parts, the task page lists each one, who is helping and how much is used. Each item says how far it can be trusted: **Checked** (you pressed `t`, "my test checks this part", and every test command passed), **Has a source** (Ren found what the agent cited) or **Model says so**. The agent can add items but cannot drop or reword one; you can. A job with parts left waits for your review.
+Ask for more than one thing and Ren lists each part in your own words, then says which were not done. The task page lists each one, who is helping and how much is used. Each item says how far it can be trusted: **Checked** (you pressed `t`, "my test checks this part", and every test command passed), **Has a source** (Ren found what the agent cited) or **Model says so**. The agent can add items but cannot drop or reword one; you can. A job with parts left waits for your review.
 
 ### Review changes
 

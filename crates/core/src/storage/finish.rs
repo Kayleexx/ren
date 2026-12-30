@@ -27,7 +27,11 @@ pub(super) fn finish(
 ) -> Result<(), StorageError> {
     let outcome = run_status(tx, run)?.transition(outcome)?;
     let mut unfinished = outcome != RunState::Completed;
-    if !unfinished && super::objective::coordinating(tx, run)? {
+    let coordinating = super::objective::coordinating(tx, run)?;
+    if coordinating {
+        super::objective::missing(tx, run)?;
+    }
+    if !unfinished && coordinating {
         super::kept::keep(tx, run)?;
         let unmet = super::objective::unmet(tx, run)?;
         unfinished = unmet == super::objective::PARTS_LEFT;

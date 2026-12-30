@@ -668,7 +668,12 @@ pub(crate) async fn follow(
                                     run.agent
                                 );
                             }
-                            if run.unmet || run.unshown {
+                            if !run.missing.is_empty() {
+                                eprintln!(
+                                    "not done: {}",
+                                    output::line(&run.missing.join("; "), 400)
+                                );
+                            } else if run.unmet || run.unshown {
                                 let what = if run.unmet { "done" } else { "checked" };
                                 eprintln!(
                                     "not all of the goal was {what}; `ren goal {} show` lists it",

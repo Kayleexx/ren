@@ -32,6 +32,16 @@ pub(super) enum Change {
     Tie {
         id: String,
     },
+    Asked {
+        id: String,
+        text: String,
+    },
+}
+
+impl Edit {
+    pub(super) fn is_asked(&self) -> bool {
+        matches!(self.change, Change::Asked { .. })
+    }
 }
 
 pub(super) struct Said {
@@ -61,7 +71,9 @@ pub(super) fn said(edits: &[Edit]) -> BTreeMap<&str, Said> {
     for edit in edits {
         let (id, text, removed) = match &edit.change {
             Change::Goal { .. } | Change::Tie { .. } => continue,
-            Change::Add { id, text } | Change::Reword { id, text, .. } => (id, Some(text), false),
+            Change::Add { id, text }
+            | Change::Asked { id, text }
+            | Change::Reword { id, text, .. } => (id, Some(text), false),
             Change::Remove { id, was } => (id, Some(was), true),
         };
         said.insert(
@@ -91,6 +103,7 @@ pub(super) fn described(edit: &Edit) -> String {
         Change::Reword { id, was, .. } => format!("you changed {id}; it was \"{}\"", short(was)),
         Change::Remove { id, was } => format!("you removed {id} \"{}\"", short(was)),
         Change::Tie { id } => format!("you tied {id} to your test"),
+        Change::Asked { id, text } => format!("you asked for {id} \"{}\"", short(text)),
     };
     format!("revision {}: {what}", edit.revision)
 }

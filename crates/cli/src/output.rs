@@ -403,6 +403,7 @@ mod tests {
         let mut run = RunView {
             left_out: Vec::new(),
             unshown: false,
+            missing: Vec::new(),
             cut: false,
             check: None,
             id: RunId::new(uuid::Uuid::from_u128(1)),

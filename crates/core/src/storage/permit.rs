@@ -136,8 +136,10 @@ impl Database {
         let permission = permission_of(&self.connection, &agent, Tool::EditFiles.name())?;
         let allowed = (bypass && !continued) || (!yours && permission == Permission::Allow);
         let left = self.write(|tx| {
-            Ok(super::objective::coordinating(tx, run)?
-                && super::objective::unmet(tx, run)? == super::objective::PARTS_LEFT)
+            Ok(super::objective::coordinator(tx, run)?
+                && (!super::objective::unasked(tx, run)?.is_empty()
+                    || super::objective::listed(tx, run)?
+                        && super::objective::unmet(tx, run)? == super::objective::PARTS_LEFT))
         })?;
         Ok(permission != Permission::Deny && allowed && !left)
     }
