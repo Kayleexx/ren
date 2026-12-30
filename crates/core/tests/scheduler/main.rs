@@ -47,6 +47,7 @@ mod permissions;
 mod planted;
 mod proof;
 mod receipt;
+mod recovery;
 mod replies;
 mod stalls;
 mod together;

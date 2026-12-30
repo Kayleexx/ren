@@ -137,7 +137,8 @@ impl Database {
         let allowed = (bypass && !continued) || (!yours && permission == Permission::Allow);
         let left = self.write(|tx| {
             Ok(super::objective::coordinator(tx, run)?
-                && (!super::objective::unasked(tx, run)?.is_empty()
+                && (!super::recover::set_aside(tx, run)?.is_empty()
+                    || !super::objective::unasked(tx, run)?.is_empty()
                     || super::objective::listed(tx, run)?
                         && super::objective::unmet(tx, run)? == super::objective::PARTS_LEFT))
         })?;

@@ -46,6 +46,7 @@ pub(crate) use draft::Finished;
 pub use draft::{Draft, DraftStep, Drafted};
 pub(crate) use permit::{Permit, Why};
 pub use redo::Redo;
+mod recover;
 mod repair;
 mod replies;
 mod runs;

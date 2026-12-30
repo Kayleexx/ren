@@ -1,6 +1,7 @@
 //! Authoritative writes made while a run executes. Each records one step atomically and is
 //! refused once the attempt no longer owns the run.
 
+use super::recover::REFUSED;
 use super::{
     Database, StorageError, Tx,
     finish::finish,
@@ -99,7 +100,7 @@ impl Database {
             if super::objective::undelivered(tx, execution.run)? {
                 return Ok(None);
             }
-            let mut statement = tx.prepare_cached(
+            let mut statement = tx.prepare_cached(&format!(
                 "WITH recent AS (
                  SELECT m.invocation_id AS id, m.seq AS seq, m.content AS text
                  FROM session_messages m
@@ -127,10 +128,10 @@ impl Database {
                   WHERE o.invocation_id = t.id AND o.superseded = 0),
                  (SELECT count(*) FROM tool_operations o
                   WHERE o.invocation_id = t.id AND o.superseded = 0 AND o.status = 'failed'
-                    AND instr(coalesce(o.outcome_json, ''), ?5) != 2),
+                    AND instr(coalesce(o.outcome_json, ''), ?5) != 2 AND {REFUSED}),
                  t.text
-             FROM turns t ORDER BY t.seq DESC",
-            )?;
+             FROM turns t ORDER BY t.seq DESC"
+            ))?;
             let turns = statement
                 .query_map(
                     params![

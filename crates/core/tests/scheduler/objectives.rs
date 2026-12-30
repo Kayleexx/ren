@@ -401,7 +401,7 @@ async fn an_objective_may_think_for_many_turns_but_not_repeat_itself_forever() -
         "{report:?}"
     );
     let objective = report.objective.ok_or("no objective")?;
-    assert!(objective.spent.calls < 10, "{:?}", objective.spent);
+    assert!(objective.spent.calls < 24, "{:?}", objective.spent);
     Ok(())
 }
 

@@ -28,12 +28,18 @@ pub(super) fn finish(
     let outcome = run_status(tx, run)?.transition(outcome)?;
     let mut unfinished = outcome != RunState::Completed;
     let coordinating = super::objective::coordinating(tx, run)?;
-    if coordinating {
+    let aside = !super::recover::set_aside(tx, run)?.is_empty();
+    if coordinating || aside {
         super::objective::missing(tx, run)?;
     }
-    if !unfinished && coordinating {
-        super::kept::keep(tx, run)?;
-        let unmet = super::objective::unmet(tx, run)?;
+    if !unfinished && (coordinating || aside) {
+        let mut unmet = super::objective::PARTS_LEFT;
+        if coordinating {
+            super::kept::keep(tx, run)?;
+        }
+        if !aside {
+            unmet = super::objective::unmet(tx, run)?;
+        }
         unfinished = unmet == super::objective::PARTS_LEFT;
         tx.execute(
             "UPDATE objectives SET unmet = ?2 WHERE run_id = ?1",

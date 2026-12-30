@@ -127,11 +127,12 @@ pub(in crate::storage) fn ask_parts(tx: &Tx<'_>, root: RunId) -> Result<bool, St
 }
 
 pub(in crate::storage) fn missing(tx: &Tx<'_>, root: RunId) -> Result<(), StorageError> {
-    let left = requirements(tx, root)?
+    let mut left = requirements(tx, root)?
         .into_iter()
         .filter(|r| !r.removed && !r.state.finished())
         .map(|r| r.text)
         .collect::<Vec<_>>();
+    left.extend(crate::storage::recover::set_aside(tx, root)?);
     tx.execute(
         "UPDATE objectives SET missing = ?2 WHERE run_id = ?1",
         params![

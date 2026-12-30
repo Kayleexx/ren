@@ -138,7 +138,13 @@ impl Harness<'_> {
                 return Ok(());
             }
             if let Some(reason) = self.read(execution, |db, e| db.stall(e)).await? {
-                return self.exhaust(execution, Limit::Stalled, Some(reason)).await;
+                let gave_up = self
+                    .read(execution, move |db, e| db.unstick(e, &reason))
+                    .await?;
+                match gave_up {
+                    Some(why) => return self.exhaust(execution, Limit::Stalled, Some(why)).await,
+                    None => continue,
+                }
             }
             // Read every turn, so a changed permission applies from the next call.
             let closing = self.read(execution, |db, e| db.closing(e)).await?;

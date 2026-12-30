@@ -283,7 +283,11 @@ fn elapsed(intervals: &[(i64, i64)]) -> (i64, i64) {
     (active, worker)
 }
 
-fn reached(tx: &Tx<'_>, run: RunId, reserve: u64) -> Result<Option<Limit>, StorageError> {
+pub(super) fn reached(
+    tx: &Tx<'_>,
+    run: RunId,
+    reserve: u64,
+) -> Result<Option<Limit>, StorageError> {
     let scope = scope(tx, run)?;
     let limits = allowed(tx, scope, run)?;
     let spent = spent(tx, scope)?;
