@@ -252,7 +252,7 @@ impl App {
                 self.overlay = finder.beneath.map(|page| *page);
                 vec![]
             }
-            ref other if cancel && !matches!(other, Overlay::Chats(_) | Overlay::Goal { .. }) => {
+            ref other if cancel && !matches!(other, Overlay::Chats(_)) => {
                 vec![]
             }
             Overlay::Status(lines, skip) if key.code == KeyCode::Char('u') => {
@@ -323,52 +323,6 @@ impl App {
                     _ => {}
                 }
                 self.overlay = Some(Overlay::Search(service));
-                vec![]
-            }
-            Overlay::Goal {
-                goal,
-                mut preset,
-                mut review,
-                mut direct,
-            } => {
-                match key.code {
-                    _ if cancel => {
-                        self.composer.set(format!("/goal {goal}"));
-                        self.composer.command = true;
-                        self.typed();
-                        return vec![];
-                    }
-                    KeyCode::Left => preset = preset.saturating_sub(1),
-                    KeyCode::Right => preset = (preset + 1).min(protocol::Preset::ALL.len() - 1),
-                    KeyCode::Tab => review = !review,
-                    KeyCode::Char('w')
-                        if direct || self.workspace.as_ref().is_some_and(|w| w.test.is_some()) =>
-                    {
-                        direct = !direct;
-                    }
-                    KeyCode::Char('w') => {
-                        self.notice = Some(
-                            "writing without review needs a test command; set one in /settings"
-                                .to_owned(),
-                        );
-                    }
-                    KeyCode::Enter => {
-                        let Some(model) = self.model().cloned() else {
-                            return vec![];
-                        };
-                        let mut budget = protocol::Preset::ALL[preset].budget(&model);
-                        budget.review = review;
-                        budget.edits = direct;
-                        return self.send(self.selected.clone(), None, &goal, Some(budget));
-                    }
-                    _ => {}
-                }
-                self.overlay = Some(Overlay::Goal {
-                    goal,
-                    preset,
-                    review,
-                    direct,
-                });
                 vec![]
             }
             Overlay::ConfirmShutdown => {

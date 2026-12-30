@@ -42,6 +42,7 @@ async fn a_requirement_is_neither_finished_nor_assigned_before_what_it_needs() -
 async fn changing_what_something_needs_reopens_it_and_a_rewrite_keeps_what_the_user_keeps()
 -> TestResult {
     let script = json!([
+        { "seen": "recorded r", "reply": calls("read_file", json!({ "path": "note.txt" })) },
         { "reply": call("p1", "progress", json!({ "updates": [
             pending("r1", &[]), pending("r2", &["r1"]), pending("r3", &["r4?"]), pending("r4", &[]),
             done("r1"), done("r2"),
@@ -49,9 +50,12 @@ async fn changing_what_something_needs_reopens_it_and_a_rewrite_keeps_what_the_u
     ]);
     let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
     let client = fixture.start().await?;
-    let run = client.start("main", "four parts", Some(budget(1))).await?;
+    client
+        .permit("main", "read_file", protocol::Permission::Ask)
+        .await?;
+    let run = client.start("main", "four parts", Some(budget(10))).await?;
     let stopped = client
-        .until(run, |r| r.run.status == RunState::Waiting)
+        .until(run, |r| !r.approvals.is_empty())
         .await?
         .objective
         .ok_or("no objective")?;
@@ -102,16 +106,20 @@ async fn changing_what_something_needs_reopens_it_and_a_rewrite_keeps_what_the_u
 #[tokio::test]
 async fn a_kept_part_is_not_done_again_when_only_what_it_needs_is_redone() -> TestResult {
     let script = json!([
-        { "seen": "another goal", "reply": call("p2", "progress", json!({ "updates": [done("r1")] })) },
+        { "seen": "another goal", "times": 1,
+          "reply": call("p2", "progress", json!({ "updates": [done("r1")] })) },
+        { "seen": "another goal", "reply": reply("redone") },
+        { "seen": "recorded r", "reply": calls("read_file", json!({ "path": "note.txt" })) },
         { "reply": call("p1", "progress", json!({ "updates": [
             pending("r1", &[]), pending("r2", &["r1"]), done("r1"), done("r2") ] })) }
     ]);
     let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
     let client = fixture.start().await?;
-    let run = client.start("main", "two parts", Some(budget(1))).await?;
     client
-        .until(run, |r| r.run.status == RunState::Waiting)
+        .permit("main", "read_file", protocol::Permission::Ask)
         .await?;
+    let run = client.start("main", "two parts", Some(budget(10))).await?;
+    let asked = client.until(run, |r| !r.approvals.is_empty()).await?;
     client
         .objective(
             run,
@@ -122,19 +130,12 @@ async fn a_kept_part_is_not_done_again_when_only_what_it_needs_is_redone() -> Te
         )
         .await?;
     client
-        .objective(run, ObjectiveAction::Raise { budget: budget(2) })
-        .await?;
-    client.objective(run, ObjectiveAction::Resume).await?;
-    let report = client
-        .until(run, |r| {
-            r.run.status == RunState::Waiting
-                && r.objective.as_ref().is_some_and(|o| {
-                    o.requirements
-                        .iter()
-                        .any(|r| r.id == "r1" && r.revision == o.goal_revision)
-                })
+        .call(protocol::Request::Decide {
+            operation: asked.approvals[0].operation,
+            decision: protocol::Decision::AllowOnce,
         })
         .await?;
+    let report = client.finished(run).await?;
     let objective = report.objective.ok_or("no objective")?;
     assert_eq!(
         requirement(&objective, "r1")?.state,
@@ -167,9 +168,7 @@ async fn several_refused_updates_list_what_can_be_cited_only_once() -> TestResul
     let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
     let client = fixture.start().await?;
     let run = client.start("main", "two parts", Some(budget(2))).await?;
-    let report = client
-        .until(run, |r| r.run.status == RunState::Waiting)
-        .await?;
+    let report = client.finished(run).await?;
     let objective = report.objective.ok_or("no objective")?;
     assert_eq!(requirement(&objective, "r9")?.text, "listed once");
     Ok(())
@@ -271,9 +270,7 @@ async fn a_claim_is_never_its_own_proof_and_names_or_line_numbers_are_not_values
     let run = client
         .start("main", "check retries", Some(budget(4)))
         .await?;
-    let report = client
-        .until(run, |r| r.run.status == RunState::Waiting)
-        .await?;
+    let report = client.finished(run).await?;
     let objective = report.objective.ok_or("no objective")?;
     for id in ["r1", "r2"] {
         assert!(requirement(&objective, id).is_err(), "{id}: {objective:?}");

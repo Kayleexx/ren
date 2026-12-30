@@ -56,7 +56,6 @@ pub enum Limit {
     Time,
     Deadline,
     Stalled,
-    Unavailable,
 }
 
 impl Limit {
@@ -66,17 +65,7 @@ impl Limit {
             Self::Calls => "stopped: the task used its model call budget",
             Self::Time => "stopped: the task used its time budget",
             Self::Deadline => "stopped: the deadline passed",
-            Self::Unavailable => "stopped: the model server stayed unavailable",
             Self::Stalled => "stopped: no new information in the last steps",
-        }
-    }
-
-    pub(super) const fn stop(self) -> &'static str {
-        match self {
-            Self::Deadline => "deadline",
-            Self::Stalled => "stalled",
-            Self::Unavailable => "unavailable",
-            Self::Tokens | Self::Calls | Self::Time => "budget",
         }
     }
 }
@@ -105,15 +94,6 @@ pub(super) fn stopped(tx: &Tx<'_>, run: RunId) -> Result<Option<String>, Storage
         )
         .optional()?
         .flatten())
-}
-
-pub(super) fn stop(tx: &Tx<'_>, root: RunId, why: &str) -> Result<(), StorageError> {
-    tx.execute(
-        "UPDATE objectives SET stop = ?2 WHERE run_id = ?1 AND stop IS NULL",
-        params![root.to_string(), why],
-    )?;
-    tx.event(protocol::EventKind::RunWaiting { run: root })?;
-    Ok(())
 }
 
 pub(super) fn root_of(tx: &Tx<'_>, run: RunId) -> Result<RunId, StorageError> {
@@ -182,13 +162,22 @@ fn allowed(tx: &Tx<'_>, scope: Scope, run: RunId) -> Result<Limits, StorageError
 
 pub(super) fn closing(tx: &Tx<'_>, run: RunId) -> Result<bool, StorageError> {
     let scope = scope(tx, run)?;
-    if matches!(scope, Scope::Objective(_)) {
-        return Ok(false);
-    }
     let limits = allowed(tx, scope, run)?;
     let spent = spent(tx, scope)?;
-    Ok(spent.tokens >= limits.tokens.saturating_sub(ANSWER_TOKENS)
-        || spent.active_ms >= limits.active_ms - ANSWER_MS)
+    let kept = ANSWER_TOKENS.min(limits.tokens / 8);
+    let tokens = spent.tokens >= limits.tokens - kept;
+    let time = spent.active_ms >= limits.active_ms - ANSWER_MS.min(limits.active_ms / 8);
+    let near = if tokens {
+        Limit::Tokens
+    } else if time {
+        Limit::Time
+    } else {
+        return Ok(false);
+    };
+    Ok(match scope {
+        Scope::Objective(root) => !super::objective::can_grow(tx, root, near)?,
+        Scope::Tree(_) => true,
+    })
 }
 
 pub(super) fn spent(tx: &Tx<'_>, scope: Scope) -> Result<Spent, StorageError> {
@@ -433,49 +422,21 @@ impl super::Database {
     ) -> Result<(), StorageError> {
         self.write(|tx| {
             super::execution::owned(tx, execution)?;
-            if why == Limit::Stalled {
-                if super::objective::asynchronous(tx, execution.run)?
-                    && !super::finish::unfinished_children(tx, execution.run)?.is_empty()
-                {
-                    let waiting = protocol::state::WaitReason::Dependency;
-                    return super::delegate::park(tx, execution, waiting);
-                }
-                if !super::objective::coordinator(tx, execution.run)? {
-                    return give_up(tx, execution.run, why, detail);
-                }
+            if why == Limit::Stalled
+                && !super::finish::unfinished_children(tx, execution.run)?.is_empty()
+            {
+                let waiting = protocol::state::WaitReason::Dependency;
+                return super::delegate::park(tx, execution, waiting);
             }
-            halt(tx, execution, why, detail)
+            let spent_out = match why {
+                Limit::Stalled => reached(tx, execution.run, 0)?,
+                _ => None,
+            };
+            let (why, detail) = spent_out.map_or((why, detail), |limit| (limit, None));
+            let failed = protocol::state::RunState::Failed;
+            let reason = detail.unwrap_or(why.reason());
+            super::finish::finish(tx, execution.run, failed, None, Some(reason))
         })
-    }
-}
-
-fn give_up(tx: &Tx<'_>, run: RunId, why: Limit, detail: Option<&str>) -> Result<(), StorageError> {
-    let failed = protocol::state::RunState::Failed;
-    let reason = detail.unwrap_or(why.reason());
-    super::finish::finish(tx, run, failed, None, Some(reason))
-}
-
-pub(super) fn halt(
-    tx: &Tx<'_>,
-    execution: &super::Execution,
-    why: Limit,
-    detail: Option<&str>,
-) -> Result<(), StorageError> {
-    let spent_out = match why {
-        Limit::Stalled => reached(tx, execution.run, 0)?,
-        _ => None,
-    };
-    let (why, detail) = spent_out.map_or((why, detail), |limit| (limit, None));
-    match scope(tx, execution.run)? {
-        Scope::Objective(root) => {
-            stop(tx, root, why.stop())?;
-            tx.execute(
-                "UPDATE objectives SET stop_detail = ?2 WHERE run_id = ?1 AND stop = ?3",
-                params![root.to_string(), detail, why.stop()],
-            )?;
-            super::delegate::park(tx, execution, protocol::state::WaitReason::Input)
-        }
-        Scope::Tree(_) => give_up(tx, execution.run, why, detail),
     }
 }
 

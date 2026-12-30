@@ -12,7 +12,7 @@ async fn an_agent_with_blocked_work_answers_something_new_and_the_old_work_stays
         { "role": "tool", "contains": "the user denied", "reply": reply("did it myself") },
         { "seen": "page 1.", "reply": reply("all pages read") },
         { "seen": "page 0.", "reply": calls("read_file", json!({ "path": "f1.txt" })) },
-        { "reply": calls("read_file", json!({ "path": "f0.txt" })) }
+        { "delay_ms": 300, "reply": calls("read_file", json!({ "path": "f0.txt" })) }
     ]);
     let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
     for k in 0..2 {
@@ -28,8 +28,9 @@ async fn an_agent_with_blocked_work_answers_something_new_and_the_old_work_stays
         .until(asking, |r| r.run.status == RunState::Waiting)
         .await?;
     let goal = client
-        .start("main", "read every page", Some(budget(1)))
+        .start("main", "read every page", Some(budget(20)))
         .await?;
+    client.objective(goal, ObjectiveAction::Pause).await?;
     client
         .until(goal, |r| r.run.status == RunState::Waiting)
         .await?;
@@ -65,9 +66,6 @@ async fn an_agent_with_blocked_work_answers_something_new_and_the_old_work_stays
         client.finished(asking).await?.run.result.as_deref(),
         Some("did it myself")
     );
-    client
-        .objective(goal, ObjectiveAction::Raise { budget: budget(20) })
-        .await?;
     client.objective(goal, ObjectiveAction::Resume).await?;
     assert_eq!(
         client.finished(goal).await?.run.result.as_deref(),

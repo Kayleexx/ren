@@ -67,12 +67,6 @@ pub(in crate::tui) enum Overlay {
     TestCommand(String),
     Search(String),
     Setup(Box<Setup>),
-    Goal {
-        goal: String,
-        preset: usize,
-        review: bool,
-        direct: bool,
-    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

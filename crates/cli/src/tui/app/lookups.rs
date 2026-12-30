@@ -61,12 +61,12 @@ impl App {
             return effects;
         }
         effects.extend(self.diff_effects());
-        let goal = matches!(self.overlay, Some(Overlay::Goal { .. }));
-        if goal && !self.pricing && self.price() == protocol::Price::Unknown {
+        let working = self.busy() > 0;
+        if working && !self.pricing && self.price() == protocol::Price::Unknown {
             let provider = self.model().and_then(ModelSettings::listed_by);
             effects.extend(provider.map(|(from, name)| Effect::Prices(from, name)));
         }
-        self.pricing = goal;
+        self.pricing = working;
         let query = match &self.overlay {
             Some(Overlay::Palette(finder)) => Some(finder.query(self)),
             _ => None,

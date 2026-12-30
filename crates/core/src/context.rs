@@ -171,12 +171,9 @@ fn instructions(config: &RunConfig, tools: &[ToolSpec]) -> String {
     }
     if tools.iter().any(|tool| tool.name == Tool::Progress.name()) {
         text.push_str(
-            "\n\nThe user approved this task as an objective with a budget: keep working until it \
-             is met without being told to. Record all requirements in one `progress` call first. \
-             Old results leave your view, so note findings. Read only what a requirement needs. \
-             `delegate` independent parts, saying what evidence to return; keep working until \
-             reports arrive. Done needs call or report ids, or exact quotes from them. Answer \
-             only when every requirement is done, unchecked, blocked or dropped.",
+            "\n\nRecord each thing the user asked for with `progress`, in their own words, and \
+             keep working until each is done or blocked. Done needs call or report ids, or exact \
+             quotes from them. Old results leave your view, so note findings.",
         );
     }
     text

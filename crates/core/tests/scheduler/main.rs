@@ -4,9 +4,9 @@
 use protocol::{
     ActivityView, AgentName, Budget, Decision, Ending, EventCursor, EventKind, Holding, KeptView,
     LearningView, MemoryDraft, MemoryKind, MemoryStatus, MemoryView, ModelSettings,
-    ObjectiveAction, ObjectiveStop, ObjectiveView, Permission, Purpose, Request, RequestId,
-    RequirementState, RequirementView, Response, RunId, RunReport, StepAction, Support, TaskText,
-    Urgency, WorkspaceId, state::RunState,
+    ObjectiveAction, ObjectiveView, Permission, Purpose, Request, RequestId, RequirementState,
+    RequirementView, Response, RunId, RunReport, StepAction, Support, TaskText, Urgency,
+    WorkspaceId, state::RunState,
 };
 use runtime::{
     agent::Runtime,
@@ -243,6 +243,13 @@ impl Client {
                 return Err(format!("never happened: {report:?}").into());
             }
             sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    async fn carried_on(&self, run: RunId) -> TestResult<RunId> {
+        match self.call(Request::Continue { run }).await? {
+            Response::Accepted(run) => Ok(run),
+            other => Err(format!("{other:?}").into()),
         }
     }
 
@@ -917,9 +924,11 @@ async fn a_run_waiting_out_a_rate_limit_does_not_hold_up_another() -> TestResult
     client.finished(other).await?;
     let report = client.inspect(limited).await?;
     assert_ne!(report.run.status, RunState::Failed, "{report:?}");
+    client.until(limited, |r| r.spent.model_calls >= 2).await?;
+    assert!(client.inspect(limited).await?.run.error.is_none());
+    client.call(Request::Cancel { run: limited }).await?;
     let report = client.finished(limited).await?;
-    assert_eq!(report.run.status, RunState::Failed);
-    assert_eq!(report.spent.model_calls, 6);
+    assert_eq!(report.run.status, RunState::Cancelled);
     client.all_rest().await
 }
 

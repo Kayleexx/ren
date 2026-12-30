@@ -154,8 +154,6 @@ pub struct RunView {
     pub draft: Option<DraftState>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cut: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub goal: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left_out: Vec<String>,
 }

@@ -26,15 +26,17 @@ pub(super) fn finish(
     error: Option<&str>,
 ) -> Result<(), StorageError> {
     let outcome = run_status(tx, run)?.transition(outcome)?;
-    if outcome == RunState::Completed && super::objective::coordinator(tx, run)? {
+    let mut unfinished = outcome != RunState::Completed;
+    if !unfinished && super::objective::coordinating(tx, run)? {
         super::kept::keep(tx, run)?;
         let unmet = super::objective::unmet(tx, run)?;
+        unfinished = unmet == super::objective::PARTS_LEFT;
         tx.execute(
             "UPDATE objectives SET unmet = ?2 WHERE run_id = ?1",
             params![run.to_string(), unmet],
         )?;
     }
-    if outcome != RunState::Completed {
+    if unfinished {
         tx.execute(
             "UPDATE drafts SET held = 1 WHERE state = 'open'
                  AND id IN (SELECT draft_id FROM draft_runs WHERE run_id = ?1)",
@@ -122,6 +124,17 @@ pub(super) fn finish(
     report_to_parent(tx, run, outcome, result.or(error))
 }
 
+pub(super) fn awaited(tx: &Tx<'_>, run: RunId) -> Result<bool, StorageError> {
+    Ok(tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM runs c
+             JOIN tool_operations o ON o.id = c.parent_operation
+             WHERE c.parent_run = ?1 AND o.status = 'intent'
+               AND c.status IN ('queued', 'running', 'waiting'))",
+        [run.to_string()],
+        |row| row.get(0),
+    )?)
+}
+
 pub(super) fn unfinished_children(tx: &Tx<'_>, run: RunId) -> Result<Vec<RunId>, StorageError> {
     let mut statement = tx.prepare_cached(
         "SELECT id FROM runs WHERE parent_run = ?1
@@ -165,20 +178,23 @@ fn report_to_parent(
     let Some((parent, session, operation, call, agent, asked, request)) = waiting_call else {
         let parent: Option<String> = tx
             .query_row(
-                "SELECT parent_run FROM runs WHERE id = ?1",
+                "SELECT c.parent_run FROM runs c
+                 JOIN tool_operations o ON o.id = c.parent_operation AND o.status = 'succeeded'
+                 WHERE c.id = ?1",
                 [run.to_string()],
                 |row| row.get(0),
             )
             .optional()?
             .flatten();
         if let Some(parent) = parent {
-            let parent = parse_id(parent)?;
-            if super::objective::asynchronous(tx, parent)? {
-                super::objective::reported(tx, parent, outcome)?;
-            }
+            super::objective::reported(tx, parse_id(parent)?, outcome)?;
         }
         return Ok(());
     };
+    tx.execute(
+        "UPDATE runs SET delivered = -1 WHERE id = ?1",
+        [run.to_string()],
+    )?;
     let succeeded = outcome == RunState::Completed;
     let mut text = text.unwrap_or("it was cancelled").to_owned();
     super::runs::truncate(&mut text, MAX_CHILD_ANSWER);
@@ -257,9 +273,7 @@ pub(super) fn answer_call(
 
 /// Returns a waiting run to the queue once nothing it waits for is left.
 pub(super) fn unblock(tx: &Tx<'_>, run: RunId) -> Result<(), StorageError> {
-    if run_status(tx, run)? != RunState::Waiting
-        || (!super::objective::asynchronous(tx, run)? && !unfinished_children(tx, run)?.is_empty())
-    {
+    if run_status(tx, run)? != RunState::Waiting || awaited(tx, run)? {
         return Ok(());
     }
     if super::parked::asked(tx, run)? {

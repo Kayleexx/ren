@@ -96,9 +96,7 @@ pub enum Gate {
 impl Database {
     pub fn stall(&mut self, execution: &Execution) -> Result<Option<String>, StorageError> {
         self.write(|tx| {
-            if super::objective::asynchronous(tx, execution.run)?
-                && super::objective::undelivered(tx, execution.run)?
-            {
+            if super::objective::undelivered(tx, execution.run)? {
                 return Ok(None);
             }
             let mut statement = tx.prepare_cached(
@@ -156,8 +154,11 @@ impl Database {
         })
     }
 
-    pub fn in_objective(&mut self, execution: &Execution) -> Result<bool, StorageError> {
-        self.write(|tx| super::objective::asynchronous(tx, execution.run))
+    pub fn background(&mut self, execution: &Execution) -> Result<bool, StorageError> {
+        self.write(|tx| {
+            let root = super::budget::root_of(tx, execution.run)?;
+            super::objective::listed(tx, root)
+        })
     }
 
     pub fn fail_invocation(
@@ -272,16 +273,12 @@ impl Database {
                     Committed::Continue
                 });
             }
-            if super::objective::asynchronous(tx, execution.run)?
-                && !super::finish::unfinished_children(tx, execution.run)?.is_empty()
-            {
+            if !super::finish::unfinished_children(tx, execution.run)?.is_empty() {
                 accept_response(tx, execution, invocation, response)?;
                 super::delegate::park(tx, execution, WaitReason::Dependency)?;
                 return Ok(Committed::Ended);
             }
-            if super::objective::asynchronous(tx, execution.run)?
-                && super::objective::undelivered(tx, execution.run)?
-            {
+            if super::objective::undelivered(tx, execution.run)? {
                 accept_response(tx, execution, invocation, response)?;
                 return Ok(Committed::Continue);
             }
@@ -432,9 +429,6 @@ impl Database {
     pub fn fail(&mut self, execution: &Execution, reason: &str) -> Result<(), StorageError> {
         self.write(|tx| {
             owned(tx, execution)?;
-            if super::objective::coordinator(tx, execution.run)? {
-                return super::budget::halt(tx, execution, super::Limit::Stalled, Some(reason));
-            }
             finish(tx, execution.run, RunState::Failed, None, Some(reason))
         })
     }

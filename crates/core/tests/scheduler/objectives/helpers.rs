@@ -108,7 +108,7 @@ async fn a_requirement_may_cite_a_quote_from_a_result_instead_of_its_call_id() -
 }
 
 #[tokio::test]
-async fn an_objective_repeating_one_call_stops_recoverably_with_the_reason() -> TestResult {
+async fn a_job_repeating_one_call_ends_with_the_reason() -> TestResult {
     let script = json!([
         { "contains": "No requirements recorded",
           "reply": call("p1", "progress", json!({ "id": "r1", "text": "find the word", "state": "pending" })) },
@@ -119,15 +119,16 @@ async fn an_objective_repeating_one_call_stops_recoverably_with_the_reason() -> 
     let run = client
         .start("main", "find the word", Some(budget(30)))
         .await?;
-    let stopped = client
-        .until(run, |r| {
-            r.objective.as_ref().is_some_and(|o| o.stop.is_some())
-        })
-        .await?;
-    assert_eq!(stopped.run.status, RunState::Waiting);
-    let objective = stopped.objective.ok_or("no objective")?;
-    assert_eq!(objective.stop, Some(ObjectiveStop::Stalled));
-    assert!(objective.stop_detail.is_some_and(|d| d.contains("repeat")));
+    let report = client.finished(run).await?;
+    assert_eq!(report.run.status, RunState::Failed, "{report:?}");
+    assert!(
+        report
+            .run
+            .error
+            .as_ref()
+            .is_some_and(|e| e.contains("repeat")),
+        "{report:?}"
+    );
     Ok(())
 }
 
@@ -466,35 +467,16 @@ async fn what_needs_the_user_survives_a_restart_and_takes_one_answer() -> TestRe
         );
     }
     for run in &goals {
-        client
-            .until(*run, |r| {
-                r.run.status == RunState::Waiting
-                    && r.objective.as_ref().is_some_and(|o| o.stop.is_some())
-            })
-            .await?;
+        client.finished(*run).await?;
     }
     client.until(asked, |r| !r.approvals.is_empty()).await?;
-    client
-        .objective(
-            goals[0],
-            ObjectiveAction::Add {
-                text: "two".to_owned(),
-            },
-        )
-        .await?;
     let workspace = client.workspace;
     client.runtime.shutdown().await;
     let mut client = fixture.start().await?;
     client.workspace = workspace;
     let view = client.activity().await?;
-    assert_eq!(view.stopped.len(), 12, "{:?}", view.stopped);
+    assert!(view.stopped.is_empty(), "{:?}", view.stopped);
     assert_eq!(view.approvals.len(), 1);
-    let kept = client
-        .inspect(goals[0])
-        .await?
-        .objective
-        .ok_or("no objective")?;
-    assert_eq!((kept.revision, kept.history.len()), (2, 1));
     let answer = || {
         client.call(Request::Decide {
             operation: view.approvals[0].operation,
@@ -504,11 +486,6 @@ async fn what_needs_the_user_survives_a_restart_and_takes_one_answer() -> TestRe
     let (first, second) = tokio::join!(answer(), answer());
     assert!(first.is_ok() != second.is_ok(), "{first:?} {second:?}");
     client.finished(asked).await?;
-    client.call(Request::Cancel { run: goals[0] }).await?;
-    let view = client.activity().await?;
-    assert!(
-        view.approvals.is_empty() && view.stopped.len() == 11,
-        "{view:?}"
-    );
+    assert!(client.activity().await?.approvals.is_empty());
     Ok(())
 }

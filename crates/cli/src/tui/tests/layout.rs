@@ -13,7 +13,6 @@ fn renders_draft_memory_offline_and_sanitizes_output() -> TestResult {
         agent: AgentName::main(),
         agents: app.agents.clone(),
         runs: vec![protocol::RunView {
-            goal: false,
             left_out: Vec::new(),
             unshown: false,
             cut: false,
@@ -387,27 +386,11 @@ fn stillness_and_low_memory_stop_sampling_and_an_unchanged_reading_is_not_redraw
 }
 
 #[test]
-fn the_budget_card_and_an_objective_page_fit_every_size_and_say_what_they_mean() -> TestResult {
+fn an_objective_page_fits_every_size_and_says_what_it_means() -> TestResult {
     let mut app = populated()?;
     let plain = Theme::detect(app.prefs.theme, true, |_| None);
     let fancy = unicode(&app);
     let goal = "audit every module ✨ and list exports 名前 ".repeat(6);
-    app.overlay = Some(Overlay::Goal {
-        goal: goal.clone(),
-        preset: 1,
-        review: true,
-        direct: true,
-    });
-    for theme in [&plain, &fancy] {
-        for (width, height) in [(1, 1), (20, 6), (40, 12), (76, 24), (160, 44)] {
-            let shown = drawn(&app, theme, width, height)?;
-            assert!(!shown.contains('\u{1b}'), "{width}x{height}\n{shown}");
-        }
-    }
-    let shown = drawn(&app, &plain, 120, 40)?;
-    assert!(shown.contains("another agent checks the result"), "{shown}");
-    assert!(shown.contains("enter start"), "{shown}");
-
     let run = app.runs[2].clone();
     let mut opened = report(run.clone());
     opened.objective = Some(protocol::ObjectiveView {
@@ -455,18 +438,6 @@ fn the_budget_card_and_an_objective_page_fit_every_size_and_say_what_they_mean()
         waiting.status = protocol::state::RunState::Waiting;
         let lines = crate::tui::objective::lines(view, &waiting, &plain, 40);
         assert!(lines.iter().all(|line| line.width() <= 40), "{lines:?}");
-        let mut direct = view.clone();
-        direct.budget.edits = true;
-        let text = |view| {
-            let lines = crate::tui::objective::lines(view, &waiting, &plain, 80);
-            format!("{lines:?}")
-        };
-        assert!(!text(view).contains("without review"), "{}", text(view));
-        assert!(
-            text(&direct).contains("without review"),
-            "{}",
-            text(&direct)
-        );
     }
     app.overlay = Some(Overlay::Task(crate::tui::tasks::TaskPage::new(opened)));
     for theme in [&plain, &fancy] {
@@ -512,26 +483,6 @@ fn help_and_status_scroll_on_a_small_screen_and_say_there_is_more() -> TestResul
         assert!(app.overlay.is_some(), "scrolling closed it");
         press(&mut app, KeyCode::Esc);
         assert!(app.overlay.is_none());
-    }
-    Ok(())
-}
-
-#[test]
-fn a_goal_card_that_does_not_fit_still_says_how_to_start() -> TestResult {
-    let mut app = populated()?;
-    app.overlay = Some(Overlay::Goal {
-        goal: "check every log line".to_owned(),
-        preset: 0,
-        review: false,
-        direct: false,
-    });
-    for (width, height) in [(40, 14), (60, 16), (100, 30)] {
-        let shown = screen(&app, width, height)?;
-        assert!(shown.contains("enter start"), "{width}x{height}\n{shown}");
-        assert!(
-            shown.contains("page. Runs") || !shown.contains("plans the work"),
-            "a sentence is cut off\n{shown}"
-        );
     }
     Ok(())
 }

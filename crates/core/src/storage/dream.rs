@@ -33,7 +33,7 @@ fn episodes(tx: &Tx<'_>, agent: &str, after: i64) -> Result<Vec<Episode>, Storag
     let found = tx
         .prepare_cached(
             "SELECT v.seq, e.run_id, v.content,
-                 EXISTS (SELECT 1 FROM objectives o WHERE o.run_id = e.run_id)
+                 EXISTS (SELECT 1 FROM objectives o WHERE o.run_id = e.run_id AND o.listed)
              FROM memories m JOIN memory_revisions v ON v.memory_id = m.id AND v.revision = 1
              JOIN evidence e ON e.memory_id = m.id AND e.revision = 1
              JOIN runs r ON r.id = e.run_id AND r.withheld = 0

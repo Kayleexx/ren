@@ -593,7 +593,9 @@ impl Runtime {
                 let report = store
                     .call(move |db| {
                         let mut report = db.inspect_run(run)?;
-                        report.objective = db.objective(run)?.filter(|o| o.run == run);
+                        if db.has_parts(run)? {
+                            report.objective = db.objective(run)?.filter(|o| o.run == run);
+                        }
                         let models = match report.objective {
                             Some(_) => db.models_of(run)?,
                             None => Vec::new(),

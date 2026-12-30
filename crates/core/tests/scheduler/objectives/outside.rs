@@ -230,22 +230,26 @@ async fn a_file_swapped_for_a_link_while_ren_waits_is_asked_about_again() -> Tes
 }
 
 #[tokio::test]
-async fn a_goal_tool_called_by_an_ordinary_task_is_refused_not_fatal() -> TestResult {
+async fn a_goal_tool_called_by_a_helper_is_refused_not_fatal() -> TestResult {
     for name in ["progress", "stop_helper"] {
         let script = json!([
             { "role": "tool", "contains": "only for a goal", "reply": reply("carried on") },
-            { "role": "user", "reply": calls(name, json!({ "call": "x", "updates": [
-                { "id": "r1", "text": "t", "state": "pending" } ] })) }
+            { "role": "tool", "contains": "carried on", "reply": reply("done") },
+            { "role": "user", "contains": "assist",
+              "reply": calls(name, json!({ "call": "x", "updates": [
+                { "id": "r1", "text": "t", "state": "pending" } ] })) },
+            { "role": "user", "reply": calls("delegate",
+                json!({ "agent": "sora", "task": "assist" })) }
         ]);
         let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
         let client = fixture.start().await?;
+        client.agent("sora").await?;
+        client
+            .permit("main", "delegate", protocol::Permission::Allow)
+            .await?;
         let run = client.submit("main", "hello").await?;
         let report = client.finished(run).await?;
-        assert_eq!(
-            report.run.result.as_deref(),
-            Some("carried on"),
-            "{report:?}"
-        );
+        assert_eq!(report.run.result.as_deref(), Some("done"), "{report:?}");
         client.runtime.shutdown().await;
     }
     Ok(())

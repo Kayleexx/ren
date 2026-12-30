@@ -182,18 +182,17 @@ async fn a_redo_that_fails_is_not_tried_again() -> TestResult {
             other => Err(format!("{other:?}").into()),
         }
     };
-    let stopped = loop {
+    loop {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         let found = runs().await?;
         let redo = found.iter().find(|one| one.id != run);
-        if let Some(redo) = redo.filter(|one| one.waiting.is_some()) {
-            break redo.id;
+        if redo.is_some_and(|one| one.status == RunState::Failed) {
+            break;
         }
-    };
+    }
     std::fs::write(fixture.temp.path().join("work/note.txt"), "ochre")?;
     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     assert_eq!(runs().await?.len(), 2);
-    client.call(Request::Cancel { run: stopped }).await?;
     let blocked = loop {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         let inspect = Request::Inspect { run };

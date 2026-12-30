@@ -410,18 +410,6 @@ fn a_waiting_review_is_not_announced_on_itself_and_home_offers_the_changes() -> 
 }
 
 #[test]
-fn help_names_the_bigger_job() -> TestResult {
-    let mut app = app()?;
-    app.overlay = Some(Overlay::Help(0));
-    let shown = screen(&app, 80, 24)?;
-    assert!(
-        shown.contains("/goal") && shown.contains("a bigger job"),
-        "{shown}"
-    );
-    Ok(())
-}
-
-#[test]
 fn asking_for_changes_writes_to_the_agent_that_made_them() -> TestResult {
     let mut app = app()?;
     let mut run = task(0, "sora", RunState::Completed)?;

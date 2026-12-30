@@ -3,26 +3,24 @@ use crate::model;
 use protocol::ModelSettings;
 use std::sync::{Mutex, PoisonError};
 
-const MAX_RETRIES: u32 = 3;
-const BUSY_RETRIES: u32 = 5;
 const MAX_TIGHTENING: u32 = 2;
 const MAX_CUTS: u32 = 2;
 const NO_REPLY: &str = "no reply yet";
-const PATIENCE: Duration = Duration::from_secs(2 * 60);
-const PATIENCE_IN_OBJECTIVE: Duration = Duration::from_secs(6 * 60 * 60);
+const PATIENCE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+const WAITING: &str = "waiting for the model";
+const MAX_PAUSES: u32 = 6;
 
 pub(super) enum Generated {
     Response(InvocationId, ModelResponse),
     Repaired,
     Ended,
-    Unavailable(String),
 }
 
 impl Harness<'_> {
     async fn enter(
         &self,
         execution: &Execution,
-        patient: bool,
+        background: bool,
         since: &mut Option<Instant>,
     ) -> Result<Result<Option<Pass<'_>>, String>, RunError> {
         if let Some(pass) = self.gate.try_pass() {
@@ -31,8 +29,8 @@ impl Harness<'_> {
         self.read(execution, |db, e| db.wait_begins(e)).await?;
         self.admission.release();
         let entered = tokio::select! {
-            entered = self.wait_for_place(execution, patient, since) => entered.map(Some),
-            wanted = self.user_waits(execution), if patient => wanted.map(|()| Ok(None))?,
+            entered = self.wait_for_place(execution, background, since) => entered.map(Some),
+            wanted = self.user_waits(execution), if background => wanted.map(|()| Ok(None))?,
         };
         self.read(execution, |db, e| db.wait_ends(e)).await?;
         if matches!(entered, Ok(Some(_))) {
@@ -54,22 +52,17 @@ impl Harness<'_> {
     async fn wait_for_place(
         &self,
         execution: &Execution,
-        patient: bool,
+        background: bool,
         since: &mut Option<Instant>,
     ) -> Result<Pass<'_>, String> {
-        let patience = if patient {
-            PATIENCE_IN_OBJECTIVE
-        } else {
-            PATIENCE
-        };
         loop {
             let text = match self.gate.refusal() {
-                Some(reason) => format!("{reason}; trying again shortly"),
-                None => "waiting for the model to be free".to_owned(),
+                Some(reason) => format!("{WAITING}: {reason}"),
+                None => format!("{WAITING} to be free"),
             };
             self.waiting(execution.run, Some(&text));
-            let turn = self.gate.ready(patience, since).await?;
-            if let Some(pass) = self.gate.pass(turn, patient).await? {
+            let turn = self.gate.ready(PATIENCE, since).await?;
+            if let Some(pass) = self.gate.pass(turn, background).await? {
                 return Ok(pass);
             }
         }
@@ -181,9 +174,7 @@ impl Harness<'_> {
         tools: Vec<ToolSpec>,
     ) -> Result<Generated, RunError> {
         self.attach(execution).await?;
-        let patient = self.read(execution, |db, e| db.in_objective(e)).await?;
-        let mut retries = 0;
-        let mut silent = false;
+        let background = self.read(execution, |db, e| db.background(e)).await?;
         let mut broken = 0;
         let mut directly = false;
         let mut cuts = 0;
@@ -193,7 +184,10 @@ impl Harness<'_> {
             let tools = tools.clone();
             let invocation;
             let result = {
-                let _pass = match self.enter(execution, patient, &mut refused_since).await? {
+                let _pass = match self
+                    .enter(execution, background, &mut refused_since)
+                    .await?
+                {
                     Ok(Some(pass)) => pass,
                     Ok(None) => {
                         if self.read(execution, |db, e| db.step_aside(e)).await? {
@@ -203,7 +197,6 @@ impl Harness<'_> {
                         self.admission.regain().await;
                         continue;
                     }
-                    Err(reason) if patient => return Ok(Generated::Unavailable(reason)),
                     Err(reason) => return failed(reason),
                 };
                 let _tight = match self.local_model {
@@ -253,10 +246,8 @@ impl Harness<'_> {
                 }
                 let generating = self.provider.generate(&request, &draft);
                 let answered = self.unless_silent(execution, &heard, generating).await;
-                let answered = answered.unwrap_or_else(|reason| {
-                    silent = true;
-                    Err(ModelError::Interrupted(reason))
-                });
+                let answered =
+                    answered.unwrap_or_else(|reason| Err(ModelError::Interrupted(reason)));
                 match answered {
                     Ok(mut response) => {
                         self.gate.open();
@@ -308,23 +299,11 @@ impl Harness<'_> {
                 },
             );
             match error {
-                ModelError::Interrupted(_) if silent && patient => {
-                    return Ok(Generated::Unavailable(reason));
-                }
-                ModelError::Interrupted(_) if silent => return failed(reason),
-                ModelError::Transient { .. } if patient || retries < BUSY_RETRIES => retries += 1,
-                ModelError::Interrupted(_) if broken < MAX_RETRIES => {
-                    broken += 1;
+                ModelError::Transient { .. } => {}
+                ModelError::Interrupted(_) => {
+                    broken = (broken + 1).min(MAX_PAUSES);
+                    self.waiting(execution.run, Some(&format!("{WAITING}: {reason}")));
                     self.admission.rest(pause(broken, None)).await;
-                }
-                ModelError::Interrupted(_) if patient => {
-                    return Ok(Generated::Unavailable(reason));
-                }
-                ModelError::Transient { .. } | ModelError::Interrupted(_) => {
-                    return failed(format!(
-                        "{reason} (gave up after {} retries); try again later, or pick another model with /model",
-                        retries + broken
-                    ));
                 }
                 ModelError::ContextOverflow(_) if tight < MAX_TIGHTENING => tight += 1,
                 ModelError::CutOff(_) if cuts < MAX_CUTS => {

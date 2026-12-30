@@ -3,11 +3,10 @@ use super::*;
 /// Palette actions as `(command, description)`.
 pub(super) const CANCELLING: &str = "cancelling…";
 
-pub(in crate::tui) const ACTIONS: [(&str, &str); 23] = [
+pub(in crate::tui) const ACTIONS: [(&str, &str); 22] = [
     ("model", "choose who does the thinking"),
     ("chats", "start a new chat or find an old one"),
     ("new", "make another agent: new <name> <purpose>"),
-    ("goal", "a bigger job: say yes once and it keeps going"),
     ("home", "all your agents"),
     ("ask", "give another agent part of your task"),
     ("now", "answer a message before the current task goes on"),
@@ -32,8 +31,8 @@ pub(in crate::tui) const ACTIONS: [(&str, &str); 23] = [
     ("shutdown", "stop Ren completely, work included"),
 ];
 
-const FIRST: [&str; 10] = [
-    "model", "chats", "new", "goal", "cancel", "settings", "help", "copy", "leave", "activity",
+const FIRST: [&str; 9] = [
+    "model", "chats", "new", "cancel", "settings", "help", "copy", "leave", "activity",
 ];
 
 /// The key that does the same as an action.
@@ -55,7 +54,6 @@ pub(super) fn aliases(action: &str) -> &'static str {
         "new" => "add agent create",
         "switch" => "talk agent",
         "ask" => "delegate help helper invite",
-        "goal" => "objective long project budget autonomous keep going plan",
         "home" => "lounge welcome agents overview",
         "chats" => {
             "sessions new chat conversation threads find previous resume rename archive clear"
@@ -180,28 +178,6 @@ impl App {
                     form.field = Field::Purpose;
                 }
                 return self.new_agent(form);
-            }
-            "goal" => {
-                let goal = input
-                    .split_once(char::is_whitespace)
-                    .map_or("", |(_, rest)| rest.trim());
-                if self.exploring {
-                    return self.need_model("Choose a model to start a goal.");
-                }
-                if goal.is_empty() {
-                    self.view = View::Work;
-                    self.composer.set("/goal ".to_owned());
-                    self.composer.command = true;
-                    self.typed();
-                    self.notice = Some("say what the goal is after /goal".to_owned());
-                    return vec![];
-                }
-                self.overlay = Some(Overlay::Goal {
-                    goal: goal.to_owned(),
-                    preset: 1,
-                    review: false,
-                    direct: false,
-                });
             }
             "activity" => {
                 self.attention.read = true;

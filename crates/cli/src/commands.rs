@@ -548,6 +548,7 @@ pub(crate) async fn follow(
     let mut connection = context.client.follow(run).await?;
     let mut streamed = String::new();
     let mut discarded: Option<String> = None;
+    let (mut gave_up, mut waited) = (None, None);
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
     loop {
         let update = tokio::select! {
@@ -567,7 +568,10 @@ pub(crate) async fn follow(
             Update::Finished { run } if run.status == RunState::Failed => None,
             _ => discarded.take(),
         };
-        if let Some(reason) = why_again {
+        if let Some(reason) = why_again
+            && gave_up.as_ref() != Some(&reason)
+        {
+            gave_up = Some(reason.clone());
             eprintln!("\n(discarded: {})", output::line(&reason, 200));
         }
         match update {
@@ -583,7 +587,9 @@ pub(crate) async fn follow(
             Update::Waiting { reason } => {
                 if let Some(reason) = reason
                     && !context.cli.json
+                    && waited.as_ref() != Some(&reason)
                 {
+                    waited = Some(reason.clone());
                     eprintln!("{}", output::line(&reason, 200));
                 }
             }

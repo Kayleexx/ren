@@ -53,7 +53,7 @@ async fn an_objective_keeps_working_while_a_helper_reports_and_finishes_only_wit
 }
 
 #[tokio::test]
-async fn an_objective_out_of_budget_waits_for_the_user_and_continues_when_raised() -> TestResult {
+async fn a_job_out_of_budget_ends_with_the_reason_and_continuing_finishes_it() -> TestResult {
     let mut rules = vec![json!({ "seen": "page 5.", "reply": reply("all pages read") })];
     for k in (0..5).rev() {
         rules.push(json!({ "seen": format!("page {k}."),
@@ -71,26 +71,18 @@ async fn an_objective_out_of_budget_waits_for_the_user_and_continues_when_raised
     let run = client
         .start("main", "read every page", Some(budget(3)))
         .await?;
-    let stopped = client
-        .until(run, |r| {
-            r.objective.as_ref().is_some_and(|o| o.stop.is_some())
-                && r.run.status == RunState::Waiting
-        })
-        .await?;
-    let objective = stopped.objective.ok_or("no objective")?;
-    assert_eq!(objective.stop, Some(ObjectiveStop::Budget));
-    assert_eq!(objective.spent.calls, 3);
-    client.objective(run, ObjectiveAction::Pause).await?;
-    client
-        .objective(run, ObjectiveAction::Raise { budget: budget(20) })
-        .await?;
-    let paused = client.inspect(run).await?;
-    assert_eq!(
-        paused.objective.and_then(|o| o.stop),
-        Some(ObjectiveStop::Paused)
-    );
-    client.objective(run, ObjectiveAction::Resume).await?;
     let report = client.finished(run).await?;
+    assert_eq!(report.run.status, RunState::Failed, "{report:?}");
+    assert!(
+        report
+            .run
+            .error
+            .as_ref()
+            .is_some_and(|e| e.contains("model call budget")),
+        "{report:?}"
+    );
+    assert_eq!(report.objective.ok_or("no objective")?.spent.calls, 3);
+    let report = client.finished(client.carried_on(run).await?).await?;
     assert_eq!(
         report.run.result.as_deref(),
         Some("all pages read"),
@@ -197,7 +189,6 @@ async fn an_objective_runs_a_thousand_turns_with_a_bounded_prompt() -> TestResul
         helpers: 1,
         review: false,
         grows: false,
-        edits: false,
     };
     let run = client
         .start("main", "read the book page by page", Some(budget))
@@ -296,13 +287,15 @@ async fn helpers_working_at_once_never_spend_past_the_shared_budget() -> TestRes
     let run = client
         .start("main", "survey everything", Some(limited))
         .await?;
-    let report = client
-        .until(run, |r| {
-            r.objective.as_ref().is_some_and(|o| o.stop.is_some())
-        })
-        .await?;
-    let objective = report.objective.ok_or("no objective")?;
-    assert_eq!(objective.stop, Some(ObjectiveStop::Budget));
+    let report = client.finished(run).await?;
+    assert!(
+        report
+            .run
+            .error
+            .as_ref()
+            .is_some_and(|e| e.contains("model call budget")),
+        "{report:?}"
+    );
     sleep(Duration::from_millis(300)).await;
     let settled = client.inspect(run).await?.objective.ok_or("no objective")?;
     assert_eq!(settled.spent.calls, 12, "{:?}", settled.spent);
@@ -398,18 +391,16 @@ async fn an_objective_may_think_for_many_turns_but_not_repeat_itself_forever() -
     let run = client
         .start("main", "pick a storage engine", Some(budget(60)))
         .await?;
-    let stopped = client
-        .until(run, |r| {
-            r.objective.as_ref().is_some_and(|o| o.stop.is_some())
-        })
-        .await?;
-    let objective = stopped.objective.ok_or("no objective")?;
-    assert_eq!(objective.stop, Some(ObjectiveStop::Stalled));
+    let report = client.finished(run).await?;
     assert!(
-        objective
-            .stop_detail
-            .is_some_and(|d| d.contains("repeated"))
+        report
+            .run
+            .error
+            .as_ref()
+            .is_some_and(|e| e.contains("repeated")),
+        "{report:?}"
     );
+    let objective = report.objective.ok_or("no objective")?;
     assert!(objective.spent.calls < 10, "{:?}", objective.spent);
     Ok(())
 }
@@ -428,7 +419,6 @@ pub(super) fn budget(calls: u64) -> Budget {
         helpers: 2,
         review: false,
         grows: false,
-        edits: false,
     }
 }
 
@@ -605,7 +595,6 @@ async fn a_limit_grows_only_while_parts_are_being_finished() -> TestResult {
     let client = fixture.start().await?;
     let growing = Budget {
         grows: true,
-        edits: false,
         ..budget(2)
     };
     let run = client.start("main", "two parts", Some(growing)).await?;
@@ -624,20 +613,13 @@ async fn a_limit_grows_only_while_parts_are_being_finished() -> TestResult {
     let client = fixture.start().await?;
     let growing = Budget {
         grows: true,
-        edits: false,
         ..budget(2)
     };
     let run = client.start("main", "going nowhere", Some(growing)).await?;
-    let stopped = loop {
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        let Response::Report(report) = client.call(Request::Inspect { run }).await? else {
-            return Err("no report".into());
-        };
-        if let Some(objective) = report.objective.filter(|o| o.stop.is_some()) {
-            break objective;
-        }
-    };
-    assert_eq!(stopped.budget.calls, Some(2));
+    let report = client.finished(run).await?;
+    assert_eq!(report.run.status, RunState::Failed, "{report:?}");
+    let objective = report.objective.ok_or("no objective")?;
+    assert_eq!(objective.budget.calls, Some(2));
     Ok(())
 }
 
@@ -651,25 +633,22 @@ async fn a_goal_that_stalls_on_its_last_step_says_it_used_its_budget() -> TestRe
         ])
     };
     let mut steps = 60;
-    let mut stops = Vec::new();
-    for _ in 0..2 {
+    for reason in ["repeated", "model call budget"] {
         let fixture = Fixture::new(Machine::with(4, 8 * GIB), stuck())?;
         let client = fixture.start().await?;
         let run = client
             .start("main", "pick a storage engine", Some(budget(steps)))
             .await?;
-        let report = client
-            .until(run, |r| {
-                r.objective.as_ref().is_some_and(|o| o.stop.is_some())
-            })
-            .await?;
-        let objective = report.objective.ok_or("no objective")?;
-        steps = objective.spent.calls;
-        stops.push(objective.stop);
+        let report = client.finished(run).await?;
+        assert!(
+            report
+                .run
+                .error
+                .as_ref()
+                .is_some_and(|e| e.contains(reason)),
+            "{report:?}"
+        );
+        steps = report.objective.ok_or("no objective")?.spent.calls;
     }
-    assert_eq!(
-        stops,
-        [Some(ObjectiveStop::Stalled), Some(ObjectiveStop::Budget)]
-    );
     Ok(())
 }

@@ -14,7 +14,7 @@ use protocol::{
     Support, Timestamp,
     state::{RunState, TaskState, WaitReason},
 };
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -55,16 +55,32 @@ const ALL_SHOWN: u8 = 0;
 pub(super) const PARTS_LEFT: u8 = 1;
 pub(super) const NOT_SHOWN: u8 = 2;
 
+fn settled(tx: &Tx<'_>, root: RunId) -> Result<i64, StorageError> {
+    Ok(requirements(tx, root)?
+        .iter()
+        .filter(|r| r.state == RequirementState::Done && !r.removed)
+        .count() as i64)
+}
+
+pub(super) fn can_grow(tx: &Tx<'_>, root: RunId, limit: Limit) -> Result<bool, StorageError> {
+    if !matches!(limit, Limit::Tokens | Limit::Calls) {
+        return Ok(false);
+    }
+    let done = settled(tx, root)?;
+    Ok(tx.query_row(
+        "SELECT grows > 0 AND grown_done < ?2 FROM objectives WHERE run_id = ?1",
+        params![root.to_string(), done],
+        |row| row.get(0),
+    )?)
+}
+
 pub(super) fn grow(tx: &Tx<'_>, root: RunId, limit: Limit) -> Result<bool, StorageError> {
     let column = match limit {
         Limit::Tokens => "tokens",
         Limit::Calls => "calls",
         _ => return Ok(false),
     };
-    let done = requirements(tx, root)?
-        .iter()
-        .filter(|r| r.state == RequirementState::Done && !r.removed)
-        .count() as i64;
+    let done = settled(tx, root)?;
     let grown = tx.execute(
         &format!(
             "UPDATE objectives SET {column} = {column} * 2, grows = grows - 1, grown_done = ?2
@@ -80,19 +96,14 @@ pub(super) fn create(
     run: RunId,
     goal: &str,
     budget: &Budget,
+    big: bool,
 ) -> Result<(), StorageError> {
     budget
         .validate()
         .map_err(|reason| StorageError::rejected(ErrorKind::InvalidInput, reason))?;
-    if budget.edits && !super::check::tested(tx, run)? {
-        return Err(StorageError::rejected(
-            ErrorKind::InvalidInput,
-            "writing without review needs a test command; set one, or keep the review",
-        ));
-    }
     tx.execute(
         "INSERT INTO objectives (run_id, goal, tokens, calls, active_ms, deadline_at, helpers,
-             created_at, review, grows, edits)
+             created_at, review, grows, listed)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             run.to_string(),
@@ -105,7 +116,7 @@ pub(super) fn create(
             tx.now().0,
             budget.review,
             if budget.grows { GROWTHS } else { 0 },
-            budget.edits
+            big || enumerated(goal)
         ],
     )?;
     Ok(())
@@ -150,11 +161,41 @@ pub(super) fn continuable(
     parse_id(session)
 }
 
-pub(super) fn asynchronous(tx: &Tx<'_>, run: RunId) -> Result<bool, StorageError> {
-    Ok(matches!(
-        budget::scope(tx, run)?,
-        budget::Scope::Objective(_)
-    ))
+pub(super) fn listed(tx: &Tx<'_>, root: RunId) -> Result<bool, StorageError> {
+    Ok(tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM objectives WHERE run_id = ?1 AND listed)",
+        [root.to_string()],
+        |row| row.get(0),
+    )?)
+}
+
+pub(super) fn job(connection: &Connection, run: RunId) -> Result<bool, StorageError> {
+    Ok(connection
+        .query_row(
+            "SELECT listed OR EXISTS (SELECT 1 FROM draft_runs x
+                 JOIN draft_files f ON f.draft_id = x.draft_id WHERE x.run_id = ?1)
+             FROM objectives WHERE run_id = ?1",
+            [run.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
+fn enumerated(request: &str) -> bool {
+    let item = |line: &&str| {
+        let line = line.trim_start();
+        let numbered = line.trim_start_matches(|c: char| c.is_ascii_digit());
+        line.starts_with("- ")
+            || line.starts_with("* ")
+            || numbered.len() < line.len()
+                && (numbered.starts_with(". ") || numbered.starts_with(") "))
+    };
+    request.lines().filter(item).count() > 1
+}
+
+pub(super) fn coordinating(tx: &Tx<'_>, run: RunId) -> Result<bool, StorageError> {
+    Ok(coordinator(tx, run)? && listed(tx, run)?)
 }
 
 pub(super) fn coordinator(tx: &Tx<'_>, run: RunId) -> Result<bool, StorageError> {
@@ -474,10 +515,10 @@ fn view(tx: &Tx<'_>, root: RunId, detailed: bool) -> Result<Option<ObjectiveView
         None => None,
     };
     let secs = |ms: i64| ms.max(0).unsigned_abs() / 1000;
-    let (grows, edits) = tx.query_row(
-        "SELECT grows > 0, edits FROM objectives WHERE run_id = ?1",
+    let grows = tx.query_row(
+        "SELECT grows > 0 FROM objectives WHERE run_id = ?1",
         [root.to_string()],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        |row| row.get(0),
     )?;
     Ok(Some(ObjectiveView {
         run: root,
@@ -493,7 +534,6 @@ fn view(tx: &Tx<'_>, root: RunId, detailed: bool) -> Result<Option<ObjectiveView
             helpers,
             review,
             grows,
-            edits,
         },
         spent: Spent {
             tokens: spent.tokens,
@@ -643,6 +683,10 @@ impl Database {
             None,
             Some(stopped),
         )
+    }
+
+    pub fn has_parts(&mut self, run: RunId) -> Result<bool, StorageError> {
+        self.write(|tx| listed(tx, budget::root_of(tx, run)?))
     }
 
     pub fn objective(&mut self, run: RunId) -> Result<Option<ObjectiveView>, StorageError> {

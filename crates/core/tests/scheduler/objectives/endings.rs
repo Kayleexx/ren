@@ -35,11 +35,7 @@ async fn an_agent_cannot_drop_a_part_of_your_goal() -> TestResult {
     let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
     let client = fixture.start().await?;
     let run = client.start("main", "find it", Some(budget(20))).await?;
-    let report = client
-        .until(run, |r| {
-            r.run.status == RunState::Waiting && r.run.waiting.is_some()
-        })
-        .await?;
+    let report = client.finished(run).await?;
     assert_ne!(report.run.status, RunState::Completed, "{report:?}");
     let objective = report.objective.ok_or("no objective")?;
     assert_eq!(objective.requirements[0].state, RequirementState::Pending);

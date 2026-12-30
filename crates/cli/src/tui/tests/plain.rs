@@ -33,54 +33,8 @@ fn claude(sign_in: SignIn) -> Result<ModelSettings, &'static str> {
     Ok(model)
 }
 
-fn budget(sent: &[Effect]) -> Option<protocol::Budget> {
-    match submitted(sent) {
-        Some(Request::Submit { objective, .. }) => *objective,
-        _ => None,
-    }
-}
-
 fn tested(app: &mut App) -> TestResult {
     app.workspace.as_mut().ok_or("no workspace")?.test = Some("cargo test".to_owned());
-    Ok(())
-}
-
-fn goal_card(app: &mut App) {
-    type_text(app, "/goal build a page");
-    press(app, KeyCode::Enter);
-}
-
-#[test]
-fn a_goal_from_the_card_stops_at_review() -> TestResult {
-    let mut app = app()?;
-    goal_card(&mut app);
-    let shown = screen(&app, 100, 30)?;
-    assert!(shown.contains("until you apply"), "{shown}");
-    assert!(!shown.contains("WRITES WITHOUT REVIEW"), "{shown}");
-    let sent = press(&mut app, KeyCode::Enter);
-    assert_eq!(budget(&sent).map(|b| b.edits), Some(false), "{sent:?}");
-    Ok(())
-}
-
-#[test]
-fn a_goal_writes_without_review_only_after_the_card_says_so() -> TestResult {
-    let mut app = app()?;
-    goal_card(&mut app);
-    alt(&mut app, 'w');
-    let shown = screen(&app, 80, 30)?;
-    assert!(shown.contains("needs a test command"), "{shown}");
-    assert!(!shown.contains("WRITES WITHOUT REVIEW"), "{shown}");
-    tested(&mut app)?;
-    press(&mut app, KeyCode::Char('w'));
-    assert!(!screen(&app, 80, 30)?.contains("WRITES WITHOUT REVIEW"));
-    alt(&mut app, 'w');
-    for width in [80, 110] {
-        let shown = screen(&app, width, 30)?;
-        assert!(shown.contains("WRITES WITHOUT REVIEW"), "{shown}");
-        assert!(shown.contains("every part"), "{shown}");
-    }
-    let sent = press(&mut app, KeyCode::Enter);
-    assert_eq!(budget(&sent).map(|b| b.edits), Some(true), "{sent:?}");
     Ok(())
 }
 
@@ -90,20 +44,11 @@ fn an_agent_set_to_edit_without_asking_says_it_writes_without_review() -> TestRe
     app.runs = vec![task(1, "main", RunState::Completed)?];
     assert!(!screen(&app, 80, 24)?.contains("without review"));
     app.agents[0].edits = Permission::Allow;
-    goal_card(&mut app);
-    let shown = screen(&app, 100, 30)?;
-    assert!(shown.contains("wait for you"), "{shown}");
-    assert!(!shown.contains("WRITES WITHOUT REVIEW"), "{shown}");
-    press(&mut app, KeyCode::Esc);
     tested(&mut app)?;
     for width in [60, 72, 80, 90, 110] {
         let shown = screen(&app, width, 24)?;
         assert!(shown.contains("writes without review"), "{shown}");
     }
-    goal_card(&mut app);
-    let shown = screen(&app, 100, 30)?;
-    assert!(shown.contains("WRITES WITHOUT REVIEW"), "{shown}");
-    assert!(!shown.contains("until you apply"), "{shown}");
     Ok(())
 }
 
@@ -277,7 +222,7 @@ fn memory_and_activity_stay_away_until_they_matter() -> TestResult {
     press(&mut app, KeyCode::Char('/'));
     let menu = screen(&app, 100, 40)?;
     assert!(
-        menu.contains("/goal") && !menu.contains("/context"),
+        !menu.contains("/goal") && !menu.contains("/context"),
         "{menu}"
     );
     app.composer.clear();
@@ -516,24 +461,6 @@ fn an_answer_cut_short_says_so_and_how_to_go_on() -> TestResult {
         "{shown}"
     );
     assert!(!shown.contains("No files changed"), "{shown}");
-    Ok(())
-}
-
-#[test]
-fn a_new_user_is_shown_that_goals_exist() -> TestResult {
-    let mut app = app()?;
-    let home = screen(&app, 100, 30)?;
-    assert!(home.contains("opens /goal"), "{home}");
-    for _ in 0..3 {
-        press(&mut app, KeyCode::Down);
-    }
-    press(&mut app, KeyCode::Enter);
-    assert_eq!(&*app.composer, "/goal ");
-
-    let mut app = self::app()?;
-    type_text(&mut app, "/");
-    let listed = screen(&app, 100, 30)?;
-    assert!(listed.contains("a bigger job: say yes once"), "{listed}");
     Ok(())
 }
 

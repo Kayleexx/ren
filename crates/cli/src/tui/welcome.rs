@@ -13,10 +13,9 @@ use ratatui::{
     text::{Line, Span},
 };
 
-pub(super) const STARTERS: [(&str, &str); 3] = [
+pub(super) const STARTERS: [(&str, &str); 2] = [
     ("help me understand this codebase", "reads files"),
     ("add tests for code that has none", "you review first"),
-    ("give it a bigger job", "opens /goal"),
 ];
 const STEPS: [&str; 2] = [
     "give a task, review the change,",

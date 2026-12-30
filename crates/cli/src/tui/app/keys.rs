@@ -82,10 +82,8 @@ impl App {
             (KeyCode::Up, Some(at)) => self.starter = at.checked_sub(1),
             (KeyCode::Enter, Some(at)) => {
                 self.starter = None;
-                match welcome::STARTERS.get(at) {
-                    Some((_, "opens /goal")) => self.composer.set("/goal ".to_owned()),
-                    Some((text, _)) => self.composer.insert(text),
-                    None => {}
+                if let Some((text, _)) = welcome::STARTERS.get(at) {
+                    self.composer.insert(text);
                 }
             }
             _ => {

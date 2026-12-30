@@ -35,7 +35,7 @@ fn noted(id: &str, item: Value) -> Value {
     step(id, "progress", json!({ "updates": [item] }))
 }
 
-fn goal(edits: bool) -> Budget {
+fn goal() -> Budget {
     Budget {
         tokens: 1_000_000,
         calls: Some(30),
@@ -44,7 +44,6 @@ fn goal(edits: bool) -> Budget {
         helpers: 1,
         review: false,
         grows: false,
-        edits,
     }
 }
 
@@ -181,99 +180,6 @@ async fn a_stopped_tasks_draft_is_partial_and_needs_a_second_yes() -> TestResult
 }
 
 #[tokio::test]
-async fn writing_without_review_needs_a_test_command() -> TestResult {
-    let project = Project::new(vec![said("done")], None).await?;
-    let refused = project
-        .client
-        .start("main", "shout", Some(goal(true)))
-        .await;
-    let why = refused.err().map(|error| error.to_string());
-    assert!(
-        why.as_deref()
-            .is_some_and(|why| why.contains("test command")),
-        "{why:?}"
-    );
-    project
-        .client
-        .start("main", "shout", Some(goal(false)))
-        .await?;
-    Ok(())
-}
-
-fn item(state: &str) -> Value {
-    json!({ "id": "r1", "text": "shout the first line", "state": state,
-        "evidence": ["none"], "note": "did it" })
-}
-
-fn shouting(extra: Vec<Value>) -> Vec<Value> {
-    let mut steps = vec![
-        read("r1"),
-        edit("e1", "one", "ONE"),
-        noted("p1", item("done")),
-    ];
-    steps.extend(extra);
-    steps.push(late("done", 1500));
-    steps
-}
-
-#[tokio::test]
-async fn a_goal_writes_itself_only_when_every_item_is_checked() -> TestResult {
-    if !boxed() {
-        return Ok(());
-    }
-    let test = "grep -q ONE app.txt";
-    for tied in [false, true] {
-        let project = Project::new(shouting(Vec::new()), Some(test)).await?;
-        let run = project
-            .client
-            .start("main", "shout", Some(goal(true)))
-            .await?;
-        project
-            .client
-            .until(run, |r| {
-                r.steps
-                    .iter()
-                    .any(|s| s.label.starts_with("progress") && s.status == "succeeded")
-            })
-            .await?;
-        if tied {
-            project
-                .client
-                .objective(
-                    run,
-                    ObjectiveAction::Tie {
-                        id: "r1".to_owned(),
-                    },
-                )
-                .await?;
-        }
-        let report = project.client.finished(run).await?;
-        assert!(passed(report.run.check.as_deref()), "{report:?}");
-        let (state, now) = match tied {
-            true => (DraftState::Applied, APP.replace("one", "ONE")),
-            false => (DraftState::Open, APP.to_owned()),
-        };
-        assert_eq!(report.run.draft, Some(state), "tied {tied}: {report:?}");
-        assert_eq!(project.text()?, now, "tied {tied}");
-    }
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_goal_whose_test_command_was_removed_waits_for_you() -> TestResult {
-    let project = Project::new(shouting(Vec::new()), Some("true")).await?;
-    let run = project
-        .client
-        .start("main", "shout", Some(goal(true)))
-        .await?;
-    project.check(None).await?;
-    let report = project.client.finished(run).await?;
-    assert_eq!(report.run.draft, Some(DraftState::Open), "{report:?}");
-    assert_eq!(project.text()?, APP);
-    Ok(())
-}
-
-#[tokio::test]
 async fn a_model_cannot_drop_reword_or_weaken_an_item() -> TestResult {
     let checked = json!({ "id": "r1", "text": "shout the first line", "state": "pending",
         "check": { "path": "app.txt", "contains": "ONE" } });
@@ -292,10 +198,7 @@ async fn a_model_cannot_drop_reword_or_weaken_an_item() -> TestResult {
         said("still done"),
     ];
     let project = Project::new(steps, None).await?;
-    let run = project
-        .client
-        .start("main", "shout", Some(goal(false)))
-        .await?;
+    let run = project.client.start("main", "shout", Some(goal())).await?;
     let report = project
         .client
         .until(run, |r| {

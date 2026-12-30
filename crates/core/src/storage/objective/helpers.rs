@@ -54,7 +54,7 @@ pub(in crate::storage) fn taken(
     parent: RunId,
     wanted: &[String],
 ) -> Result<Option<String>, StorageError> {
-    if wanted.is_empty() || !super::coordinator(tx, parent)? {
+    if wanted.is_empty() || !super::coordinating(tx, parent)? {
         return Ok(None);
     }
     let known = requirements(tx, parent)?;
@@ -340,7 +340,7 @@ impl Database {
     ) -> Result<Option<(RunId, Vec<crate::storage::Observed>)>, StorageError> {
         self.write(|tx| {
             owned(tx, execution)?;
-            if !coordinator(tx, execution.run)? {
+            if !super::coordinating(tx, execution.run)? {
                 return Ok(None);
             }
             match reusable(tx, execution.run, agent, task)? {

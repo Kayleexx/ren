@@ -524,9 +524,7 @@ impl Database {
             let session = execution.session.to_string();
             freshness::age_reports(tx, &session)?;
             let coordinating = objective::coordinator(tx, execution.run)?;
-            if objective::asynchronous(tx, execution.run)? {
-                objective::deliver(tx, execution)?;
-            }
+            objective::deliver(tx, execution)?;
             let mut snapshot = match gather(tx, execution, history_bytes)? {
                 None => {
                     if budget::stopped(tx, execution.run)?.is_some() {
@@ -537,7 +535,7 @@ impl Database {
                 Some(Gathered::Repaired) => return Ok(Begin::Repaired),
                 Some(Gathered::Ready(snapshot)) => *snapshot,
             };
-            if coordinating {
+            if coordinating && objective::listed(tx, execution.run)? {
                 (snapshot.objective, snapshot.cited) = objective::status(tx, execution.run)?;
             }
             let mut used = seen(&snapshot);
@@ -548,14 +546,7 @@ impl Database {
             let input: usize = blocks.iter().map(|block| block.tokens).sum();
             let reserve = input as u64 + u64::from(execution.config.model.token_limits().1);
             if let Some(limit) = budget::check(tx, execution.run, reserve)? {
-                return match budget::scope(tx, execution.run)? {
-                    budget::Scope::Objective(root) => {
-                        budget::stop(tx, root, limit.stop())?;
-                        park(tx, execution, WaitReason::Input)?;
-                        Ok(Begin::Ended)
-                    }
-                    budget::Scope::Tree(_) => Ok(Begin::Stopped(limit.reason())),
-                };
+                return Ok(Begin::Stopped(limit.reason()));
             }
             if coordinating {
                 let revision = objective::revision(tx, execution.run)?;

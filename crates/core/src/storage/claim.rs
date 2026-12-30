@@ -68,7 +68,7 @@ impl Database {
              JOIN tasks t ON t.run_id = r.id
              WHERE r.status = 'running' AND t.status = 'ready' AND t.lease_until IS NULL
                AND s.delegated = 0
-               AND NOT EXISTS (SELECT 1 FROM objectives o WHERE o.run_id = r.id)",
+               AND NOT EXISTS (SELECT 1 FROM objectives o WHERE o.run_id = r.id AND o.listed)",
         )?;
         let ids = statement
             .query_map([], |row| row.get::<_, String>(0))?
@@ -87,7 +87,7 @@ impl Database {
                      NOT (r.hurried OR EXISTS
                          (SELECT 1 FROM runs p WHERE p.id = r.parent_run AND p.hurried)),
                      t.status = 'ready' AND t.lease_until IS 0
-                         AND EXISTS (SELECT 1 FROM objectives o WHERE o.run_id = r.id),
+                         AND EXISTS (SELECT 1 FROM objectives o WHERE o.run_id = r.id AND o.listed),
                      r.status = 'running' DESC, s.delegated DESC, r.rowid LIMIT 1",
                 params![agent.to_string(), self.clock.now().0],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),

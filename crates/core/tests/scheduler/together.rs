@@ -437,13 +437,15 @@ async fn an_agent_that_may_not_run_or_download_cannot_get_it_done_by_a_helper() 
 
 fn costly(page: usize) -> serde_json::Value {
     json!({ "response": { "finish_reason": "tool_calls",
-        "usage": { "input_tokens": 60_000, "output_tokens": 100 },
+        "usage": { "input_tokens": 59_000, "output_tokens": 100 },
         "tool_calls": [{ "id": format!("p{page}"), "name": "read_file",
             "arguments": { "path": format!("f{page}.txt") } }] } })
 }
 
+const PAGES: usize = 32;
+
 fn reading(first: &str, mut rules: Vec<serde_json::Value>) -> serde_json::Value {
-    for page in (0..12).rev() {
+    for page in (0..PAGES).rev() {
         rules.push(json!({ "role": "tool", "contains": format!("page {page}."),
             "reply": costly(page + 1) }));
     }
@@ -455,7 +457,7 @@ fn reading(first: &str, mut rules: Vec<serde_json::Value>) -> serde_json::Value 
 
 async fn pages(script: serde_json::Value) -> TestResult<(Fixture, Client)> {
     let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
-    for page in 0..=12 {
+    for page in 0..=PAGES {
         std::fs::write(
             fixture.temp.path().join(format!("work/f{page}.txt")),
             format!("page {page}."),

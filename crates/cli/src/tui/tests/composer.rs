@@ -315,19 +315,6 @@ fn a_report_offers_to_talk_to_the_helper_or_have_it_summed_up() -> TestResult {
 }
 
 #[test]
-fn leaving_the_goal_card_gives_the_text_back() -> Result<(), Box<dyn std::error::Error>> {
-    let mut app = app()?;
-    type_text(&mut app, "/goal find the codeword");
-    press(&mut app, KeyCode::Enter);
-    assert!(matches!(app.overlay, Some(Overlay::Goal { .. })));
-    press(&mut app, KeyCode::Esc);
-    assert_eq!(app.composer.to_string(), "/goal find the codeword");
-    let shown = screen(&app, 110, 34)?;
-    assert!(shown.contains("find the codeword"), "{shown}");
-    Ok(())
-}
-
-#[test]
 fn ctrl_u_and_ctrl_w_erase_in_every_single_line_field() -> Result<(), Box<dyn std::error::Error>> {
     let mut app = app()?;
     app.overlay = Some(Overlay::YourName("Ada King Lovelace".to_owned()));
@@ -425,7 +412,6 @@ fn slash_now_alone_moves_the_waiting_message_ahead() -> TestResult {
     let mut app = app()?;
     let run = RunId::new(Uuid::from_u128(4));
     app.runs = vec![protocol::RunView {
-        goal: false,
         left_out: Vec::new(),
         unshown: false,
         cut: false,
@@ -500,13 +486,6 @@ fn a_busy_model_offers_to_wait_switch_or_stop() -> TestResult {
         "{effects:?}"
     );
 
-    app.runs[0].goal = true;
-    press(&mut app, KeyCode::Right);
-    press(&mut app, KeyCode::Right);
-    press(&mut app, KeyCode::Enter);
-    press(&mut app, KeyCode::Esc);
-    let shown = screen(&app, 110, 30)?;
-    assert!(shown.contains("/goal what port is it"), "{shown}");
     Ok(())
 }
 
@@ -541,18 +520,17 @@ fn a_busy_card_leaves_undo_within_reach_of_the_arrows() -> TestResult {
 #[test]
 fn a_command_ren_fills_in_stays_a_command() -> TestResult {
     let mut app = app()?;
-    type_text(&mut app, "/goal");
+    type_text(&mut app, "/now");
     press(&mut app, KeyCode::Enter);
     type_text(&mut app, "find the codeword");
     let effects = press(&mut app, KeyCode::Enter);
     assert!(
-        effects.is_empty(),
-        "nothing is sent to the model: {effects:?}"
+        matches!(
+            submitted(&effects),
+            Some(Request::Submit { text, now: true, .. }) if text.as_str() == "find the codeword"
+        ),
+        "{effects:?}"
     );
-    assert!(matches!(app.overlay, Some(Overlay::Goal { .. })));
-    press(&mut app, KeyCode::Esc);
-    assert!(press(&mut app, KeyCode::Enter).is_empty());
-    assert!(matches!(app.overlay, Some(Overlay::Goal { .. })));
     Ok(())
 }
 
@@ -567,8 +545,7 @@ fn a_saved_command_draft_is_still_a_command_after_reopening()
     after.restore(serde_json::from_str(&saved)?);
     assert_eq!(after.composer.to_string(), "/goal find the codeword");
     let sent = press(&mut after, KeyCode::Enter);
-    assert!(sent.is_empty(), "{sent:?}");
-    assert!(matches!(after.overlay, Some(Overlay::Goal { .. })));
+    assert!(sends(&sent, "find the codeword"), "{sent:?}");
     Ok(())
 }
 
@@ -595,4 +572,8 @@ fn a_failed_edit_says_which_file_and_why_and_a_group_names_its_files() -> TestRe
         assert!(shown.contains(text), "{text}: {shown}");
     }
     Ok(())
+}
+
+fn sends(effects: &[Effect], wanted: &str) -> bool {
+    matches!(submitted(effects), Some(Request::Submit { text, .. }) if text.as_str() == wanted)
 }

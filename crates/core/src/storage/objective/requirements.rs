@@ -714,6 +714,12 @@ impl Database {
             for line in &mut lines {
                 *line = line.replace(char::is_control, " ");
             }
+            if !done.is_empty() {
+                tx.execute(
+                    "UPDATE objectives SET listed = 1 WHERE run_id = ?1",
+                    [root.to_string()],
+                )?;
+            }
             let (succeeded, text) = (!done.is_empty(), lines.join("\n"));
             let session = execution.session.to_string();
             crate::storage::finish::answer_call(

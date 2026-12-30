@@ -12,12 +12,7 @@ impl App {
                 View::Memory => !self.memory.busy(),
             },
             Some(Overlay::Task(page)) => !page.confirming,
-            Some(
-                Overlay::Status(..)
-                | Overlay::Permissions(_)
-                | Overlay::Question(..)
-                | Overlay::Goal { .. },
-            ) => true,
+            Some(Overlay::Status(..) | Overlay::Permissions(_) | Overlay::Question(..)) => true,
             Some(Overlay::Plan(plan)) => !Plan::typing(plan),
             Some(Overlay::Setup(setup)) => setup.listing(),
             Some(_) => false,

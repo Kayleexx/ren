@@ -602,7 +602,7 @@ pub(super) fn assess(tx: &Tx<'_>, run: RunId) -> Result<Verdict, StorageError> {
                     .filter(|change| change.directive.is_some())
                     .map(|change| change.memory.clone()),
             );
-            let holds = if super::objective::coordinator(tx, run)? {
+            let holds = if super::objective::coordinating(tx, run)? {
                 entered(tx, run, &ignore)?
                     .map(|(new, _)| noted = new)
                     .is_some()
@@ -665,7 +665,7 @@ pub(super) fn rewind(
         tx.query_row("SELECT generation FROM runs WHERE id = ?1", [&id], |row| {
             row.get(0)
         })?;
-    let coordinator = super::objective::coordinator(tx, run)?;
+    let coordinator = super::objective::coordinating(tx, run)?;
     if coordinator
         && tx.repair() == Repair::Selective
         && let Boundary::Operations(operations) = &redo.boundary
@@ -714,18 +714,6 @@ pub(super) fn rewind(
         None
     };
     if let Some(refusal) = refusal {
-        if coordinator && !acted {
-            super::budget::stop(tx, run, "stalled")?;
-            tx.execute(
-                "UPDATE objectives SET stop_detail = ?2 WHERE run_id = ?1 AND stop = 'stalled'",
-                [&id, &refusal],
-            )?;
-            tx.execute(
-                "UPDATE runs SET generation = generation + 1 WHERE id = ?1",
-                [&id],
-            )?;
-            return Ok(false);
-        }
         demote_discarded(tx, run, false)?;
         finish(tx, run, RunState::Failed, None, Some(&refusal))?;
         return Ok(false);

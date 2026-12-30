@@ -2,7 +2,7 @@ use super::{
     Database, Draft, DraftStep, Open, StorageError, draft, edits, parse_id, policy::permission_of,
 };
 use crate::tool::{CHANGED, Tool};
-use protocol::{CheckResult, ErrorKind, OperationId, Permission, RunId, Support, state::RunState};
+use protocol::{ErrorKind, OperationId, Permission, RunId, state::RunState};
 use rusqlite::params;
 
 #[derive(Clone, Copy, Debug)]
@@ -127,41 +127,19 @@ impl Database {
             params![run.to_string(), CHANGED],
             |row| row.get(0),
         )?;
-        let (agent, goal, continued): (String, Option<bool>, bool) = self.connection.query_row(
-            "SELECT s.agent_id, (SELECT edits FROM objectives WHERE run_id = r.id),
-                 r.continues IS NOT NULL
+        let (agent, continued): (String, bool) = self.connection.query_row(
+            "SELECT s.agent_id, r.continues IS NOT NULL
              FROM runs r JOIN sessions s ON s.id = r.session_id WHERE r.id = ?1",
             [run.to_string()],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
         let permission = permission_of(&self.connection, &agent, Tool::EditFiles.name())?;
-        let allowed = (bypass && !continued)
-            || (!yours && (permission == Permission::Allow || goal == Some(true)));
-        if permission == Permission::Deny || !allowed {
-            return Ok(false);
-        }
-        let check = self.run(run)?.check.map(|check| check.result);
-        if goal.is_none() {
-            return Ok(true);
-        }
-        if bypass {
-            return Ok(check.is_none_or(|result| result == CheckResult::Passed)
-                && self.write(|tx| super::objective::unmet(tx, run))?
-                    != super::objective::PARTS_LEFT);
-        }
-        if check != Some(CheckResult::Passed) {
-            return Ok(false);
-        }
-        let Some(view) = self.objective(run)? else {
-            return Ok(false);
-        };
-        let mut items = view.requirements.iter().filter(|item| !item.removed);
-        let first = items.next();
-        Ok(first
-            .into_iter()
-            .chain(items)
-            .all(|item| item.support == Some(Support::Checked))
-            && first.is_some())
+        let allowed = (bypass && !continued) || (!yours && permission == Permission::Allow);
+        let left = self.write(|tx| {
+            Ok(super::objective::coordinating(tx, run)?
+                && super::objective::unmet(tx, run)? == super::objective::PARTS_LEFT)
+        })?;
+        Ok(permission != Permission::Deny && allowed && !left)
     }
 
     pub(crate) fn unfinished_drafts(&self) -> Result<Vec<(Draft, Permit)>, StorageError> {

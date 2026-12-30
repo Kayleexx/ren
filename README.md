@@ -59,19 +59,19 @@ Letters you type are always text. Shortcuts use `alt`, and the bottom of each sc
 - `ctrl+c` stops the task. `ctrl+d` closes the screen; the work keeps running.
 - `/chats` starts a new conversation or brings back an old one.
 
-### Give it a big job
+### Big jobs
 
-Type `/goal` and what you want. A card shows the budget; pick a size and press `enter`. The task page shows what must be true, who is helping and how much is used. There you can pause (`alt+p`), double the budget (`alt+r`), change the goal (`alt+e`) or stop it (`alt+s`). A goal's changes wait for your review, unless you press `alt+w` on the card to have them written when it finishes.
+Just type what you want. A question gets an answer; anything bigger is a job, and every job follows the same rules:
 
-Each item on the list says how far it can be trusted: **Checked** (you pressed `t`, "my test checks this part", and every test command passed), **Has a source** (Ren found what the agent cited) or **Model says so**. The agent can add items but cannot drop or reword one; you can.
+- It is saved as it goes. Close the window or restart, and it carries on.
+- A busy or unreachable model never ends it. It says **waiting for the model** and resumes by itself. `ctrl+c` still stops it.
+- It ends in one review. If it runs out of time or budget, or gets stuck, it says why, keeps the work for you to review, and **continue** picks it up.
 
-**A goal started from that card writes its changes by itself** only when a test command is set, it passes, and every item is **Checked**. Otherwise it waits for you, as do deletes, moves, risky files such as settings and scripts, and more than 20 files. A goal started with `ren run --goal` leaves its changes for you to apply.
-
-It stops and asks you when it is done, out of budget or time, waiting for permission, or stuck. A budget counts tokens read and written, not money.
+For a job with several parts, the task page lists each one, who is helping and how much is used. Each item says how far it can be trusted: **Checked** (you pressed `t`, "my test checks this part", and every test command passed), **Has a source** (Ren found what the agent cited) or **Model says so**. The agent can add items but cannot drop or reword one; you can. A job with parts left waits for your review.
 
 ### Review changes
 
-Unless you allow it (below, or `alt+w` on a goal card), a task does not write into your files: it works on a draft, and your editor sees nothing until you apply. Choose **Review changes** under the answer, or press `ctrl+a`:
+Unless you allow it (below), a task does not write into your files: it works on a draft, and your editor sees nothing until you apply. Choose **Review changes** under the answer, or press `ctrl+a`:
 
 - **Apply** writes the changes. **Undo its changes**, under the answer, takes them back. If you have edited a file since, Ren shows you the change and then takes out only its own lines, keeping yours. Where you both changed the same lines, it leaves the file as it is. You can also open the task with `ctrl+l` and press `alt+z`.
 - **Look** shows each file's change (`←` `→`); `o` shows the test output.
@@ -122,7 +122,7 @@ Commands need bubblewrap 0.11 or newer. Tests also work on older versions, on a 
 
 ### Keep an answer honest
 
-Under a finished answer that read a file, choose **Tell me if this changes**. Finished goals are kept by themselves, once their changes are in your files. Ren watches what the answer read and says:
+Under a finished answer that read a file, choose **Tell me if this changes**. Finished jobs with parts are kept by themselves. Ren watches what the answer read and says:
 
 - **quotes unchanged**: the lines it quoted are still there. This does not prove the answer right.
 - **no longer true**: a quoted line is gone.

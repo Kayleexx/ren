@@ -19,7 +19,6 @@ pub(super) fn budget() -> Budget {
         helpers: 2,
         review: false,
         grows: false,
-        edits: false,
     }
 }
 
@@ -59,7 +58,7 @@ async fn failures_between_useful_steps_do_not_add_up_to_a_stop() -> TestResult {
 }
 
 #[tokio::test]
-async fn a_stalled_objective_gets_room_again_when_the_user_resumes_it() -> TestResult {
+async fn a_stalled_job_ends_with_the_reason_and_continuing_picks_it_up() -> TestResult {
     let script = json!([
         { "seen": "cobalt", "reply": reply("cobalt") },
         { "reply": calls("read_file", json!({ "path": "note.txt" })) }
@@ -67,14 +66,10 @@ async fn a_stalled_objective_gets_room_again_when_the_user_resumes_it() -> TestR
     let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
     let client = fixture.start().await?;
     let run = client.start("main", "find it", Some(budget())).await?;
-    let report = client.until(run, stopped).await?;
-    assert_eq!(
-        report.objective.and_then(|o| o.stop),
-        Some(ObjectiveStop::Stalled)
-    );
+    let report = client.finished(run).await?;
+    assert_eq!(report.run.status, RunState::Failed, "{report:?}");
     std::fs::write(fixture.temp.path().join("work/note.txt"), "cobalt")?;
-    client.objective(run, ObjectiveAction::Resume).await?;
-    let report = client.until(run, stopped).await?;
+    let report = client.finished(client.carried_on(run).await?).await?;
     assert_eq!(
         report.run.result.as_deref(),
         Some("cobalt"),
@@ -581,5 +576,21 @@ async fn odd_usage_and_repeated_call_ids_cost_neither_the_answer_nor_the_budget(
         report.spent.unreported_calls, 2,
         "an impossible figure is not believed"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_question_is_answered_with_no_list_to_read() -> TestResult {
+    let fixture = Fixture::new(
+        Machine::with(4, 8 * GIB),
+        json!([{ "reply": reply("8080") }]),
+    )?;
+    let client = fixture.start().await?;
+    let run = client.submit("main", "what port is it").await?;
+    let report = client.finished(run).await?;
+    assert_eq!(report.run.result.as_deref(), Some("8080"), "{report:?}");
+    assert!(report.objective.is_none(), "{report:?}");
+    assert!(!report.run.unmet && !report.run.unshown, "{report:?}");
+    assert_eq!(report.run.kept, None);
     Ok(())
 }

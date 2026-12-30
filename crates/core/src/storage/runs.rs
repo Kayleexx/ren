@@ -90,7 +90,6 @@ pub(super) const SELECT_RUN: &str =
         d.hash IS NOT NULL AND d.hash IS NOT (SELECT json_extract(c.ran_json, '$.draft')
             FROM task_checks c WHERE c.run_id = r.id AND c.view_json IS NOT NULL
             ORDER BY c.place DESC LIMIT 1),
-        EXISTS (SELECT 1 FROM objectives g WHERE g.run_id = r.id),
         CASE WHEN d.state = 'applied'
             THEN (SELECT json_group_array(path) FROM (SELECT f.path FROM draft_files f
                 WHERE f.draft_id = d.id AND (f.step IS NULL OR f.step = 'left')
@@ -99,6 +98,16 @@ pub(super) const SELECT_RUN: &str =
     FROM runs r CROSS JOIN sessions s ON s.id = r.session_id
     CROSS JOIN agents a ON a.id = s.agent_id
     LEFT JOIN draft_runs x ON x.run_id = r.id LEFT JOIN drafts d ON d.id = x.draft_id";
+
+fn usual(tx: &Tx<'_>, run: RunId) -> Result<protocol::Budget, StorageError> {
+    let config: String = tx.query_row(
+        "SELECT config_json FROM runs WHERE id = ?1",
+        [run.to_string()],
+        |row| row.get(0),
+    )?;
+    let config: super::RunConfig = serde_json::from_str(&config)?;
+    Ok(protocol::Preset::Standard.budget(&config.model))
+}
 
 pub(super) fn submit_in(
     tx: &Tx<'_>,
@@ -163,9 +172,6 @@ pub(super) fn submit_in(
             continues.map(|stopped| stopped.to_string())
         ],
     )?;
-    if let Some(budget) = objective {
-        super::objective::create(tx, run, text.as_str(), budget)?;
-    }
     tx.execute(
         "INSERT INTO tasks (id, run_id, status, created_at) VALUES (?1, ?2, 'ready', ?3)",
         params![
@@ -186,6 +192,11 @@ pub(super) fn submit_in(
     )?;
     // Pinned now: switching models later must not redirect work already sent.
     pin_config(tx, run)?;
+    let budget = match objective {
+        Some(budget) => *budget,
+        None => usual(tx, run)?,
+    };
+    super::objective::create(tx, run, text.as_str(), &budget, objective.is_some())?;
     tx.event(EventKind::RunQueued { run })?;
     Ok((run, agent.id))
 }
@@ -581,7 +592,6 @@ struct RawRun {
     draft: Option<String>,
     cut: bool,
     stale: bool,
-    goal: bool,
     left_out: String,
 }
 
@@ -620,15 +630,13 @@ fn raw_run(row: &Row<'_>) -> rusqlite::Result<RawRun> {
         draft: row.get(19)?,
         cut: row.get(20)?,
         stale: row.get(21)?,
-        goal: row.get(22)?,
-        left_out: row.get(23)?,
+        left_out: row.get(22)?,
     })
 }
 
 impl RawRun {
     fn view(self) -> Result<RunView, StorageError> {
         Ok(RunView {
-            goal: self.goal,
             left_out: serde_json::from_str(&self.left_out)?,
             repaired: self.repaired,
             outdated: self.outdated,

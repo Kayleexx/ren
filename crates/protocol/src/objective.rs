@@ -12,8 +12,6 @@ pub struct Budget {
     pub review: bool,
     #[serde(default)]
     pub grows: bool,
-    #[serde(default)]
-    pub edits: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,7 +48,6 @@ impl Preset {
             helpers: if model.is_local() { 2 } else { 4 },
             review: false,
             grows: model.is_local(),
-            edits: false,
         }
     }
 }
@@ -313,7 +310,7 @@ impl ObjectiveView {
 
     pub fn shortfall(&self) -> Option<String> {
         if self.requirements.is_empty() {
-            return Some("answered, but no requirements were recorded to check it against".into());
+            return None;
         }
         let kept = || self.requirements.iter().filter(|r| !r.removed);
         let count =

@@ -174,43 +174,22 @@ fn an_unclear_change_after_a_crash_is_left_for_the_user_to_say() -> Outcome {
 }
 
 #[test]
-fn a_goal_approved_with_its_edits_waits_for_a_pass_and_checked_items() -> Outcome {
+fn only_the_users_setting_lets_a_job_write_without_review() -> Outcome {
     let (_temp, _lock, mut db, workspace) = configured()?;
-    let approve = |db: &mut Database,
-                   edits: bool,
-                   id: u128|
-     -> Result<Execution, Box<dyn std::error::Error>> {
-        let model = protocol::ModelSettings::Mock {
-            script: "/s".into(),
-        };
-        let budget = protocol::Budget {
-            edits,
-            ..protocol::Preset::Quick.budget(&model)
-        };
-        let goal = Some(budget);
-        let (run, _) = db.submit_with(
-            workspace,
-            &AgentName::main(),
-            &task("go")?,
-            request(id),
-            goal.as_ref(),
-            None,
-        )?;
-        Ok(db.claim(run)?.ok_or("not claimed")?)
+    let model = protocol::ModelSettings::Mock {
+        script: "/s".into(),
     };
-    let refused = approve(&mut db, true, 3)
-        .err()
-        .map(|error| error.to_string());
-    assert!(refused.is_some_and(|why| why.contains("test command")));
-    db.set_test_command(workspace, Some("true"))?;
-    let covered = approve(&mut db, true, 1)?;
-    assert!(
-        !db.applies_itself(covered.run, false)?,
-        "nothing is shown yet"
-    );
-    db.cancel(covered.run)?;
-    let waits = approve(&mut db, false, 2)?;
-    assert!(!db.applies_itself(waits.run, false)?);
+    let budget = protocol::Preset::Quick.budget(&model);
+    for (id, goal) in [(1, None), (2, Some(&budget))] {
+        let main = AgentName::main();
+        db.set_permission(workspace, &main, "edit_files", Permission::Ask)?;
+        let (run, _) = db.submit_with(workspace, &main, &task("go")?, request(id), goal, None)?;
+        db.claim(run)?.ok_or("not claimed")?;
+        assert!(!db.applies_itself(run, false)?);
+        auto(&mut db, workspace)?;
+        assert!(db.applies_itself(run, false)?);
+        db.cancel(run)?;
+    }
     Ok(())
 }
 

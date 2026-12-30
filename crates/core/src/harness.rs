@@ -157,11 +157,6 @@ impl Harness<'_> {
                 Generated::Response(invocation, response) => (invocation, response),
                 Generated::Repaired => continue,
                 Generated::Ended => return Ok(()),
-                Generated::Unavailable(reason) => {
-                    return self
-                        .exhaust(execution, Limit::Unavailable, Some(reason))
-                        .await;
-                }
             };
             let origin = execution.config.model.identity();
             for call in &mut response.tool_calls {

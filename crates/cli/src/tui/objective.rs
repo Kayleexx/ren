@@ -1,12 +1,11 @@
 use super::{
-    app::{App, unfinished},
+    app::unfinished,
     overlay::Rows,
     theme::{Theme, window, wrap},
 };
 use protocol::{ObjectiveView, RequirementState, RunView, Support, state::RunState};
 use ratatui::{
     crossterm::event::KeyCode,
-    style::Style,
     text::{Line, Span},
 };
 
@@ -39,7 +38,6 @@ pub(super) fn steer(
                     helpers: b.helpers,
                     review: b.review,
                     grows: b.grows,
-                    edits: b.edits,
                 },
             })
         }
@@ -346,12 +344,6 @@ pub(super) fn lines(
         lines.push(Line::from(vec![label, Span::styled(line, state.1)]));
         label = Span::raw(" ".repeat(head.len()));
     }
-    if objective.budget.edits && unfinished(run.status) {
-        let writes = "writes without review: changes go into your files when it finishes";
-        for line in wrap(writes, width.saturating_sub(2)) {
-            lines.push(Line::styled(format!("  {line}"), theme.error));
-        }
-    }
     if let Some(detail) = &objective.stop_detail {
         for line in wrap(detail, width.saturating_sub(2)) {
             lines.push(Line::styled(format!("  {line}"), theme.muted));
@@ -471,165 +463,10 @@ pub(super) fn lines(
     lines
 }
 
-fn changes_files(app: &App, direct: bool) -> (String, bool) {
-    let name = &app.selected;
-    let agent = app.agents.iter().find(|a| a.name == *name);
-    let edits = agent.map(|agent| agent.edits);
-    if edits == Some(protocol::Permission::Deny) {
-        let off = format!("@{name} may not change files: you turned that off in permissions.");
-        return (off, false);
-    }
-    let why = if app.bypassing() || app.bypassed_elsewhere() {
-        "BYPASS is on".to_owned()
-    } else if edits == Some(protocol::Permission::Allow) {
-        format!("@{name} is set to edit without asking")
-    } else if direct {
-        "you chose this".to_owned()
-    } else {
-        let wait = "Nothing is written to your files until you apply it. You review the \
-                    changes when the goal finishes.";
-        return (wait.to_owned(), false);
-    };
-    let bypass = app.bypassing() || app.bypassed_elsewhere();
-    let tested = app.workspace.as_ref().is_some_and(|w| w.test.is_some());
-    if !bypass && !tested {
-        let wait =
-            format!("No test command is set, so a goal's changes wait for you, although {why}.");
-        return (wait, false);
-    }
-    let when = if bypass {
-        "when this finishes. Nothing waits for you."
-    } else {
-        "when this finishes only if your test passes and checks every part. Otherwise, and \
-         for deletes and risky files, they wait for you."
-    };
-    let warning = format!(
-        "WRITES WITHOUT REVIEW ({why}): @{name}'s changes go into your files {when} You can \
-         undo it afterwards."
-    );
-    (warning, true)
-}
-
-pub(super) fn card(
-    app: &App,
-    rows: &Rows<'_>,
-    goal: &str,
-    chosen: usize,
-    review: bool,
-    direct: bool,
-    room: usize,
-) -> Vec<Line<'static>> {
-    let mut lines = rows.prose(goal, Style::new());
-    lines.push(Line::default());
-    let (writes, warns) = changes_files(app, direct);
-    let tone = match warns {
-        true => rows.theme.error,
-        false => rows.theme.attention,
-    };
-    lines.extend(rows.prose(&writes, tone));
-    let tested = app.workspace.as_ref().is_some_and(|w| w.test.is_some());
-    lines.push(rows.muted(match direct {
-        true => "alt+w  wait for my review instead",
-        false if tested => "alt+w  write without review when your test checks every part",
-        false => "writing without review needs a test command (/settings)",
-    }));
-    lines.push(Line::default());
-    let Some(model) = app.model() else {
-        return lines;
-    };
-    let mut choices = Vec::new();
-    for (index, preset) in protocol::Preset::ALL.iter().enumerate() {
-        let label = format!(" {} ", preset.label());
-        let style = if index == chosen {
-            rows.theme.selected
-        } else {
-            rows.theme.muted
-        };
-        choices.push(Span::styled(label, style));
-        choices.push(Span::raw("  "));
-    }
-    lines.push(Line::from(choices));
-    lines.push(Line::default());
-    let budget = protocol::Preset::ALL[chosen].budget(model);
-    let calls = budget
-        .calls
-        .map_or("no limit".to_owned(), |c| c.to_string());
-    for line in [
-        format!("up to {calls} steps"),
-        format!(
-            "reads and writes up to about {}",
-            super::kit::tokens(budget.tokens)
-        ),
-        if budget.grows {
-            "up to 4 times more while it keeps finishing parts".to_owned()
-        } else {
-            "stops and asks you when it reaches a limit".to_owned()
-        },
-        format!("up to {} of working time", minutes(budget.active_secs)),
-        format!("{} helpers at once", budget.helpers),
-        if review {
-            "another agent checks the result before it finishes".to_owned()
-        } else {
-            "no extra check by another agent".to_owned()
-        },
-    ] {
-        lines.push(rows.row(false, &line));
-    }
-    lines.push(Line::default());
-    let cost = match app.price() {
-        _ if model.is_local() => "Runs on this computer.".to_owned(),
-        protocol::Price::Paid { input, output } => format!(
-            "Costs at most about ${:.2}, an estimate from the prices your provider lists.",
-            budget.tokens as f64 * input.max(output) as f64 / 1e12
-        ),
-        _ => String::new(),
-    };
-    let explained = lines.len();
-    lines.extend(rows.prose(
-        &format!(
-            "@{} plans the work, asks helpers when it helps, and keeps going until it is done, \
-             reaches a limit or needs you. Pause or stop it any time from the task page. {cost}",
-            app.selected
-        ),
-        rows.theme.muted,
-    ));
-    let explained = explained..lines.len();
-    for agent in &app.agents {
-        if let Some(own) = &agent.model
-            && agent.name != app.selected
-            && (own.takes_outside_work || own.settings.place() == model.place())
-        {
-            let line = format!(
-                "@{} may help, using {}",
-                agent.name,
-                own.settings.describe()
-            );
-            lines.extend(rows.prose(&line, rows.theme.muted));
-        }
-    }
-    lines.push(Line::default());
-    lines.push(rows.muted("enter start    left/right size    tab extra check    esc back"));
-    if lines.len() > room {
-        lines.drain(explained);
-        lines.retain(|line| line.width() > 0);
-        let hint = lines.pop();
-        lines.truncate(room.saturating_sub(1));
-        lines.extend(hint);
-    }
-    lines
-}
-
 pub(crate) fn grouped(n: u64) -> String {
     match n {
         n if n >= 1_000_000 => format!("{:.1}M", n as f64 / 1e6),
         n if n >= 1_000 => format!("{}k", n / 1_000),
         n => n.to_string(),
-    }
-}
-
-fn minutes(secs: u64) -> String {
-    match secs / 60 {
-        m if m >= 60 && m % 60 == 0 => format!("{} hours", m / 60),
-        m => format!("{m} minutes"),
     }
 }

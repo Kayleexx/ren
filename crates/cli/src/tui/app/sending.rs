@@ -30,14 +30,12 @@ impl App {
                 ));
                 vec![]
             }
-            Intent::Send(text) => self.send(self.selected.clone(), None, text, None),
-            Intent::SendTo(agent, text) => self.send(agent, None, text, None),
-            Intent::Delegate(helper, text) => {
-                self.send(self.selected.clone(), Some(helper), text, None)
-            }
+            Intent::Send(text) => self.send(self.selected.clone(), None, text),
+            Intent::SendTo(agent, text) => self.send(agent, None, text),
+            Intent::Delegate(helper, text) => self.send(self.selected.clone(), Some(helper), text),
             Intent::Now(text) => {
                 self.hurried = true;
-                self.send(self.selected.clone(), None, text, None)
+                self.send(self.selected.clone(), None, text)
             }
         }
     }
@@ -75,7 +73,6 @@ impl App {
         agent: AgentName,
         helper: Option<AgentName>,
         text: &str,
-        objective: Option<protocol::Budget>,
     ) -> Vec<Effect> {
         let now = std::mem::take(&mut self.hurried);
         if self.exploring {
@@ -113,7 +110,7 @@ impl App {
                 workspace,
                 agent: agent.clone(),
                 text,
-                objective,
+                objective: None,
                 now,
             },
         };
@@ -140,7 +137,7 @@ impl App {
     }
 
     pub(in crate::tui) fn send_again(&mut self, agent: AgentName, task: &str) -> Vec<Effect> {
-        let effects = self.send(agent, None, task, None);
+        let effects = self.send(agent, None, task);
         if let Some(sent) = &mut self.pending {
             sent.draft = String::new();
         }

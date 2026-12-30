@@ -4,7 +4,6 @@
 use super::{
     Database, Execution, MAX_PENDING_RUNS, RunConfig, StorageError, Tx,
     execution::{owned, pin_config, run_status, set_task},
-    finish::unfinished_children,
     parse_id,
     policy::permission_of,
 };
@@ -224,9 +223,7 @@ impl Database {
             owned(tx, execution)?;
             let reason = if super::parked::asked(tx, execution.run)? {
                 WaitReason::Permission
-            } else if !super::objective::asynchronous(tx, execution.run)?
-                && !unfinished_children(tx, execution.run)?.is_empty()
-            {
+            } else if super::finish::awaited(tx, execution.run)? {
                 WaitReason::Dependency
             } else {
                 return Ok(false);
@@ -260,7 +257,8 @@ impl Database {
 }
 
 fn waits_behind(tx: &Tx<'_>, execution: &Execution) -> Result<bool, StorageError> {
-    if !super::objective::asynchronous(tx, execution.run)? {
+    let root = super::budget::root_of(tx, execution.run)?;
+    if !super::objective::listed(tx, root)? {
         return Ok(tx
             .prepare_cached(
                 "SELECT NOT EXISTS (SELECT 1 FROM runs m
@@ -297,8 +295,9 @@ fn waits_behind(tx: &Tx<'_>, execution: &Execution) -> Result<bool, StorageError
                             SELECT r.parent_run
                             UNION ALL
                             SELECT p.parent_run FROM runs p JOIN above ON p.id = above.id)
-                        SELECT 1 FROM above JOIN objectives g ON g.run_id = above.id))
-               AND NOT EXISTS (SELECT 1 FROM objectives o WHERE o.run_id = r.id))",
+                        SELECT 1 FROM above JOIN objectives g ON g.run_id = above.id
+                        WHERE g.listed))
+               AND NOT EXISTS (SELECT 1 FROM objectives o WHERE o.run_id = r.id AND o.listed))",
         )?
         .query_row([execution.session.to_string()], |row| row.get(0))?)
 }
@@ -403,7 +402,8 @@ fn create_child(
         [parent.run.to_string()],
         |row| row.get(0),
     )?;
-    let coordinating = super::objective::asynchronous(tx, parent.run)?;
+    let root = super::budget::root_of(tx, parent.run)?;
+    let coordinating = super::objective::listed(tx, root)?;
     let neutral = if coordinating {
         super::objective::neutral(tx, parent.run, task.as_str())?
     } else {
@@ -417,7 +417,6 @@ fn create_child(
                  arrives as a message"
             )));
         }
-        let root = super::budget::root_of(tx, parent.run)?;
         let (active, allowed) = super::objective::active_helpers(tx, root)?;
         if active >= allowed {
             return Ok(Err(format!(

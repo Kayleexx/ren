@@ -368,7 +368,6 @@ fn only_agents_that_are_really_busy_are_counted_as_working() -> TestResult {
         draft: None,
         repaired: false,
         unmet: false,
-        goal: false,
         left_out: Vec::new(),
         unshown: false,
         cut: false,

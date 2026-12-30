@@ -17,12 +17,11 @@ use ratatui::{
     widgets::{Clear, Paragraph},
 };
 
-const KEYS: [(&str, &str); 26] = [
+const KEYS: [(&str, &str); 25] = [
     ("enter", "send or open"),
     ("alt+enter", "new line (also ctrl+j)"),
     ("@", "mention an agent or attach a file (path#10-40)"),
     ("/  ctrl+k", "actions, shortcuts and search"),
-    ("/goal", "a bigger job: you say yes once and it keeps going"),
     ("ctrl+left", "move by word; shift selects"),
     ("ctrl+w ctrl+u", "delete a word or to the line start"),
     ("ctrl+p ctrl+n", "earlier and later messages you sent"),
@@ -163,7 +162,6 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
             "How ren looks and where it thinks.",
         )),
         Overlay::ConfirmShutdown => Some(("going to sleep?", "Your work is saved.")),
-        Overlay::Goal { .. } => Some(("a bigger job.", "Say yes once; it keeps going.")),
         _ => None,
     };
     let columns = beside.and_then(|words| split(area).map(|parts| (words, parts)));
@@ -459,15 +457,6 @@ pub(super) fn page(app: &App, open: &Overlay, theme: &Theme, frame: &mut Frame<'
             lines.push(rows.muted("empty turns it off    enter save    esc back"));
             ("web search", lines)
         }
-        Overlay::Goal {
-            goal,
-            preset,
-            review,
-            direct,
-        } => (
-            "goal",
-            super::objective::card(app, &rows, goal, *preset, *review, *direct, room),
-        ),
         Overlay::ConfirmShutdown => {
             let working = app.runs.iter().filter(|r| unfinished(r.status)).count();
             let mut lines = rows.prose(

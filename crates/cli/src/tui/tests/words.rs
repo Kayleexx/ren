@@ -62,12 +62,6 @@ fn everyday_screens_use_everyday_words() -> TestResult {
         Overlay::Help(0),
         Overlay::Settings { index: 0 },
         Overlay::Palette(Box::default()),
-        Overlay::Goal {
-            goal: "ship it".into(),
-            preset: 0,
-            review: false,
-            direct: false,
-        },
         Overlay::Task(crate::tui::tasks::TaskPage::new(report(task(
             1,
             "main",
@@ -91,81 +85,18 @@ fn everyday_screens_use_everyday_words() -> TestResult {
 }
 
 #[test]
-fn usage_is_counted_in_tokens_and_never_in_words() -> TestResult {
-    let mut app = app()?;
-    app.overlay = Some(Overlay::Goal {
-        goal: "ship it".into(),
-        preset: 0,
-        review: false,
-        direct: false,
-    });
-    let card = screen(&app, 130, 40)?;
-    assert!(
-        card.contains("tokens") && !card.contains(" words"),
-        "{card}"
-    );
-    Ok(())
-}
-
-#[test]
-fn a_goal_shows_a_cost_only_when_the_price_is_known() -> TestResult {
-    let mut app = app()?;
-    let card = |app: &mut App| -> Result<String, Box<dyn std::error::Error>> {
-        app.overlay = Some(Overlay::Goal {
-            goal: "ship it".into(),
-            preset: 0,
-            review: false,
-            direct: false,
-        });
-        screen(app, 130, 40)
-    };
-    hosted(&mut app, Price::Unknown)?;
-    let unknown = card(&mut app)?;
-    assert!(
-        !unknown.contains('$') && !unknown.contains("cost"),
-        "{unknown}"
-    );
-    let price = Price::Paid {
-        input: 1_000_000,
-        output: 2_000_000,
-    };
-    hosted(&mut app, price)?;
-    let model = app.workspace.clone().ok_or("no workspace")?.model;
-    let budget = protocol::Preset::ALL[0].budget(&model);
-    let most = format!("${:.2}", budget.tokens as f64 * 2.0 / 1e6);
-    let known = card(&mut app)?;
-    assert!(
-        known.contains(&most) && known.contains("estimate"),
-        "{most}\n{known}"
-    );
-    Ok(())
-}
-
-#[test]
-fn opening_a_goal_looks_up_a_missing_price_once_and_says_nothing_if_it_fails() -> TestResult {
+fn a_working_task_on_a_hosted_model_looks_up_a_missing_price_once() -> TestResult {
     let asked = |effects: &[Effect]| {
         let prices = |effect: &&Effect| matches!(effect, Effect::Prices(..));
         effects.iter().filter(prices).count()
     };
-    let mut app = app()?;
-    hosted(&mut app, Price::Unknown)?;
-    type_text(&mut app, "/goal ship it");
-    assert_eq!(asked(&press(&mut app, KeyCode::Enter)), 1);
-    assert!(matches!(app.overlay, Some(Overlay::Goal { .. })));
-    assert_eq!(asked(&press(&mut app, KeyCode::Right)), 0);
-    let failed = app.update(Msg::Priced(false));
-    assert!(failed.is_empty() && app.notice.is_none());
-    let learned = app.update(Msg::Priced(true));
-    assert!(learned.iter().any(|e| matches!(e, Effect::Refresh)));
-
-    for price in [Price::Free, Price::Plan] {
+    for (price, looked) in [(Price::Unknown, 1), (Price::Free, 0), (Price::Plan, 0)] {
         let mut app = super::app()?;
         hosted(&mut app, price)?;
-        type_text(&mut app, "/goal ship it");
-        assert_eq!(asked(&press(&mut app, KeyCode::Enter)), 0, "{price:?}");
+        app.runs = vec![task(1, "main", RunState::Running)?];
+        let tick = |app: &mut App| app.update(Msg::Priced(false));
+        assert_eq!(asked(&tick(&mut app)), looked, "{price:?}");
+        assert_eq!(asked(&tick(&mut app)), 0, "{price:?}");
     }
-    let mut local = super::app()?;
-    type_text(&mut local, "/goal ship it");
-    assert_eq!(asked(&press(&mut local, KeyCode::Enter)), 0);
     Ok(())
 }

@@ -231,7 +231,8 @@ fn a_failure_is_not_printed_twice() -> TestResult {
     let script = ren.work().join("broken.json");
     fs::write(
         &script,
-        r#"[{"reply":{"interrupted":"the reply broke off"}}]"#,
+        r#"[{"times":3,"reply":{"interrupted":"the reply broke off"}},
+            {"reply":{"terminal_error":"the key was refused"}}]"#,
     )?;
     ren.ok(&[
         "settings",
@@ -242,7 +243,7 @@ fn a_failure_is_not_printed_twice() -> TestResult {
     let output = ren.run(&["hello"])?;
     let said = String::from_utf8(output.stderr)?;
     assert_eq!(output.status.code(), Some(1), "{said}");
-    assert_eq!(said.matches("(discarded:").count(), 3, "{said}");
+    assert_eq!(said.matches("(discarded:").count(), 1, "{said}");
     assert_eq!(said.matches("failed:").count(), 1, "{said}");
     Ok(())
 }

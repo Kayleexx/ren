@@ -320,11 +320,7 @@ impl Database {
                 tools.extend(Tool::NOTE);
             }
         }
-        if self.connection.query_row(
-            "SELECT EXISTS (SELECT 1 FROM objectives WHERE run_id = ?1)",
-            [execution.run.to_string()],
-            |row| row.get::<_, bool>(0),
-        )? {
+        if super::objective::job(&self.connection, execution.run)? {
             tools.push(Tool::Progress);
             if !delegates.is_empty() {
                 tools.push(Tool::StopHelper);

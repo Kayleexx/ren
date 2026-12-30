@@ -497,7 +497,6 @@ async fn a_goal_with_parts_left_waits_for_you() -> TestResult {
         helpers: 1,
         review: false,
         grows: false,
-        edits: false,
     };
     let run = project
         .client

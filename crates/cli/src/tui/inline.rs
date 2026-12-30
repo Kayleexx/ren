@@ -217,15 +217,9 @@ impl App {
             .find(|m| m.run == run && m.role == Role::User)
             .map(|m| m.content.clone())
             .unwrap_or_default();
-        let goal = self.runs.iter().any(|r| r.id == run && r.goal);
-        let again = if goal {
-            format!("/goal {said}")
-        } else {
-            said.clone()
-        };
         let stop = Effect::Send(Request::Cancel { run });
         match (failed, at) {
-            (true, 0) => self.send(self.selected.clone(), None, &said, None),
+            (true, 0) => self.send(self.selected.clone(), None, &said),
             (true, more @ 2..) => self.after_task(run, more - 2),
             (false, 0) => {
                 if let Some(live) = self.live.get_mut(&run) {
@@ -234,7 +228,7 @@ impl App {
                 Vec::new()
             }
             (_, 1) => {
-                self.composer.set(again);
+                self.composer.set(said);
                 self.typed();
                 self.onboard();
                 let mut effects = vec![Effect::Discover { refresh: false }];

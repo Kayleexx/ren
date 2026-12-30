@@ -529,9 +529,10 @@ fn a_task_and_its_helpers_spend_from_one_budget() -> TestResult {
     );
     assert!(database.suspend(&execution)?);
     let child = database.inspect_run(parent)?.children[0].id;
-    database
-        .connection
-        .execute("UPDATE model_invocations SET reserved = 399999", [])?;
+    database.connection.execute(
+        "UPDATE model_invocations SET reserved = (SELECT tokens - 1 FROM objectives)",
+        [],
+    )?;
     let helper = database.claim(child)?.ok_or("helper not claimed")?;
     let begun = database.begin_invocation(&helper, usize::MAX, |_| {
         Ok(((), "{}".to_owned(), Vec::new(), Vec::new()))
