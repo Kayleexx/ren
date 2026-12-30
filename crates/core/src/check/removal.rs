@@ -496,6 +496,17 @@ mod tests {
     }
 
     #[test]
+    fn a_command_or_option_dropped_on_the_way_to_something_else_is_named() {
+        let old = "import argparse\n\np = argparse.ArgumentParser()\np.add_argument(\"--file\")\nsub = p.add_subparsers()\nsub.add_parser(\"add\")\nsub.add_parser(\"overdue\")\n";
+        let new = "import argparse\n\np = argparse.ArgumentParser()\nsub = p.add_subparsers()\nsub.add_parser(\"add\")\nsub.add_parser(\"version\")\n";
+        let found = named("cli.py", old, new).join(" ");
+        assert!(
+            found.contains("--file") || found.contains("overdue"),
+            "{found}"
+        );
+    }
+
+    #[test]
     fn rewording_moving_and_renaming_are_not_removals() {
         assert!(
             named(

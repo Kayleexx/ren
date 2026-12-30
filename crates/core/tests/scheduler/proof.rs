@@ -87,6 +87,34 @@ async fn a_removal_that_stays_uncovered_is_named() -> TestResult {
 }
 
 #[tokio::test]
+async fn your_own_edit_beside_it_does_not_turn_not_checked_into_checked() -> TestResult {
+    let fixture = Fixture::new(
+        Machine::with(4, 8 * GIB),
+        fix(NEW_TEST, reply("it is fine")),
+    )?;
+    let work = fixture.temp.path().join("work");
+    std::fs::write(work.join("app.py"), APP)?;
+    std::fs::write(work.join("test_app.py"), OLD_TEST)?;
+    let client = fixture.start().await?;
+    let run = client.submit("main", "fix the total").await?;
+    let report = client.finished(run).await?;
+    let Some(view) = report.run.check.clone() else {
+        return Err(format!("{report:?}").into());
+    };
+    if view.said.contains("sandbox") || view.said.contains("bubblewrap") {
+        return Ok(());
+    }
+    std::fs::write(work.join("app.py"), format!("import os\n\n\n{APP}"))?;
+    let draft = match client.call(Request::Draft { run }).await? {
+        Response::Draft(view) => *view,
+        other => return Err(format!("{other:?}").into()),
+    };
+    let check = draft.check.ok_or("no check")?;
+    assert_eq!(check.result, CheckResult::NotChecked, "{check:?}");
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_test_that_passes_without_the_change_proves_nothing() -> TestResult {
     let app = "def total(xs):\n    return sum(xs) - 1\n";
     let script = json!([
@@ -134,5 +162,53 @@ async fn a_program_that_no_longer_starts_did_not_work() -> TestResult {
         "{report:?}"
     );
     assert_eq!(report.run.ending(), Some(Ending::NotWorking));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_program_that_now_refuses_every_run_did_not_work() -> TestResult {
+    let main = "import sys\n\nif __name__ == \"__main__\":\n    print(1)\n";
+    let script = json!([
+        { "role": "user", "contains": "Ren checked your change", "reply": reply("done") },
+        { "role": "tool", "contains": "changed main.py", "reply": reply("done") },
+        { "role": "tool", "contains": "__name__",
+          "reply": edit("e1", "main.py", "print(1)", "sys.exit(\"--tip-percent must be a number\")") },
+        { "role": "user", "reply": step("r1", "read_file", json!({ "path": "main.py" })) }
+    ]);
+    let project = [
+        ("main.py", main),
+        (
+            "test_app.py",
+            "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_there(self):\n        pass\n",
+        ),
+    ];
+    let Some((view, report)) = asked(&project, script).await? else {
+        return Ok(());
+    };
+    assert_eq!(view.result, CheckResult::Failing, "{report:?}");
+    assert_eq!(
+        view.said, "the program no longer starts: --tip-percent must be a number",
+        "{report:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_feature_with_no_test_of_its_own_is_not_checked() -> TestResult {
+    let app = "def tip(bill):\n    return bill\n";
+    let script = json!([
+        { "role": "user", "contains": "Ren checked your change", "reply": reply("done") },
+        { "role": "tool", "contains": "changed app.py", "reply": reply("done") },
+        { "role": "tool", "contains": "def tip",
+          "reply": edit("e1", "app.py", "return bill", "return bill * float('nan')") },
+        { "role": "user", "reply": step("r1", "read_file", json!({ "path": "app.py" })) }
+    ]);
+    let test = "import unittest\nimport app\n\n\nclass T(unittest.TestCase):\n    def test_there(self):\n        self.assertTrue(app.tip)\n";
+    let project = [("app.py", app), ("test_app.py", test)];
+    let Some((view, report)) = asked(&project, script).await? else {
+        return Ok(());
+    };
+    assert_eq!(view.result, CheckResult::NotChecked, "{report:?}");
+    assert_eq!(view.said, "no test was added for this change", "{report:?}");
     Ok(())
 }

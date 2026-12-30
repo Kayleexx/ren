@@ -229,12 +229,16 @@ impl Harness<'_> {
         let ran = self
             .run_check(execution, &command, why, &[], STARTING)
             .await;
-        let crash = find::crashed(ran.code, &ran.output).filter(|_| ran.unrun.is_none())?;
+        if ran.unrun.is_some() || matches!(ran.code, None | Some(0 | 124)) {
+            return None;
+        }
         let before = self
             .run_over(due.base.clone(), execution, &command, why, &[], STARTING)
             .await;
-        find::crashed(before.code, &before.output)
-            .is_none()
-            .then_some(crash)
+        if find::crashed(before.code, &before.output).is_some() {
+            return None;
+        }
+        find::crashed(ran.code, &ran.output)
+            .or_else(|| (before.code == Some(0)).then(|| find::last_line(&ran.output)))
     }
 }

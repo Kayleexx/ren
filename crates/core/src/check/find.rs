@@ -173,6 +173,15 @@ const CRASHES: [&str; 9] = [
     "Traceback (most recent call last)",
 ];
 
+pub(crate) fn last_line(output: &str) -> String {
+    let line = output.lines().rev().find(|line| !line.trim().is_empty());
+    line.unwrap_or("it exits with an error")
+        .trim()
+        .chars()
+        .take(100)
+        .collect()
+}
+
 pub(crate) fn crashed(code: Option<i32>, output: &str) -> Option<String> {
     if code == Some(0) || code == Some(124) {
         return None;

@@ -138,12 +138,18 @@ impl Runtime {
                     format!("`{command}` fails on the merged result"),
                 ),
             };
-            let view = CheckView {
-                command,
-                result,
-                said,
-                tests_changed: Vec::new(),
-            };
+            let earlier = check
+                .take()
+                .filter(|earlier| earlier.result != CheckResult::Passed && ran.passed());
+            let view = earlier.map_or_else(
+                || CheckView {
+                    command,
+                    result,
+                    said,
+                    tests_changed: Vec::new(),
+                },
+                |earlier| *earlier,
+            );
             output = Some(crate::tool::hidden(&ran.output));
             rerun = Some((view.clone(), ran));
             check = Some(Box::new(view));
