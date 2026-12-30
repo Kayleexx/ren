@@ -495,3 +495,25 @@ fn a_result_names_the_file_keeping_yours_left_out() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn parts_left_out_can_be_tried_again_in_one_step() -> TestResult {
+    let mut app = app()?;
+    let mut run = task(1, "main", RunState::Completed)?;
+    run.unmet = true;
+    run.missing = vec!["editing app.py".to_owned()];
+    ended(&mut app, run.clone(), &[]);
+    let shown = screen(&app, 100, 30)?;
+    assert!(shown.contains("not done: editing app.py"), "{shown}");
+    assert!(shown.contains("Try those again"), "{shown}");
+    press(&mut app, KeyCode::Right);
+    let effects = press(&mut app, KeyCode::Enter);
+    let again = protocol::Request::Continue { run: run.id };
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::Send(sent) if *sent == again)),
+        "{effects:?}"
+    );
+    Ok(())
+}

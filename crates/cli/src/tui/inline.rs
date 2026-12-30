@@ -32,6 +32,7 @@ pub(super) enum Asked {
 }
 
 const MORE: &str = "More";
+const AGAIN: &str = "Try those again";
 const WATCH: &str = "Tell me if this changes";
 pub(super) const HOW: &str = "left/right, then enter";
 
@@ -137,7 +138,15 @@ impl App {
         let review = self.reviewable(run).then_some(REVIEW);
         let known = self.runs.iter().find(|r| r.id == run);
         let more = known.is_some_and(deletable).then_some(MORE);
-        let names = review.into_iter().chain(kept).chain(undo).chain(more);
+        let again = known
+            .is_some_and(|run| run.status == RunState::Completed && !run.missing.is_empty())
+            .then_some(AGAIN);
+        let names = review
+            .into_iter()
+            .chain(again)
+            .chain(kept)
+            .chain(undo)
+            .chain(more);
         names.map(str::to_owned).collect()
     }
 
@@ -150,6 +159,7 @@ impl App {
             Some(name) if name == UNDO => self.ask_undo(run),
             Some(name) if name == REVIEW => self.review(run),
             Some(name) if name == MORE => self.open(run, false),
+            Some(name) if name == AGAIN => vec![Effect::Send(Request::Continue { run })],
             Some(_) => self.keep_or_redo(run),
             None => Vec::new(),
         }
