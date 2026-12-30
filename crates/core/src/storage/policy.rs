@@ -191,6 +191,10 @@ pub(super) fn authorize_in(
     if (packages || tool == Tool::WebSearch.name()) && exposed(tx, execution.run)? {
         ask = true;
     }
+    if (packages || tool == Tool::WebSearch.name()) && crate::guard::keyed(&sending(tx, operation)?)
+    {
+        ask = false;
+    }
     if let Some(place) = &place {
         match super::folders::rule(tx, &agent, &place.folder)? {
             Some((_, Permission::Deny)) => return Ok(Authorization::Denied),
@@ -614,6 +618,16 @@ fn grant(
         release(tx, agent, tool)?;
     }
     notice::advance(tx, &grant_key(&agent.to_string(), tool))
+}
+
+fn sending(tx: &Tx<'_>, operation: OperationId) -> Result<String, StorageError> {
+    Ok(tx.query_row(
+        "SELECT coalesce(json_extract(arguments_json, '$.command'),
+                         json_extract(arguments_json, '$.query'), '')
+         FROM tool_operations WHERE id = ?1",
+        [operation.to_string()],
+        |row| row.get(0),
+    )?)
 }
 
 fn downloads(tx: &Tx<'_>, operation: OperationId) -> Result<bool, StorageError> {

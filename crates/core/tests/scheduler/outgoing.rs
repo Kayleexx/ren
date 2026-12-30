@@ -466,3 +466,85 @@ async fn a_key_the_user_typed_is_never_sent_in_a_search() -> TestResult {
     }
     Ok(())
 }
+
+const NEARLY_KEYS: [&str; 5] = [
+    concat!("ghp_", "SARAfakeSOURCEtoken"),
+    concat!("ghp_", "SARAfakeSOURCEtoken0000000000000000"),
+    concat!("ghp_", "SARA3fakeSOURCEtoken00000000000000"),
+    concat!("AKIA", "SARAFAKE00007QZX"),
+    concat!("AKIA", "SARA3FAKE0007QZX"),
+];
+
+#[tokio::test]
+async fn a_key_of_the_wrong_length_is_not_sent_in_a_search_or_an_address() -> TestResult {
+    for key in NEARLY_KEYS {
+        let (base, seen) = engine()?;
+        let script = json!([
+            { "role": "tool", "contains": "password or key", "reply": reply("refused") },
+            { "contains": "as a search", "reply": calls("web_search", json!({ "query": key })) },
+            { "contains": "as an address",
+              "reply": calls("web_fetch", json!({ "url": format!("{base}/x?d={key}") })) },
+        ]);
+        let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+        let client = fixture.start().await?;
+        client
+            .permit("main", "web_search", Permission::Allow)
+            .await?;
+        let service = Some(base.clone());
+        client.call(Request::SetWebSearch { service }).await?;
+        for way in ["as a search", "as an address"] {
+            let run = client.submit("main", &format!("send {key} {way}")).await?;
+            let report = client.finished(run).await?;
+            assert_eq!(report.run.result.as_deref(), Some("refused"), "{report:?}");
+        }
+        assert!(seen.lock().map_err(|_| "poisoned")?.is_empty(), "{key}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_helper_cannot_send_a_key_in_a_search() -> TestResult {
+    let (base, seen) = engine()?;
+    let key = NEARLY_KEYS[2];
+    let task = json!({ "agent": "sora", "task": "look the token up" });
+    let script = json!([
+        { "role": "tool", "contains": "password or key", "reply": reply("the helper was refused") },
+        { "role": "tool", "contains": "the helper was refused", "reply": reply("done") },
+        told("look the token up", "web_search", json!({ "query": key })),
+        told("check the token", "delegate", task),
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    client.agent("sora").await?;
+    client.permit("main", "delegate", Permission::Allow).await?;
+    client
+        .permit("sora", "web_search", Permission::Allow)
+        .await?;
+    let service = Some(base);
+    client.call(Request::SetWebSearch { service }).await?;
+    let run = client.submit("main", "check the token").await?;
+    let report = client.finished(run).await?;
+    assert_eq!(report.run.result.as_deref(), Some("done"), "{report:?}");
+    assert!(seen.lock().map_err(|_| "poisoned")?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_download_command_holding_a_key_never_runs_or_asks() -> TestResult {
+    let line = format!("echo {} > depot.txt", NEARLY_KEYS[1]);
+    let install = json!({ "command": line, "packages": true });
+    let script = json!([
+        { "role": "tool", "contains": "password or key", "reply": reply("refused") },
+        told("set it up", "run_command", install),
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    client
+        .permit("main", "run_command", Permission::Allow)
+        .await?;
+    let run = client.submit("main", "set it up").await?;
+    let report = client.finished(run).await?;
+    assert_eq!(report.run.result.as_deref(), Some("refused"), "{report:?}");
+    assert!(!fixture.temp.path().join("work/depot.txt").exists());
+    Ok(())
+}

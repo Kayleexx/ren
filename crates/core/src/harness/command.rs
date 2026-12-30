@@ -1,6 +1,7 @@
 use super::{Harness, RunError, output_limit};
 use crate::{
     check::{self, Commanded, Limits, Place},
+    guard::{HELD_KEY, NOT_SENT},
     model::ToolCall,
     storage::{Execution, Finished, Proof, three_way},
     tool::{Sandbox, Taken, Took},
@@ -45,6 +46,10 @@ impl Harness<'_> {
         let mut ran_on = String::new();
         let done = if line.is_empty() {
             Err("name the command to run".to_owned())
+        } else if asked && crate::guard::keyed(line) {
+            Err(format!(
+                "{NOT_SENT}{HELD_KEY}, and this command has network access"
+            ))
         } else {
             let home = std::env::var_os("HOME").map(PathBuf::from);
             let drafted = self.sandbox.layer().all();

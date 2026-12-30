@@ -1,5 +1,6 @@
 use percent_encoding::percent_decode_str;
-use std::collections::HashSet;
+use regex::bytes::Regex;
+use std::{collections::HashSet, sync::LazyLock};
 
 pub(crate) const NOT_SENT: &str = "not sent: ";
 const SEARCH_CHARS: usize = 400;
@@ -7,6 +8,31 @@ const ADDRESS_CHARS: usize = 2000;
 const COPIED: usize = 32;
 const WHOLE: usize = 24;
 const SPLIT_KEY: usize = 8;
+pub(crate) const HELD_KEY: &str = "it holds what looks like a password or key";
+
+static KEY_START: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?-u)\b(?:(?:A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA)[A-Z0-9]{16}",
+        r"|(?:gh[pousr]_|github_pat_|glpat-|xox[abposr]-|(?:sk|rk)_(?:test|live|prod)_|AIza|whsec_",
+        r"|sk-(?:(?:ant|proj|or|svcacct)-(?:(?:api[0-9]+|v[0-9]+|admin[0-9]*)-)?)?)",
+        r"[A-Za-z0-9]{16})"
+    ))
+    .ok()
+});
+
+pub(crate) fn keyed(text: &str) -> bool {
+    let spaced = text.replace('+', " ");
+    let forms = [
+        text.into(),
+        percent_decode_str(text).decode_utf8_lossy(),
+        percent_decode_str(&spaced).decode_utf8_lossy(),
+    ];
+    forms.iter().any(|form| {
+        KEY_START
+            .as_ref()
+            .is_some_and(|key| key.is_match(form.as_bytes()))
+    })
+}
 
 pub(crate) struct Outgoing<'a> {
     pub(crate) text: &'a str,
@@ -30,8 +56,8 @@ pub(crate) fn refusal(out: &Outgoing<'_>, hidden: impl Fn(&str) -> bool) -> Opti
     let secret = [out.text, &decoded, &spaced]
         .into_iter()
         .any(|form| hidden(form) || out.keys.iter().any(|key| form.contains(key.as_str())));
-    if secret || out.keys.iter().any(split) {
-        return Some("it holds what looks like a password or key");
+    if secret || keyed(out.text) || out.keys.iter().any(split) {
+        return Some(HELD_KEY);
     }
     let linked = !out.search && out.read.iter().any(|read| read.contains(out.text));
     if !out.given && !linked && copied(&spaced, out.read, out.typed) {
@@ -125,5 +151,23 @@ mod tests {
             ""
         ));
         assert!(refused(&"a b".repeat(200), "", ""));
+    }
+
+    #[test]
+    fn ordinary_searches_that_look_a_little_like_keys_still_go_out() {
+        for query in [
+            "sk-spinner-three-bounce-child css",
+            "task-runner-configuration-options reference",
+            "ghp_ personal access token format",
+            "what does the AKIA prefix mean in AWS",
+            "gh_pages deploy action",
+            "risk-assessment-framework disk-usage-analyzer",
+            "whsec_ webhook secret rotation",
+            "ASIA pacific regions list",
+            "sk-proj key format openai",
+            "github_pat_ scopes",
+        ] {
+            assert!(!refused(query, "", ""), "{query}");
+        }
     }
 }
