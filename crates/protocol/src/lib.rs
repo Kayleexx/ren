@@ -45,7 +45,9 @@ pub use memory::{
     MAX_TOPIC_CHARS, MAX_TOPICS, MemoryChange, MemoryDetail, MemoryDraft, MemoryEdit, MemoryKind,
     MemoryStatus, MemoryView, RevisionView, Urgency, UseView, topic,
 };
-pub use model::{Endpoint, EnvVarName, ModelName, ModelSettings, ServerKind, SignIn};
+pub use model::{
+    CONTEXT_TOKENS, Endpoint, EnvVarName, ModelName, ModelSettings, ServerKind, SignIn,
+};
 pub use objective::{
     Budget, HelperView, ModelSpend, ObjectiveAction, ObjectiveStop, ObjectiveView, Preset,
     RequirementState, RequirementView, Spent, Support,

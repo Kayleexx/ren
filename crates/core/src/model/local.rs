@@ -296,10 +296,10 @@ fn recommend(models: &mut [LocalModel], memory: Option<u64>) {
 }
 
 fn unreported(context_tokens: u32, local: bool) -> u32 {
-    if local {
+    if local || context_tokens != protocol::CONTEXT_TOKENS {
         context_tokens
     } else {
-        context_tokens.max(HOSTED_CONTEXT)
+        HOSTED_CONTEXT
     }
 }
 
@@ -544,6 +544,7 @@ mod tests {
         assert_eq!(unreported(16_384, true), 16_384);
         assert_eq!(unreported(16_384, false), HOSTED_CONTEXT);
         assert_eq!(unreported(100_000, false), 100_000);
+        assert_eq!(unreported(8_000, false), 8_000);
     }
 
     #[tokio::test]

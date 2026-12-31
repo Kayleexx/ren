@@ -83,8 +83,10 @@ const fn yes() -> bool {
     true
 }
 
+pub const CONTEXT_TOKENS: u32 = 16_384;
+
 const fn default_context_tokens() -> u32 {
-    16_384
+    CONTEXT_TOKENS
 }
 
 const fn default_output_tokens() -> u32 {
