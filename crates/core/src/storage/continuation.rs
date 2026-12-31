@@ -13,16 +13,24 @@ const MAX_CHANGED: usize = 20;
 const STEP_TOKENS: usize = 400;
 const MAX_REQUEST_CHARS: usize = 4000;
 const CHATS: u32 = 2;
-const COMMANDS: [&str; 9] = [
+const COMMANDS: [&str; 6] = [
     "continue",
     "/continue",
     "resume",
     "keep going",
     "carry on",
     "go on",
-    "continue the task",
-    "continue the previous task",
-    "continue where you left off",
+];
+const OBJECTS: [&str; 9] = [
+    "the task",
+    "the previous task",
+    "the goal",
+    "the previous goal",
+    "the work",
+    "where you left off",
+    "from where you left off",
+    "where we left off",
+    "where you stopped",
 ];
 
 #[derive(Debug)]
@@ -45,6 +53,10 @@ fn asks_to_continue(input: &str) -> bool {
     let bare = bare.strip_suffix(" please").unwrap_or(bare);
     let bare = bare.strip_prefix("please ").unwrap_or(bare);
     COMMANDS.contains(&bare)
+        || ["continue ", "resume "].iter().any(|verb| {
+            bare.strip_prefix(verb)
+                .is_some_and(|object| OBJECTS.contains(&object))
+        })
 }
 
 struct Stopped {

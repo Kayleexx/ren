@@ -686,6 +686,14 @@ async fn a_request_with_its_own_words_is_not_taken_for_a_bare_continue() -> Test
     assert_eq!(own.run.error.as_deref(), Some("no note"));
     let typed = work.done("continue").await?;
     assert_eq!(typed.run.error.as_deref(), Some("told readme"));
+    for message in [
+        "Continue the previous goal.",
+        "resume where you left off please",
+        "Please continue the task!",
+    ] {
+        let again = work.done(message).await?;
+        assert_eq!(again.run.error.as_deref(), Some("told readme"), "{message}");
+    }
     Ok(())
 }
 
