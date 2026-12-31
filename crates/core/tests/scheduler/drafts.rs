@@ -242,6 +242,45 @@ async fn a_draft_can_move_and_delete_files_and_undo_brings_them_back() -> TestRe
 }
 
 #[tokio::test]
+async fn a_file_with_spaces_and_non_english_letters_survives_apply_and_undo() -> TestResult {
+    const NAME: &str = "notes café 测试.txt";
+    let seen = format!("changed {NAME}");
+    let script = json!([
+        { "role": "tool", "contains": "changed ", "reply": step("r2", "read_file", json!({ "path": NAME })) },
+        { "role": "tool", "seen": seen, "reply": reply("done") },
+        { "role": "tool", "reply": step("e1", "edit_file", json!({ "path": NAME, "old": "one", "new": "ONE" })) },
+        { "role": "user", "reply": step("r1", "read_file", json!({ "path": NAME })) }
+    ]);
+    let project = Project::new(script).await?;
+    let path = project.fixture.temp.path().join("work").join(NAME);
+    std::fs::write(&path, APP)?;
+
+    let report = project.done().await?;
+    let run = report.run.id;
+    assert_eq!(report.run.draft, Some(DraftState::Open), "{report:?}");
+    assert_eq!(
+        std::fs::read_to_string(&path)?,
+        APP,
+        "nothing is written before apply"
+    );
+    let draft = project.draft(run).await?;
+    assert_eq!(draft.files.len(), 1, "{draft:?}");
+    assert_eq!(&*draft.files[0].path, NAME, "{draft:?}");
+    assert_eq!(draft.files[0].change, FileChange::Modified, "{draft:?}");
+
+    let applied = project.moved(apply(run)).await?;
+    assert_eq!(applied.undone, [NAME], "{applied:?}");
+    assert_eq!(std::fs::read_to_string(&path)?, APP.replace("one", "ONE"));
+
+    let undone = project.moved(Request::Undo { run }).await?;
+    assert_eq!(undone.undone, [NAME], "{undone:?}");
+    assert!(undone.left.is_empty(), "{undone:?}");
+    assert_eq!(std::fs::read_to_string(&path)?, APP);
+    assert_eq!(project.draft(run).await?.state, DraftState::Undone);
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_move_never_lands_on_a_file_that_is_there() -> TestResult {
     let script = json!([
         { "role": "tool", "contains": "already exists", "reply": reply("refused") },
