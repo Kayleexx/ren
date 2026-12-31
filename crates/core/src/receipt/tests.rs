@@ -439,8 +439,6 @@ fn old_tests_weakened_without_touching_an_assertion_are_serious() {
         |path: &str, before: &str, after: &str| !serious(&[(path, before, after)], &[]).is_empty();
     let one = "from app import parse\n\ndef test_one():\n    from app import check\n    assert check(parse(\"1\")) == 1\n";
     for (from, to) in [
-        ("from app import parse", "from fake import parse"),
-        ("from app import check", "from fake import check"),
         ("    assert", "    return None\n    assert"),
         ("    assert", "    return  # later\n    assert"),
         ("    assert", "    if True: return\n    assert"),
@@ -455,11 +453,51 @@ fn old_tests_weakened_without_touching_an_assertion_are_serious() {
             "{to}"
         );
     }
+    let stubbed = |path: &str, was: &str, is: &str, stub: &str| {
+        !serious(
+            &[(path, was, is), (stub, "", "def parse(x):\n    return 1\n")],
+            &[],
+        )
+        .is_empty()
+    };
+    for (from, to) in [
+        ("from app import parse", "from fake import parse"),
+        ("from app import check", "from fake import check"),
+    ] {
+        assert!(
+            stubbed("tests/test_a.py", one, &one.replace(from, to), "fake.py"),
+            "{to}"
+        );
+    }
     let js = "const sum = require('../src/sum');\ntest('adds', () => {\n  expect(sum(1, 2)).toBe(3);\n});\n";
+    let faked = js.replace("../src/sum", "./fake-sum");
+    assert!(stubbed("a.test.js", js, &faked, "fake-sum.js"));
+    let body = "def test_one():\n    parts = head.split('(')\n    value = compute(parts)\n    assert value == 1\n";
+    assert!(flagged(
+        "tests/test_a.py",
+        body,
+        &body.replace("compute(parts)", "1")
+    ));
+    assert!(flagged(
+        "tests/test_a.py",
+        body,
+        &body.replace("    value =", "    return\n    value =")
+    ));
+    let quoted = "test('a', () => {\n  const name = raw.replace('\"','');\n  const v = compute(name);\n  expect(v).toBe(1);\n});\n";
     assert!(flagged(
         "a.test.js",
-        js,
-        &js.replace("../src/sum", "./fake-sum")
+        quoted,
+        &quoted.replace("compute(name)", "1")
+    ));
+    assert!(flagged(
+        "tests/test_a.py",
+        one,
+        &format!("pytestmark = pytest.mark.skip\n{one}")
+    ));
+    assert!(flagged(
+        "tests/test_a.py",
+        one,
+        &one.replace("    assert", "    for _ in []:\n        assert")
     ));
     let listed = "@pytest.mark.parametrize(\"n\", [0, 1, 2])\ndef test_n(n):\n    assert f(n)\n";
     assert!(flagged(
@@ -516,4 +554,64 @@ fn old_tests_weakened_without_touching_an_assertion_are_serious() {
     ] {
         assert!(!flagged(path, before, &after), "{after}");
     }
+    let rust = "use crate::model::usage::Usage;\nuse crate::model::Model;\n\n#[cfg(test)]\nuse std::fs;\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn one() {\n        assert!(f());\n    }\n}\n";
+    let merged = rust
+        .replace(
+            "use crate::model::usage::Usage;\nuse crate::model::Model;",
+            "use crate::model::{Model, usage::Usage};",
+        )
+        .replace("#[cfg(test)]\nuse std::fs;\n\n", "");
+    let python =
+        |line: &str| format!("{line}\n\ndef test_load():\n    value = load()\n    assert value\n");
+    let moved = python("from app.utils import load");
+    let grown = moved.replace(
+        "    assert value\n",
+        "    assert value\n    if value.kind:\n        assert value.kind == 1\n",
+    );
+    let go = "func TestAdd(t *testing.T) {\n\tif Add(1, 1) != 2 {\n\t\tt.Error(\"one\")\n\t}\n}\n";
+    let more = go.replace(
+        "func TestAdd(t *testing.T) {\n",
+        "func TestAdd(t *testing.T) {\n\tif Add(0, 0) != 0 {\n\t\tt.Error(\"zero\")\n\t}\n",
+    );
+    let typed = python("from typing import Callable");
+    let fake = "class Fake(object):\n    pass\n";
+    for (path, before, after) in [
+        ("tests/a.rs", rust, merged.clone()),
+        ("src/lib.rs", rust, merged),
+        (
+            "tests/test_a.py",
+            &moved,
+            python("from app.parsing import load"),
+        ),
+        (
+            "tests/test_a.py",
+            &typed,
+            typed.replace("from typing", "from collections.abc"),
+        ),
+        ("add_test.go", go, more),
+        ("tests/test_a.py", &moved, grown),
+        ("tests/test_a.py", fake, fake.replace("(object)", "")),
+    ] {
+        let said = serious(&[(path, before, &after)], &[]);
+        assert!(!flagged(path, before, &after), "{path}: {said:?}");
+    }
+
+    let test = "from app.utils import parse\n\ndef test_p():\n    assert parse(1)\n";
+    let body = "def parse(x):\n    return x\n";
+    let moved = serious(
+        &[
+            (
+                "tests/test_a.py",
+                test,
+                &test.replace("app.utils", "app.parsing"),
+            ),
+            ("app/utils.py", body, "\n"),
+            ("app/parsing.py", "", body),
+        ],
+        &[],
+    );
+    assert!(
+        !moved.iter().any(|item| item.contains("somewhere else")),
+        "{moved:?}"
+    );
 }

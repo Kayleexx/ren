@@ -8,7 +8,7 @@ use protocol::ReceiptItem;
 use regex::Regex;
 use std::collections::BTreeSet;
 
-const SKIPS: [&str; 17] = [
+const SKIPS: [&str; 22] = [
     "#[ignore",
     "@unittest.skip",
     "@pytest.mark.skip",
@@ -26,6 +26,11 @@ const SKIPS: [&str; 17] = [
     "t.SkipNow(",
     "SkipTest(",
     "#[cfg(any())]",
+    "pytestmark = pytest.mark.skip",
+    "pytestmark = pytest.mark.xfail",
+    "__test__ = False",
+    "sys.exit(0)",
+    "in []:",
 ];
 const SHOWN: usize = 120;
 
@@ -159,20 +164,39 @@ fn short(statement: &str) -> String {
 fn open_brackets(line: &str) -> i32 {
     let mut quote = None;
     let mut depth = 0;
-    let mut signs = line.chars();
-    while let Some(sign) = signs.next() {
+    let mut previous = ' ';
+    let mut signs = line.char_indices();
+    while let Some((at, sign)) = signs.next() {
         match (quote, sign) {
             (_, '\\') => {
                 signs.next();
             }
             (Some(open), _) if sign == open => quote = None,
             (None, '"' | '`') => quote = Some(sign),
+            (None, '\'') if !matches!(previous, '<' | '&') && line[at + 1..].contains('\'') => {
+                quote = Some(sign);
+            }
             (None, '(' | '[') => depth += 1,
             (None, ')' | ']') => depth -= 1,
             _ => {}
         }
+        previous = sign;
     }
     depth
+}
+
+fn tidied(mut whole: String) -> String {
+    for (from, to) in [
+        ("( ", "("),
+        ("[ ", "["),
+        (" )", ")"),
+        (" ]", "]"),
+        (",)", ")"),
+        (",]", "]"),
+    ] {
+        whole = whole.replace(from, to);
+    }
+    whole
 }
 
 fn statements(source: &str) -> Vec<String> {
@@ -183,28 +207,21 @@ fn statements(source: &str) -> Vec<String> {
         |line: &str| line.starts_with("//") || line.starts_with('#') && !line.starts_with("#[");
     let lines = source.lines().map(str::trim);
     for line in lines.filter(|line| !line.is_empty() && !comment(line)) {
+        if !held.is_empty() && asserting(line) && !asserting(&held) {
+            found.push(tidied(std::mem::take(&mut held)));
+            depth = 0;
+        }
         if !held.is_empty() {
             held.push(' ');
         }
         held.push_str(line);
         depth += open_brackets(line);
         if depth <= 0 || line.ends_with(['{', ':']) {
-            let mut whole = std::mem::take(&mut held);
-            for (from, to) in [
-                ("( ", "("),
-                ("[ ", "["),
-                (" )", ")"),
-                (" ]", "]"),
-                (",)", ")"),
-                (",]", "]"),
-            ] {
-                whole = whole.replace(from, to);
-            }
-            found.push(whole);
+            found.push(tidied(std::mem::take(&mut held)));
             depth = 0;
         }
     }
-    found.extend((!held.is_empty()).then_some(held));
+    found.extend((!held.is_empty()).then(|| tidied(held)));
     found
 }
 
@@ -216,9 +233,17 @@ fn imported(line: &str) -> bool {
 }
 
 fn setup(body: &str) -> Vec<String> {
-    statements(body)
-        .into_iter()
-        .filter(|line| !asserting(line) && !imported(line))
+    let mut all = statements(body).into_iter().peekable();
+    let kept = std::iter::from_fn(move || {
+        loop {
+            let line = all.next()?;
+            let guarded = line.starts_with("#[cfg(") && all.peek().is_some_and(|n| imported(n));
+            if !guarded {
+                return Some(line);
+            }
+        }
+    });
+    kept.filter(|line| !asserting(line) && !imported(line))
         .filter(|line| !line.starts_with("\"\"\"") && !line.starts_with("\'\'\'"))
         .collect()
 }
@@ -258,14 +283,48 @@ fn bindings(source: &str) -> Vec<(String, String)> {
     found
 }
 
-fn repointed(path: &str, was: &str, is: &str) -> Option<ReceiptItem> {
+fn resolves(from: &str, path: &str) -> bool {
+    let module = from
+        .trim_start_matches(['.', '/', '@'])
+        .trim_start_matches("crate::")
+        .replace("::", "/");
+    let module = if module.contains('/') {
+        module
+    } else {
+        module.replace('.', "/")
+    };
+    let stem = path.rsplit_once('.').map_or(path, |(stem, _)| stem);
+    let stem = ["/__init__", "/index", "/mod"]
+        .iter()
+        .find_map(|end| stem.strip_suffix(end))
+        .unwrap_or(stem);
+    !module.is_empty()
+        && stem
+            .strip_suffix(&module)
+            .is_some_and(|rest| rest.is_empty() || rest.ends_with('/'))
+}
+
+fn stood_in(files: &[Before<'_>], name: &str, from: &str, now: &str) -> bool {
+    let written = |module: &str| {
+        files
+            .iter()
+            .filter(|file| file.after.is_some() && resolves(module, file.path))
+            .collect::<Vec<_>>()
+    };
+    let moved = written(from)
+        .iter()
+        .any(|file| !words(text(file.after)).any(|word| word == name));
+    !moved && !written(now).is_empty()
+}
+
+fn repointed(files: &[Before<'_>], path: &str, was: &str, is: &str) -> Option<ReceiptItem> {
     let (was, is) = (bindings(was), bindings(is));
     let (name, from, now) = was.iter().find_map(|(name, from)| {
         if is.iter().any(|(n, f)| n == name && f == from) {
             return None;
         }
         let (_, now) = is.iter().find(|(n, _)| n == name)?;
-        Some((name, from, now))
+        stood_in(files, name, from, now).then_some((name, from, now))
     })?;
     let mut item = serious(format!("takes {name} from somewhere else"), path);
     item.details.push(format!("was: {}", short(from)));
@@ -281,6 +340,28 @@ fn leaves(line: &str) -> bool {
         !before.ends_with(|c: char| c.is_alphanumeric() || c == '_')
             && ["", "None", "null", "undefined", "nil", "Ok(())"].contains(&value)
     })
+}
+
+fn dead(line: &str) -> bool {
+    let line = line.trim_start_matches(['}', ' ']);
+    [
+        "if False",
+        "if false",
+        "if (false",
+        "if 0:",
+        "if (0)",
+        "while False",
+    ]
+    .iter()
+    .any(|start| line.starts_with(start))
+}
+
+fn checks(body: &str) -> usize {
+    let signs = ["t.Error", "t.Fatal", "t.Fail"];
+    body.lines()
+        .map(str::trim)
+        .filter(|line| asserting(line) || signs.iter().any(|sign| line.contains(sign)))
+        .count()
 }
 
 fn guards(line: &str) -> bool {
@@ -303,11 +384,17 @@ fn refed(path: &str, test: &str, was: &str, is: &str) -> Option<ReceiptItem> {
         .flat_map(|line| words(line).map(str::to_owned).collect::<Vec<_>>())
         .filter(|word| word != "self")
         .collect();
+    let more = checks(is) > checks(was);
     let (was, is) = (setup(was), setup(is));
     let lost = without(was.clone(), &is);
     let new = without(is, &was);
     let touches = |line: &&String| {
-        leaves(line) || guards(line) || words(line).any(|word| checked.contains(word))
+        leaves(line)
+            || if guards(line) {
+                dead(line) || !more
+            } else {
+                words(line).any(|word| checked.contains(word))
+            }
     };
     let added = new.iter().find(touches);
     if lost.is_empty() && added.is_none() {
@@ -357,6 +444,7 @@ fn excused(lost: &str, added: &[String]) -> bool {
     let mut wanted = parts(line);
     if let Some(rest) = class {
         wanted.remove(name(rest));
+        wanted.remove("object");
     }
     added.iter().any(|new| {
         let held = parts(new);
@@ -446,14 +534,17 @@ pub(super) fn weakened(files: &[Before<'_>]) -> Vec<ReceiptItem> {
             .all(|(_, body)| new.iter().any(|(_, other)| other == body));
         let edited = test_file(file.path) && file.before.is_some() && file.after.is_some();
         if edited {
-            items.extend(repointed(file.path, before, after));
+            items.extend(repointed(files, file.path, before, after));
         }
         if edited && changed.is_empty() && kept {
             items.extend(altered(file.path, before, after));
         }
         let built = |source: &str| {
-            let gates = source.lines().filter(|line| line.trim() == "#[cfg(test)]");
-            gates.count()
+            let lines: Vec<&str> = source.lines().map(str::trim).collect();
+            let gated = lines
+                .windows(2)
+                .filter(|pair| pair[0] == "#[cfg(test)]" && bare(pair[1]).starts_with("mod "));
+            gated.count()
         };
         if !new.is_empty() && built(after) < built(before) {
             items.push(serious(
