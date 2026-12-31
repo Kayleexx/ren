@@ -16,6 +16,7 @@ const LINKS: &str = "is are was were = costs cost";
 const MAX_LINE: usize = 400;
 const GAP: usize = 4;
 const RECENT: i64 = 32;
+const MOST_NEEDED: usize = 32;
 const REVIEW: &str = "review-untrusted";
 
 #[derive(Clone, Debug)]
@@ -136,6 +137,56 @@ fn has_figure(word: &str) -> bool {
     word.contains(|c: char| c.is_ascii_digit())
 }
 
+fn names_it(words: &[Word], value: &str) -> bool {
+    let given = words.iter().position(|word| word.text == value);
+    given.is_some_and(|at| {
+        words[at].after_break || words[..at].iter().any(|word| listed(LINKS, &word.text))
+    })
+}
+
+pub(super) fn correctable(new: &str, indexed: &str) -> Option<String> {
+    let new = words(new);
+    let after = telling(&new);
+    let values: Vec<usize> = (0..after.len())
+        .filter(|&at| has_figure(after[at]) && names_it(&new, after[at]))
+        .collect();
+    values.first()?;
+    let indexed = indexed.to_lowercase();
+    let held = |word: &str| -> Vec<String> {
+        if !indexed.contains(word) {
+            return Vec::new();
+        }
+        word.split(|c: char| !c.is_alphanumeric())
+            .filter(|run| !run.is_empty())
+            .map(|run| {
+                let stem = run
+                    .strip_suffix("es")
+                    .filter(|stem| stem.len() > 2)
+                    .or_else(|| run.strip_suffix('s').filter(|stem| stem.len() > 2));
+                format!("\"{}\"*", stem.unwrap_or(run))
+            })
+            .collect()
+    };
+    let mut needed: Vec<String> = (0..after.len())
+        .filter(|at| !values.contains(at))
+        .flat_map(|at| held(after[at]))
+        .collect();
+    if let [one, other, ..] = values[..] {
+        let either: Vec<String> = [one, other]
+            .iter()
+            .map(|&at| held(after[at]).join(" AND "))
+            .filter(|terms| !terms.is_empty())
+            .collect();
+        if either.len() == 2 {
+            needed.push(format!("(({}) OR ({}))", either[0], either[1]));
+        }
+    }
+    needed.sort_unstable();
+    needed.dedup();
+    needed.truncate(MOST_NEEDED);
+    Some(needed.join(" AND "))
+}
+
 pub(super) fn corrects(new: &str, old: &str) -> bool {
     let (new, old) = (words(new), words(old));
     let (after, before) = (telling(&new), telling(&old));
@@ -143,11 +194,7 @@ pub(super) fn corrects(new: &str, old: &str) -> bool {
     let (Some((value, was)), None) = (differing.next(), differing.next()) else {
         return false;
     };
-    let given = new.iter().position(|word| word.text == **value);
-    let names_it = given.is_some_and(|at| {
-        new[at].after_break || new[..at].iter().any(|word| listed(LINKS, &word.text))
-    });
-    after.len() == before.len() && has_figure(value) && has_figure(was) && names_it
+    after.len() == before.len() && has_figure(value) && has_figure(was) && names_it(&new, value)
 }
 
 pub(super) fn backing<'a>(text: &'a str, note: &str) -> Option<&'a str> {

@@ -322,3 +322,25 @@ fn history_names_who_made_each_change() -> Outcome {
     assert!(authors.contains(&protocol::Author::Agent), "{authors:?}");
     Ok(())
 }
+
+#[test]
+fn a_correction_is_found_among_many_notes_that_share_its_words() -> Outcome {
+    let temp = tempfile::tempdir()?;
+    let lock = DataDir::resolve(Some(temp.path().join("data")), |_| None)?.lock()?;
+    let (mut db, _) = Database::open(&lock)?;
+    let model = ModelSettings::Mock {
+        script: "/s".into(),
+    };
+    let workspace = db.setup(temp.path(), &model, false)?.id;
+    let old = "the cache port of the billing service in the north region is 8080";
+    let kept = db.remember(workspace, &private(old, "main")?, request(1))?;
+    for n in 0..40 {
+        let near = format!("{}{n}", "cache port ".repeat(10));
+        db.remember(workspace, &private(&near, "main")?, request(100 + n))?;
+    }
+    let new = old.replace("8080", "9090");
+    db.remember(workspace, &private(&new, "main")?, request(2))?;
+    let now = db.memory_view(&kept.id.to_string())?;
+    assert_eq!(now.status, MemoryStatus::Superseded);
+    Ok(())
+}

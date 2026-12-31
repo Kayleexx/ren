@@ -383,7 +383,13 @@ pub(super) fn corrected(
     note: &Note,
     id: &str,
 ) -> Result<Vec<(String, Note, u32)>, StorageError> {
-    let Some(terms) = terms(&note.content) else {
+    let Some(needed) = trust::correctable(&note.content, &graph::plain(&note.content)) else {
+        return Ok(Vec::new());
+    };
+    let Some(terms) = Some(needed)
+        .filter(|needed| !needed.is_empty())
+        .or_else(|| terms(&note.content))
+    else {
         return Ok(Vec::new());
     };
     let near = tx
