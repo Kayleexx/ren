@@ -12,6 +12,8 @@ use tokio_util::sync::CancellationToken;
 /// A slow follower beyond this is resynchronized instead of slowing the run.
 const BACKLOG: usize = 256;
 
+const GAP: &str = "\n\n";
+
 #[derive(Debug)]
 struct Reply {
     invocation: InvocationId,
@@ -24,6 +26,7 @@ struct Reply {
 struct Live {
     draft: String,
     reply: Option<Reply>,
+    gap: bool,
     waiting: Option<String>,
     updates: Option<broadcast::Sender<Update>>,
     cancel: CancellationToken,
@@ -56,6 +59,7 @@ impl Hub {
         action(self.lock().entry(run).or_insert_with(|| Live {
             draft: String::new(),
             reply: None,
+            gap: false,
             waiting: None,
             updates: None,
             cancel: self.shutdown.child_token(),
@@ -72,6 +76,16 @@ impl Hub {
             match &update {
                 Update::Waiting { reason } => live.waiting.clone_from(reason),
                 Update::Draft { text } => {
+                    if std::mem::take(&mut live.gap) && !live.draft.is_empty() {
+                        live.draft.push_str(GAP);
+                        if let Some(reply) = &mut live.reply {
+                            reply.from += GAP.len();
+                        }
+                        if let Some(updates) = &live.updates {
+                            let text = GAP.to_owned();
+                            let _ = updates.send(Update::Draft { text });
+                        }
+                    }
                     live.draft.push_str(text);
                     self.written.notify_one();
                 }
@@ -107,14 +121,8 @@ impl Hub {
     }
 
     pub(crate) fn begin_reply(&self, run: RunId, invocation: InvocationId) {
-        let ended = |live: &mut Live| {
-            !live.draft.is_empty() && live.reply.as_ref().is_some_and(|reply| reply.ended)
-        };
-        if self.with(run, ended) {
-            let text = "\n\n".to_owned();
-            self.publish(run, Update::Draft { text });
-        }
         self.with(run, |live| {
+            live.gap |= live.reply.as_ref().is_some_and(|reply| reply.ended);
             live.reply = Some(Reply {
                 invocation,
                 from: live.draft.len(),
@@ -218,7 +226,12 @@ mod tests {
         hub.end_reply(run);
         hub.start_over(run);
         assert_eq!(hub.with(run, |live| live.draft.clone()), "a whole answer");
-        hub.begin_reply(run, InvocationId::new(Uuid::from_u128(4)));
+        for quiet in [4, 5] {
+            hub.begin_reply(run, InvocationId::new(Uuid::from_u128(quiet)));
+            hub.end_reply(run);
+        }
+        assert_eq!(hub.with(run, |live| live.draft.clone()), "a whole answer");
+        hub.begin_reply(run, InvocationId::new(Uuid::from_u128(6)));
         let text = "the next".to_owned();
         hub.publish(run, Update::Draft { text });
         let shown = hub.with(run, |live| live.draft.clone());
