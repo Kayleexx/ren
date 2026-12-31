@@ -628,6 +628,26 @@ fn a_reason_to_wait_that_is_over_is_not_shown_again() -> TestResult {
 }
 
 #[test]
+fn the_current_step_shows_how_long_it_has_taken() -> TestResult {
+    let mut app = app()?;
+    let run = task(0, "main", RunState::Running)?;
+    app.runs = vec![run.clone()];
+    answered(&mut app, &["partly written"]);
+    app.conversation[0].run_status = RunState::Running;
+    let step = |reason: &str| Update::Waiting {
+        reason: Some(reason.to_owned()),
+    };
+    app.update(Msg::Update(run.id, step("running your tests")));
+    app.pet.now += std::time::Duration::from_secs(45);
+    let shown = screen(&app, 110, 30)?;
+    assert!(shown.contains("running your tests 45s"), "{shown}");
+    app.update(Msg::Update(run.id, step("waiting for the model")));
+    let shown = screen(&app, 110, 30)?;
+    assert!(shown.contains("waiting for the model 0s"), "{shown}");
+    Ok(())
+}
+
+#[test]
 fn a_continued_task_says_why_it_waits_when_writes_skip_review() -> TestResult {
     let why = "Waiting for you: part of this was done by a task that stopped.";
     let mut app = app()?;

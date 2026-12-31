@@ -181,7 +181,17 @@ impl App {
                 .flatten()
                 .into_iter()
                 .collect(),
-            Msg::Update(run, update) => self.live_update(run, update),
+            Msg::Update(run, update) => {
+                let now = self.pet.now;
+                let before = self.live.entry(run).or_default().doing().to_owned();
+                let effects = self.live_update(run, update);
+                if let Some(live) = self.live.get_mut(&run)
+                    && (live.since.is_none() || live.doing() != before)
+                {
+                    live.since = Some(now);
+                }
+                effects
+            }
             Msg::FollowEnded(run) => {
                 self.following.remove(&run);
                 vec![]

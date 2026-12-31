@@ -211,13 +211,15 @@ pub(super) fn conversation(
                     let inner = width.saturating_sub(2);
                     transcript.parts(markdown::render(theme, draft, inner, app.raw));
                 }
-                let doing = match live {
-                    Some(l) if !l.draft.is_empty() => "writing",
-                    Some(l) if l.answered => "working",
-                    _ => "waiting for the model",
-                };
+                let doing = live.map_or("waiting for the model", |l| l.doing());
                 if !app.offline {
-                    let status = format!("{}{clock}", waiting.unwrap_or(doing));
+                    let lasted = live
+                        .and_then(|l| l.since)
+                        .map_or_else(String::new, |since| {
+                            let lasted = app.pet.now.saturating_duration_since(since);
+                            format!(" {}", duration(lasted.as_secs()))
+                        });
+                    let status = format!("{}{lasted}{clock}", waiting.unwrap_or(doing));
                     push(&mut lines, &status, "  ", theme.muted);
                 }
             }

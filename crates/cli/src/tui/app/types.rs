@@ -194,11 +194,21 @@ pub(in crate::tui) struct Live {
     pub earlier: usize,
     pub waiting: Option<String>,
     pub busy: u8,
+    pub since: Option<std::time::Instant>,
 }
 
 pub(super) const ACTIVITY_KEPT: usize = 200;
 
 impl Live {
+    pub(in crate::tui) fn doing(&self) -> &str {
+        match &self.waiting {
+            Some(reason) => reason,
+            None if !self.draft.is_empty() => "writing",
+            None if self.answered => "working",
+            None => "waiting for the model",
+        }
+    }
+
     pub(super) fn note(&mut self, text: String) {
         if self.activity.len() >= ACTIVITY_KEPT {
             self.activity.pop_front();
