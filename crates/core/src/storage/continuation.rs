@@ -6,7 +6,7 @@ use super::{
 };
 use crate::tool::Tool;
 use protocol::{Permission, RunId, state::RunState};
-use rusqlite::params;
+use rusqlite::OptionalExtension;
 
 const MAX_CHAIN: usize = 8;
 const MAX_CHANGED: usize = 20;
@@ -56,33 +56,55 @@ struct Stopped {
     error: Option<String>,
 }
 
-fn chosen(tx: &Tx<'_>, run: RunId, agent: &str) -> Result<Vec<Stopped>, StorageError> {
-    walk(tx, continued(tx, &run.to_string())?, agent)
+fn before(tx: &Tx<'_>, run: &str, agent: &str) -> Result<Option<String>, StorageError> {
+    let (continues, current): (Option<String>, String) = tx.query_row(
+        "SELECT continues, session_id FROM runs WHERE id = ?1",
+        [run],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if continues.is_some() {
+        return Ok(continues);
+    }
+    let mut statement = tx.prepare_cached(
+        "SELECT id FROM sessions WHERE agent_id = ?1 AND delegated = 0
+         ORDER BY id = ?2 DESC, opened DESC, rowid DESC LIMIT 2",
+    )?;
+    let sessions = statement
+        .query_map([agent, &current], |row| row.get(0))?
+        .collect::<Result<Vec<String>, _>>()?;
+    for session in sessions {
+        let found = tx
+            .query_row(
+                "SELECT id FROM runs
+                 WHERE session_id = ?1 AND parent_run IS NULL
+                   AND rowid < (SELECT rowid FROM runs WHERE id = ?2)
+                 ORDER BY rowid DESC LIMIT 1",
+                [session.as_str(), run],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if found.is_some() {
+            return Ok(found);
+        }
+    }
+    Ok(None)
 }
 
-fn continued(tx: &Tx<'_>, run: &str) -> Result<Option<String>, StorageError> {
-    Ok(
-        tx.query_row("SELECT continues FROM runs WHERE id = ?1", [run], |row| {
-            row.get(0)
-        })?,
-    )
-}
-
-fn walk(tx: &Tx<'_>, mut next: Option<String>, agent: &str) -> Result<Vec<Stopped>, StorageError> {
+fn chain(tx: &Tx<'_>, execution: &Execution, agent: &str) -> Result<Vec<Stopped>, StorageError> {
     let mut found = Vec::new();
+    let mut next = before(tx, &execution.run.to_string(), agent)?;
     while let Some(id) = next.take() {
         if found.len() >= MAX_CHAIN {
             break;
         }
-        let (input, status, error, withheld, continues, missing): (
+        let (input, status, error, withheld, missing): (
             String,
             String,
             Option<String>,
             bool,
             Option<String>,
-            Option<String>,
         ) = tx.query_row(
-            "SELECT input, status, error, withheld, continues,
+            "SELECT input, status, error, withheld,
                  (SELECT missing FROM objectives WHERE run_id = runs.id)
              FROM runs WHERE id = ?1",
             [&id],
@@ -93,12 +115,11 @@ fn walk(tx: &Tx<'_>, mut next: Option<String>, agent: &str) -> Result<Vec<Stoppe
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
-                    row.get(5)?,
                 ))
             },
         )?;
         let state = RunState::parse(&status).ok_or(StorageError::Value(status))?;
-        let stopped: RunId = parse_id(id)?;
+        let stopped: RunId = parse_id(id.clone())?;
         let short = missing.filter(|parts| state == RunState::Completed && !parts.is_empty());
         if !(short.is_some() || matches!(state, RunState::Failed | RunState::Cancelled))
             || withheld
@@ -106,7 +127,9 @@ fn walk(tx: &Tx<'_>, mut next: Option<String>, agent: &str) -> Result<Vec<Stoppe
         {
             break;
         }
-        let again = asks_to_continue(&input);
+        if asks_to_continue(&input) {
+            next = before(tx, &id, agent)?;
+        }
         found.push(Stopped {
             run: stopped,
             input,
@@ -119,77 +142,8 @@ fn walk(tx: &Tx<'_>, mut next: Option<String>, agent: &str) -> Result<Vec<Stoppe
                 None => error,
             },
         });
-        if again {
-            next = continues;
-        }
     }
     Ok(found)
-}
-
-fn chain(tx: &Tx<'_>, execution: &Execution, agent: &str) -> Result<Vec<Stopped>, StorageError> {
-    let explicit = chosen(tx, execution.run, agent)?;
-    if !explicit.is_empty() {
-        return Ok(explicit);
-    }
-    let current = execution.session.to_string();
-    let mut statement = tx.prepare_cached(
-        "SELECT id FROM sessions WHERE agent_id = ?1 AND delegated = 0
-         ORDER BY id = ?2 DESC, opened DESC, rowid DESC LIMIT 2",
-    )?;
-    let sessions = statement
-        .query_map([agent, &current], |row| row.get(0))?
-        .collect::<Result<Vec<String>, _>>()?;
-    for session in sessions {
-        let mut statement = tx.prepare_cached(
-            "SELECT id, input, status, error, withheld FROM runs
-             WHERE session_id = ?1 AND parent_run IS NULL
-               AND rowid < (SELECT rowid FROM runs WHERE id = ?2)
-             ORDER BY rowid DESC LIMIT ?3",
-        )?;
-        let rows = statement
-            .query_map(
-                params![session, execution.run.to_string(), MAX_CHAIN as i64],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, Option<String>>(3)?,
-                        row.get::<_, bool>(4)?,
-                    ))
-                },
-            )?
-            .collect::<Result<Vec<_>, _>>()?;
-        if rows.is_empty() {
-            continue;
-        }
-        let mut found = Vec::new();
-        for (id, input, status, error, withheld) in rows {
-            let state = RunState::parse(&status).ok_or(StorageError::Value(status))?;
-            let unfinished = matches!(state, RunState::Failed | RunState::Cancelled);
-            let run = parse_id(id)?;
-            if !unfinished || withheld || history::barred(tx, agent, run)? {
-                break;
-            }
-            let again = asks_to_continue(&input);
-            found.push(Stopped {
-                run,
-                input,
-                cancelled: state == RunState::Cancelled,
-                error,
-            });
-            if !again {
-                break;
-            }
-            let earlier = continued(tx, &run.to_string())?;
-            if earlier.is_some() {
-                found.extend(walk(tx, earlier, agent)?);
-                break;
-            }
-        }
-        return Ok(found);
-    }
-    Ok(Vec::new())
 }
 
 fn allowed(tx: &Tx<'_>, run: RunId, agent: &str, tool: &str) -> Result<bool, StorageError> {

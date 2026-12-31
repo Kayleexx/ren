@@ -590,6 +590,29 @@ async fn parts_the_agent_never_confirmed_are_named_and_held() -> TestResult {
 }
 
 #[tokio::test]
+async fn continuing_in_any_order_keeps_the_first_request() -> TestResult {
+    let work = Work::new(json!([
+        { "seen": "The original request: Rename the colour",
+          "reply": { "terminal_error": "told the request" } },
+        { "reply": { "terminal_error": "not told" } }
+    ]))
+    .await?;
+    let first = work.done("Rename the colour to indigo.").await?;
+    assert_eq!(first.run.error.as_deref(), Some("not told"));
+    let typed = work.done("continue").await?;
+    assert_eq!(typed.run.error.as_deref(), Some("told the request"));
+    let pressed = Request::Continue { run: typed.run.id };
+    let pressed = match work.client.call(pressed).await? {
+        Response::Accepted(run) => work.client.finished(run).await?,
+        other => return Err(format!("{other:?}").into()),
+    };
+    assert_eq!(pressed.run.error.as_deref(), Some("told the request"));
+    let again = work.done("continue").await?;
+    assert_eq!(again.run.error.as_deref(), Some("told the request"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn parts_the_agent_confirmed_leave_nothing_missing() -> TestResult {
     let both = json!({ "updates": [
         { "id": "p1", "text": "renamed", "state": "done", "evidence": ["e1"] },
