@@ -65,9 +65,9 @@ impl Harness<'_> {
             self.hub.publish(execution.run, Update::Waiting { reason });
             let forwarder = asked.then(std::env::current_exe).transpose();
             let sandbox = self.sandbox.clone();
-            let passed = move |path: &str| match cache(path) {
+            let passed = move |path: &str, folder| match cache(path) {
                 true => Some(Took::Ignored),
-                false => sandbox.passed_over(path),
+                false => sandbox.passed_over(path, folder),
             };
             match forwarder {
                 Ok(forwarder) => {
@@ -174,7 +174,6 @@ fn reported(
         .left
         .into_iter()
         .filter(|(path, _)| !cache(path))
-        .filter(|(path, _)| !matches!(sandbox.passed_over(path), Some(Took::Ignored)))
         .map(|(path, why)| format!("{path} ({why})"))
         .chain(done.built)
         .collect();

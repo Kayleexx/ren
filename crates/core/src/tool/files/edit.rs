@@ -550,7 +550,7 @@ impl Sandbox {
             "it holds instructions for agents"
         } else if crate::storage::separate_copy(&self.root, &self.root.join(relative)) {
             "it belongs to another project inside this one"
-        } else if self.is_ignored(relative) {
+        } else if self.is_ignored(relative, false) {
             "git ignores it, so git cannot bring it back"
         } else if !was.trim().is_empty() && becomes.trim().is_empty() {
             "it empties the file"
@@ -564,14 +564,14 @@ impl Sandbox {
         Some(reason.to_owned())
     }
 
-    fn is_ignored(&self, relative: &Path) -> bool {
+    fn is_ignored(&self, relative: &Path, folder_itself: bool) -> bool {
         let mut chain = ignore::Chain::new();
         self.rules_in(Path::new("."), &mut chain);
         let mut walked = PathBuf::new();
         let parts: Vec<_> = relative.components().collect();
         for (at, part) in parts.iter().enumerate() {
             walked.push(part);
-            let folder = at + 1 < parts.len();
+            let folder = folder_itself || at + 1 < parts.len();
             if ignore::ignored(&chain, &walked, folder) {
                 return true;
             }

@@ -57,7 +57,7 @@ pub(crate) async fn command(
     place: Place<'_>,
     limits: Limits,
     downloads: Option<&Path>,
-    passed: impl Fn(&str) -> Option<Took> + Send + 'static,
+    passed: impl Fn(&str, bool) -> Option<Took> + Send + 'static,
 ) -> Result<Commanded, String> {
     let Opened {
         project,
@@ -172,7 +172,7 @@ struct Collected<'a> {
     bytes: u64,
     entries: usize,
     done: Commanded,
-    passed: &'a dyn Fn(&str) -> Option<Took>,
+    passed: &'a dyn Fn(&str, bool) -> Option<Took>,
 }
 
 impl Collected<'_> {
@@ -208,6 +208,9 @@ impl Collected<'_> {
             let found = fs::symlink_metadata(upper.join(&child)).map_err(|_| unreadable())?;
             let kind = found.file_type();
             if kind.is_dir() {
+                if self.passed_over(&shown, true) {
+                    continue;
+                }
                 if opaque(&upper.join(&child)) {
                     self.cleared(&child, Some(upper));
                 }
@@ -220,7 +223,7 @@ impl Collected<'_> {
                 } else {
                     self.gone(shown);
                 }
-            } else {
+            } else if !self.passed_over(&shown, false) {
                 self.done
                     .left
                     .push((shown, "links and special files are not kept"));
@@ -229,13 +232,20 @@ impl Collected<'_> {
         Ok(())
     }
 
+    fn passed_over(&mut self, path: &str, folder: bool) -> bool {
+        let Some(passed) = (self.passed)(path, folder) else {
+            return false;
+        };
+        if let Took::Built(note) = passed
+            && !self.done.built.contains(&note)
+        {
+            self.done.built.push(note);
+        }
+        true
+    }
+
     fn file(&mut self, at: &Path, path: String, found: &fs::Metadata) -> Result<(), String> {
-        if let Some(passed) = (self.passed)(&path) {
-            if let Took::Built(note) = passed
-                && !self.done.built.contains(&note)
-            {
-                self.done.built.push(note);
-            }
+        if self.passed_over(&path, false) {
             return Ok(());
         }
         if found.mode() & 0o6000 != 0 {

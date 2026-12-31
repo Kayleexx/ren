@@ -150,6 +150,55 @@ fn ignored_build_output_takes_no_room_from_the_files_you_keep() -> TestResult {
     Ok(())
 }
 
+fn ran(ignored: &str, line: &str) -> Result<Option<(Ren, String)>, Box<dyn std::error::Error>> {
+    if !Path::new("/usr/bin/bwrap").exists() && std::env::var_os("REN_SANDBOX_REQUIRED").is_none() {
+        return Ok(None);
+    }
+    let ren = Ren::new()?;
+    fs::write(ren.work().join(".gitignore"), ignored)?;
+    let script = ren.temp.path().join("script.json");
+    fs::write(
+        &script,
+        json!([
+            { "role": "tool", "contains": "made",
+              "reply": { "response": { "content": "done", "finish_reason": "stop" } } },
+            { "role": "user", "reply": { "response": { "finish_reason": "tool_calls",
+                "tool_calls": [{ "id": "c1", "name": "run_command",
+                    "arguments": { "command": line } }] } } }
+        ])
+        .to_string(),
+    )?;
+    let script = script.to_str().ok_or("path")?;
+    ren.ok(&["settings", "--script", script, "--no-verify"])?;
+    ren.ok(&["permissions", "main", "run_command", "allow"])?;
+    let finished = ren.json(&["--json", "run", "main", "make them"])?;
+    let run = finished["run"]["id"].as_str().ok_or("no task")?.to_owned();
+    Ok(Some((ren, run)))
+}
+
+#[test]
+fn ignored_files_past_the_limit_do_not_hide_later_changes() -> TestResult {
+    let line =
+        "mkdir deps && (cd deps && seq 1 100005 | xargs touch) && echo kept > z.txt; echo made";
+    let Some((ren, run)) = ran("/deps/\n", line)? else {
+        return Ok(());
+    };
+    ren.ok(&["apply", &run])?;
+    assert_eq!(fs::read_to_string(ren.work().join("z.txt"))?, "kept\n");
+    Ok(())
+}
+
+#[test]
+fn an_ignore_rule_does_not_silence_what_was_written_to_git() -> TestResult {
+    let line = "mkdir .git && echo made > .git/note; echo made";
+    let Some((ren, run)) = ran(".*\n!.gitignore\n", line)? else {
+        return Ok(());
+    };
+    let shown = ren.ok(&["inspect", &run])?;
+    assert!(shown.contains("not all files kept"), "{shown}");
+    Ok(())
+}
+
 #[test]
 fn a_command_cannot_reach_the_daemon_or_its_database() -> TestResult {
     if !Path::new("/usr/bin/bwrap").exists() && std::env::var_os("REN_SANDBOX_REQUIRED").is_none() {
