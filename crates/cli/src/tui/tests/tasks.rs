@@ -669,6 +669,26 @@ fn a_task_page_keeps_the_warnings_the_chat_shows() -> TestResult {
 }
 
 #[test]
+fn a_task_with_parts_missing_can_be_continued_from_its_page() -> TestResult {
+    for (missing, offered) in [(vec!["add tests".to_owned()], true), (Vec::new(), false)] {
+        let mut app = app()?;
+        let mut run = task(1, "main", RunState::Completed)?;
+        run.missing = missing;
+        app.runs = vec![run.clone()];
+        app.show(View::Work);
+        app.overlay = Some(Overlay::History {
+            query: String::new(),
+            index: 0,
+        });
+        press(&mut app, KeyCode::Enter);
+        app.update(Msg::Opened(Ok(report(run))));
+        let shown = screen(&app, 160, 40)?;
+        assert_eq!(shown.contains("u continue"), offered, "{shown}");
+    }
+    Ok(())
+}
+
+#[test]
 fn ctrl_c_never_stops_a_task_that_is_not_the_one_in_view() -> TestResult {
     let mut app = app()?;
     app.runs = vec![

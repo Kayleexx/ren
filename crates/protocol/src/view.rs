@@ -257,6 +257,14 @@ impl Ending {
 }
 
 impl RunView {
+    pub fn continuable(&self) -> bool {
+        match self.status {
+            RunState::Failed | RunState::Cancelled => true,
+            RunState::Completed => !self.missing.is_empty(),
+            RunState::Queued | RunState::Running | RunState::Waiting => false,
+        }
+    }
+
     pub fn ran_line(&self) -> String {
         let mut line = match self.ran.as_slice() {
             [] => "Ran nothing".to_owned(),

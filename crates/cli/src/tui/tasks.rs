@@ -228,7 +228,7 @@ pub(super) fn broke(kept: Option<&KeptView>) -> Vec<&str> {
 }
 
 fn resumable(run: &RunView) -> bool {
-    run.parent.is_none() && matches!(run.status, RunState::Failed | RunState::Cancelled)
+    run.parent.is_none() && run.continuable()
 }
 
 fn undoable(report: &RunReport) -> bool {

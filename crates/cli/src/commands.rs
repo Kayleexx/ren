@@ -306,7 +306,7 @@ async fn carry_on(context: &Context, run: Option<String>, detach: bool) -> Resul
             let run = control::run_id(&text)?;
             let report =
                 expect_reply!(context.client.call(Request::Inspect { run }).await, Report)?;
-            if matches!(report.run.status, RunState::Failed | RunState::Cancelled) {
+            if report.run.continuable() {
                 let reply = context.client.call(Request::Continue { run }).await;
                 expect_reply!(reply, Accepted)?
             } else {
