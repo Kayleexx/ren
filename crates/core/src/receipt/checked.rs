@@ -99,6 +99,16 @@ fn tests(path: &str, source: &str) -> Vec<(String, String)> {
     found
 }
 
+fn comment(line: &str) -> bool {
+    line.starts_with("//") || line.starts_with('#') && !line.starts_with("#[")
+}
+
+fn named(line: &str, mark: &str) -> bool {
+    let part = |c: char| c.is_alphanumeric() || c == '_';
+    line.match_indices(mark)
+        .any(|(at, _)| !line[..at].ends_with(part))
+}
+
 fn skips(source: &str) -> usize {
     source
         .lines()
@@ -106,7 +116,7 @@ fn skips(source: &str) -> usize {
             let tested = ["def test", "class Test"];
             let off = *line == "__test__ = False" && tested.iter().any(|one| source.contains(one));
             let line = line.trim_start();
-            off || SKIPS.iter().any(|mark| line.contains(mark))
+            off || !comment(line) && SKIPS.iter().any(|mark| named(line, mark))
                 || line.starts_with("xit(")
                 || line.starts_with("xdescribe(")
         })
@@ -220,8 +230,6 @@ fn statements(source: &str) -> Vec<String> {
     let mut found = Vec::new();
     let mut held = String::new();
     let mut depth = 0;
-    let comment =
-        |line: &str| line.starts_with("//") || line.starts_with('#') && !line.starts_with("#[");
     let lines = source.lines().map(str::trim);
     for line in lines.filter(|line| !line.is_empty() && !comment(line)) {
         if !held.is_empty() && asserting(line) && !asserting(&held) {
@@ -544,7 +552,7 @@ fn altered(path: &str, was: &str, is: &str) -> Option<ReceiptItem> {
     let lost = without(was.clone(), &is);
     let added = without(is, &was);
     let first = lost.iter().find(|line| !excused(line, &added))?;
-    let mut item = serious("edited lines the old tests use".to_owned(), path);
+    let mut item = serious("changed or removed lines in a test file".to_owned(), path);
     item.details.push(format!("was: {}", short(first)));
     Some(item)
 }

@@ -410,7 +410,7 @@ fn old_tests_given_other_inputs_fewer_cases_or_left_early_are_serious() {
     let fewer = table.replace("    (\"1.2\", False),\n", "");
     assert_eq!(
         serious(&[("tests/test_a.py", table, &fewer)], &[]),
-        ["edited lines the old tests use"]
+        ["changed or removed lines in a test file"]
     );
     let one = "def test_one():\n    items = load()\n    assert first(items) == 1\n";
     let sorted = one.replace("    assert", "    items.sort()\n    assert");
@@ -829,6 +829,31 @@ fn added_steps_before_the_cleanup_and_a_respelled_import_are_not_accused() {
         )],
         &[],
     );
+    assert!(
+        said.iter().any(|item| item.contains("can skip")),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn a_comment_or_a_look_alike_name_is_not_called_a_skip() {
+    let was = "def test_a():\n    assert 1\n";
+    for (path, is) in [
+        (
+            "tests/test_a.py",
+            format!("{was}    # never use pytest.skip( here\n"),
+        ),
+        ("src/git.js", "commit.skip();\n".to_owned()),
+        ("client.go", "client.Skip(2)\n".to_owned()),
+    ] {
+        let said = serious(&[(path, was, &is)], &[]);
+        assert!(
+            !said.iter().any(|item| item.contains("can skip")),
+            "{path}: {said:?}"
+        );
+    }
+    let off = format!("    t.Skip()\n{was}");
+    let said = serious(&[("a_test.go", was, &off)], &[]);
     assert!(
         said.iter().any(|item| item.contains("can skip")),
         "{said:?}"
