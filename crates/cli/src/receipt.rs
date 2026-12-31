@@ -141,6 +141,59 @@ pub(crate) fn holds(view: &DraftView, proof: &ProofView) -> bool {
         && !serious(view)
 }
 
+const HARMLESS: [&str; 16] = [
+    "nproc", "date", "cat", "pwd", "git", "dirname", "basename", "which", "uname", "hostname",
+    "id", "mktemp", "ls", "wc", "head", "realpath",
+];
+const TALKERS: [&str; 9] = [
+    "echo", "printf", "export", "true", ":", "local", "declare", "readonly", "typeset",
+];
+
+fn substitution(open: char, rest: &str) -> (&str, usize) {
+    if open == '`' {
+        return match rest.find('`') {
+            Some(end) => (&rest[..end], end + 1),
+            None => (rest, rest.len()),
+        };
+    }
+    let mut depth = 0;
+    for (at, sign) in rest.char_indices() {
+        match sign {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return (&rest[1..at], at + 1);
+        }
+    }
+    (&rest[1..], rest.len())
+}
+
+fn harmless(inner: &str) -> bool {
+    inner.starts_with('(')
+        || inner.split(['|', ';', '&', '\n']).all(|part| {
+            let first = part.split_whitespace().next();
+            first.is_none_or(|word| HARMLESS.contains(&word))
+        })
+}
+
+fn talks(outer: &str) -> bool {
+    outer
+        .split_whitespace()
+        .map(|word| word.trim_start_matches(['(', '{']))
+        .find(|word| !word.is_empty() && !word.contains('=') && *word != "env")
+        .is_some_and(|word| TALKERS.contains(&word))
+}
+
+fn scripted(shell: bool, given: &str) -> bool {
+    let last = given.split_whitespace().rev().find(|word| *word != "--");
+    last.is_some_and(|word| {
+        let flag = word.starts_with('-') && !word.starts_with("--") && word.contains('c');
+        word == "eval" || shell && flag
+    })
+}
+
 fn partly(command: &str) -> bool {
     let command = command.trim();
     let shell = command.split_whitespace().any(|word| {
@@ -149,21 +202,27 @@ fn partly(command: &str) -> bool {
             Some("sh" | "bash" | "dash" | "zsh")
         )
     });
-    let talks = matches!(
-        command.split_whitespace().next(),
-        Some("echo" | "printf" | "export" | "true" | ":")
-    );
     let mut quote = None;
     let mut script: Option<String> = None;
     let (mut previous, mut before) = (' ', ' ');
-    let mut rest = command.chars().peekable();
-    let mut read = 0;
+    let mut outer = String::new();
+    let mut unheard = false;
     let mut ran = false;
-    while let Some(sign) = rest.next() {
+    let mut read = 0;
+    while let Some(sign) = command[read..].chars().next() {
         read += sign.len_utf8();
-        let substitutes = sign == '`' || sign == '$' && rest.peek() == Some(&'(');
-        if talks && substitutes && quote != Some('\'') {
-            return true;
+        let opens = sign == '`' || sign == '$' && command[read..].starts_with('(');
+        if opens && script.is_none() && quote != Some('\'') {
+            let (inner, length) = substitution(sign, &command[read..]);
+            read += length;
+            if !harmless(inner) {
+                if partly(inner) {
+                    return true;
+                }
+                unheard = true;
+            }
+            (ran, previous, before) = (true, ')', ')');
+            continue;
         }
         match quote {
             Some(open) if sign == open => {
@@ -173,37 +232,42 @@ fn partly(command: &str) -> bool {
                 }
             }
             Some(open) => {
-                let sign = match sign {
-                    '\\' if open == '"' => rest.next().inspect(|c| read += c.len_utf8()),
-                    other => Some(other),
-                };
-                if let (Some(inner), Some(sign)) = (script.as_mut(), sign) {
-                    inner.push(sign);
+                let mut held = Some(sign);
+                if sign == '\\' && open == '"' {
+                    held = command[read..].chars().next();
+                    read += held.map_or(0, char::len_utf8);
+                }
+                if let (Some(inner), Some(held)) = (script.as_mut(), held) {
+                    inner.push(held);
                 }
             }
             None => match sign {
                 '\\' => {
-                    read += rest.next().map_or(0, char::len_utf8);
+                    read += command[read..].chars().next().map_or(0, char::len_utf8);
                 }
                 '\'' | '"' => {
                     let given = command[..read - 1].trim_end();
-                    script = (shell && (given.ends_with(" -c") || given.ends_with(" -lc")))
-                        .then(String::new);
+                    script = scripted(shell, given).then(String::new);
                     quote = Some(sign);
                 }
                 '#' if previous.is_whitespace() => {
-                    while let Some(skipped) = rest.next_if(|&c| c != '\n') {
-                        read += skipped.len_utf8();
-                    }
+                    read += command[read..].find('\n').unwrap_or(command.len() - read);
                 }
                 '!' if matches!(before, ' ' | '&' | '(' | '{') => return true,
                 '|' | ';' => return true,
-                '\n' if ran => return true,
-                '&' if previous != '>' && !matches!(rest.peek(), Some('&' | '>')) => return true,
-                '&' => {
-                    read += rest.next_if_eq(&'&').map_or(0, char::len_utf8);
+                '\n' if ran && before != '&' => return true,
+                '&' if command[read..].starts_with('&') => {
+                    read += 1;
+                    if unheard && talks(&outer) {
+                        return true;
+                    }
+                    outer.clear();
+                    unheard = false;
+                    (previous, before) = ('&', '&');
+                    continue;
                 }
-                _ => {}
+                '&' if previous != '>' && !command[read..].starts_with('>') => return true,
+                other => outer.push(other),
             },
         }
         ran |= quote.is_some() || !sign.is_whitespace() && sign != '#';
@@ -212,7 +276,7 @@ fn partly(command: &str) -> bool {
         }
         previous = sign;
     }
-    false
+    unheard && talks(&outer)
 }
 
 fn named(command: &str) -> String {

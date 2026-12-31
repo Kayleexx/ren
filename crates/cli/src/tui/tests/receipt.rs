@@ -529,6 +529,16 @@ fn a_command_that_hides_part_of_its_result_is_not_called_passed() {
         "export OUT=$(pytest)",
         "! pytest",
         "cd tests && ! pytest",
+        "bash -ec 'cargo test || true'",
+        "bash -euc 'pytest; true'",
+        "bash -c -- 'pytest || true'",
+        "eval 'pytest || true'",
+        "cd a && echo $(cargo test)",
+        "local x=$(cargo test)",
+        "X=$(cargo test) true",
+        "FOO=1 echo $(cargo test)",
+        "env echo $(cargo test)",
+        "OUT=$(pytest | tail -3)",
     ] {
         let told = told(hidden, true);
         assert!(!told.contains("passed"), "{told}");
@@ -547,6 +557,13 @@ fn a_command_that_hides_part_of_its_result_is_not_called_passed() {
         "pytest -k a#b",
         "pytest # not | a pipe; really",
         "# the tests\npytest",
+        "export N=$(nproc) && cargo test",
+        "export V=$(cat VERSION) && make test",
+        "echo \"$(date)\" && cargo test",
+        "echo $((1+2)) && make",
+        "export N=$(ls | wc -l) && make",
+        "cargo test &&\n  cargo clippy",
+        "OUT=$(pytest)",
     ] {
         let told = told(whole, true);
         assert!(told.contains("the model ran, passed:"), "{told}");
