@@ -29,7 +29,8 @@ pub(super) const SELECT_RUN: &str =
                     JOIN tasks t ON t.run_id = o.id
                     WHERE p.agent_id = s.agent_id AND o.status = 'running'
                         AND t.status = 'running')
-            THEN 'turn' END), r.generation > 0,
+            THEN 'turn' END,
+            CASE WHEN r.status = 'queued' AND r.hurried THEN 'hurried' END), r.generation > 0,
         r.outdated OR coalesce((SELECT json_extract(k.verdict_json, '$.holding')
             IN ('changed', 'broken') FROM kept k WHERE k.run_id = r.id), 0),
         (SELECT coalesce(json_extract(k.verdict_json, '$.holding'), 'unproven')
@@ -676,6 +677,7 @@ impl RawRun {
                     "permission" => "waiting for your permission",
                     "input" => "stopped until you decide",
                     "turn" => "next, after this agent's other task",
+                    "hurried" => "queued, moved up",
                     "dependency" => "waiting on other agents",
                     _ => "waiting for resources",
                 }

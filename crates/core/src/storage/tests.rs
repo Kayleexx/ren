@@ -427,6 +427,17 @@ fn agent_names_are_unique_reserved_and_idempotent() -> TestResult {
 }
 
 #[test]
+fn a_message_moved_up_says_so_while_it_waits() -> TestResult {
+    let (_temp, _lock, mut database, workspace) = configured()?;
+    let (run, _) = database.submit(workspace, &AgentName::main(), &task("hi")?, request(1))?;
+    assert_eq!(database.run(run)?.waiting, None);
+    database.hurry_queued(run)?;
+    let shown = database.run(run)?.waiting;
+    assert_eq!(shown.as_deref(), Some("queued, moved up"));
+    Ok(())
+}
+
+#[test]
 fn duplicate_submission_is_one_run_and_the_queue_is_bounded() -> TestResult {
     let (_temp, _lock, mut database, workspace) = configured()?;
     let main = AgentName::main();
