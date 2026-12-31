@@ -165,7 +165,7 @@ impl DataDir {
         Ok(DataDirLock {
             directory: self,
             file,
-            _anchor: anchor,
+            anchor,
         })
     }
 }
@@ -175,13 +175,14 @@ impl DataDir {
 pub struct DataDirLock {
     directory: DataDir,
     file: File,
-    _anchor: File,
+    anchor: File,
 }
 
 impl Drop for DataDirLock {
     fn drop(&mut self) {
         // A child being spawned briefly shares the file, so closing alone may not unlock it.
         let _ = self.file.unlock();
+        let _ = self.anchor.unlock();
     }
 }
 
@@ -245,6 +246,18 @@ mod tests {
         ));
         drop(first);
         directory.lock()?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_child_still_holding_the_files_cannot_keep_the_folder() -> TestResult {
+        let temp = tempfile::tempdir()?;
+        let directory = DataDir(temp.path().join("data"));
+        let first = directory.clone().lock()?;
+        let held = (first.file.try_clone()?, first.anchor.try_clone()?);
+        drop(first);
+        directory.lock()?;
+        drop(held);
         Ok(())
     }
 
