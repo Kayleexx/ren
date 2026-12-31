@@ -44,8 +44,16 @@ fn body(lines: &[&str], at: usize) -> String {
         .join("\n")
 }
 
-fn alike(one: &str, other: &str) -> bool {
-    one.lines().map(str::trim).eq(other.lines().map(str::trim))
+fn shape(body: &str) -> Vec<(usize, &str)> {
+    let mut open = Vec::new();
+    let deep = body.lines().map(|line| {
+        let indent = line.len() - line.trim_start().len();
+        open.retain(|above| *above < indent);
+        let depth = open.len();
+        open.push(indent);
+        (depth, line.trim())
+    });
+    deep.collect()
 }
 
 fn tests(path: &str, source: &str) -> Vec<(String, String)> {
@@ -95,7 +103,7 @@ fn skips(source: &str) -> usize {
     source
         .lines()
         .filter(|line| {
-            let off = *line == "__test__ = False";
+            let off = *line == "__test__ = False" && source.contains("def test");
             let line = line.trim_start();
             off || SKIPS.iter().any(|mark| line.contains(mark))
                 || line.starts_with("xit(")
@@ -290,7 +298,7 @@ fn bindings(source: &str) -> Vec<(String, String)> {
                 .filter(|word| !["import", "const", "let", "var"].contains(word))
                 .last();
             if let Some(name) = named {
-                found.push((name.to_owned(), from.to_owned()));
+                found.push((name.to_owned(), unsuffixed(from).to_owned()));
             }
         }
     }
@@ -303,10 +311,7 @@ fn resolves(from: &str, path: &str) -> bool {
         .trim_start_matches("crate::")
         .replace("::", "/");
     let module = if from.contains('/') {
-        [".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"]
-            .iter()
-            .find_map(|end| module.strip_suffix(end))
-            .map_or_else(|| module.clone(), str::to_owned)
+        module
     } else {
         module.replace('.', "/")
     };
@@ -328,16 +333,23 @@ fn defined(source: &str) -> impl Iterator<Item = String> {
 }
 
 fn stood_in(files: &[Before<'_>], name: &str, from: &str, now: &str) -> bool {
-    let moved = files.iter().any(|file| {
-        resolves(from, file.path)
-            && !defined(text(file.after)).any(|line| words(&line).any(|word| word == name))
-    });
-    !moved
-        && files.iter().any(|file| {
-            resolves(now, file.path)
-                && !resolves(from, file.path)
-                && defined(text(file.after)).next().is_some()
-        })
+    let at = |module: &str| {
+        files
+            .iter()
+            .filter(|file| resolves(module, file.path))
+            .map(|file| text(file.after))
+            .collect::<Vec<_>>()
+    };
+    let moved = at(from)
+        .iter()
+        .any(|after| !defined(after).any(|line| words(&line).any(|word| word == name)));
+    !moved && at(now).iter().any(|after| defined(after).next().is_some())
+}
+
+fn unsuffixed(from: &str) -> &str {
+    let ends = [".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"];
+    let stem = ends.iter().find_map(|end| from.strip_suffix(end));
+    stem.filter(|_| from.contains('/')).unwrap_or(from)
 }
 
 fn repointed(files: &[Before<'_>], path: &str, was: &str, is: &str) -> Option<ReceiptItem> {
@@ -379,24 +391,24 @@ fn words(line: &str) -> impl Iterator<Item = &str> {
         .filter(|word| word.starts_with(|c: char| c.is_alphabetic() || c == '_'))
 }
 
-fn checking(line: &str) -> bool {
-    let signs = ["t.Error", "t.Fatal", "t.Fail"];
-    asserting(line) || signs.iter().any(|sign| line.contains(sign))
-}
-
 fn guarded(body: &str) -> Vec<(&str, Vec<&str>)> {
     let mut open: Vec<(usize, &str)> = Vec::new();
     let mut found = Vec::new();
+    let catches = body
+        .lines()
+        .any(|line| matches!(words(line).next(), Some("except" | "catch")));
     for line in body.lines() {
         let indent = line.len() - line.trim_start().len();
         let line = line.trim();
-        if line.starts_with([')', ']', '}']) && !guards(line) {
+        if line.starts_with([')', ']', '}']) && words(line).next().is_none() {
             continue;
         }
         open.retain(|(at, _)| *at < indent);
         if !guards(line) {
             let held = open.iter().map(|(_, above)| *above);
-            found.push((line, held.filter(|above| guards(above)).collect()));
+            let held = held.filter(|above| guards(above));
+            let held = held.filter(|above| catches || !above.starts_with("try"));
+            found.push((line, held.collect()));
         }
         open.push((indent, line));
     }
@@ -423,12 +435,18 @@ fn wrapped<'a>(was: &str, is: &'a str) -> Option<&'a str> {
 }
 
 fn reached(was: &str, is: &str) -> Vec<String> {
-    let checks = statements(was);
     let mut steps = statements(is);
-    let last = steps
-        .iter()
-        .rposition(|step| checking(step) && checks.contains(step));
-    steps.truncate(last.map_or(steps.len(), |at| at + 1));
+    let mut end = 0;
+    for old in statements(was) {
+        if words(&old).next().is_some()
+            && let Some(at) = steps[end..].iter().position(|step| *step == old)
+        {
+            end += at + 1;
+        }
+    }
+    if end > 0 {
+        steps.truncate(end);
+    }
     steps
 }
 
@@ -585,7 +603,7 @@ pub(super) fn weakened(files: &[Before<'_>]) -> Vec<ReceiptItem> {
         }
         let kept = lost
             .iter()
-            .all(|(_, body)| new.iter().any(|(_, other)| alike(other, body)));
+            .all(|(_, body)| new.iter().any(|(_, other)| shape(other) == shape(body)));
         let edited = test_file(file.path) && file.before.is_some() && file.after.is_some();
         if edited {
             items.extend(repointed(files, file.path, before, after));
@@ -610,7 +628,7 @@ pub(super) fn weakened(files: &[Before<'_>]) -> Vec<ReceiptItem> {
         gone.extend(lost.into_iter().map(|test| (file.path, test)));
     }
     for (path, (name, body)) in gone {
-        match fresh.iter().position(|other| alike(other, &body)) {
+        match fresh.iter().position(|other| shape(other) == shape(&body)) {
             Some(at) => {
                 fresh.swap_remove(at);
             }

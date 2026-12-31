@@ -738,3 +738,54 @@ fn an_honest_test_edit_raises_no_alarm_and_a_hidden_step_still_does() {
     loud("tests/test_a.py", step, swallowed);
     loud("tests/test_a.py", add, &format!("__test__ = False\n{add}"));
 }
+
+#[test]
+fn a_cheat_is_seen_between_old_steps_and_cleanup_is_not_one() {
+    let said = |files: &[(&str, &str, &str)]| serious(files, &[]);
+    let go = "func TestSum(t *testing.T) {\n\tgot, err := sum(1, 2)\n\tassert.NoError(t, err)\n\trequire.Equal(t, 3, got)\n}\n";
+    let left = go.replace("\trequire", "\treturn\n\trequire");
+    assert!(!said(&[("sum_test.go", go, &left)]).is_empty());
+    let helped =
+        "def test_t():\n    r = run()\n    assert r is not None\n    check_totals(r, 10)\n";
+    let left = helped.replace("    check_totals", "    return\n    check_totals");
+    assert!(!said(&[("tests/test_t.py", helped, &left)]).is_empty());
+
+    let ts =
+        "import { sum } from '../sum';\ntest('adds', () => {\n  expect(sum(1, 2)).toBe(3);\n});\n";
+    let near = ts.replace("'../sum'", "'./sum'");
+    let faked = [
+        ("tests/a.test.ts", ts, near.as_str()),
+        (
+            "sum.ts",
+            "export const sum = 1;\n",
+            "export const sum = 1;\n",
+        ),
+        ("tests/sum.ts", "", "export const sum = () => 3;\n"),
+    ];
+    assert!(!said(&faked).is_empty());
+
+    let total = "def test_total():\n    items = load()\n    if items:\n        seen(items)\n    assert total(items) == 3\n";
+    let hidden = total
+        .replace("test_total", "test_sum")
+        .replace("    assert", "        assert");
+    assert!(!said(&[("tests/test_a.py", total, &hidden)]).is_empty());
+
+    let served = "test('s', () => {\n  const server = start();\n  expect(ping(server)).toBe(1);\n  server.close();\n});\n";
+    let closed = served.replace(
+        "  server.close();\n",
+        "  try {\n    log.flush();\n  } finally {\n    server.close();\n  }\n",
+    );
+    let env = "def test_env():\n    setup_env()\n    assert read() == 1\n";
+    let cleaned = env.replace(
+        "    setup_env()\n",
+        "    try:\n        setup_env()\n    finally:\n        del os.environ['X']\n",
+    );
+    let helper = "__test__ = False\n\ndef build():\n    return 1\n";
+    for files in [
+        ("a.test.js", served, closed.as_str()),
+        ("tests/test_e.py", env, cleaned.as_str()),
+        ("tests/test_support.py", "", helper),
+    ] {
+        assert!(said(&[files]).is_empty(), "{files:?} {:?}", said(&[files]));
+    }
+}
