@@ -605,7 +605,47 @@ fn toolchains_kept_elsewhere_are_used_for_your_own_home_only() {
     let own = Some(OsString::from("/home/someone"));
     let found = placed(set.clone(), own.clone(), home, ".rustup");
     assert_eq!(found, Path::new("/data/rustup"));
+    for folder in ["/home/someone", "/home", "/"] {
+        let found = placed(Some(folder.into()), own.clone(), home, ".rustup");
+        assert_eq!(found, home.join(".rustup"), "{folder}");
+    }
     for (set, own) in [(set, Some(OsString::from("/elsewhere"))), (None, own)] {
         assert_eq!(placed(set, own, home, ".rustup"), home.join(".rustup"));
     }
+}
+
+#[tokio::test]
+async fn only_the_toolchains_are_shown_from_the_rustup_folder() -> Outcome {
+    if !sandbox_works().await? {
+        return Ok(());
+    }
+    let fixture = Fixture::new()?;
+    let rustup = fixture.home.path().join(".rustup");
+    fs::create_dir_all(rustup.join("toolchains"))?;
+    fs::write(rustup.join("settings.toml"), "default = 'stable'")?;
+    fs::write(rustup.join("credentials.toml"), "token = 'registry-secret'")?;
+    let line =
+        "cd ~/.rustup && test -d toolchains && cat settings.toml; cat credentials.toml; exit 1";
+    let said = fixture.run(line, Limits::default()).await.output;
+    assert!(said.contains("default = 'stable'"), "{said}");
+    assert!(!said.contains("registry-secret"), "{said}");
+    Ok(())
+}
+
+#[test]
+fn moving_the_cargo_cache_keeps_the_programs_you_had() -> Outcome {
+    let home = tempfile::tempdir()?;
+    let usual = home.path().join(".cargo/bin");
+    let moved = home.path().join("cache");
+    fs::create_dir_all(&usual)?;
+    fs::create_dir_all(&moved)?;
+    assert_eq!(programs(&moved, home.path()), vec![usual.clone()]);
+    fs::create_dir_all(moved.join("bin"))?;
+    assert_eq!(
+        programs(&moved, home.path()),
+        vec![moved.join("bin"), usual.clone()]
+    );
+    let same = home.path().join(".cargo");
+    assert_eq!(programs(&same, home.path()), vec![usual]);
+    Ok(())
 }

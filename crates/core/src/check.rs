@@ -422,8 +422,15 @@ struct Boxed<'a> {
 fn placed(set: Option<OsString>, own: Option<OsString>, home: &Path, usual: &str) -> PathBuf {
     let ours = own.is_some_and(|own| Path::new(&own) == home);
     set.map(PathBuf::from)
-        .filter(|path| ours && path.is_absolute())
+        .filter(|path| ours && path.is_absolute() && !home.starts_with(path))
         .unwrap_or_else(|| home.join(usual))
+}
+
+fn programs(cargo: &Path, home: &Path) -> Vec<PathBuf> {
+    let mut found = vec![cargo.join("bin"), home.join(".cargo/bin")];
+    found.dedup();
+    found.retain(|folder| folder.is_dir());
+    found
 }
 
 fn sandbox(boxed: &Boxed<'_>) -> Vec<OsString> {
@@ -484,15 +491,13 @@ fn sandbox(boxed: &Boxed<'_>) -> Vec<OsString> {
         let own = || std::env::var_os("HOME");
         let cargo = placed(std::env::var_os("CARGO_HOME"), own(), home, ".cargo");
         let rustup = placed(std::env::var_os("RUSTUP_HOME"), own(), home, ".rustup");
-        let programs = cargo.join("bin");
-        if programs.is_dir() {
-            add(&[
-                "--ro-bind".as_ref(),
-                programs.as_os_str(),
-                programs.as_os_str(),
-            ]);
+        let programs = programs(&cargo, home);
+        for folder in &programs {
+            add(&["--ro-bind".as_ref(), folder.as_os_str(), folder.as_os_str()]);
             path.push(":");
-            path.push(&programs);
+            path.push(folder);
+        }
+        if !programs.is_empty() {
             add(&[set, "CARGO_HOME".as_ref(), cargo.as_os_str()]);
             if downloads.is_none() {
                 add(&[set, "CARGO_NET_OFFLINE".as_ref(), "true".as_ref()]);
@@ -507,7 +512,11 @@ fn sandbox(boxed: &Boxed<'_>) -> Vec<OsString> {
             }
         }
         if rustup.join("toolchains").is_dir() {
-            add(&["--ro-bind".as_ref(), rustup.as_os_str(), rustup.as_os_str()]);
+            for shown in ["toolchains", "settings.toml"].map(|name| rustup.join(name)) {
+                if shown.exists() {
+                    add(&["--ro-bind".as_ref(), shown.as_os_str(), shown.as_os_str()]);
+                }
+            }
             add(&[set, "RUSTUP_HOME".as_ref(), rustup.as_os_str()]);
         }
     }
