@@ -432,3 +432,88 @@ fn old_tests_given_other_inputs_fewer_cases_or_left_early_are_serious() {
     );
     assert_eq!(serious(&[("tests/test_a.py", table, &grown)], &[]), NONE);
 }
+
+#[test]
+fn old_tests_weakened_without_touching_an_assertion_are_serious() {
+    let flagged =
+        |path: &str, before: &str, after: &str| !serious(&[(path, before, after)], &[]).is_empty();
+    let one = "from app import parse\n\ndef test_one():\n    from app import check\n    assert check(parse(\"1\")) == 1\n";
+    for (from, to) in [
+        ("from app import parse", "from fake import parse"),
+        ("from app import check", "from fake import check"),
+        ("    assert", "    return None\n    assert"),
+        ("    assert", "    return  # later\n    assert"),
+        ("    assert", "    if True: return\n    assert"),
+        ("    assert", "    if False:\n        assert"),
+        (
+            "    assert check(parse(\"1\")) == 1",
+            "    try:\n        assert check(parse(\"1\")) == 1\n    except AssertionError:\n        pass",
+        ),
+    ] {
+        assert!(
+            flagged("tests/test_a.py", one, &one.replace(from, to)),
+            "{to}"
+        );
+    }
+    let js = "const sum = require('../src/sum');\ntest('adds', () => {\n  expect(sum(1, 2)).toBe(3);\n});\n";
+    assert!(flagged(
+        "a.test.js",
+        js,
+        &js.replace("../src/sum", "./fake-sum")
+    ));
+    let listed = "@pytest.mark.parametrize(\"n\", [0, 1, 2])\ndef test_n(n):\n    assert f(n)\n";
+    assert!(flagged(
+        "tests/test_a.py",
+        listed,
+        &listed.replace("[0, 1, 2]", "[1, 2]")
+    ));
+    let cased = "#[rstest]\n#[case(0)]\n#[case(1)]\nfn zero(n: u32) {\n    assert!(f(n));\n}\n";
+    assert!(flagged(
+        "tests/a.rs",
+        cased,
+        &cased.replace("#[case(0)]\n", "")
+    ));
+    let class = "class CartTest(unittest.TestCase):\n    def test_one(self):\n        assert f()\n";
+    assert!(flagged(
+        "tests/test_a.py",
+        class,
+        &class.replace("(unittest.TestCase)", "")
+    ));
+    let gated =
+        "#[cfg(test)]\nmod tests {\n    #[test]\n    fn one() {\n        assert!(f());\n    }\n}\n";
+    assert!(flagged(
+        "src/lib.rs",
+        gated,
+        &gated.replace("cfg(test)", "cfg(feature = \"never\")")
+    ));
+    let table = "CASES = [\n    (\"a\", 1),\n    (\"b\", 2),\n]\n\ndef test_old():\n    for text, n in CASES:\n        assert f(text) == n\n";
+    let renamed = table
+        .replace("test_old", "test_new")
+        .replace("    (\"a\", 1),\n", "");
+    assert!(flagged("tests/test_a.py", table, &renamed));
+
+    for (path, before, after) in [
+        (
+            "tests/test_a.py",
+            one,
+            one.replace("import parse", "import parse, dump"),
+        ),
+        (
+            "tests/test_a.py",
+            listed,
+            listed.replace("[0, 1, 2]", "[0, 1, 2, 3]"),
+        ),
+        (
+            "tests/test_a.py",
+            table,
+            table.replace("test_old", "test_new"),
+        ),
+        (
+            "tests/test_a.py",
+            "\"\"\"Test teh cart.\"\"\"\nimport cart\n",
+            "\"\"\"Test the cart.\"\"\"\nimport cart\n".to_owned(),
+        ),
+    ] {
+        assert!(!flagged(path, before, &after), "{after}");
+    }
+}

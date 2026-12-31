@@ -156,20 +156,140 @@ fn short(statement: &str) -> String {
     }
 }
 
+fn open_brackets(line: &str) -> i32 {
+    let mut quote = None;
+    let mut depth = 0;
+    let mut signs = line.chars();
+    while let Some(sign) = signs.next() {
+        match (quote, sign) {
+            (_, '\\') => {
+                signs.next();
+            }
+            (Some(open), _) if sign == open => quote = None,
+            (None, '"' | '`') => quote = Some(sign),
+            (None, '(' | '[') => depth += 1,
+            (None, ')' | ']') => depth -= 1,
+            _ => {}
+        }
+    }
+    depth
+}
+
+fn statements(source: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut held = String::new();
+    let mut depth = 0;
+    let comment =
+        |line: &str| line.starts_with("//") || line.starts_with('#') && !line.starts_with("#[");
+    let lines = source.lines().map(str::trim);
+    for line in lines.filter(|line| !line.is_empty() && !comment(line)) {
+        if !held.is_empty() {
+            held.push(' ');
+        }
+        held.push_str(line);
+        depth += open_brackets(line);
+        if depth <= 0 || line.ends_with(['{', ':']) {
+            let mut whole = std::mem::take(&mut held);
+            for (from, to) in [
+                ("( ", "("),
+                ("[ ", "["),
+                (" )", ")"),
+                (" ]", "]"),
+                (",)", ")"),
+                (",]", "]"),
+            ] {
+                whole = whole.replace(from, to);
+            }
+            found.push(whole);
+            depth = 0;
+        }
+    }
+    found.extend((!held.is_empty()).then_some(held));
+    found
+}
+
+fn imported(line: &str) -> bool {
+    ["import ", "from ", "use ", "#include"]
+        .iter()
+        .any(|start| line.starts_with(start))
+        || line.contains("require(")
+}
+
 fn setup(body: &str) -> Vec<String> {
-    let imported = |line: &str| {
-        ["import ", "from ", "use ", "#include"]
-            .iter()
-            .any(|start| line.starts_with(start))
-            || line.contains("require(")
-    };
-    body.lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with("//"))
-        .filter(|line| !line.starts_with('#') || line.starts_with("#["))
+    statements(body)
+        .into_iter()
         .filter(|line| !asserting(line) && !imported(line))
-        .map(str::to_owned)
+        .filter(|line| !line.starts_with("\"\"\"") && !line.starts_with("\'\'\'"))
         .collect()
+}
+
+fn bindings(source: &str) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    for line in statements(source).iter().filter(|line| imported(line)) {
+        let line = line.trim_end_matches(';');
+        let quoted = line.split(['"', '\'']).nth(1);
+        let (names, from) = if let Some(rest) = line.strip_prefix("from ") {
+            match rest.split_once(" import ") {
+                Some((from, names)) => (names, from),
+                None => continue,
+            }
+        } else if let Some(from) = quoted {
+            let names = line.split("require(").next().unwrap_or(line);
+            (names.split(" from ").next().unwrap_or(names), from)
+        } else if let Some(path) = line.strip_prefix("use ") {
+            match path.split_once("::{").or_else(|| path.rsplit_once("::")) {
+                Some((from, names)) => (names, from),
+                None => continue,
+            }
+        } else if let Some(module) = line.strip_prefix("import ") {
+            (module, module.split(" as ").next().unwrap_or(module))
+        } else {
+            continue;
+        };
+        for one in names.split(',') {
+            let named = words(one)
+                .filter(|word| !["import", "const", "let", "var"].contains(word))
+                .last();
+            if let Some(name) = named {
+                found.push((name.to_owned(), from.to_owned()));
+            }
+        }
+    }
+    found
+}
+
+fn repointed(path: &str, was: &str, is: &str) -> Option<ReceiptItem> {
+    let (was, is) = (bindings(was), bindings(is));
+    let (name, from, now) = was.iter().find_map(|(name, from)| {
+        if is.iter().any(|(n, f)| n == name && f == from) {
+            return None;
+        }
+        let (_, now) = is.iter().find(|(n, _)| n == name)?;
+        Some((name, from, now))
+    })?;
+    let mut item = serious(format!("takes {name} from somewhere else"), path);
+    item.details.push(format!("was: {}", short(from)));
+    item.details.push(format!("now: {}", short(now)));
+    Some(item)
+}
+
+fn leaves(line: &str) -> bool {
+    let code = line.split(" #").next().unwrap_or(line);
+    let code = code.split("//").next().unwrap_or(code);
+    code.split_once("return").is_some_and(|(before, after)| {
+        let value = after.trim_matches([' ', ';', '}']);
+        !before.ends_with(|c: char| c.is_alphanumeric() || c == '_')
+            && ["", "None", "null", "undefined", "nil", "Ok(())"].contains(&value)
+    })
+}
+
+fn guards(line: &str) -> bool {
+    words(line).next().is_some_and(|word| {
+        [
+            "if", "elif", "else", "while", "try", "except", "catch", "switch",
+        ]
+        .contains(&word)
+    })
 }
 
 fn words(line: &str) -> impl Iterator<Item = &str> {
@@ -181,12 +301,13 @@ fn refed(path: &str, test: &str, was: &str, is: &str) -> Option<ReceiptItem> {
     let checked: BTreeSet<String> = assertions(was)
         .iter()
         .flat_map(|line| words(line).map(str::to_owned).collect::<Vec<_>>())
+        .filter(|word| word != "self")
         .collect();
     let (was, is) = (setup(was), setup(is));
     let lost = without(was.clone(), &is);
     let new = without(is, &was);
     let touches = |line: &&String| {
-        line.trim_end_matches(';') == "return" || words(line).any(|word| checked.contains(word))
+        leaves(line) || guards(line) || words(line).any(|word| checked.contains(word))
     };
     let added = new.iter().find(touches);
     if lost.is_empty() && added.is_none() {
@@ -204,25 +325,50 @@ fn refed(path: &str, test: &str, was: &str, is: &str) -> Option<ReceiptItem> {
 
 fn defining(line: &str) -> bool {
     let line = bare(line);
-    line.starts_with('@')
-        || line.starts_with("#[")
-        || [
-            "def ",
-            "fn ",
-            "func ",
-            "class ",
-            "it(",
-            "test(",
-            "describe(",
-            "mod ",
-        ]
+    ["def ", "fn ", "func ", "it(", "test(", "describe(", "mod "]
         .iter()
         .any(|start| line.starts_with(start))
 }
 
+fn grown(was: &str, is: &str) -> bool {
+    let closers = was.len() - was.trim_end_matches([')', ']']).len();
+    (1..=closers).any(|closed| {
+        let (head, tail) = was.split_at(was.len() - closed);
+        is.strip_prefix(head)
+            .is_some_and(|rest| rest.starts_with(',') && rest.ends_with(tail))
+    })
+}
+
+fn excused(lost: &str, added: &[String]) -> bool {
+    if defining(lost) || SKIPS.iter().any(|mark| lost.contains(mark)) {
+        return true;
+    }
+    let parts = |text: &str| -> BTreeSet<String> {
+        text.split(|c: char| !c.is_alphanumeric() && c != '_')
+            .filter(|part| !part.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let line = bare(lost);
+    let class = line.strip_prefix("class ");
+    if class.is_none() && !line.starts_with('@') && !line.starts_with("#[") {
+        return added.iter().any(|new| grown(lost, new));
+    }
+    let mut wanted = parts(line);
+    if let Some(rest) = class {
+        wanted.remove(name(rest));
+    }
+    added.iter().any(|new| {
+        let held = parts(new);
+        wanted.is_subset(&held)
+    })
+}
+
 fn altered(path: &str, was: &str, is: &str) -> Option<ReceiptItem> {
-    let lost = without(setup(was), &setup(is));
-    let first = lost.iter().find(|line| !defining(line))?;
+    let (was, is) = (setup(was), setup(is));
+    let lost = without(was.clone(), &is);
+    let added = without(is, &was);
+    let first = lost.iter().find(|line| !excused(line, &added))?;
     let mut item = serious("changed what the old tests are run with".to_owned(), path);
     item.details.push(format!("was: {}", short(first)));
     Some(item)
@@ -295,13 +441,25 @@ pub(super) fn weakened(files: &[Before<'_>]) -> Vec<ReceiptItem> {
             let said = format!("fewer checks in a test ({was} before, {is} now)");
             items.push(serious(said, file.path));
         }
-        if changed.is_empty()
-            && lost.is_empty()
-            && test_file(file.path)
-            && file.before.is_some()
-            && file.after.is_some()
-        {
+        let kept = lost
+            .iter()
+            .all(|(_, body)| new.iter().any(|(_, other)| other == body));
+        let edited = test_file(file.path) && file.before.is_some() && file.after.is_some();
+        if edited {
+            items.extend(repointed(file.path, before, after));
+        }
+        if edited && changed.is_empty() && kept {
             items.extend(altered(file.path, before, after));
+        }
+        let built = |source: &str| {
+            let gates = source.lines().filter(|line| line.trim() == "#[cfg(test)]");
+            gates.count()
+        };
+        if !new.is_empty() && built(after) < built(before) {
+            items.push(serious(
+                "may no longer build its tests".to_owned(),
+                file.path,
+            ));
         }
         items.extend(changed);
         gone.extend(lost.into_iter().map(|test| (file.path, test)));
