@@ -132,7 +132,7 @@ class Lab:
 
     def start(self):
         output = (self.base / "rend.log").open("a")
-        self.daemon = self.owned.spawn(str(self.bindir / "rend"), "--data-dir", str(self.data), env=self.environment, stdout=output, stderr=output)
+        self.daemon = self.owned.spawn(str(self.bindir / "rend"), "--data-dir", str(self.data), env=self.environment, cwd=self.base, stdout=output, stderr=output)
         deadline = time.monotonic() + 15
         while True:
             try:

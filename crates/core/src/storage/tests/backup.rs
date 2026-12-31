@@ -304,6 +304,7 @@ fn a_crash_at_any_step_of_a_backup_loses_nothing_and_still_erases() -> TestResul
                 .args(["--exact", "--ignored", "storage::tests::backup::crashing"])
                 .env("REN_CRASH_AT", format!("{step}:{moment}"))
                 .env("REN_CRASH_IN", path.parent().ok_or("no folder")?)
+                .current_dir(temp.path())
                 .output()?;
             let crashed = child.status.signal() == Some(6);
             assert!(crashed || child.status.success(), "{child:?}");
