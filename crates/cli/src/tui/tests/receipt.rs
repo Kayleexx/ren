@@ -519,6 +519,16 @@ fn a_command_that_hides_part_of_its_result_is_not_called_passed() {
         "cd tests; python3 run.py; echo done",
         "cargo test || true",
         "npm test & sleep 5",
+        r#"python3 -c "assert f(\"a\")" | tail -3"#,
+        r#"pytest -k "not \"slow\"" | tail -5"#,
+        "pytest  # don't stop early\necho done",
+        "sh -c 'pytest || true'",
+        "cd a && bash -lc \"pytest | tail\"",
+        "echo \"$(pytest)\"",
+        "echo `cargo test`",
+        "export OUT=$(pytest)",
+        "! pytest",
+        "cd tests && ! pytest",
     ] {
         let told = told(hidden, true);
         assert!(!told.contains("passed"), "{told}");
@@ -529,6 +539,14 @@ fn a_command_that_hides_part_of_its_result_is_not_called_passed() {
         "grep -q 'a|b;c' app.txt",
         "npm test &> log",
         "echo \\| >&2\n",
+        "cargo test -j $(nproc)",
+        "grep -q '$(x)' app.txt",
+        "sh -c 'cd tests && pytest'",
+        "bash run.sh 'a|b'",
+        "[ ! -f lock ] && pytest",
+        "pytest -k a#b",
+        "pytest # not | a pipe; really",
+        "# the tests\npytest",
     ] {
         let told = told(whole, true);
         assert!(told.contains("the model ran, passed:"), "{told}");

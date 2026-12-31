@@ -142,25 +142,73 @@ pub(crate) fn holds(view: &DraftView, proof: &ProofView) -> bool {
 }
 
 fn partly(command: &str) -> bool {
+    let command = command.trim();
+    let shell = command.split_whitespace().any(|word| {
+        matches!(
+            word.rsplit('/').next(),
+            Some("sh" | "bash" | "dash" | "zsh")
+        )
+    });
+    let talks = matches!(
+        command.split_whitespace().next(),
+        Some("echo" | "printf" | "export" | "true" | ":")
+    );
     let mut quote = None;
-    let mut previous = ' ';
-    let mut rest = command.trim().chars().peekable();
+    let mut script: Option<String> = None;
+    let (mut previous, mut before) = (' ', ' ');
+    let mut rest = command.chars().peekable();
+    let mut read = 0;
+    let mut ran = false;
     while let Some(sign) = rest.next() {
+        read += sign.len_utf8();
+        let substitutes = sign == '`' || sign == '$' && rest.peek() == Some(&'(');
+        if talks && substitutes && quote != Some('\'') {
+            return true;
+        }
         match quote {
-            Some(open) if sign == open => quote = None,
-            Some(_) => {}
+            Some(open) if sign == open => {
+                quote = None;
+                if script.take().is_some_and(|inner| partly(&inner)) {
+                    return true;
+                }
+            }
+            Some(open) => {
+                let sign = match sign {
+                    '\\' if open == '"' => rest.next().inspect(|c| read += c.len_utf8()),
+                    other => Some(other),
+                };
+                if let (Some(inner), Some(sign)) = (script.as_mut(), sign) {
+                    inner.push(sign);
+                }
+            }
             None => match sign {
                 '\\' => {
-                    rest.next();
+                    read += rest.next().map_or(0, char::len_utf8);
                 }
-                '\'' | '"' => quote = Some(sign),
-                '|' | ';' | '\n' => return true,
+                '\'' | '"' => {
+                    let given = command[..read - 1].trim_end();
+                    script = (shell && (given.ends_with(" -c") || given.ends_with(" -lc")))
+                        .then(String::new);
+                    quote = Some(sign);
+                }
+                '#' if previous.is_whitespace() => {
+                    while let Some(skipped) = rest.next_if(|&c| c != '\n') {
+                        read += skipped.len_utf8();
+                    }
+                }
+                '!' if matches!(before, ' ' | '&' | '(' | '{') => return true,
+                '|' | ';' => return true,
+                '\n' if ran => return true,
                 '&' if previous != '>' && !matches!(rest.peek(), Some('&' | '>')) => return true,
                 '&' => {
-                    rest.next_if_eq(&'&');
+                    read += rest.next_if_eq(&'&').map_or(0, char::len_utf8);
                 }
                 _ => {}
             },
+        }
+        ran |= quote.is_some() || !sign.is_whitespace() && sign != '#';
+        if !sign.is_whitespace() {
+            before = sign;
         }
         previous = sign;
     }
