@@ -300,11 +300,6 @@ impl Stream {
     }
 
     fn line(&mut self, line: &str, draft: &(dyn Fn(&str) + Send + Sync)) -> Result<(), ModelError> {
-        if line.starts_with('<') {
-            return Err(ModelError::Interrupted(
-                "the model server sent a web page".to_owned(),
-            ));
-        }
         let Some(data) = line.trim_end().strip_prefix("data:").map(str::trim) else {
             return Ok(());
         };
@@ -647,15 +642,6 @@ mod tests {
         }
         assert_eq!(gemini.finish()?.usage.output_tokens, 12);
         Ok(())
-    }
-
-    #[test]
-    fn a_web_page_sent_instead_of_a_stream_is_called_one() {
-        let said = feed(&["<!DOCTYPE html>", "<html>sign in to the network</html>"])
-            .err()
-            .map(|error| error.to_string())
-            .unwrap_or_default();
-        assert!(said.contains("web page"), "{said}");
     }
 
     #[test]

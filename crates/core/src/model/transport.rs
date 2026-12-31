@@ -47,6 +47,11 @@ pub(super) async fn exchange(
             pending.extend_from_slice(&chunk);
             while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
                 let complete: Vec<u8> = pending.drain(..=end).collect();
+                if complete.starts_with(b"<") {
+                    return Err(ModelError::Interrupted(
+                        "the model server sent a web page".to_owned(),
+                    ));
+                }
                 line(&String::from_utf8_lossy(&complete))?;
             }
         }
@@ -250,6 +255,34 @@ fn refusal_code(body: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_web_page_sent_instead_of_a_stream_is_called_one()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let url = format!("http://{}/v1", listener.local_addr()?);
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.read(&mut [0; 4096]);
+                let page = "<!DOCTYPE html>\n<html>sign in to the network</html>\n";
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+                    page.len()
+                );
+            }
+        });
+        let endpoint = Endpoint::try_from(url.clone())?;
+        let call = reqwest::Client::new().get(url);
+        let said = exchange(call, &endpoint, None, |_| Ok(())).await;
+        let said = said
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+        assert!(said.contains("web page"), "{said}");
+        Ok(())
+    }
 
     #[test]
     fn a_wait_is_read_as_seconds_or_any_http_date_by_the_servers_own_clock() {
