@@ -116,7 +116,7 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, thiserror::Error)]
 pub enum StorageError {
-    #[error("database error: {0}")]
+    #[error("{}", told(.0))]
     Sqlite(#[from] rusqlite::Error),
     #[error("cannot prepare database file {path}: {source}")]
     File { path: PathBuf, source: io::Error },
@@ -146,17 +146,29 @@ pub enum StorageError {
     Full,
 }
 
+fn broken(error: &rusqlite::Error) -> bool {
+    use rusqlite::ffi::ErrorCode::{DatabaseCorrupt, NotADatabase};
+    matches!(
+        error.sqlite_error_code(),
+        Some(DatabaseCorrupt | NotADatabase)
+    )
+}
+
+fn told(error: &rusqlite::Error) -> String {
+    match broken(error) {
+        true => format!(
+            "Ren's saved data is damaged ({error}). Run `ren shutdown`, then `ren`: it checks \
+             the data and offers the last saved copy, and the damaged file is kept"
+        ),
+        false => format!("database error: {error}"),
+    }
+}
+
 impl StorageError {
     pub fn is_damage(&self) -> bool {
-        use rusqlite::ffi::ErrorCode::{DatabaseCorrupt, NotADatabase};
         match self {
             Self::Corrupt(_) => true,
-            Self::Sqlite(error) => {
-                matches!(
-                    error.sqlite_error_code(),
-                    Some(DatabaseCorrupt | NotADatabase)
-                )
-            }
+            Self::Sqlite(error) => broken(error),
             _ => false,
         }
     }

@@ -465,3 +465,26 @@ fn an_unfinished_task_in_the_copy_does_not_start_again_by_itself() -> TestResult
     assert!(database.agents_with_work()?.is_empty());
     Ok(())
 }
+
+#[test]
+fn damage_met_while_running_says_what_to_do() -> TestResult {
+    let (_temp, lock) = data()?;
+    let path = lock.directory().database_path();
+    drop(Database::open(&lock)?);
+    fs::write(&path, [0xA5; 8192])?;
+    let connection = Connection::open(&path)?;
+    let error = connection
+        .query_row("SELECT count(*) FROM sqlite_schema", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .map_err(StorageError::from)
+        .err()
+        .ok_or("the garbage was read as a database")?;
+    let said = error.to_string();
+    for wanted in ["is damaged", "`ren shutdown`", "`ren`", "kept"] {
+        assert!(said.contains(wanted), "{wanted}: {said}");
+    }
+    let other = StorageError::from(rusqlite::Error::QueryReturnedNoRows).to_string();
+    assert_eq!(other, "database error: Query returned no rows");
+    Ok(())
+}
