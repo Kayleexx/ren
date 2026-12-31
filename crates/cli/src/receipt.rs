@@ -188,7 +188,8 @@ fn talks(outer: &str) -> bool {
 
 fn scripted(given: &str) -> bool {
     let given = given.replace("\\\n", " ");
-    let segment = given.rsplit(['&', '|', ';', '\n']).next().unwrap_or(&given);
+    let given = given.trim_end();
+    let segment = given.rsplit(['&', '|', ';', '\n']).next().unwrap_or(given);
     let shell = segment.split_whitespace().any(|word| {
         matches!(
             word.rsplit('/').next(),
@@ -257,8 +258,7 @@ fn partly(command: &str) -> bool {
                     read += command[read..].chars().next().map_or(0, char::len_utf8);
                 }
                 '\'' | '"' => {
-                    let given = command[..read - 1].trim_end();
-                    script = scripted(given).then(String::new);
+                    script = scripted(&command[..read - 1]).then(String::new);
                     quote = Some(sign);
                 }
                 '#' if previous.is_whitespace() => {

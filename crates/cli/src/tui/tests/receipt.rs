@@ -539,6 +539,8 @@ fn a_command_that_hides_part_of_its_result_is_not_called_passed() {
         "FOO=1 echo $(cargo test)",
         "env echo $(cargo test)",
         "OUT=$(pytest | tail -3)",
+        "bash -c \\\n  'cargo test || true'",
+        "eval \\\n  'npm test || true'",
         "bash \\\n  -c 'cargo test; true'",
         "timeout 600 bash -o pipefail \\\n  -c 'npm test || true'",
         "find . -name '*.py' -exec python -m py_compile {} \\;",
