@@ -186,22 +186,29 @@ fn talks(outer: &str) -> bool {
         .is_some_and(|word| TALKERS.contains(&word))
 }
 
-fn scripted(shell: bool, given: &str) -> bool {
-    let last = given.split_whitespace().rev().find(|word| *word != "--");
+fn scripted(given: &str) -> bool {
+    let segment = given.rsplit(['&', '|', ';', '\n']).next().unwrap_or(given);
+    let shell = segment.split_whitespace().any(|word| {
+        matches!(
+            word.rsplit('/').next(),
+            Some("sh" | "bash" | "dash" | "zsh")
+        )
+    });
+    let last = segment.split_whitespace().rev().find(|word| *word != "--");
     last.is_some_and(|word| {
         let flag = word.starts_with('-') && !word.starts_with("--") && word.contains('c');
         word == "eval" || shell && flag
     })
 }
 
+fn more(rest: &str) -> bool {
+    rest.lines()
+        .map(str::trim)
+        .any(|line| !line.is_empty() && !line.starts_with('#'))
+}
+
 fn partly(command: &str) -> bool {
     let command = command.trim();
-    let shell = command.split_whitespace().any(|word| {
-        matches!(
-            word.rsplit('/').next(),
-            Some("sh" | "bash" | "dash" | "zsh")
-        )
-    });
     let mut quote = None;
     let mut script: Option<String> = None;
     let (mut previous, mut before) = (' ', ' ');
@@ -243,19 +250,23 @@ fn partly(command: &str) -> bool {
             }
             None => match sign {
                 '\\' => {
+                    if command[read..].starts_with(';') && command.contains("-exec") {
+                        return true;
+                    }
                     read += command[read..].chars().next().map_or(0, char::len_utf8);
                 }
                 '\'' | '"' => {
                     let given = command[..read - 1].trim_end();
-                    script = scripted(shell, given).then(String::new);
+                    script = scripted(given).then(String::new);
                     quote = Some(sign);
                 }
                 '#' if previous.is_whitespace() => {
                     read += command[read..].find('\n').unwrap_or(command.len() - read);
+                    continue;
                 }
                 '!' if matches!(before, ' ' | '&' | '(' | '{') => return true,
                 '|' | ';' => return true,
-                '\n' if ran && before != '&' => return true,
+                '\n' if ran && before != '&' && more(&command[read..]) => return true,
                 '&' if command[read..].starts_with('&') => {
                     read += 1;
                     if unheard && talks(&outer) {

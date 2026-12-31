@@ -539,6 +539,7 @@ fn a_command_that_hides_part_of_its_result_is_not_called_passed() {
         "FOO=1 echo $(cargo test)",
         "env echo $(cargo test)",
         "OUT=$(pytest | tail -3)",
+        "find . -name '*.py' -exec python -m py_compile {} \\;",
     ] {
         let told = told(hidden, true);
         assert!(!told.contains("passed"), "{told}");
@@ -564,6 +565,10 @@ fn a_command_that_hides_part_of_its_result_is_not_called_passed() {
         "export N=$(ls | wc -l) && make",
         "cargo test &&\n  cargo clippy",
         "OUT=$(pytest)",
+        "cargo test\n# done",
+        "cargo test &&\n# lint too\ncargo clippy",
+        "bash setup.sh && python -c 'import app; app.check()'",
+        "find . -name '*.py' -exec python -m py_compile {} +",
     ] {
         let told = told(whole, true);
         assert!(told.contains("the model ran, passed:"), "{told}");
