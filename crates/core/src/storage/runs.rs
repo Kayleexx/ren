@@ -30,7 +30,10 @@ pub(super) const SELECT_RUN: &str =
                     WHERE p.agent_id = s.agent_id AND o.status = 'running'
                         AND t.status = 'running')
             THEN 'turn' END,
-            CASE WHEN r.status = 'queued' AND r.hurried THEN 'hurried' END), r.generation > 0,
+            CASE WHEN r.status = 'queued' AND r.hurried
+                AND EXISTS (SELECT 1 FROM runs o JOIN sessions p ON p.id = o.session_id
+                    WHERE p.agent_id = s.agent_id AND o.status IN ('running', 'waiting'))
+            THEN 'hurried' END), r.generation > 0,
         r.outdated OR coalesce((SELECT json_extract(k.verdict_json, '$.holding')
             IN ('changed', 'broken') FROM kept k WHERE k.run_id = r.id), 0),
         (SELECT coalesce(json_extract(k.verdict_json, '$.holding'), 'unproven')

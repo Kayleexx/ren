@@ -432,6 +432,12 @@ fn a_message_moved_up_says_so_while_it_waits() -> TestResult {
     let (run, _) = database.submit(workspace, &AgentName::main(), &task("hi")?, request(1))?;
     assert_eq!(database.run(run)?.waiting, None);
     database.hurry_queued(run)?;
+    assert_eq!(database.run(run)?.waiting, None, "nothing to move ahead of");
+    let (busy, _) = database.submit(workspace, &AgentName::main(), &task("x")?, request(2))?;
+    database.connection.execute(
+        "UPDATE runs SET status = 'running' WHERE id = ?1",
+        [busy.to_string()],
+    )?;
     let shown = database.run(run)?.waiting;
     assert_eq!(shown.as_deref(), Some("queued, moved up"));
     Ok(())
