@@ -488,3 +488,18 @@ fn a_project_folder_that_is_gone_says_so() -> TestResult {
     assert!(said.contains(&project.display().to_string()), "{said}");
     Ok(())
 }
+
+#[test]
+fn a_pattern_that_finds_nothing_says_patterns_are_not_read() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("work");
+    fs::create_dir(&root)?;
+    fs::write(root.join("a.txt"), "1.2\n1.2.0\n")?;
+    let sandbox = Sandbox::new(root, temp.path().join("data"));
+    for pattern in ["[^0-9.]", "^1\\.2$", "v.*"] {
+        let found = sandbox.search(pattern, ".")?;
+        assert!(found.contains("not as a pattern"), "{found}");
+    }
+    assert_eq!(sandbox.search("9.9", ".")?, "no matches");
+    Ok(())
+}

@@ -909,6 +909,17 @@ impl Sandbox {
             } else {
                 "no matches".to_owned()
             });
+            let pattern = [".*", ".+", "\\", "[", "^", "|"]
+                .iter()
+                .any(|sign| query.contains(sign))
+                || query.ends_with('$');
+            if pattern {
+                matches.push(
+                    "the text was searched for exactly as written, not as a pattern, so this does \
+                     not show the pattern is absent; run a command to match a pattern"
+                        .to_owned(),
+                );
+            }
         }
         if !complete {
             matches.push("[search stopped at its limit; narrow the path]".to_owned());

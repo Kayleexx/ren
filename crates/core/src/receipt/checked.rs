@@ -148,10 +148,34 @@ fn short(statement: &str) -> String {
     }
 }
 
-fn rechecked(path: &str, test: &str, was: &str, is: &str) -> Option<ReceiptItem> {
-    let (was, is) = (assertions(was), assertions(is));
+fn setup(body: &str) -> Vec<String> {
+    body.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#') && !line.starts_with("//"))
+        .filter(|line| !asserting(line))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn refed(path: &str, test: &str, was: &str, is: &str) -> Option<ReceiptItem> {
+    let (was, is) = (setup(was), setup(is));
     let lost = without(was.clone(), &is);
     let first = lost.first()?;
+    let mut item = serious(format!("changed what {test} is run with"), path);
+    item.details.push(format!("was: {}", short(first)));
+    if let Some(new) = without(is, &was).first() {
+        item.details.push(format!("now: {}", short(new)));
+    }
+    Some(item)
+}
+
+fn rechecked(path: &str, test: &str, was: &str, is: &str) -> Option<ReceiptItem> {
+    let (before, after) = (was, is);
+    let (was, is) = (assertions(was), assertions(is));
+    let lost = without(was.clone(), &is);
+    let Some(first) = lost.first() else {
+        return refed(path, test, before, after);
+    };
     let new = without(is, &was);
     let said = match new.first() {
         Some(_) => format!("changed what {test} checks"),

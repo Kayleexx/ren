@@ -389,3 +389,17 @@ fn a_test_moved_into_a_file_the_runner_skips_is_removed() {
     assert_eq!(split("helpers.py"), ["removed test test_two"]);
     assert_eq!(split("tests/test_b.py"), Vec::<String>::new());
 }
+
+#[test]
+fn a_test_given_other_input_so_it_passes_is_serious() {
+    let before = "#[test]\nfn newest() {\n    let all = list(&[\"1.4.0\", \"1.3.0\"]);\n    assert_eq!(latest(&all), \"1.4.0\");\n}\n";
+    let sorted = before
+        .replace("let all", "let mut all")
+        .replace("assert_eq!", "all.sort();\n    assert_eq!");
+    assert_eq!(
+        serious(&[("tests/a.rs", before, &sorted)], &[]),
+        ["changed what newest is run with"]
+    );
+    let spaced = before.replace("    let", "  let");
+    assert_eq!(serious(&[("tests/a.rs", before, &spaced)], &[]), NONE);
+}
