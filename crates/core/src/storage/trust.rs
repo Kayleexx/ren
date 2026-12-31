@@ -163,7 +163,7 @@ pub(super) fn correctable(new: &str, indexed: &str) -> Option<String> {
                     .strip_suffix("es")
                     .filter(|stem| stem.len() > 2)
                     .or_else(|| run.strip_suffix('s').filter(|stem| stem.len() > 2));
-                format!("\"{}\"*", stem.unwrap_or(run))
+                format!("(\"{run}\" OR \"{}\"*)", stem.unwrap_or(run))
             })
             .collect()
     };

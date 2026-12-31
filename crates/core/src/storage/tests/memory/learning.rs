@@ -344,3 +344,29 @@ fn a_correction_is_found_among_many_notes_that_share_its_words() -> Outcome {
     assert_eq!(now.status, MemoryStatus::Superseded);
     Ok(())
 }
+
+#[test]
+fn a_correction_is_found_however_the_index_shortens_its_words() -> Outcome {
+    let temp = tempfile::tempdir()?;
+    let lock = DataDir::resolve(Some(temp.path().join("data")), |_| None)?.lock()?;
+    let (mut db, _) = Database::open(&lock)?;
+    let model = ModelSettings::Mock {
+        script: "/s".into(),
+    };
+    let workspace = db.setup(temp.path(), &model, false)?.id;
+    let words = "liveness business harness candidates preferences references duplicates \
+                 differences bus buses proxies classes entries copies indexes status analysis";
+    let mut missed = Vec::new();
+    for (at, word) in words.split_whitespace().enumerate() {
+        let old = format!("the {word} port of zone{at}x is 8080");
+        let id = 10 * at as u128 + 1;
+        let kept = db.remember(workspace, &private(&old, "main")?, request(id))?;
+        let new = old.replace("8080", "9090");
+        db.remember(workspace, &private(&new, "main")?, request(id + 1))?;
+        if db.memory_view(&kept.id.to_string())?.status != MemoryStatus::Superseded {
+            missed.push(word);
+        }
+    }
+    assert!(missed.is_empty(), "{missed:?}");
+    Ok(())
+}
