@@ -67,14 +67,17 @@ fn chosen(tx: &Tx<'_>, run: RunId, agent: &str) -> Result<Vec<Stopped>, StorageE
         if found.len() >= MAX_CHAIN {
             break;
         }
-        let (input, status, error, withheld, continues): (
+        let (input, status, error, withheld, continues, missing): (
             String,
             String,
             Option<String>,
             bool,
             Option<String>,
+            Option<String>,
         ) = tx.query_row(
-            "SELECT input, status, error, withheld, continues FROM runs WHERE id = ?1",
+            "SELECT input, status, error, withheld, continues,
+                 (SELECT missing FROM objectives WHERE run_id = runs.id)
+             FROM runs WHERE id = ?1",
             [&id],
             |row| {
                 Ok((
@@ -83,12 +86,14 @@ fn chosen(tx: &Tx<'_>, run: RunId, agent: &str) -> Result<Vec<Stopped>, StorageE
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
+                    row.get(5)?,
                 ))
             },
         )?;
         let state = RunState::parse(&status).ok_or(StorageError::Value(status))?;
         let stopped: RunId = parse_id(id)?;
-        if !matches!(state, RunState::Failed | RunState::Cancelled)
+        let short = missing.filter(|parts| state == RunState::Completed && !parts.is_empty());
+        if !(short.is_some() || matches!(state, RunState::Failed | RunState::Cancelled))
             || withheld
             || history::barred(tx, agent, stopped)?
         {
@@ -99,7 +104,13 @@ fn chosen(tx: &Tx<'_>, run: RunId, agent: &str) -> Result<Vec<Stopped>, StorageE
             run: stopped,
             input,
             cancelled: state == RunState::Cancelled,
-            error,
+            error: match short {
+                Some(parts) => Some(format!(
+                    "it answered with these parts not done: {}",
+                    parts.lines().collect::<Vec<_>>().join("; ")
+                )),
+                None => error,
+            },
         });
         if again {
             next = continues;

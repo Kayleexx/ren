@@ -129,9 +129,10 @@ pub(super) fn continuable(
     stopped: RunId,
     agent: AgentId,
 ) -> Result<SessionId, StorageError> {
-    let found: Option<(String, String, bool, Option<String>, String)> = tx
+    let found: Option<(String, String, bool, Option<String>, String, bool)> = tx
         .query_row(
-            "SELECT r.session_id, r.status, r.withheld, r.parent_run, s.agent_id
+            "SELECT r.session_id, r.status, r.withheld, r.parent_run, s.agent_id,
+                 coalesce((SELECT missing FROM objectives WHERE run_id = r.id), '') != ''
              FROM runs r JOIN sessions s ON s.id = r.session_id WHERE r.id = ?1",
             [stopped.to_string()],
             |row| {
@@ -141,20 +142,22 @@ pub(super) fn continuable(
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
+                    row.get(5)?,
                 ))
             },
         )
         .optional()?;
     let refuse = |reason: &str| StorageError::rejected(ErrorKind::InvalidInput, reason.to_owned());
-    let Some((session, status, withheld, parent, owner)) = found else {
+    let Some((session, status, withheld, parent, owner, missing)) = found else {
         return Err(StorageError::rejected(ErrorKind::NotFound, "no such task"));
     };
     if owner != agent.to_string() || parent.is_some() {
         return Err(refuse("only the agent that owns a task can continue it"));
     }
-    if !matches!(status.as_str(), "failed" | "cancelled") {
+    let short = status == "completed" && missing;
+    if !(short || matches!(status.as_str(), "failed" | "cancelled")) {
         return Err(refuse(
-            "only a task that failed or was stopped can be continued",
+            "only a task that failed, was stopped or left parts undone can be continued",
         ));
     }
     if withheld || super::history::barred(tx, &owner, stopped)? {

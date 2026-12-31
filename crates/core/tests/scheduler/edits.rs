@@ -545,6 +545,8 @@ const TWO_PARTS: &str = "Rename the colour to indigo. Keep the other line as it 
 async fn parts_the_agent_never_confirmed_are_named_and_held() -> TestResult {
     let mut script = vec![json!({ "seen": "are still open", "reply": reply("all done") })];
     script.extend(one_edit("note.txt").as_array().cloned().unwrap_or_default());
+    let told = "these parts not done: Rename the colour to indigo.";
+    script.insert(0, json!({ "seen": told, "reply": reply("told") }));
     let work = Work::new(script.into()).await?;
     work.auto().await?;
     let report = work.done(TWO_PARTS).await?;
@@ -572,6 +574,13 @@ async fn parts_the_agent_never_confirmed_are_named_and_held() -> TestResult {
         "Not finished: missing Rename the colour to indigo.; Keep the other line as it is.",
         "{draft}"
     );
+    let again = Request::Continue { run: report.run.id };
+    let again = match work.client.call(again).await? {
+        Response::Accepted(run) => work.client.finished(run).await?,
+        other => return Err(format!("{other:?}").into()),
+    };
+    assert_eq!(again.run.result.as_deref(), Some("told"), "{again:?}");
+    assert_eq!(again.run.input, "continue");
     Ok(())
 }
 
