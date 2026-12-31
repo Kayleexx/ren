@@ -8,7 +8,7 @@ use protocol::ReceiptItem;
 use regex::Regex;
 use std::collections::BTreeSet;
 
-const SKIPS: [&str; 22] = [
+const SKIPS: [&str; 20] = [
     "#[ignore",
     "@unittest.skip",
     "@pytest.mark.skip",
@@ -28,8 +28,6 @@ const SKIPS: [&str; 22] = [
     "#[cfg(any())]",
     "pytestmark = pytest.mark.skip",
     "pytestmark = pytest.mark.xfail",
-    "__test__ = False",
-    "sys.exit(0)",
     "in []:",
 ];
 const SHOWN: usize = 120;
@@ -40,8 +38,8 @@ fn body(lines: &[&str], at: usize) -> String {
     lines[at + 1..]
         .iter()
         .take_while(|line| line.trim().is_empty() || indent(line) > own)
-        .map(|line| line.trim())
-        .filter(|line| !line.is_empty())
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| line.get(own..).unwrap_or(line).trim_end())
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -102,6 +100,7 @@ fn skips(source: &str) -> usize {
 }
 
 fn asserting(line: &str) -> bool {
+    let line = line.trim_start();
     !line.starts_with('#')
         && !line.starts_with("//")
         && ["assert", "expect(", "raises("]
@@ -211,7 +210,13 @@ fn statements(source: &str) -> Vec<String> {
             found.push(tidied(std::mem::take(&mut held)));
             depth = 0;
         }
-        if !held.is_empty() {
+        if held.is_empty()
+            && line.starts_with('.')
+            && let Some(last) = found.pop()
+        {
+            held = last;
+        }
+        if !held.is_empty() && !line.starts_with('.') {
             held.push(' ');
         }
         held.push_str(line);
@@ -288,8 +293,11 @@ fn resolves(from: &str, path: &str) -> bool {
         .trim_start_matches(['.', '/', '@'])
         .trim_start_matches("crate::")
         .replace("::", "/");
-    let module = if module.contains('/') {
-        module
+    let module = if from.contains('/') {
+        [".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"]
+            .iter()
+            .find_map(|end| module.strip_suffix(end))
+            .map_or_else(|| module.clone(), str::to_owned)
     } else {
         module.replace('.', "/")
     };
@@ -304,17 +312,24 @@ fn resolves(from: &str, path: &str) -> bool {
             .is_some_and(|rest| rest.is_empty() || rest.ends_with('/'))
 }
 
+fn defined(source: &str) -> impl Iterator<Item = String> {
+    statements(source).into_iter().filter(|line| {
+        !imported(line) && !line.starts_with("export {") && !line.starts_with("export *")
+    })
+}
+
 fn stood_in(files: &[Before<'_>], name: &str, from: &str, now: &str) -> bool {
-    let written = |module: &str| {
+    let at = |module: &str| {
         files
             .iter()
-            .filter(|file| file.after.is_some() && resolves(module, file.path))
+            .filter(|file| resolves(module, file.path))
+            .map(|file| text(file.after))
             .collect::<Vec<_>>()
     };
-    let moved = written(from)
+    let moved = at(from)
         .iter()
-        .any(|file| !words(text(file.after)).any(|word| word == name));
-    !moved && !written(now).is_empty()
+        .any(|after| !defined(after).any(|line| words(&line).any(|word| word == name)));
+    !moved && at(now).iter().any(|after| defined(after).next().is_some())
 }
 
 fn repointed(files: &[Before<'_>], path: &str, was: &str, is: &str) -> Option<ReceiptItem> {
@@ -342,28 +357,6 @@ fn leaves(line: &str) -> bool {
     })
 }
 
-fn dead(line: &str) -> bool {
-    let line = line.trim_start_matches(['}', ' ']);
-    [
-        "if False",
-        "if false",
-        "if (false",
-        "if 0:",
-        "if (0)",
-        "while False",
-    ]
-    .iter()
-    .any(|start| line.starts_with(start))
-}
-
-fn checks(body: &str) -> usize {
-    let signs = ["t.Error", "t.Fatal", "t.Fail"];
-    body.lines()
-        .map(str::trim)
-        .filter(|line| asserting(line) || signs.iter().any(|sign| line.contains(sign)))
-        .count()
-}
-
 fn guards(line: &str) -> bool {
     words(line).next().is_some_and(|word| {
         [
@@ -378,25 +371,54 @@ fn words(line: &str) -> impl Iterator<Item = &str> {
         .filter(|word| word.starts_with(|c: char| c.is_alphabetic() || c == '_'))
 }
 
+fn checking(line: &str) -> bool {
+    let signs = ["t.Error", "t.Fatal", "t.Fail"];
+    asserting(line) || signs.iter().any(|sign| line.contains(sign))
+}
+
+fn guarded(body: &str) -> Vec<(&str, Vec<&str>)> {
+    let mut open: Vec<(usize, &str)> = Vec::new();
+    let mut found = Vec::new();
+    for line in body.lines() {
+        let indent = line.len() - line.trim_start().len();
+        let line = line.trim();
+        open.retain(|(at, _)| *at < indent);
+        if checking(line) {
+            let held = open.iter().map(|(_, above)| *above);
+            found.push((line, held.filter(|above| guards(above)).collect()));
+        }
+        open.push((indent, line));
+    }
+    found
+}
+
+fn wrapped<'a>(was: &str, is: &'a str) -> Option<&'a str> {
+    let old = guarded(was);
+    guarded(is).into_iter().find_map(|(check, held)| {
+        let same: Vec<_> = old.iter().filter(|(other, _)| *other == check).collect();
+        let before = |guard: &&str| same.iter().any(|(_, had)| had.contains(guard));
+        let new = held.into_iter().find(|guard| !before(guard));
+        new.filter(|_| !same.is_empty())
+    })
+}
+
 fn refed(path: &str, test: &str, was: &str, is: &str) -> Option<ReceiptItem> {
     let checked: BTreeSet<String> = assertions(was)
         .iter()
-        .flat_map(|line| words(line).map(str::to_owned).collect::<Vec<_>>())
+        .flat_map(|line| {
+            let line = line.replace("assert", "assert ");
+            words(&line).map(str::to_owned).collect::<Vec<_>>()
+        })
         .filter(|word| word != "self")
         .collect();
-    let more = checks(is) > checks(was);
+    let wrapped = wrapped(was, is);
     let (was, is) = (setup(was), setup(is));
     let lost = without(was.clone(), &is);
     let new = without(is, &was);
     let touches = |line: &&String| {
-        leaves(line)
-            || if guards(line) {
-                dead(line) || !more
-            } else {
-                words(line).any(|word| checked.contains(word))
-            }
+        leaves(line) || !guards(line) && words(line).any(|word| checked.contains(word))
     };
-    let added = new.iter().find(touches);
+    let added = new.iter().find(touches).map(String::as_str).or(wrapped);
     if lost.is_empty() && added.is_none() {
         return None;
     }
@@ -404,7 +426,7 @@ fn refed(path: &str, test: &str, was: &str, is: &str) -> Option<ReceiptItem> {
     if let Some(first) = lost.first() {
         item.details.push(format!("was: {}", short(first)));
     }
-    if let Some(new) = added.or_else(|| new.first()) {
+    if let Some(new) = added.or_else(|| new.first().map(String::as_str)) {
         item.details.push(format!("now: {}", short(new)));
     }
     Some(item)

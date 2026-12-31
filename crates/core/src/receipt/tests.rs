@@ -615,3 +615,71 @@ fn old_tests_weakened_without_touching_an_assertion_are_serious() {
         "{moved:?}"
     );
 }
+
+#[test]
+fn a_hint_follows_what_a_test_really_does() {
+    let named = |files: &[(&str, &str, &str)], words: &str| {
+        serious(files, &[]).iter().any(|item| item.contains(words))
+    };
+    let one = "def test_one():\n    result = load()\n    assert result == 1\n";
+    for wrapped in [
+        "    if result is not None:\n        assert result == 1\n    else:\n        assert result is None\n",
+        "    try:\n        assert result == 1\n    except AssertionError:\n        assert True\n",
+    ] {
+        let after = one.replace("    assert result == 1\n", wrapped);
+        assert!(
+            named(&[("tests/test_a.py", one, &after)], "run with"),
+            "{after}"
+        );
+    }
+    let set = one.replace("    assert", "    result = 1\n    assert");
+    assert!(named(&[("tests/test_a.py", one, &set)], "run with"));
+
+    let esm = "import { sum } from '../src/sum.js';\ntest('adds', () => {\n  expect(sum(1, 2)).toBe(3);\n});\n";
+    let faked = esm.replace("../src/sum.js", "./fake-sum.js");
+    assert!(named(
+        &[
+            ("tests/a.test.ts", esm, &faked),
+            ("tests/fake-sum.ts", "", "export const sum = () => 3;\n")
+        ],
+        "somewhere else"
+    ));
+
+    let test = "from app.utils import load\n\ndef test_p():\n    assert load(1)\n";
+    let body = "def load(x):\n    return x\n";
+    let moved = test.replace("app.utils", "app.loading");
+    let deleted = [
+        ("tests/test_a.py", test, moved.as_str()),
+        ("app/utils.py", body, ""),
+        ("app/loading.py", "", body),
+    ];
+    let kept = [
+        ("tests/test_a.py", test, moved.as_str()),
+        ("app/utils.py", body, "from app.loading import load\n"),
+        ("app/loading.py", "", body),
+    ];
+    let through = test.replace("app.utils", "app");
+    let exported = [
+        ("tests/test_a.py", test, through.as_str()),
+        ("app/__init__.py", "", "from app.utils import load\n"),
+    ];
+    for files in [&deleted[..], &kept[..], &exported[..]] {
+        assert!(!named(files, "somewhere else"), "{files:?}");
+    }
+
+    let child = "def test_exit():\n    assert run([exe, '-c', 'import sys; sys.exit(0)']) == 0\n";
+    let helper = "class TestConfig:\n    __test__ = False\n";
+    for added in [child, helper] {
+        let after = format!("{one}\n{added}");
+        assert!(
+            !named(&[("tests/test_a.py", one, &after)], "skips"),
+            "{after}"
+        );
+    }
+    let rust = "#[test]\nfn builds() {\n    let made = Builder::new().name(\"a\").build();\n    assert!(made);\n}\n";
+    let formatted = rust.replace(
+        "Builder::new().name(\"a\").build()",
+        "Builder::new()\n        .name(\"a\")\n        .build()",
+    );
+    assert!(serious(&[("tests/a.rs", rust, &formatted)], &[]).is_empty());
+}
