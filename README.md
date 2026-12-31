@@ -204,12 +204,15 @@ A new version may upgrade the database, and older versions then refuse to open i
 - ✓ means the agent answered, not that the answer is correct. Ren does not check facts.
 - Removed behaviour is found by reading the code (Python, JavaScript, TypeScript, Rust and Go best). Behaviour changed without removing anything is only caught by a test.
 - When failures are compared before and after, a renamed test counts as a new one.
+- A test that fails only now and then can make a pass or a failure mean nothing.
+- Weakened tests are found by reading their text. An unusual rewrite can slip through, and an honest one can be flagged.
 
 **What can slip through**
 
 - Ren recognises secrets by how they look. One written in an unusual way can be read, printed by your tests or commands, sent to your model provider, and does not start the ask-first rule.
 - Short, reworded or encoded pieces of a file can leave in a web search or address.
 - A web page can mislead a model.
+- A new note replaces an old one by itself only when one number or similar value changed and the rest of the words match. Otherwise both stay.
 - A program already running as you can talk to `rend` directly.
 - A rule is an instruction the model can ignore. Use permissions for what must not happen.
 - A website you said yes to receives whatever the agent puts in its addresses for the rest of that task.
@@ -226,6 +229,10 @@ A new version may upgrade the database, and older versions then refuse to open i
 **Other**
 
 - Linux only.
+- A model server that is busy, failing or cutting replies off is tried again, with longer waits, until you stop the task or it reaches a limit. Each try may cost tokens.
+- If Ren stops in the middle of an undo, it does not say so. The files not yet undone stay changed; undo again.
+- Deleting Ren's lock file by hand can let a second background process start on the same data.
+- Saved data was once found damaged during heavy testing, and the cause is not known. If Ren meets damage it says so and offers the last saved copy if there is one, keeping the damaged file.
 - Ren stores everything through one thread, so with many busy agents each write waits its turn.
 - Pages that need a browser or a login cannot be read.
 - File search skips ignored files and stops at 200,000 files or 8 seconds.
