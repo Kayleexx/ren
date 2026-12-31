@@ -9,6 +9,7 @@ mod known;
 mod layer;
 pub(crate) use known::holds_secrets;
 mod mask;
+mod query;
 mod references;
 mod stream;
 
@@ -18,8 +19,9 @@ pub(crate) use layer::{Layer, Overrides};
 pub use mask::holds_key;
 pub(crate) use mask::{NOTE as MASKED, hidden};
 use protocol::FileHit;
+use query::{pattern, patterned, respelled, skim};
 pub use references::{Reference, references};
-use regex::bytes::{Regex, RegexBuilder};
+use regex::bytes::Regex;
 use rustix::fs::{CWD, Dir, FileType, Mode, OFlags, ResolveFlags, openat2};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -60,43 +62,9 @@ const MOST_NAMED: usize = 5;
 const SWEPT: usize = 256 * 1024;
 const OVERLAP: usize = 16 * 1024;
 const SEARCH_TIME: Duration = Duration::from_secs(8);
-const PATTERN_BYTES: usize = 1 << 20;
 pub(crate) const MISSING: &str = "no such file or directory";
 const SECRET_SUFFIXES: [&str; 7] = [".pem", ".key", ".p12", ".pfx", ".keystore", ".jks", ".kdbx"];
 const SECRET_PREFIXES: [&str; 4] = ["id_rsa", "id_ed25519", "id_ecdsa", "credentials"];
-
-/// Rules out files that cannot contain the query before reading them line by line.
-fn skim(query: &str, fold: bool) -> Option<Regex> {
-    if fold && !query.is_ascii() {
-        return None;
-    }
-    RegexBuilder::new(&regex::escape(query))
-        .unicode(!fold)
-        .case_insensitive(fold)
-        .build()
-        .ok()
-}
-
-fn patterned(query: &str) -> bool {
-    query.contains([
-        '.', '^', '$', '*', '+', '?', '(', ')', '[', ']', '{', '}', '|', '\\',
-    ])
-}
-
-fn pattern(query: &str, fold: bool) -> Option<Regex> {
-    let either = format!("{}|(?:{query})", regex::escape(query));
-    let build = |unicode: bool| {
-        RegexBuilder::new(&either)
-            .unicode(unicode)
-            .case_insensitive(fold)
-            .multi_line(true)
-            .crlf(true)
-            .size_limit(PATTERN_BYTES)
-            .build()
-            .ok()
-    };
-    build(true).or_else(|| build(false))
-}
 
 struct Sought<'a> {
     query: &'a str,
@@ -901,7 +869,9 @@ impl Sandbox {
         let (found, _) = self.locate(path)?;
         let deadline = Instant::now() + SEARCH_TIME;
         let file = self.open(&found)?;
-        let fold = !query.chars().any(char::is_uppercase);
+        let fold = !respelled(query, |_| Some(""))
+            .chars()
+            .any(char::is_uppercase);
         let shaped = pattern(query, fold).filter(|_| patterned(query));
         let sought = Sought {
             query,

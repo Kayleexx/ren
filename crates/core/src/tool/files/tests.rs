@@ -496,7 +496,7 @@ fn a_search_reads_patterns_and_still_finds_the_plain_text() -> TestResult {
     fs::create_dir(&root)?;
     fs::write(
         root.join("releases.txt"),
-        "1.2.0\n7.0.0+\n01.4.7\nitems[0] = x(1\n42\r\n",
+        "1.2.0\n7.0.0+\n01.4.7\nitems[0] = x(1\n42\r\n# TODO: a|b\ndef load\ndef save\n",
     )?;
     let sandbox = Sandbox::new(root, temp.path().join("data"));
     let lines = |query: &str| -> Result<Vec<String>, String> {
@@ -507,10 +507,15 @@ fn a_search_reads_patterns_and_still_finds_the_plain_text() -> TestResult {
             .map(str::to_owned)
             .collect())
     };
-    assert_eq!(lines("[^0-9A-Za-z.-]")?, ["2", "4"]);
+    assert_eq!(lines("[^0-9A-Za-z.-]")?, ["2", "4", "6", "7", "8"]);
     assert_eq!(lines("^0[0-9]+\\.")?, ["3"]);
     assert_eq!(lines("^\\d+$")?, ["5"]);
     assert_eq!(lines("items[0]")?, ["4"]);
+    assert_eq!(lines("def load\\|def save")?, ["7", "8"]);
+    assert_eq!(lines("todo\\W")?, ["6"]);
+    assert_eq!(lines("\\Adef s")?, ["8"]);
+    assert_eq!(lines("42\\z")?, ["5"]);
+    assert_eq!(lines("a\\|b")?, ["6", "7", "8"]);
     let broken = sandbox.search("x(1", ".")?;
     assert!(broken.contains("releases.txt:4:"), "{broken}");
     assert!(broken.contains("not a valid pattern"), "{broken}");
