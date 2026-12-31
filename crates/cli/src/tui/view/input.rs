@@ -191,8 +191,8 @@ pub(super) fn draw_composer(
                 let mode = app.edit_mode();
                 let full = match (model.is_local(), mode) {
                     (false, mode) => mode.to_owned(),
-                    (true, "") => "on this computer".to_owned(),
-                    (true, mode) => format!("on this computer {sep} {mode}"),
+                    (true, "") => "local server".to_owned(),
+                    (true, mode) => format!("local server {sep} {mode}"),
                 };
                 let needed = full.chars().count() + keys.chars().count() + 14;
                 match needed > usize::from(area.width) {

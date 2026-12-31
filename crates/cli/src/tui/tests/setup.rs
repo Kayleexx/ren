@@ -433,6 +433,8 @@ fn a_model_at_a_local_address_is_not_promised_to_run_here_or_be_free() -> TestRe
     if let Some(workspace) = &mut app.workspace {
         workspace.model = model;
     }
+    let shown = screen(&app, 120, 40)?;
+    assert!(shown.contains("local server"), "{shown}");
     app.show(View::Team);
     let shown = screen(&app, 120, 40)?;
     assert!(shown.contains("server on this computer"), "{shown}");
