@@ -87,6 +87,13 @@ impl Hub {
         });
     }
 
+    pub(crate) fn start_over(&self, run: RunId) {
+        if self.with(run, |live| !live.draft.is_empty()) {
+            let reason = "writing that reply again".to_owned();
+            self.publish(run, Update::DraftDiscarded { reason });
+        }
+    }
+
     pub(crate) fn begin_reply(&self, run: RunId, invocation: InvocationId) {
         self.with(run, |live| {
             live.reply = Some(Reply {
@@ -168,5 +175,21 @@ impl Hub {
 
     pub(crate) fn forget(&self, run: RunId) {
         self.lock().remove(&run);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    #[test]
+    fn a_task_that_starts_over_does_not_keep_half_an_answer() {
+        let hub = Hub::new(CancellationToken::new());
+        let run = RunId::new(Uuid::from_u128(1));
+        let text = "half an answer".to_owned();
+        hub.publish(run, Update::Draft { text });
+        hub.start_over(run);
+        assert_eq!(hub.with(run, |live| live.draft.clone()), "");
     }
 }
