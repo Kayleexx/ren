@@ -97,6 +97,21 @@ async fn failed_calls_to_rens_own_tools_never_count_against_the_job() -> TestRes
 }
 
 #[tokio::test]
+async fn calls_to_rens_own_tools_that_never_work_do_not_go_on_until_the_budget_is_gone()
+-> TestResult {
+    let bad = step("p", "progress", json!({ "updates": "nonsense" }));
+    let script = json!([
+        { "role": "tool", "contains": "error", "reply": bad },
+        { "role": "user", "reply": bad }
+    ]);
+    let (_fixture, report) = ran(script, Permission::Allow).await?;
+    assert_eq!(report.run.status, RunState::Failed, "{report:?}");
+    let calls = report.spent.model_calls;
+    assert!(calls < 120, "{calls} calls: {:?}", report.run.error);
+    Ok(())
+}
+
+#[tokio::test]
 async fn busy_work_that_passes_nothing_new_is_stopped_by_the_clock() -> TestResult {
     let mut script = vec![
         json!({ "role": "user", "contains": "Leave out what you are stuck on",

@@ -134,7 +134,8 @@ impl Database {
                  (SELECT count(*) FROM tool_operations o
                   WHERE o.invocation_id = t.id AND o.superseded = 0 AND o.status = 'failed'
                     AND instr(coalesce(o.outcome_json, ''), ?5) != 2 AND {REFUSED}),
-                 t.text
+                 t.text,
+                 t.seq
              FROM turns t ORDER BY t.seq DESC"
             ))?;
             let turns = statement
@@ -147,16 +148,32 @@ impl Database {
                         format!("error: {EXCESS_CALLS}")
                     ],
                     |row| {
-                        Ok(progress::Turn {
+                        let turn = progress::Turn {
                             new_results: row.get(0)?,
                             calls: row.get(1)?,
                             failures: row.get(2)?,
                             text: row.get(3)?,
-                        })
+                        };
+                        Ok((turn, row.get::<_, i64>(4)?))
                     },
                 )?
                 .collect::<Result<Vec<_>, _>>()?;
-            Ok(progress::stalled(&turns))
+            let counted = turns.first().map_or(0, |(_, seq)| *seq);
+            let fumbled: u32 = tx.query_row(
+                "SELECT count(*) FROM session_messages
+                 WHERE session_id = ?1 AND +run_id = ?2 AND role = 'assistant'
+                   AND superseded = 0 AND invocation_id IS NOT NULL
+                   AND seq > max(?3,
+                       coalesce((SELECT resumed FROM objectives WHERE run_id = ?2), 0))",
+                params![
+                    execution.session.to_string(),
+                    execution.run.to_string(),
+                    counted
+                ],
+                |row| row.get(0),
+            )?;
+            let turns: Vec<_> = turns.into_iter().map(|(turn, _)| turn).collect();
+            Ok(progress::fumbled(fumbled).or_else(|| progress::stalled(&turns)))
         })
     }
 

@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 pub(super) const LOOKBACK: u32 = 64;
 const PATIENCE: usize = 8;
 const REPEATS: usize = 5;
+const FUMBLES: u32 = 24;
 const FAILURES: u32 = 6;
 const COMPARED: usize = 20;
 
@@ -26,6 +27,14 @@ fn similar(a: &BTreeSet<String>, b: &BTreeSet<String>) -> bool {
     }
     let shared = a.intersection(b).count();
     shared * 100 >= a.union(b).count() * 85
+}
+
+pub(super) fn fumbled(replies: u32) -> Option<String> {
+    (replies >= FUMBLES).then(|| {
+        format!(
+            "stopped: {replies} replies in a row only misused Ren's own notes and progress tools"
+        )
+    })
 }
 
 pub(super) fn stalled(turns: &[Turn]) -> Option<String> {
