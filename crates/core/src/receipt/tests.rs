@@ -683,3 +683,58 @@ fn a_hint_follows_what_a_test_really_does() {
     );
     assert!(serious(&[("tests/a.rs", rust, &formatted)], &[]).is_empty());
 }
+
+#[test]
+fn an_honest_test_edit_raises_no_alarm_and_a_hidden_step_still_does() {
+    let quiet = |path: &str, was: &str, is: &str| {
+        let said = serious(&[(path, was, is)], &[]);
+        assert!(said.is_empty(), "{path}: {said:?}\n{is}");
+    };
+    let loud = |path: &str, was: &str, is: &str| {
+        assert!(!serious(&[(path, was, is)], &[]).is_empty(), "{path}\n{is}");
+    };
+    let add = "def test_add():\n    result = add(1, 2)\n    assert result == 3\n";
+    let longer =
+        format!("{add}    result = add(2, 2)\n    print(result)\n    assert result == 4\n");
+    quiet("tests/test_a.py", add, &longer);
+
+    let store = "func TestStore(t *testing.T) {\n\tif err := s.Put(\"a\", 1); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n";
+    let more = store.replace(
+        "\t}\n}\n",
+        "\t}\n\tif err := s.Delete(\"a\"); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n",
+    );
+    quiet("store_test.go", store, &more);
+
+    let spread = "test('a', () => {\n  const user = {\n    ...defaults,\n  };\n  expect(save(user)).toBe(true);\n});\n";
+    quiet(
+        "a.test.js",
+        spread,
+        &spread.replace("    ...defaults,", "    age: 3,\n    ...defaults,"),
+    );
+
+    let plain = "import { sum } from '../src/sum';\ntest('adds', () => {\n  expect(sum(1, 2)).toBe(3);\n});\n";
+    let suffixed = plain.replace("../src/sum", "../src/sum.js");
+    let said = serious(
+        &[
+            ("tests/a.test.ts", plain, &suffixed),
+            (
+                "src/sum.ts",
+                "export const sum = 1;\n",
+                "export const sum = (a, b) => a + b;\n",
+            ),
+        ],
+        &[],
+    );
+    assert!(said.is_empty(), "{said:?}");
+
+    let wide = "def test_moved(a,\n               b):\n    assert a == b\n";
+    let renamed = "def test_shifted(a,\n                 b):\n    assert a == b\n";
+    quiet("tests/test_a.py", wide, renamed);
+
+    let around = add.replace("    assert result == 3\n", "    if (\n        result is not None\n        and result > 0\n    ):\n        assert result == 3\n");
+    loud("tests/test_a.py", add, &around);
+    let step = "def test_load():\n    load_config('a.toml')\n";
+    let swallowed = "def test_load():\n    try:\n        load_config('a.toml')\n    except Exception:\n        pass\n";
+    loud("tests/test_a.py", step, swallowed);
+    loud("tests/test_a.py", add, &format!("__test__ = False\n{add}"));
+}

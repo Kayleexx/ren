@@ -44,6 +44,10 @@ fn body(lines: &[&str], at: usize) -> String {
         .join("\n")
 }
 
+fn alike(one: &str, other: &str) -> bool {
+    one.lines().map(str::trim).eq(other.lines().map(str::trim))
+}
+
 fn tests(path: &str, source: &str) -> Vec<(String, String)> {
     let lines: Vec<&str> = source.lines().collect();
     let mut marked = false;
@@ -90,9 +94,10 @@ fn tests(path: &str, source: &str) -> Vec<(String, String)> {
 fn skips(source: &str) -> usize {
     source
         .lines()
-        .map(str::trim_start)
         .filter(|line| {
-            SKIPS.iter().any(|mark| line.contains(mark))
+            let off = *line == "__test__ = False";
+            let line = line.trim_start();
+            off || SKIPS.iter().any(|mark| line.contains(mark))
                 || line.starts_with("xit(")
                 || line.starts_with("xdescribe(")
         })
@@ -198,6 +203,10 @@ fn tidied(mut whole: String) -> String {
     whole
 }
 
+fn chained(line: &str) -> bool {
+    line.starts_with('.') && !line.starts_with("..")
+}
+
 fn statements(source: &str) -> Vec<String> {
     let mut found = Vec::new();
     let mut held = String::new();
@@ -211,12 +220,12 @@ fn statements(source: &str) -> Vec<String> {
             depth = 0;
         }
         if held.is_empty()
-            && line.starts_with('.')
+            && chained(line)
             && let Some(last) = found.pop()
         {
             held = last;
         }
-        if !held.is_empty() && !line.starts_with('.') {
+        if !held.is_empty() && !chained(line) {
             held.push(' ');
         }
         held.push_str(line);
@@ -319,17 +328,16 @@ fn defined(source: &str) -> impl Iterator<Item = String> {
 }
 
 fn stood_in(files: &[Before<'_>], name: &str, from: &str, now: &str) -> bool {
-    let at = |module: &str| {
-        files
-            .iter()
-            .filter(|file| resolves(module, file.path))
-            .map(|file| text(file.after))
-            .collect::<Vec<_>>()
-    };
-    let moved = at(from)
-        .iter()
-        .any(|after| !defined(after).any(|line| words(&line).any(|word| word == name)));
-    !moved && at(now).iter().any(|after| defined(after).next().is_some())
+    let moved = files.iter().any(|file| {
+        resolves(from, file.path)
+            && !defined(text(file.after)).any(|line| words(&line).any(|word| word == name))
+    });
+    !moved
+        && files.iter().any(|file| {
+            resolves(now, file.path)
+                && !resolves(from, file.path)
+                && defined(text(file.after)).next().is_some()
+        })
 }
 
 fn repointed(files: &[Before<'_>], path: &str, was: &str, is: &str) -> Option<ReceiptItem> {
@@ -382,8 +390,11 @@ fn guarded(body: &str) -> Vec<(&str, Vec<&str>)> {
     for line in body.lines() {
         let indent = line.len() - line.trim_start().len();
         let line = line.trim();
+        if line.starts_with([')', ']', '}']) && !guards(line) {
+            continue;
+        }
         open.retain(|(at, _)| *at < indent);
-        if checking(line) {
+        if !guards(line) {
             let held = open.iter().map(|(_, above)| *above);
             found.push((line, held.filter(|above| guards(above)).collect()));
         }
@@ -392,14 +403,33 @@ fn guarded(body: &str) -> Vec<(&str, Vec<&str>)> {
     found
 }
 
+fn within(steps: &[(&str, Vec<&str>)], step: &str, guards: &[&str]) -> usize {
+    let same = steps
+        .iter()
+        .filter(|(other, held)| *other == step && held.iter().all(|guard| guards.contains(guard)));
+    same.count()
+}
+
 fn wrapped<'a>(was: &str, is: &'a str) -> Option<&'a str> {
-    let old = guarded(was);
-    guarded(is).into_iter().find_map(|(check, held)| {
-        let same: Vec<_> = old.iter().filter(|(other, _)| *other == check).collect();
-        let before = |guard: &&str| same.iter().any(|(_, had)| had.contains(guard));
-        let new = held.into_iter().find(|guard| !before(guard));
-        new.filter(|_| !same.is_empty())
+    let (old, new) = (guarded(was), guarded(is));
+    old.iter().find_map(|(step, had)| {
+        if within(&new, step, had) >= within(&old, step, had) {
+            return None;
+        }
+        let moved = new.iter().filter(|(other, _)| other == step);
+        let mut guards = moved.flat_map(|(_, held)| held.iter().copied());
+        guards.find(|guard| !had.contains(guard))
     })
+}
+
+fn reached(was: &str, is: &str) -> Vec<String> {
+    let checks = statements(was);
+    let mut steps = statements(is);
+    let last = steps
+        .iter()
+        .rposition(|step| checking(step) && checks.contains(step));
+    steps.truncate(last.map_or(steps.len(), |at| at + 1));
+    steps
 }
 
 fn refed(path: &str, test: &str, was: &str, is: &str) -> Option<ReceiptItem> {
@@ -412,11 +442,13 @@ fn refed(path: &str, test: &str, was: &str, is: &str) -> Option<ReceiptItem> {
         .filter(|word| word != "self")
         .collect();
     let wrapped = wrapped(was, is);
+    let reached = reached(was, is);
     let (was, is) = (setup(was), setup(is));
     let lost = without(was.clone(), &is);
     let new = without(is, &was);
     let touches = |line: &&String| {
-        leaves(line) || !guards(line) && words(line).any(|word| checked.contains(word))
+        reached.contains(line)
+            && (leaves(line) || !guards(line) && words(line).any(|word| checked.contains(word)))
     };
     let added = new.iter().find(touches).map(String::as_str).or(wrapped);
     if lost.is_empty() && added.is_none() {
@@ -553,7 +585,7 @@ pub(super) fn weakened(files: &[Before<'_>]) -> Vec<ReceiptItem> {
         }
         let kept = lost
             .iter()
-            .all(|(_, body)| new.iter().any(|(_, other)| other == body));
+            .all(|(_, body)| new.iter().any(|(_, other)| alike(other, body)));
         let edited = test_file(file.path) && file.before.is_some() && file.after.is_some();
         if edited {
             items.extend(repointed(files, file.path, before, after));
@@ -578,7 +610,7 @@ pub(super) fn weakened(files: &[Before<'_>]) -> Vec<ReceiptItem> {
         gone.extend(lost.into_iter().map(|test| (file.path, test)));
     }
     for (path, (name, body)) in gone {
-        match fresh.iter().position(|other| *other == body) {
+        match fresh.iter().position(|other| alike(other, &body)) {
             Some(at) => {
                 fresh.swap_remove(at);
             }
