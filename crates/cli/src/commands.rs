@@ -654,6 +654,9 @@ pub(crate) async fn follow(
                             if let Some(verdict) = run.verdict() {
                                 eprintln!("{}", output::clean(&verdict));
                             }
+                            for case in run.check.iter().flat_map(|check| &check.cases) {
+                                eprintln!("tried {}", output::clean(case));
+                            }
                             if let Some(check) = &run.check
                                 && !check.tests_changed.is_empty()
                             {

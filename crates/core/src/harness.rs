@@ -112,6 +112,7 @@ pub(crate) struct Harness<'a> {
 mod check;
 mod command;
 mod decisions;
+mod edges;
 mod edits;
 mod model_call;
 mod objectives;
@@ -125,6 +126,7 @@ impl Harness<'_> {
         self.recheck_earlier(execution).await?;
         self.recheck_notes(execution).await?;
         let mut clock = stuck::Clock::new();
+        let mut edges = edges::Edges::default();
         loop {
             self.refresh(execution).await?;
             let latest = self.read(execution, |db, e| db.latest_turn(e)).await?;
@@ -198,7 +200,10 @@ impl Harness<'_> {
                     continue;
                 }
                 self.check_requirements(execution).await?;
-                if self.test(execution, invocation, &response).await? {
+                if self
+                    .test(execution, invocation, &response, &mut edges)
+                    .await?
+                {
                     continue;
                 }
                 let bypass = self.bypass.is_on(execution.session);

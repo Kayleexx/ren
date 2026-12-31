@@ -386,6 +386,9 @@ fn summary(
     if !check.is_empty() {
         below.extend(filled(&format!("Check  {check}"), width, theme.muted));
     }
+    for case in view.check.iter().flat_map(|check| &check.cases) {
+        below.extend(filled(&format!("Tried  {case}"), width, theme.muted));
+    }
     if let Some(known) = known.filter(|_| proofs.is_empty() && view.receipt.older == 0) {
         below.extend(filled(&known.ran_line(), width, theme.muted));
     } else if let Some(known) = known {

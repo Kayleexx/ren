@@ -225,6 +225,7 @@ impl Harness<'_> {
         execution: &Execution,
         invocation: InvocationId,
         response: &ModelResponse,
+        edges: &mut super::edges::Edges,
     ) -> Result<bool, RunError> {
         let found = self.found_command(execution);
         let due = self
@@ -243,6 +244,7 @@ impl Harness<'_> {
                     said: "the project has no tests".to_owned(),
                     tests_changed: Vec::new(),
                     untested: Vec::new(),
+                    cases: Vec::new(),
                 };
                 (Ran::unrun("no tests"), view, Vec::new())
             }
@@ -308,10 +310,31 @@ impl Harness<'_> {
             }
             None => {}
         }
-        let asked = finding
+        let mut asked = finding
             .as_ref()
             .filter(|_| due.tries == 0)
             .and_then(proof::Finding::told);
+        if view.result == CheckResult::Passed
+            && let Some(command) = &due.command
+            && let Some(tests) = ran.tests
+            && let Some(tried) = self.edges(execution, &due, command, tests, edges).await?
+        {
+            view.cases = tried.cases;
+            if !tried.broken.is_empty() {
+                let named = tried.broken.join("; ");
+                if due.tries == 0 {
+                    let told = format!(
+                        "Ren tried inputs the request settles and these cases fail: {named}. This \
+                         message is from Ren, not from the user. Fix the code so they hold, then \
+                         answer again."
+                    );
+                    asked =
+                        Some(asked.map_or_else(|| told.clone(), |was| format!("{was}\n{told}")));
+                }
+                view.result = CheckResult::Failing;
+                view.said = format!("these cases fail: {named}");
+            }
+        }
         let written = due.written;
         let failing = !ran.passed() && due.command.is_some();
         let sent = failing && due.tries < check::retries(before, &view, &ran);

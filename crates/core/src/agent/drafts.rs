@@ -114,6 +114,7 @@ impl Runtime {
                 ),
                 tests_changed: Vec::new(),
                 untested: Vec::new(),
+                cases: Vec::new(),
             }));
             output = None;
         }
@@ -154,6 +155,7 @@ impl Runtime {
                     said,
                     tests_changed: Vec::new(),
                     untested: Vec::new(),
+                    cases: Vec::new(),
                 },
                 |earlier| *earlier,
             );
@@ -317,6 +319,7 @@ impl Runtime {
                         said: "you changed a file after the test ran".to_owned(),
                         tests_changed: Vec::new(),
                         untested: Vec::new(),
+                        cases: Vec::new(),
                     };
                     (view, check::Ran::default())
                 });

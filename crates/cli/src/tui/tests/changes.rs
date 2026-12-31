@@ -522,6 +522,7 @@ fn a_change_no_check_stands_behind_is_not_called_ready_or_broken() -> TestResult
                 said: "the task did not finish, so look before you apply".into(),
                 tests_changed: Vec::new(),
                 untested: Vec::new(),
+                cases: Vec::new(),
             })),
             output: None,
             receipt: Default::default(),

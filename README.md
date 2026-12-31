@@ -112,6 +112,8 @@ You set nothing up. Ren runs your project's own tests in the locked box (from a 
 
 Ren also makes a value, comparison or number in the new code wrong. If the tests still pass, the result reads **Tests pass, 1 part not tested** and names the line.
 
+In a Python project, a second model call that sees only your request and the function names writes tests with awkward inputs (empty, zero, wrong type and so on). The result lists what was tried for each part, and what your request left open.
+
 If one of these is missing, Ren first sends the work back to the agent once, to restore what was removed or add the test. After that it says **Not checked** and names it. A project with no tests gets a small one.
 
 Your old tests are also run on the new code, and a few changed files are broken on purpose to find ones no test loads.

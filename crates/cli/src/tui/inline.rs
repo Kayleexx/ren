@@ -901,7 +901,16 @@ fn outcome(app: &App, theme: &Theme, run: &RunView) -> Option<(String, Style)> {
                         Ending::NotWorking | Ending::Stuck => (g.alert, theme.attention),
                         Ending::NotChecked | Ending::NothingChanged => (g.offline, theme.attention),
                     };
-                    (format!("{mark} {said}{edited}{changed}{undone}"), style)
+                    let tried: String = run
+                        .check
+                        .iter()
+                        .flat_map(|check| &check.cases)
+                        .map(|case| format!("\nTried {}", visible(case)))
+                        .collect();
+                    (
+                        format!("{mark} {said}{edited}{changed}{undone}{tried}"),
+                        style,
+                    )
                 }
                 _ if run.changed + run.undone == 0 && refused_edit(app, run.id, DENIED) => (
                     format!("{} Nothing changed: you said no", g.offline),

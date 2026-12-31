@@ -257,3 +257,41 @@ async fn a_test_that_accepts_a_wrong_number_leaves_the_part_not_tested() -> Test
     );
     Ok(())
 }
+
+const EDGES: &str = "```python\nimport unittest\nimport app\n\n\nclass E(unittest.TestCase):\n    def test_total__nothing_gives_zero(self):\n        self.assertEqual(app.total([]), 0)\n\n    def test_total__one_number_is_itself(self):\n        self.assertEqual(app.total([7]), 7)\n\n    def test_open__total__text_is_refused(self):\n        with self.assertRaises(ValueError):\n            app.total(\"ab\")\n```";
+
+#[tokio::test]
+async fn edge_cases_written_without_the_solution_are_run_and_named() -> TestResult {
+    let script = json!([
+        { "role": "user", "contains": "How to call the code", "reply": reply(EDGES) },
+        { "role": "tool", "contains": "created test_sum.py", "reply": reply("fixed total") },
+        { "role": "tool", "contains": "changed app.py",
+          "reply": step("n1", "create_file", json!({ "path": "test_sum.py", "content": NEW_TEST })) },
+        { "role": "tool", "contains": "def total", "reply": edit("e1", "app.py", "return sum(xs) - 1", "return sum(xs)") },
+        { "role": "user", "reply": step("r1", "read_file", json!({ "path": "app.py" })) }
+    ]);
+    let app = "def total(xs):\n    return sum(xs) - 1\n";
+    let project = [("app.py", app), ("test_app.py", OLD_TEST)];
+    let Some((view, report)) = asked(&project, script).await? else {
+        return Ok(());
+    };
+    assert_eq!(view.result, CheckResult::Passed, "{report:?}");
+    let cases = serde_json::to_value(&view)?["cases"].clone();
+    assert_eq!(
+        cases,
+        json!([
+            "total: nothing gives zero, one number is itself",
+            "open question, total: text is refused (it does not do that)"
+        ]),
+        "{report:?}"
+    );
+    assert!(
+        !report
+            .run
+            .files
+            .iter()
+            .any(|file| file.contains("ren_edges")),
+        "{report:?}"
+    );
+    Ok(())
+}

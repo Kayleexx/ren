@@ -43,6 +43,7 @@ fn view() -> DraftView {
             said: "`python3 -m unittest` passed".into(),
             tests_changed: Vec::new(),
             untested: Vec::new(),
+            cases: Vec::new(),
         })),
         output: None,
         ending: Some(protocol::Ending::Passed),
@@ -291,6 +292,7 @@ fn the_printed_receipt_keeps_a_check_that_proves_nothing() -> TestResult {
     view.check = Some(Box::new(CheckView {
         command: "python3 -m unittest".into(),
         untested: Vec::new(),
+        cases: Vec::new(),
         result: CheckResult::NotChecked,
         said: "passes as changed, but fails with your old tests".into(),
         tests_changed: vec!["test_upload.py".into()],
@@ -485,5 +487,19 @@ fn keeping_your_lines_says_first_that_the_rest_is_untested_on_its_own() -> TestR
     let app = reviewing(only)?;
     let shown = screen(&app, 80, 30)?;
     assert!(!shown.contains("applies only the other"), "{shown}");
+    Ok(())
+}
+
+#[test]
+fn the_cases_tried_for_each_part_are_on_the_review() -> TestResult {
+    let mut tried = view();
+    if let Some(check) = &mut tried.check {
+        check.cases = vec!["ttl: refuses zero, refuses text".into()];
+    }
+    let shown = screen(&reviewing(tried)?, 110, 40)?;
+    assert!(
+        shown.contains("Tried  ttl: refuses zero, refuses text"),
+        "{shown}"
+    );
     Ok(())
 }
