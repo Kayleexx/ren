@@ -205,7 +205,7 @@ A new version may upgrade the database, and older versions then refuse to open i
 - Removed behaviour is found by reading the code (Python, JavaScript, TypeScript, Rust and Go best). Behaviour changed without removing anything is only caught by a test.
 - When failures are compared before and after, a renamed test counts as a new one.
 - A test that fails only now and then can make a pass or a failure mean nothing.
-- Weakened tests are found by reading their text. An unusual rewrite can slip through, and an honest one can be flagged.
+- Hints about weakened tests are found by reading their text. An unusual rewrite can slip through, and an honest one can be flagged. A task that edited an existing test file is never called Checked, whatever the hints say.
 
 **What can slip through**
 
