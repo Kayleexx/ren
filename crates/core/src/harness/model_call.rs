@@ -73,7 +73,8 @@ impl Harness<'_> {
         execution: &Execution,
         heard: &Mutex<Instant>,
         generating: impl Future<Output = T>,
-    ) -> Result<T, String> {
+    ) -> Result<T, ModelError> {
+        let started = Instant::now();
         let model = &execution.config.model;
         let limit = match model {
             ModelSettings::OpenaiCompatible {
@@ -82,12 +83,20 @@ impl Harness<'_> {
             _ => self.silence,
         };
         let note = self.silence / 12;
+        let tick = note.min(self.stuck_after / 4);
         let mut noted = false;
         tokio::pin!(generating);
         loop {
             tokio::select! {
                 answered = &mut generating => return Ok(answered),
-                () = tokio::time::sleep(note) => {}
+                () = tokio::time::sleep(tick) => {}
+            }
+            if started.elapsed() >= self.stuck_after {
+                let minutes = self.stuck_after.as_secs() / 60;
+                return Err(ModelError::CutOff(format!(
+                    "one reply ran for more than {minutes} minutes, so it was cut off; ask for \
+                     smaller steps"
+                )));
             }
             let quiet = heard
                 .lock()
@@ -102,11 +111,11 @@ impl Harness<'_> {
                     ModelSettings::OpenaiCompatible { endpoint, .. } => endpoint.url().as_str(),
                     ModelSettings::Mock { .. } => "the script",
                 };
-                return Err(format!(
+                return Err(ModelError::Interrupted(format!(
                     "no reply from the model server at {server} for {} seconds; check that it is \
                      running, or pick another model with /model",
                     quiet.as_secs()
-                ));
+                )));
             }
             if (quiet >= note) != noted {
                 noted = !noted;
@@ -157,7 +166,7 @@ impl Harness<'_> {
                 error.to_string(),
                 matches!(error, ModelError::Interrupted(_)),
             ),
-            Err(reason) => (reason, true),
+            Err(error) => (error.to_string(), true),
         };
         let reason = self.clean(&reason);
         self.read(execution, move |db, e| {
@@ -172,6 +181,7 @@ impl Harness<'_> {
         &self,
         execution: &Execution,
         tools: Vec<ToolSpec>,
+        clock: &mut super::stuck::Clock,
     ) -> Result<Generated, RunError> {
         self.attach(execution).await?;
         let background = self.read(execution, |db, e| db.background(e)).await?;
@@ -246,8 +256,7 @@ impl Harness<'_> {
                 }
                 let generating = self.provider.generate(&request, &draft);
                 let answered = self.unless_silent(execution, &heard, generating).await;
-                let answered =
-                    answered.unwrap_or_else(|reason| Err(ModelError::Interrupted(reason)));
+                let answered = answered.unwrap_or_else(Err);
                 match answered {
                     Ok(mut response) => {
                         self.gate.open();
@@ -299,8 +308,9 @@ impl Harness<'_> {
                 },
             );
             match error {
-                ModelError::Transient { .. } => {}
+                ModelError::Transient { .. } => clock.restart(),
                 ModelError::Interrupted(_) => {
+                    clock.restart();
                     broken = (broken + 1).min(MAX_PAUSES);
                     self.waiting(execution.run, Some(&format!("{WAITING}: {reason}")));
                     self.admission.rest(pause(broken, None)).await;

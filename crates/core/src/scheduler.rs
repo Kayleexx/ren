@@ -530,6 +530,7 @@ impl Inner {
             governor: Arc::clone(&self.governor),
             local_model: connected.local,
             silence: Duration::from_millis(self.silence.load(Ordering::Relaxed)),
+            stuck_after: Duration::from_millis(self.stuck_after.load(Ordering::Relaxed)),
             admission,
             woken,
             web: Arc::clone(&self.web),

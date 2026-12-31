@@ -44,7 +44,7 @@ async fn a_stuck_step_gets_a_fresh_start_and_the_work_goes_on() -> TestResult {
 #[tokio::test]
 async fn what_stays_stuck_is_set_aside_named_and_not_written_over_your_files() -> TestResult {
     let script = json!([
-        { "role": "user", "contains": "Leave this one out: editing app.txt",
+        { "role": "user", "contains": "Leave out what you are stuck on (editing app.txt)",
           "reply": step("w", "create_file", json!({ "path": "new.txt", "content": "good\n" })) },
         { "role": "tool", "contains": "created new.txt", "reply": reply("did the rest") },
         { "role": "user", "contains": "a different way", "reply": edit("missing", "good") },
@@ -69,7 +69,7 @@ async fn something_that_never_stops_failing_ends_after_a_few_fresh_starts() -> T
     let (_fixture, report) = ran(script, Permission::Allow).await?;
     assert_eq!(report.run.status, RunState::Failed, "{report:?}");
     let why = report.run.error.unwrap_or_default();
-    assert!(why.contains("still stuck editing app.txt after 3"), "{why}");
+    assert!(why.contains("still stuck editing app.txt after 2"), "{why}");
     Ok(())
 }
 
@@ -93,6 +93,43 @@ async fn failed_calls_to_rens_own_tools_never_count_against_the_job() -> TestRes
     assert!(report.run.missing.is_empty(), "{report:?}");
     let calls = report.spent.model_calls;
     assert!(calls >= 14, "a fresh start cut the retries short: {calls}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn busy_work_that_passes_nothing_new_is_stopped_by_the_clock() -> TestResult {
+    let mut script = vec![
+        json!({ "role": "user", "contains": "Leave out what you are stuck on",
+            "reply": reply("did the rest") }),
+    ];
+    script.extend((0..40).rev().map(|n| {
+        let next = n + 1;
+        let read = step("r", "read_file", json!({ "path": format!("f{next}.txt") }));
+        json!({ "seen": format!("file number {n}."), "delay_ms": 100, "reply": read })
+    }));
+    let first = step("r", "read_file", json!({ "path": "f0.txt" }));
+    script.push(json!({ "role": "user", "delay_ms": 100, "reply": first }));
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script.into())?;
+    for n in 0..41 {
+        let next = format!("file number {n}. now read f{}.txt\n", n + 1);
+        std::fs::write(fixture.temp.path().join(format!("work/f{n}.txt")), next)?;
+    }
+    let client = fixture.start().await?;
+    client
+        .runtime
+        .stuck_work_restarts_after(Duration::from_millis(700));
+    let run = client.submit("main", "find the last file").await?;
+    let report = client.finished(run).await?;
+    assert_eq!(
+        report.run.result.as_deref(),
+        Some("did the rest"),
+        "{report:?}"
+    );
+    assert!(
+        report.spent.model_calls < 30,
+        "{}",
+        report.spent.model_calls
+    );
     Ok(())
 }
 

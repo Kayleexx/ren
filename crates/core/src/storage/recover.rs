@@ -4,7 +4,7 @@ use protocol::RunId;
 use rusqlite::{OptionalExtension, params};
 use std::collections::BTreeMap;
 
-const SAME: u32 = 3;
+const SAME: u32 = 2;
 const ALL: u32 = 6;
 const SHOWN: usize = 3;
 
@@ -99,7 +99,7 @@ fn stuck(tx: &Tx<'_>, execution: &Execution) -> Result<Stuck, StorageError> {
     let what = counted
         .into_iter()
         .max_by_key(|(_, times)| *times)
-        .map_or_else(|| "making progress".to_owned(), |(what, _)| what);
+        .map_or_else(|| "the part it was stuck on".to_owned(), |(what, _)| what);
     Ok(Stuck { what, failed })
 }
 
@@ -120,16 +120,17 @@ fn kept(tx: &Tx<'_>, run: RunId) -> Result<String, StorageError> {
 }
 
 fn note(reason: &str, stuck: &Stuck, tries: u32, kept: &str) -> String {
-    let next = match tries {
-        1 => "Start again from the request, reading what you need.".to_owned(),
-        2 => "This is the second time. Do it a different way than before: for example write the \
-              whole file with create_file instead of editing it, or use another tool or command."
-            .to_owned(),
-        _ => format!(
-            "Leave this one out: {}. Do every other part of the request that does not depend on \
-             it, then answer saying plainly what you left out and why.",
+    let next = if tries < SAME {
+        "Start again from the request, reading what you need, and do it a different way than \
+         before: for example write the whole file with create_file instead of editing it, or use \
+         another tool or command."
+            .to_owned()
+    } else {
+        format!(
+            "Leave out what you are stuck on ({}). Do every other part of the request that does \
+             not depend on it, then answer saying plainly what you left out and why.",
             stuck.what
-        ),
+        )
     };
     let failed = match stuck.failed.as_slice() {
         [] => String::new(),
@@ -162,13 +163,8 @@ impl Database {
             };
             let stuck = stuck(tx, execution)?;
             let total: u32 = tries.values().sum();
-            let most = if stuck.failed.is_empty() {
-                SAME - 1
-            } else {
-                SAME
-            };
             let times = tries.entry(stuck.what.clone()).or_default();
-            if *times >= most || total >= ALL {
+            if *times >= SAME || total >= ALL {
                 return Ok(Some(format!(
                     "{reason}; still stuck {} after {total} fresh starts",
                     stuck.what

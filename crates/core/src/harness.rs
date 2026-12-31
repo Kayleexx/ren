@@ -103,6 +103,7 @@ pub(crate) struct Harness<'a> {
     pub governor: Arc<Governor>,
     pub local_model: bool,
     pub silence: Duration,
+    pub stuck_after: Duration,
     pub woken: &'a Notify,
     pub web: Arc<Web>,
     pub bypass: Arc<Bypass>,
@@ -115,6 +116,7 @@ mod edits;
 mod model_call;
 mod objectives;
 mod proof;
+mod stuck;
 
 use model_call::Generated;
 
@@ -123,6 +125,7 @@ impl Harness<'_> {
         self.recheck_earlier(execution).await?;
         self.recheck_notes(execution).await?;
         let mut asked = false;
+        let mut clock = stuck::Clock::new();
         loop {
             self.refresh(execution).await?;
             let latest = self.read(execution, |db, e| db.latest_turn(e)).await?;
@@ -137,7 +140,12 @@ impl Harness<'_> {
             if self.read(execution, |db, e| db.step_aside(e)).await? {
                 return Ok(());
             }
-            if let Some(reason) = self.read(execution, |db, e| db.stall(e)).await? {
+            let mut stalled = self.read(execution, |db, e| db.stall(e)).await?;
+            if stalled.is_none() {
+                stalled = self.overdue(execution, &mut clock).await?;
+            }
+            if let Some(reason) = stalled {
+                clock.restart();
                 let gave_up = self
                     .read(execution, move |db, e| db.unstick(e, &reason))
                     .await?;
@@ -160,7 +168,8 @@ impl Harness<'_> {
             } else {
                 Vec::new()
             };
-            let (invocation, mut response) = match self.generate(execution, tools).await? {
+            let generated = self.generate(execution, tools, &mut clock).await?;
+            let (invocation, mut response) = match generated {
                 Generated::Response(invocation, response) => (invocation, response),
                 Generated::Repaired => continue,
                 Generated::Ended => return Ok(()),
