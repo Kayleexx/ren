@@ -9,6 +9,7 @@ use protocol::{
 };
 use sha2::{Digest, Sha256};
 
+const NOT_WRITTEN: &str = "Ren has no change of its own in this file";
 const STILL_WORKING: &str = "this agent is still working; try again when it finishes";
 
 #[derive(Debug)]
@@ -84,8 +85,12 @@ impl Runtime {
         let mut plan = self.planned(&draft, files).await?;
         if draft.state != DraftState::Open {
             for file in &mut plan.files {
+                let written = kept
+                    .iter()
+                    .any(|kept| kept.path == file.path && kept.step.as_deref() == Some("done"));
+                let applied = draft.state == DraftState::Applied;
                 file.merged = false;
-                file.conflict = None;
+                file.conflict = (applied && !written).then(|| NOT_WRITTEN.to_owned());
             }
             plan.steps.clear();
         }

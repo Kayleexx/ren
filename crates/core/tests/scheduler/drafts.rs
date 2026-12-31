@@ -358,6 +358,13 @@ async fn a_change_you_kept_is_never_counted_as_applied() -> TestResult {
         partial: false,
     };
     project.moved(keep).await?;
+    let shown = project.draft(run).await?;
+    let noted: Vec<_> = shown
+        .files
+        .iter()
+        .map(|file| (file.path.as_str(), file.conflict.is_some()))
+        .collect();
+    assert_eq!(noted, [("app.txt", true), ("b.txt", false)], "{shown:?}");
     let report = project.client.inspect(run).await?;
     assert_eq!(report.run.files, ["b.txt"], "{report:?}");
     assert_eq!(report.run.changed, 1);
