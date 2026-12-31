@@ -11,7 +11,8 @@ const SHOWN: usize = 3;
 pub(super) const REFUSED: &str = "o.outcome_json NOT LIKE '\"error: the user denied%'
     AND o.outcome_json NOT LIKE '\"error: not run:%'
     AND o.outcome_json NOT LIKE '\"error: this agent is not allowed%'
-    AND o.outcome_json NOT LIKE '\"error: the agent that asked may not%'";
+    AND o.outcome_json NOT LIKE '\"error: the agent that asked may not%'
+    AND o.tool NOT IN ('progress', 'note_decision', 'remember')";
 
 type Tries = BTreeMap<String, u32>;
 

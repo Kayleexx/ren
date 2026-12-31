@@ -74,6 +74,29 @@ async fn something_that_never_stops_failing_ends_after_a_few_fresh_starts() -> T
 }
 
 #[tokio::test]
+async fn failed_calls_to_rens_own_tools_never_count_against_the_job() -> TestResult {
+    let bad = step("p", "progress", json!({ "updates": "nonsense" }));
+    let write = step(
+        "w",
+        "create_file",
+        json!({ "path": "new.txt", "content": "good\n" }),
+    );
+    let script = json!([
+        { "role": "tool", "contains": "created new.txt", "reply": reply("made it") },
+        { "role": "tool", "contains": "error", "times": 12, "reply": bad },
+        { "role": "tool", "contains": "error", "reply": write },
+        { "role": "user", "contains": "You got stuck", "reply": write },
+        { "role": "user", "reply": bad }
+    ]);
+    let (_fixture, report) = ran(script, Permission::Allow).await?;
+    assert_eq!(report.run.result.as_deref(), Some("made it"), "{report:?}");
+    assert!(report.run.missing.is_empty(), "{report:?}");
+    let calls = report.spent.model_calls;
+    assert!(calls >= 14, "a fresh start cut the retries short: {calls}");
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_refused_permission_is_not_counted_as_a_failure() -> TestResult {
     let script = json!([
         { "role": "tool", "contains": "not allowed", "times": 5, "reply": edit("bad", "good") },

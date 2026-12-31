@@ -107,6 +107,11 @@ impl Database {
                  WHERE m.session_id = ?3 AND +m.run_id = ?4 AND m.role = 'assistant'
                    AND m.superseded = 0 AND m.invocation_id IS NOT NULL
                    AND m.seq > coalesce((SELECT resumed FROM objectives WHERE run_id = ?4), 0)
+                   AND (NOT EXISTS (SELECT 1 FROM tool_operations i
+                           WHERE i.invocation_id = m.invocation_id)
+                       OR EXISTS (SELECT 1 FROM tool_operations i
+                           WHERE i.invocation_id = m.invocation_id AND (i.status != 'failed'
+                               OR i.tool NOT IN ('progress', 'note_decision', 'remember'))))
                  ORDER BY m.seq DESC LIMIT ?2),
              turns AS (SELECT id, seq, text,
                  lag(seq, 1, 9223372036854775807) OVER (ORDER BY seq DESC) AS until FROM recent)
