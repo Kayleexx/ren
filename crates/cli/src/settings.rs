@@ -49,9 +49,17 @@ pub(crate) struct Args {
         help = "Scripted mock model for offline demos"
     )]
     script: Option<PathBuf>,
-    #[arg(long, hide = true, requires = "model")]
+    #[arg(
+        long,
+        requires = "model",
+        help = "Tokens of context the model can hold"
+    )]
     context_tokens: Option<u32>,
-    #[arg(long, hide = true, requires = "model")]
+    #[arg(
+        long,
+        requires = "model",
+        help = "Longest reply to ask the model for, in tokens"
+    )]
     max_output_tokens: Option<u32>,
     #[arg(
         long,

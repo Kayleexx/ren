@@ -359,7 +359,7 @@ fn problem(response: &ModelResponse, request: &ModelRequest) -> Option<ModelErro
     if response.finish_reason == FinishReason::Length {
         return Some(ModelError::CutOff(format!(
             "the model ran out of room before finishing its reply ({} tokens); \
-             ask for smaller steps, or load the model with a larger context",
+             ask for smaller steps, or set a larger --max-output-tokens with `ren settings`",
             request.max_output_tokens
         )));
     }

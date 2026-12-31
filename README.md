@@ -205,6 +205,7 @@ A new version may upgrade the database, and older versions then refuse to open i
 - Removed behaviour is found by reading the code (Python, JavaScript, TypeScript, Rust and Go best). Behaviour changed without removing anything is only caught by a test.
 - When failures are compared before and after, a renamed test counts as a new one.
 - A test that fails only now and then can make a pass or a failure mean nothing.
+- If a server does not say how big its context is, Ren assumes 16,000 tokens for one on this computer and 32,000 for one elsewhere. With too little, a model re-reads the same files; set the real size with `ren settings --model NAME --endpoint URL --context-tokens N`.
 - A model server at an address on this computer counts as local: Ren sends it your work, and may redo or learn with it, without asking about cost. If that server passes requests to an online service, Ren cannot tell.
 - Hints about weakened tests are found by reading their text. An unusual rewrite can slip through, and an honest one can be flagged. A task that edited an existing test file is never called Checked, whatever the hints say.
 

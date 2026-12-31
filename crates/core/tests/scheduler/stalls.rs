@@ -669,3 +669,17 @@ async fn a_check_left_behind_by_a_change_from_outside_may_be_replaced() -> TestR
     assert_eq!(report.run.result.as_deref(), Some("shown again"));
     Ok(())
 }
+
+#[tokio::test]
+async fn a_reply_that_stays_cut_off_names_the_reply_limit_not_the_model_window() -> TestResult {
+    let cut = json!({ "response": { "content": "a very long", "finish_reason": "length",
+        "usage": { "input_tokens": 100, "output_tokens": 50 } } });
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), json!([{ "reply": cut }]))?;
+    let client = fixture.start().await?;
+    let run = client.start("main", "explain", Some(budget())).await?;
+    let report = client.until(run, stopped).await?;
+    let said = report.run.error.unwrap_or_default();
+    assert!(said.contains("--max-output-tokens"), "{said}");
+    assert!(!said.contains("load the model"), "{said}");
+    Ok(())
+}
