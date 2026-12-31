@@ -514,6 +514,10 @@ pub(super) fn truncate(text: &mut String, limit: usize) {
 }
 
 fn why_failed(tool: &str, result: &str) -> Option<String> {
+    if tool == Tool::Progress.name() {
+        let refused = result.lines().all(|line| line.starts_with("error: "));
+        return refused.then(|| "the task list was not updated".to_owned());
+    }
     if let Some(why) = result.strip_prefix("error: ") {
         return Some(why.to_owned());
     }
@@ -687,5 +691,21 @@ impl RawRun {
                 .to_owned()
             }),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::why_failed;
+
+    #[test]
+    fn a_refused_list_update_is_told_without_its_inner_words() {
+        let refused = "error: r1 not recorded: not usable as evidence: c9 (give the id)";
+        assert_eq!(
+            why_failed("progress", refused).as_deref(),
+            Some("the task list was not updated")
+        );
+        let partly = format!("{refused}\nrecorded r2: done (revision 2)");
+        assert_eq!(why_failed("progress", &partly), None);
     }
 }
