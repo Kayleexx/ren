@@ -546,7 +546,10 @@ async fn parts_the_agent_never_confirmed_are_named_and_held() -> TestResult {
     let mut script = vec![json!({ "seen": "are still open", "reply": reply("all done") })];
     script.extend(one_edit("note.txt").as_array().cloned().unwrap_or_default());
     let told = "these parts not done: Rename the colour to indigo.";
-    script.insert(0, json!({ "seen": told, "reply": reply("told") }));
+    let asked = "The original request: Rename the colour to indigo.";
+    script.insert(0, json!({ "seen": asked, "reply": reply("told") }));
+    let failing = json!({ "terminal_error": "boom" });
+    script.insert(0, json!({ "seen": told, "reply": failing }));
     let work = Work::new(script.into()).await?;
     work.auto().await?;
     let report = work.done(TWO_PARTS).await?;
@@ -579,8 +582,10 @@ async fn parts_the_agent_never_confirmed_are_named_and_held() -> TestResult {
         Response::Accepted(run) => work.client.finished(run).await?,
         other => return Err(format!("{other:?}").into()),
     };
-    assert_eq!(again.run.result.as_deref(), Some("told"), "{again:?}");
+    assert_eq!(again.run.error.as_deref(), Some("boom"), "{again:?}");
     assert_eq!(again.run.input, "continue");
+    let third = work.done("continue").await?;
+    assert_eq!(third.run.result.as_deref(), Some("told"), "{third:?}");
     Ok(())
 }
 

@@ -57,12 +57,19 @@ struct Stopped {
 }
 
 fn chosen(tx: &Tx<'_>, run: RunId, agent: &str) -> Result<Vec<Stopped>, StorageError> {
+    walk(tx, continued(tx, &run.to_string())?, agent)
+}
+
+fn continued(tx: &Tx<'_>, run: &str) -> Result<Option<String>, StorageError> {
+    Ok(
+        tx.query_row("SELECT continues FROM runs WHERE id = ?1", [run], |row| {
+            row.get(0)
+        })?,
+    )
+}
+
+fn walk(tx: &Tx<'_>, mut next: Option<String>, agent: &str) -> Result<Vec<Stopped>, StorageError> {
     let mut found = Vec::new();
-    let mut next: Option<String> = tx.query_row(
-        "SELECT continues FROM runs WHERE id = ?1",
-        [run.to_string()],
-        |row| row.get(0),
-    )?;
     while let Some(id) = next.take() {
         if found.len() >= MAX_CHAIN {
             break;
@@ -172,6 +179,11 @@ fn chain(tx: &Tx<'_>, execution: &Execution, agent: &str) -> Result<Vec<Stopped>
                 error,
             });
             if !again {
+                break;
+            }
+            let earlier = continued(tx, &run.to_string())?;
+            if earlier.is_some() {
+                found.extend(walk(tx, earlier, agent)?);
                 break;
             }
         }
