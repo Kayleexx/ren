@@ -224,7 +224,7 @@ A new version may upgrade the database, and older versions then refuse to open i
 **Agents and commands**
 
 - Helpers go two levels deep. They merge line by line, so two changes that fit together as text can still break each other; the tests are what catch that.
-- A task's unapplied changes may take 500 MiB, and one command may change up to 100,000 files and folders. What does not fit is listed. A command cannot make your files runnable.
+- A task's unapplied changes may take 500 MiB, and one command may change up to 100,000 files and folders. What does not fit is listed. A command cannot change the permissions of a file you already have; it is told so. A runnable file it creates or moves stays runnable, and waits for you as a risk.
 - A diff over 1 MiB is shown in part, and lines are not compared when a file's old and new text pass 16 MiB together. Very large drafts are held in memory while you review and apply them.
 - Downloads from PyPI, npm and crates.io were tried by hand once, not in the automated tests. The box has no `uv`, and `pip` only in a virtual environment the command makes.
 
