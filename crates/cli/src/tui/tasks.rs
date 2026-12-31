@@ -290,7 +290,15 @@ pub(super) fn described(label: &str) -> String {
     let Some((tool, arguments)) = label.split_once(' ') else {
         return label.to_owned();
     };
-    let arguments: serde_json::Value = serde_json::from_str(arguments).unwrap_or_default();
+    let mut values = serde_json::Deserializer::from_str(arguments).into_iter();
+    let read: Option<serde_json::Result<serde_json::Value>> = values.next();
+    if let Some(Ok(_)) = read {
+        let (value, after) = arguments.split_at(values.byte_offset());
+        if !after.is_empty() {
+            return format!("{}{after}", described(&format!("{tool} {value}")));
+        }
+    }
+    let arguments = read.and_then(Result::ok).unwrap_or_default();
     let of = |key: &str| {
         let text = arguments[key].as_str().filter(|text| !text.is_empty());
         text.unwrap_or(".").to_owned()

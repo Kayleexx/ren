@@ -679,3 +679,10 @@ fn a_continued_task_says_why_it_waits_when_writes_skip_review() -> TestResult {
     assert!(!screen(&app, 80, 30)?.contains(why));
     Ok(())
 }
+
+#[test]
+fn a_command_run_without_a_memory_limit_is_still_shown() {
+    use super::super::tasks::{Told, told};
+    let label = "run_command {\"command\":\"npm test\"} (no memory limit)";
+    assert_eq!(told(label, Told::Done), "ran npm test (no memory limit)");
+}

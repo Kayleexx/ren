@@ -104,7 +104,7 @@ pub(crate) fn mutants(edits: &[Edit<'_>]) -> Vec<Candidate> {
                 let mut variant = wrong.join("\n");
                 variant.push('\n');
                 found.push(Candidate {
-                    what: format!("`{}`", line.trim()),
+                    what: format!("`{}` also passes as `{}`", line.trim(), changed.trim()),
                     path: edit.path.to_owned(),
                     variant,
                     whole: None,

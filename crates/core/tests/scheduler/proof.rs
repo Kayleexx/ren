@@ -252,7 +252,7 @@ async fn a_test_that_accepts_a_wrong_number_leaves_the_part_not_tested() -> Test
     assert_eq!(view.result, CheckResult::Passed, "{report:?}");
     assert_eq!(
         report.run.verdict().as_deref(),
-        Some("Tests pass, 1 part not tested: `return hits + 1`"),
+        Some("Tests pass, 1 part not tested: `return hits + 1` also passes as `return hits + 2`"),
         "{report:?}"
     );
     Ok(())

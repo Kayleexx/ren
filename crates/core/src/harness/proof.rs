@@ -53,7 +53,10 @@ impl Finding {
             Self::NoTests => "the project has no tests".to_owned(),
             Self::OutOfTime => "time ran out while checking what was removed".to_owned(),
             Self::Weak(names) => {
-                format!("no test notices if {} is wrong", listed(names))
+                format!(
+                    "the tests do not notice every wrong value: {}",
+                    listed(names)
+                )
             }
         }
     }
@@ -234,7 +237,8 @@ impl Harness<'_> {
             if started.elapsed() > limit {
                 break;
             }
-            if weak.contains(&mutant.what) {
+            let line = |what: &str| what.split(" also passes as ").next().map(str::to_owned);
+            if weak.iter().any(|known| line(known) == line(&mutant.what)) {
                 continue;
             }
             let wrong = [(mutant.path.clone(), Some(mutant.variant.into_bytes()))];
