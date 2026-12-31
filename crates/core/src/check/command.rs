@@ -121,6 +121,24 @@ pub(crate) async fn command(
     Ok(done)
 }
 
+fn holds_a_file(folder: &Path) -> bool {
+    let mut pending = vec![folder.to_path_buf()];
+    let mut seen = 0;
+    while let Some(next) = pending.pop() {
+        let Ok(entries) = fs::read_dir(next) else {
+            return true;
+        };
+        for entry in entries.flatten() {
+            seen += 1;
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() && seen <= ENTRIES => pending.push(entry.path()),
+                _ => return true,
+            }
+        }
+    }
+    false
+}
+
 pub(super) fn lay(
     under: &Path,
     project: &Path,
@@ -208,7 +226,7 @@ impl Collected<'_> {
             let found = fs::symlink_metadata(upper.join(&child)).map_err(|_| unreadable())?;
             let kind = found.file_type();
             if kind.is_dir() {
-                if self.passed_over(&shown, true) {
+                if self.passed_over(&shown, Some(&upper.join(&child))) {
                     continue;
                 }
                 if opaque(&upper.join(&child)) {
@@ -223,7 +241,7 @@ impl Collected<'_> {
                 } else {
                     self.gone(shown);
                 }
-            } else if !self.passed_over(&shown, false) {
+            } else if !self.passed_over(&shown, None) {
                 self.done
                     .left
                     .push((shown, "links and special files are not kept"));
@@ -232,11 +250,12 @@ impl Collected<'_> {
         Ok(())
     }
 
-    fn passed_over(&mut self, path: &str, folder: bool) -> bool {
-        let Some(passed) = (self.passed)(path, folder) else {
+    fn passed_over(&mut self, path: &str, folder: Option<&Path>) -> bool {
+        let Some(passed) = (self.passed)(path, folder.is_some()) else {
             return false;
         };
         if let Took::Built(note) = passed
+            && folder.is_none_or(holds_a_file)
             && !self.done.built.contains(&note)
         {
             self.done.built.push(note);
@@ -245,7 +264,7 @@ impl Collected<'_> {
     }
 
     fn file(&mut self, at: &Path, path: String, found: &fs::Metadata) -> Result<(), String> {
-        if self.passed_over(&path, false) {
+        if self.passed_over(&path, None) {
             return Ok(());
         }
         if found.mode() & 0o6000 != 0 {

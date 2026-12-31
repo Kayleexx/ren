@@ -200,6 +200,28 @@ fn an_ignore_rule_does_not_silence_what_was_written_to_git() -> TestResult {
 }
 
 #[test]
+fn an_empty_new_build_folder_is_not_called_files() -> TestResult {
+    let Some((ren, run)) = ran("", "mkdir -p dist/a && echo x > app.py; echo made")? else {
+        return Ok(());
+    };
+    let shown = ren.ok(&["inspect", &run])?;
+    assert!(!shown.contains("build output"), "{shown}");
+    Ok(())
+}
+
+#[test]
+fn a_cache_folder_at_the_limit_does_not_silence_the_warning() -> TestResult {
+    let line = "mkdir Gen && (cd Gen && seq 1 99999 | xargs mkdir) && mkdir __pycache__ \
+                && echo kept > z.txt; echo made";
+    let Some((ren, run)) = ran("", line)? else {
+        return Ok(());
+    };
+    let shown = ren.ok(&["inspect", &run])?;
+    assert!(shown.contains("not all files kept"), "{shown}");
+    Ok(())
+}
+
+#[test]
 fn a_command_cannot_reach_the_daemon_or_its_database() -> TestResult {
     if !Path::new("/usr/bin/bwrap").exists() && std::env::var_os("REN_SANDBOX_REQUIRED").is_none() {
         return Ok(());

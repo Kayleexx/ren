@@ -173,7 +173,6 @@ fn reported(
     let mut left: Vec<String> = done
         .left
         .into_iter()
-        .filter(|(path, _)| !cache(path))
         .map(|(path, why)| format!("{path} ({why})"))
         .chain(done.built)
         .collect();
