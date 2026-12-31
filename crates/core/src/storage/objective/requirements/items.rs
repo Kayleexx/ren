@@ -187,6 +187,7 @@ pub(super) fn derived(
                 ));
                 view.state = RequirementState::Pending;
                 view.support = None;
+                reopened.insert(view.id.clone());
                 views.push(view);
                 continue;
             }

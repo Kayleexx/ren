@@ -610,3 +610,41 @@ async fn a_list_the_agent_was_not_offered_does_not_appear() -> TestResult {
     assert!(report.objective.is_none(), "{report:?}");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_check_left_behind_by_a_change_from_outside_may_be_replaced() -> TestResult {
+    let done = |call_id: &str, seen: &str| {
+        json!({ "updates": [{ "id": "r1", "state": "done", "evidence": [call_id],
+            "check": { "path": "note.txt", "contains": seen } }] })
+    };
+    let script = json!([
+        { "role": "tool", "contains": "only the user can change the check", "reply": reply("refused") },
+        { "contains": "what was cited no longer counts",
+          "reply": call("p3", "progress", done("c3", "vermilion")) },
+        { "contains": "r1 [done", "seen": "vermilion", "reply": reply("shown again") },
+        { "contains": "r1 [done", "seen": "denied", "reply": call("c3", "read_file", json!({ "path": "note.txt" })) },
+        { "contains": "r1 [done", "reply": calls("delegate", json!({ "agent": "sora", "task": "x" })) },
+        { "contains": "r1 [pending", "seen": "heliotrope",
+          "reply": call("p2", "progress", done("c1", "heliotrope")) },
+        { "contains": "r1 [pending", "reply": call("c1", "read_file", json!({ "path": "note.txt" })) },
+        { "contains": "No requirements recorded", "reply": call("p1", "progress",
+            json!({ "updates": [{ "id": "r1", "state": "pending", "text": "the word" }] })) }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let note = fixture.temp.path().join("work/note.txt");
+    let client = fixture.start().await?;
+    client.agent("sora").await?;
+    client.permit("main", "delegate", Permission::Ask).await?;
+    let run = client.start("main", "find it", Some(budget())).await?;
+    let asked = client.until(run, |r| !r.approvals.is_empty()).await?;
+    std::fs::write(note, "vermilion")?;
+    client
+        .call(Request::Decide {
+            operation: asked.approvals[0].operation,
+            decision: Decision::Deny,
+        })
+        .await?;
+    let report = client.until(run, stopped).await?;
+    assert_eq!(report.run.result.as_deref(), Some("shown again"));
+    Ok(())
+}
