@@ -55,16 +55,30 @@ struct Stopped {
 }
 
 fn before(tx: &Tx<'_>, run: &str, agent: &str, chats: u32) -> Result<Option<String>, StorageError> {
-    let (known, current): (Option<String>, String) = tx.query_row(
-        "SELECT coalesce(resumed, continues), session_id FROM runs WHERE id = ?1",
+    let (known, current, helper): (Option<String>, String, bool) = tx.query_row(
+        "SELECT coalesce(resumed, continues), session_id, parent_run IS NOT NULL
+         FROM runs WHERE id = ?1",
         [run],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
     if known.is_some() {
         return Ok(known);
     }
+    if helper {
+        return Ok(tx
+            .query_row(
+                "SELECT r.id FROM runs r JOIN sessions s ON s.id = r.session_id
+                 WHERE s.agent_id = ?1 AND r.rowid < (SELECT rowid FROM runs WHERE id = ?2)
+                     AND (r.parent_run IS NULL AND s.archived = 0 OR EXISTS
+                         (SELECT 1 FROM runs p WHERE p.id = r.parent_run AND p.asked = 1))
+                 ORDER BY r.rowid DESC LIMIT 1",
+                [agent, run],
+                |row| row.get(0),
+            )
+            .optional()?);
+    }
     let mut statement = tx.prepare_cached(
-        "SELECT id FROM sessions WHERE agent_id = ?1 AND delegated = 0
+        "SELECT id FROM sessions WHERE agent_id = ?1 AND delegated = 0 AND (archived = 0 OR id = ?2)
          ORDER BY id = ?2 DESC, opened DESC, rowid DESC LIMIT ?3",
     )?;
     let sessions = statement
@@ -221,6 +235,19 @@ fn reports_of(
     Ok(reports)
 }
 
+fn name(header: &mut String, what: &str, mut paths: Vec<String>) {
+    if paths.is_empty() {
+        return;
+    }
+    let more = paths.len().saturating_sub(MAX_CHANGED);
+    paths.truncate(MAX_CHANGED);
+    header.push_str(&format!("\n{what}: {}", paths.join(", ")));
+    if more > 0 {
+        header.push_str(&format!(" and {more} more"));
+    }
+    header.push('.');
+}
+
 pub(super) fn unfinished(
     tx: &Tx<'_>,
     execution: &Execution,
@@ -252,36 +279,45 @@ pub(super) fn unfinished(
         (Some(error), false) => error,
         (None, false) => "it failed",
     };
-    let mut request: String = origin.input.chars().take(MAX_REQUEST_CHARS).collect();
+    let total = origin.input.chars().count();
+    let mut request = origin.input.clone();
+    if total > MAX_REQUEST_CHARS {
+        let tail = MAX_REQUEST_CHARS / 4;
+        let start: String = origin
+            .input
+            .chars()
+            .take(MAX_REQUEST_CHARS - tail)
+            .collect();
+        let end: String = origin.input.chars().skip(total - tail).collect();
+        let cut = total - MAX_REQUEST_CHARS;
+        request = format!("{start}\n[{cut} characters left out]\n{end}");
+    }
     if asks_to_continue(&origin.input) {
         request = format!("not shown here. The oldest message this note reaches is \"{request}\"");
     }
     let mut header = format!(
         "The user asks you to continue your unfinished task.\n\
          The original request: {request}\n\
-         Why it did not finish: {reason}.\n\
-         Results of steps already taken follow; they were run again just now. Do not repeat \
-         them. Do only what is still missing, then answer the original request. Nothing here \
-         says which parts are done, so check the request against the results."
+         Why it did not finish: {reason}."
     );
-    let mut changed = Vec::new();
+    let draft = draft::open_of(tx, execution.run)?;
+    let (mut changed, mut waiting) = (Vec::new(), Vec::new());
     for stopped in chain.iter().rev() {
-        for edit in edits::own(tx, stopped.run)? {
-            if !changed.contains(&edit.path) {
-                changed.push(edit.path);
+        for (path, seen) in edits::sighted(tx, stopped.run, draft.as_deref())? {
+            let list = if seen { &mut changed } else { &mut waiting };
+            if !list.contains(&path) {
+                list.push(path);
             }
         }
     }
-    if !changed.is_empty() {
-        let more = changed.len().saturating_sub(MAX_CHANGED);
-        changed.truncate(MAX_CHANGED);
-        header.push_str("\nFiles you already changed for it: ");
-        header.push_str(&changed.join(", "));
-        if more > 0 {
-            header.push_str(&format!(" and {more} more"));
-        }
-        header.push('.');
-    }
+    waiting.retain(|path| !changed.contains(path));
+    name(&mut header, "Files you already changed for it", changed);
+    name(
+        &mut header,
+        "Changes of yours still wait for the user's review in another chat, and the files you \
+         see now do not have them",
+        waiting,
+    );
     let mut steps: Vec<Step> = Vec::new();
     let mut reports = Vec::new();
     for stopped in chain.iter().rev() {
@@ -292,6 +328,16 @@ pub(super) fn unfinished(
         }
         reports.extend(reports_of(tx, execution, &agent, stopped.run)?);
     }
+    if !steps.is_empty() || !reports.is_empty() {
+        header.push_str(
+            "\nResults of steps already taken follow; they were run again just now. Do not \
+             repeat them.",
+        );
+    }
+    header.push_str(
+        "\nDo only what is still missing, then answer the original request. Nothing here says \
+         which parts are done, so check each part of the request yourself.",
+    );
     let (context, output) = execution.config.model.token_limits();
     let room = (context.saturating_sub(output) as usize / 2 / STEP_TOKENS).max(1);
     let dropped = steps.len().saturating_sub(room);

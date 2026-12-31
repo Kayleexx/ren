@@ -149,6 +149,27 @@ pub(super) fn own(connection: &Connection, run: RunId) -> Result<Vec<OwnEdit>, S
     Ok(found)
 }
 
+pub(super) fn sighted(
+    connection: &Connection,
+    run: RunId,
+    draft: Option<&str>,
+) -> Result<Vec<(String, bool)>, StorageError> {
+    let seen = format!("({ON_DISK} OR e.draft_id IS ?2)");
+    let mut statement = connection.prepare_cached(&format!(
+        "{BELOW} SELECT path, {seen}, written, rowid AS at FROM edits e
+         WHERE run_id IN below AND state = 'written'
+         UNION ALL SELECT moved_from, {seen}, written, rowid FROM edits e
+         WHERE run_id IN below AND state = 'written' AND moved_from IS NOT NULL
+         ORDER BY written, at"
+    ))?;
+    let found = statement
+        .query_map(params![run.to_string(), draft], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(found)
+}
+
 pub(super) fn later(edits: &[OwnEdit], at: i64) -> Vec<OwnEdit> {
     let mut found: Vec<OwnEdit> = Vec::new();
     for edit in edits.iter().filter(|edit| edit.written >= at) {

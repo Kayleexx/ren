@@ -720,6 +720,128 @@ async fn a_continue_made_before_the_record_existed_is_never_guessed_across_chats
 }
 
 #[tokio::test]
+async fn a_change_waiting_in_another_chat_is_not_called_made() -> TestResult {
+    let work = Work::new(json!([
+        { "seen": "the files you see now do not have them: note.txt",
+          "reply": { "terminal_error": "told unseen" } },
+        { "seen": "Files you already changed for it: note.txt",
+          "reply": { "terminal_error": "told seen" } },
+        { "role": "tool", "contains": "changed ", "reply": { "terminal_error": "boom" } },
+        { "role": "tool", "contains": "heliotrope",
+          "reply": change("note.txt", "heliotrope", "indigo") },
+        { "role": "user", "reply": read("note.txt") }
+    ]))
+    .await?;
+    let first = work.done("Rename the colour to indigo.").await?;
+    assert_eq!(first.run.error.as_deref(), Some("boom"));
+    let here = work.done("continue").await?;
+    assert_eq!(here.run.error.as_deref(), Some("told seen"));
+    let agent = AgentName::main();
+    let workspace = work.client.workspace;
+    work.client
+        .call(Request::NewSession { workspace, agent })
+        .await?;
+    let there = work.done("continue").await?;
+    assert_eq!(there.run.error.as_deref(), Some("told unseen"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_archived_chat_is_not_continued_and_a_cut_request_says_so() -> TestResult {
+    let work = Work::new(json!([
+        { "seen": "characters left out]",
+          "reply": { "terminal_error": "told cut" } },
+        { "seen": "already taken follow", "reply": { "terminal_error": "told of results" } },
+        { "seen": "The original request: Alpha", "reply": { "terminal_error": "told alpha" } },
+        { "role": "user", "contains": "continue", "reply": reply("done") },
+        { "role": "user", "contains": "Alpha", "reply": { "terminal_error": "boom" } },
+        { "role": "user", "contains": "only explain", "reply": { "terminal_error": "boom" } },
+        { "reply": reply("done") }
+    ]))
+    .await?;
+    let (client, workspace) = (&work.client, work.client.workspace);
+    let fresh = || Request::NewSession {
+        workspace,
+        agent: AgentName::main(),
+    };
+    work.done("Bravo tidy.").await?;
+    client.call(fresh()).await?;
+    let alpha = work.done("Alpha delete the old logs.").await?;
+    let listed = Request::Sessions {
+        workspace,
+        query: None,
+        archived: false,
+    };
+    let Response::Sessions(sessions) = client.call(listed).await? else {
+        return Err("no session list".into());
+    };
+    let session = sessions
+        .iter()
+        .find(|session| session.title.starts_with("Alpha"))
+        .ok_or("no chat")?
+        .id;
+    assert_eq!(alpha.run.error.as_deref(), Some("boom"));
+    client.call(fresh()).await?;
+    let change = SessionChange::Archive { archived: true };
+    client
+        .call(Request::ChangeSession {
+            workspace,
+            session,
+            change,
+        })
+        .await?;
+    let left = work.done("continue").await?;
+    assert_eq!(
+        (left.run.result.as_deref(), left.run.error.as_deref()),
+        (Some("done"), None)
+    );
+    client.call(fresh()).await?;
+    work.done(&format!("{}only explain line 3", "log line\n".repeat(600)))
+        .await?;
+    let cut = work.done("continue").await?;
+    assert_eq!(cut.run.error.as_deref(), Some("told cut"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn asking_a_helper_to_continue_means_its_latest_task() -> TestResult {
+    let work = Work::new(json!([
+        { "seen": "The original request: Zebra", "reply": { "terminal_error": "told zebra" } },
+        { "seen": "The original request: Unrelated",
+          "reply": { "terminal_error": "told unrelated" } },
+        { "role": "user", "contains": "Zebra", "reply": { "terminal_error": "boom" } },
+        { "role": "user", "contains": "Unrelated", "reply": { "terminal_error": "boom" } },
+        { "reply": reply("done") }
+    ]))
+    .await?;
+    let client = &work.client;
+    client.agent("sam").await?;
+    let own = client
+        .submit("sam", "Unrelated drop the staging table.")
+        .await?;
+    client.finished(own).await?;
+    let ask = |text: &str| -> TestResult<Request> {
+        Ok(Request::Delegate {
+            workspace: client.workspace,
+            agent: AgentName::main(),
+            helper: AgentName::try_from("sam".to_owned())?,
+            text: TaskText::try_from(text.to_owned())?,
+        })
+    };
+    let Response::Accepted(zebra) = client.call(ask("Zebra update the docs.")?).await? else {
+        return Err("not accepted".into());
+    };
+    client.finished(zebra).await?;
+    let Response::Accepted(again) = client.call(ask("continue")?).await? else {
+        return Err("not accepted".into());
+    };
+    let again = client.finished(again).await?;
+    let told = format!("{:?} {:?}", again.run.result, again.run.error);
+    assert!(told.contains("told zebra"), "{told}");
+    Ok(())
+}
+
+#[tokio::test]
 async fn parts_the_agent_confirmed_leave_nothing_missing() -> TestResult {
     let both = json!({ "updates": [
         { "id": "p1", "text": "renamed", "state": "done", "evidence": ["e1"] },
