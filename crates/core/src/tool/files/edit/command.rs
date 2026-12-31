@@ -45,12 +45,7 @@ impl Sandbox {
         UNIX_EPOCH + since >= began
     }
 
-    pub(crate) fn taken(
-        &self,
-        path: &str,
-        content: Option<Vec<u8>>,
-        executable: bool,
-    ) -> Result<Took, String> {
+    pub(crate) fn passed_over(&self, path: &str) -> Option<Took> {
         let mut parts = Path::new(path)
             .components()
             .filter_map(|part| part.as_os_str().to_str());
@@ -58,12 +53,21 @@ impl Sandbox {
             .components()
             .any(|part| part.as_os_str() == "__pycache__");
         if cache || self.is_ignored(Path::new(path)) {
-            return Ok(Took::Ignored);
+            return Some(Took::Ignored);
         }
-        if let Some(folder) = parts.find(|part| GENERATED.contains(part))
-            && self.disk(path).ok().flatten().is_none()
-        {
-            return Ok(Took::Built(format!("{folder}/ (build output)")));
+        let folder = parts.find(|part| GENERATED.contains(part))?;
+        let new = self.disk(path).ok().flatten().is_none();
+        new.then(|| Took::Built(format!("{folder}/ (build output)")))
+    }
+
+    pub(crate) fn taken(
+        &self,
+        path: &str,
+        content: Option<Vec<u8>>,
+        executable: bool,
+    ) -> Result<Took, String> {
+        if let Some(passed) = self.passed_over(path) {
+            return Ok(passed);
         }
         let (relative, shown) = self.target(path)?;
         let found = match self.disk(path)? {

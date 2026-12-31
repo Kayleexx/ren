@@ -368,7 +368,7 @@ async fn a_command_is_boxed_the_same_way_and_starts_fast() -> Outcome {
             overrides: &[],
             pinned: &[],
         };
-        command(line, place, limits, None).await
+        command(line, place, limits, None, |_| None).await
     };
     let mut fastest = Duration::MAX;
     for _ in 0..3 {
@@ -495,7 +495,7 @@ async fn deleted_and_renamed_files_are_checked_without_copying_the_project() -> 
         format!("{seen}WROTE\noverlayfs\n"),
         "{checked:?}"
     );
-    let commanded = command(line, place(), quick(), None).await?;
+    let commanded = command(line, place(), quick(), None, |_| None).await?;
     let said = &commanded.ran.output;
     assert_eq!(said, &format!("{seen}WROTE\noverlayfs\n"), "{commanded:?}");
     let copied = Limits {

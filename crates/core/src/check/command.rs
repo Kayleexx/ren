@@ -1,5 +1,5 @@
 use super::{Boxed, Limits, Opened, Place, Ran, Scratch, launch, opened, overlays, proxy, survey};
-use crate::draft::QUOTA;
+use crate::{draft::QUOTA, tool::Took};
 use rustix::fs::{CWD, FileType, Mode, makedev, mknodat};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -24,6 +24,7 @@ pub(crate) struct Commanded {
     pub ran: Ran,
     pub made: Vec<Made>,
     pub left: Vec<(String, &'static str)>,
+    pub built: Vec<String>,
     pub before: BTreeMap<String, Vec<u8>>,
 }
 
@@ -56,6 +57,7 @@ pub(crate) async fn command(
     place: Place<'_>,
     limits: Limits,
     downloads: Option<&Path>,
+    passed: impl Fn(&str) -> Option<Took> + Send + 'static,
 ) -> Result<Commanded, String> {
     let Opened {
         project,
@@ -106,6 +108,7 @@ pub(crate) async fn command(
             bytes: 0,
             entries: 0,
             done: Commanded::default(),
+            passed: &passed,
         };
         found.folder(&upper, Path::new(""))?;
         Ok::<_, String>(found.done)
@@ -169,6 +172,7 @@ struct Collected<'a> {
     bytes: u64,
     entries: usize,
     done: Commanded,
+    passed: &'a dyn Fn(&str) -> Option<Took>,
 }
 
 impl Collected<'_> {
@@ -226,6 +230,14 @@ impl Collected<'_> {
     }
 
     fn file(&mut self, at: &Path, path: String, found: &fs::Metadata) -> Result<(), String> {
+        if let Some(passed) = (self.passed)(&path) {
+            if let Took::Built(note) = passed
+                && !self.done.built.contains(&note)
+            {
+                self.done.built.push(note);
+            }
+            return Ok(());
+        }
         if found.mode() & 0o6000 != 0 {
             self.done.left.push((path, "it has special permissions"));
             return Ok(());

@@ -116,6 +116,41 @@ fn a_review_larger_than_one_message_still_opens() -> TestResult {
 }
 
 #[test]
+fn ignored_build_output_takes_no_room_from_the_files_you_keep() -> TestResult {
+    if !Path::new("/usr/bin/bwrap").exists() && std::env::var_os("REN_SANDBOX_REQUIRED").is_none() {
+        return Ok(());
+    }
+    let line = "mkdir out && truncate -s 524287990 out/big && echo hello hello > z.txt; echo made";
+    let ren = Ren::new()?;
+    fs::write(ren.work().join(".gitignore"), "/out/\n")?;
+    let script = ren.temp.path().join("script.json");
+    fs::write(
+        &script,
+        json!([
+            { "role": "tool", "contains": "made",
+              "reply": { "response": { "content": "done", "finish_reason": "stop" } } },
+            { "role": "user", "reply": { "response": { "finish_reason": "tool_calls",
+                "tool_calls": [{ "id": "c1", "name": "run_command",
+                    "arguments": { "command": line } }] } } }
+        ])
+        .to_string(),
+    )?;
+    let script = script.to_str().ok_or("path")?;
+    ren.ok(&["settings", "--script", script, "--no-verify"])?;
+    ren.ok(&["permissions", "main", "run_command", "allow"])?;
+    let finished = ren.json(&["--json", "run", "main", "make them"])?;
+    let run = finished["run"]["id"].as_str().ok_or("no task")?;
+    let shown = ren.ok(&["inspect", run])?;
+    assert!(!shown.contains("not all files kept"), "{shown}");
+    ren.ok(&["apply", run])?;
+    assert_eq!(
+        fs::read_to_string(ren.work().join("z.txt"))?,
+        "hello hello\n"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_command_cannot_reach_the_daemon_or_its_database() -> TestResult {
     if !Path::new("/usr/bin/bwrap").exists() && std::env::var_os("REN_SANDBOX_REQUIRED").is_none() {
         return Ok(());

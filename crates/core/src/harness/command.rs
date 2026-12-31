@@ -64,9 +64,15 @@ impl Harness<'_> {
             let reason = Some(format!("running {line}"));
             self.hub.publish(execution.run, Update::Waiting { reason });
             let forwarder = asked.then(std::env::current_exe).transpose();
+            let sandbox = self.sandbox.clone();
+            let passed = move |path: &str| match cache(path) {
+                true => Some(Took::Ignored),
+                false => sandbox.passed_over(path),
+            };
             match forwarder {
                 Ok(forwarder) => {
-                    check::command(line, place, Limits::default(), forwarder.as_deref()).await
+                    let forwarder = forwarder.as_deref();
+                    check::command(line, place, Limits::default(), forwarder, passed).await
                 }
                 Err(_) => Err("package downloads could not be set up".to_owned()),
             }
@@ -168,7 +174,9 @@ fn reported(
         .left
         .into_iter()
         .filter(|(path, _)| !cache(path))
+        .filter(|(path, _)| !matches!(sandbox.passed_over(path), Some(Took::Ignored)))
         .map(|(path, why)| format!("{path} ({why})"))
+        .chain(done.built)
         .collect();
     for mut made in done.made.into_iter().filter(|made| !cache(&made.path)) {
         let held = done
