@@ -42,6 +42,7 @@ fn view() -> DraftView {
             result: CheckResult::Passed,
             said: "`python3 -m unittest` passed".into(),
             tests_changed: Vec::new(),
+            untested: Vec::new(),
         })),
         output: None,
         ending: Some(protocol::Ending::Passed),
@@ -289,6 +290,7 @@ fn the_printed_receipt_keeps_a_check_that_proves_nothing() -> TestResult {
     let mut view = view();
     view.check = Some(Box::new(CheckView {
         command: "python3 -m unittest".into(),
+        untested: Vec::new(),
         result: CheckResult::NotChecked,
         said: "passes as changed, but fails with your old tests".into(),
         tests_changed: vec!["test_upload.py".into()],

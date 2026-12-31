@@ -639,6 +639,7 @@ fn a_task_page_keeps_the_warnings_the_chat_shows() -> TestResult {
         result: protocol::CheckResult::NotChecked,
         said: "`make test` ran no tests".to_owned(),
         tests_changed: Vec::new(),
+        untested: Vec::new(),
     }));
     let mut failed = run.clone();
     failed.status = RunState::Failed;

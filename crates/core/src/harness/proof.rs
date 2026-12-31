@@ -36,6 +36,7 @@ pub(super) enum Finding {
     NoTest,
     NoTests,
     OutOfTime,
+    Weak(Vec<String>),
 }
 
 impl Finding {
@@ -51,6 +52,9 @@ impl Finding {
             Self::NoTest => "no test was added for this change".to_owned(),
             Self::NoTests => "the project has no tests".to_owned(),
             Self::OutOfTime => "time ran out while checking what was removed".to_owned(),
+            Self::Weak(names) => {
+                format!("no test notices if {} is wrong", listed(names))
+            }
         }
     }
 
@@ -71,6 +75,9 @@ impl Finding {
                  without your change and passes with it."
             }
             Self::OutOfTime => return None,
+            Self::Weak(_) => {
+                "Add a test with the exact values the request expects, so that a wrong one fails."
+            }
         };
         Some(format!(
             "Ren checked your change before showing it: {}. This message is from Ren, not from \
@@ -214,7 +221,29 @@ impl Harness<'_> {
             .collect();
         let why = "running the new tests without the change";
         let ran = self.run_check(execution, command, why, &old, each).await;
-        (ran.passed() && !ran.disturbed).then_some(Finding::PassesWithout)
+        if ran.passed() && !ran.disturbed {
+            return Some(Finding::PassesWithout);
+        }
+        let new: Vec<removal::Edit<'_>> = sources
+            .iter()
+            .map(|(path, old, new)| removal::Edit { path, old, new })
+            .collect();
+        let mut weak: Vec<String> = Vec::new();
+        let why = "checking that the tests notice a wrong value";
+        for mutant in check::mutate::mutants(&new) {
+            if started.elapsed() > limit {
+                break;
+            }
+            if weak.contains(&mutant.what) {
+                continue;
+            }
+            let wrong = [(mutant.path.clone(), Some(mutant.variant.into_bytes()))];
+            let ran = self.run_check(execution, command, why, &wrong, each).await;
+            if ran.passed() && !ran.disturbed {
+                weak.push(mutant.what);
+            }
+        }
+        (!weak.is_empty()).then_some(Finding::Weak(weak))
     }
 
     async fn no_start(

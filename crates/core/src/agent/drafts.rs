@@ -113,6 +113,7 @@ impl Runtime {
                     "{what} did not finish and Ren has not tested it, so look before you apply"
                 ),
                 tests_changed: Vec::new(),
+                untested: Vec::new(),
             }));
             output = None;
         }
@@ -152,6 +153,7 @@ impl Runtime {
                     result,
                     said,
                     tests_changed: Vec::new(),
+                    untested: Vec::new(),
                 },
                 |earlier| *earlier,
             );
@@ -314,6 +316,7 @@ impl Runtime {
                         result: CheckResult::NotChecked,
                         said: "you changed a file after the test ran".to_owned(),
                         tests_changed: Vec::new(),
+                        untested: Vec::new(),
                     };
                     (view, check::Ran::default())
                 });

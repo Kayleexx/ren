@@ -1,6 +1,7 @@
 mod command;
 pub(crate) mod find;
 mod hide;
+pub(crate) mod mutate;
 mod parse;
 mod proxy;
 pub(crate) mod removal;

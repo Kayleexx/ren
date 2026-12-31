@@ -227,6 +227,7 @@ pub(crate) fn flaky(command: &str) -> CheckView {
         result: CheckResult::NotChecked,
         said: format!("`{command}` failed once and passed once on the same files, so it is flaky"),
         tests_changed: Vec::new(),
+        untested: Vec::new(),
     }
 }
 
@@ -330,6 +331,7 @@ pub(crate) fn verdict(
         result,
         said,
         tests_changed,
+        untested: Vec::new(),
     }
 }
 

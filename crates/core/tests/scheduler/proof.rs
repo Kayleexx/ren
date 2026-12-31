@@ -230,3 +230,30 @@ async fn the_test_is_asked_for_before_the_first_change() -> TestResult {
     assert_eq!(report.run.result.as_deref(), Some("asked at the start"));
     Ok(())
 }
+
+#[tokio::test]
+async fn a_test_that_accepts_a_wrong_number_leaves_the_part_not_tested() -> TestResult {
+    let app = "def hit(hits):\n    return hits\n";
+    let fixed = "def hit(hits):\n    return hits + 1\n";
+    let weak = "import unittest\nimport app\n\n\nclass T(unittest.TestCase):\n    def test_counts(self):\n        self.assertTrue(app.hit(0) > 0)\n";
+    let script = json!([
+        { "role": "user", "contains": "Ren checked your change", "reply": reply("as it is") },
+        { "role": "tool", "contains": "created test_hit.py", "reply": reply("counts now") },
+        { "role": "tool", "contains": "changed app.py",
+          "reply": step("n1", "create_file", json!({ "path": "test_hit.py", "content": weak })) },
+        { "role": "tool", "contains": "def hit", "reply": edit("e1", "app.py", app, fixed) },
+        { "role": "user", "reply": step("r1", "read_file", json!({ "path": "app.py" })) }
+    ]);
+    let old = OLD_TEST.replace("app.total", "app.hit");
+    let project = [("app.py", app), ("test_app.py", old.as_str())];
+    let Some((view, report)) = asked(&project, script).await? else {
+        return Ok(());
+    };
+    assert_eq!(view.result, CheckResult::Passed, "{report:?}");
+    assert_eq!(
+        report.run.verdict().as_deref(),
+        Some("Tests pass, 1 part not tested: `return hits + 1`"),
+        "{report:?}"
+    );
+    Ok(())
+}

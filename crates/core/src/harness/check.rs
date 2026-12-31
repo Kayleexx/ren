@@ -242,6 +242,7 @@ impl Harness<'_> {
                     result: CheckResult::NotChecked,
                     said: "the project has no tests".to_owned(),
                     tests_changed: Vec::new(),
+                    untested: Vec::new(),
                 };
                 (Ran::unrun("no tests"), view, Vec::new())
             }
@@ -295,13 +296,17 @@ impl Harness<'_> {
         if due.command.is_none() && finding.is_none() {
             return Ok(false);
         }
-        if let Some(finding) = &finding {
-            view.result = if finding.broken() {
-                CheckResult::Failing
-            } else {
-                CheckResult::NotChecked
-            };
-            view.said = finding.said();
+        match &finding {
+            Some(proof::Finding::Weak(names)) => view.untested.clone_from(names),
+            Some(finding) => {
+                view.result = if finding.broken() {
+                    CheckResult::Failing
+                } else {
+                    CheckResult::NotChecked
+                };
+                view.said = finding.said();
+            }
+            None => {}
         }
         let asked = finding
             .as_ref()

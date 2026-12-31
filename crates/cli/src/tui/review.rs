@@ -330,7 +330,8 @@ fn summary(
         ));
     }
     let head = standing(view);
-    let passed = view.ending == Some(Ending::Passed);
+    let passed = view.ending == Some(Ending::Passed)
+        && view.check.as_ref().is_none_or(|c| c.untested.is_empty());
     let style = if passed {
         theme.accent
     } else {

@@ -110,6 +110,8 @@ You set nothing up. Ren runs your project's own tests in the locked box (from a 
 - for a fix or feature, a new or changed test fails without it;
 - for each function, option, export or condition the change removed, some test fails when it is put back.
 
+Ren also makes a value, comparison or number in the new code wrong. If the tests still pass, the result reads **Tests pass, 1 part not tested** and names the line.
+
 If one of these is missing, Ren first sends the work back to the agent once, to restore what was removed or add the test. After that it says **Not checked** and names it. A project with no tests gets a small one.
 
 Your old tests are also run on the new code, and a few changed files are broken on purpose to find ones no test loads.

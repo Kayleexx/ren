@@ -228,6 +228,8 @@ pub struct CheckView {
     pub said: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tests_changed: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub untested: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -285,7 +287,15 @@ impl RunView {
     pub fn verdict(&self) -> Option<String> {
         let said = self.check.as_ref().map(|check| check.said.as_str());
         Some(match self.ending()? {
-            Ending::Passed => format!("Tests pass: {}", said.unwrap_or_default()),
+            Ending::Passed => match self.check.as_deref().map(|check| &check.untested) {
+                Some(untested) if !untested.is_empty() => format!(
+                    "Tests pass, {} {} not tested: {}",
+                    untested.len(),
+                    if untested.len() == 1 { "part" } else { "parts" },
+                    untested.join("; ")
+                ),
+                _ => format!("Tests pass: {}", said.unwrap_or_default()),
+            },
             Ending::NotWorking => format!("Didn't work: {}", said.unwrap_or_default()),
             Ending::NotChecked if self.unshown => {
                 "Not checked: not all of what you asked was shown done".to_owned()

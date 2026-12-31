@@ -892,7 +892,12 @@ fn outcome(app: &App, theme: &Theme, run: &RunView) -> Option<(String, Style)> {
             match run.ending().zip(verdict) {
                 Some((ending, said)) if ending != Ending::NothingChanged => {
                     let (mark, style) = match ending {
-                        Ending::Passed => (g.done, theme.accent),
+                        Ending::Passed
+                            if run.check.as_ref().is_none_or(|c| c.untested.is_empty()) =>
+                        {
+                            (g.done, theme.accent)
+                        }
+                        Ending::Passed => (g.done, theme.attention),
                         Ending::NotWorking | Ending::Stuck => (g.alert, theme.attention),
                         Ending::NotChecked | Ending::NothingChanged => (g.offline, theme.attention),
                     };
