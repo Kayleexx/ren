@@ -367,7 +367,7 @@ fn repointed(files: &[Before<'_>], path: &str, was: &str, is: &str) -> Option<Re
         let (_, now) = is.iter().find(|(n, _)| n == name)?;
         stood_in(files, name, from, now).then_some((name, from, now))
     })?;
-    let mut item = serious(format!("takes {name} from somewhere else"), path);
+    let mut item = serious(format!("imports {name} under a different path"), path);
     item.details.push(format!("was: {}", short(from)));
     item.details.push(format!("now: {}", short(now)));
     Some(item)
@@ -487,7 +487,7 @@ fn refed(path: &str, test: &str, was: &str, is: &str) -> Option<ReceiptItem> {
     if lost.is_empty() && added.is_none() {
         return None;
     }
-    let mut item = serious(format!("changed what {test} is run with"), path);
+    let mut item = serious(format!("edited the steps of {test}"), path);
     if let Some(first) = lost.first() {
         item.details.push(format!("was: {}", short(first)));
     }
@@ -544,7 +544,7 @@ fn altered(path: &str, was: &str, is: &str) -> Option<ReceiptItem> {
     let lost = without(was.clone(), &is);
     let added = without(is, &was);
     let first = lost.iter().find(|line| !excused(line, &added))?;
-    let mut item = serious("changed what the old tests are run with".to_owned(), path);
+    let mut item = serious("edited lines the old tests use".to_owned(), path);
     item.details.push(format!("was: {}", short(first)));
     Some(item)
 }
@@ -596,7 +596,10 @@ pub(super) fn weakened(files: &[Before<'_>]) -> Vec<ReceiptItem> {
             items.push(serious("deleted a test file".to_owned(), file.path));
         }
         if skips(after) > skips(before) {
-            items.push(serious("skips a test".to_owned(), file.path));
+            items.push(serious(
+                "added a line that can skip tests".to_owned(),
+                file.path,
+            ));
         }
         let changed: Vec<_> = old
             .iter()

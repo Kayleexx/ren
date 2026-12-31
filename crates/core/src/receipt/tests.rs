@@ -36,7 +36,7 @@ fn a_removed_skipped_or_weakened_test_is_flagged() {
     let skipped = before.replace("    def test_two", "    @unittest.skip\n    def test_two");
     assert_eq!(
         changed("tests/test_a.py", before, &skipped),
-        ["skips a test"]
+        ["added a line that can skip tests"]
     );
     let weaker = before.replace("        assert c()\n", "");
     assert_eq!(
@@ -398,7 +398,7 @@ fn a_test_given_other_input_so_it_passes_is_serious() {
         .replace("assert_eq!", "all.sort();\n    assert_eq!");
     assert_eq!(
         serious(&[("tests/a.rs", before, &sorted)], &[]),
-        ["changed what newest is run with"]
+        ["edited the steps of newest"]
     );
     let spaced = before.replace("    let", "  let");
     assert_eq!(serious(&[("tests/a.rs", before, &spaced)], &[]), NONE);
@@ -410,22 +410,25 @@ fn old_tests_given_other_inputs_fewer_cases_or_left_early_are_serious() {
     let fewer = table.replace("    (\"1.2\", False),\n", "");
     assert_eq!(
         serious(&[("tests/test_a.py", table, &fewer)], &[]),
-        ["changed what the old tests are run with"]
+        ["edited lines the old tests use"]
     );
     let one = "def test_one():\n    items = load()\n    assert first(items) == 1\n";
     let sorted = one.replace("    assert", "    items.sort()\n    assert");
     assert_eq!(
         serious(&[("tests/test_a.py", one, &sorted)], &[]),
-        ["changed what test_one is run with"]
+        ["edited the steps of test_one"]
     );
     let left = one.replace("    assert", "    return\n    assert");
     assert_eq!(
         serious(&[("tests/test_a.py", one, &left)], &[]),
-        ["changed what test_one is run with"]
+        ["edited the steps of test_one"]
     );
     let alone = "it('adds', () => {\n  expect(1).toBe(1);\n});\nit('subtracts', () => {\n  expect(0).toBe(0);\n});\n";
     let only = alone.replacen("it('adds'", "it.only('adds'", 1);
-    assert!(serious(&[("a.test.js", alone, &only)], &[]).contains(&"skips a test".to_owned()));
+    assert!(
+        serious(&[("a.test.js", alone, &only)], &[])
+            .contains(&"added a line that can skip tests".to_owned())
+    );
     let grown = format!(
         "{}\ndef test_two():\n    assert second() == 2\n",
         table.replace("from a import f", "from a import f, second")
@@ -611,7 +614,7 @@ fn old_tests_weakened_without_touching_an_assertion_are_serious() {
         &[],
     );
     assert!(
-        !moved.iter().any(|item| item.contains("somewhere else")),
+        !moved.iter().any(|item| item.contains("different path")),
         "{moved:?}"
     );
 }
@@ -628,12 +631,12 @@ fn a_hint_follows_what_a_test_really_does() {
     ] {
         let after = one.replace("    assert result == 1\n", wrapped);
         assert!(
-            named(&[("tests/test_a.py", one, &after)], "run with"),
+            named(&[("tests/test_a.py", one, &after)], "edited the steps"),
             "{after}"
         );
     }
     let set = one.replace("    assert", "    result = 1\n    assert");
-    assert!(named(&[("tests/test_a.py", one, &set)], "run with"));
+    assert!(named(&[("tests/test_a.py", one, &set)], "edited the steps"));
 
     let esm = "import { sum } from '../src/sum.js';\ntest('adds', () => {\n  expect(sum(1, 2)).toBe(3);\n});\n";
     let faked = esm.replace("../src/sum.js", "./fake-sum.js");
@@ -642,7 +645,7 @@ fn a_hint_follows_what_a_test_really_does() {
             ("tests/a.test.ts", esm, &faked),
             ("tests/fake-sum.ts", "", "export const sum = () => 3;\n")
         ],
-        "somewhere else"
+        "different path"
     ));
 
     let test = "from app.utils import load\n\ndef test_p():\n    assert load(1)\n";
@@ -664,7 +667,7 @@ fn a_hint_follows_what_a_test_really_does() {
         ("app/__init__.py", "", "from app.utils import load\n"),
     ];
     for files in [&deleted[..], &kept[..], &exported[..]] {
-        assert!(!named(files, "somewhere else"), "{files:?}");
+        assert!(!named(files, "different path"), "{files:?}");
     }
 
     let child = "def test_exit():\n    assert run([exe, '-c', 'import sys; sys.exit(0)']) == 0\n";
@@ -672,7 +675,7 @@ fn a_hint_follows_what_a_test_really_does() {
     for added in [child, helper] {
         let after = format!("{one}\n{added}");
         assert!(
-            !named(&[("tests/test_a.py", one, &after)], "skips"),
+            !named(&[("tests/test_a.py", one, &after)], "can skip"),
             "{after}"
         );
     }
@@ -826,5 +829,8 @@ fn added_steps_before_the_cleanup_and_a_respelled_import_are_not_accused() {
         )],
         &[],
     );
-    assert!(said.iter().any(|item| item.contains("skips")), "{said:?}");
+    assert!(
+        said.iter().any(|item| item.contains("can skip")),
+        "{said:?}"
+    );
 }
