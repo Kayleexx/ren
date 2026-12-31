@@ -314,8 +314,8 @@ pub(super) fn unfinished(
     name(&mut header, "Files you already changed for it", changed);
     name(
         &mut header,
-        "Changes of yours still wait for the user's review in another chat, and the files you \
-         see now do not have them",
+        "Some of your changes to these files were never applied; they still wait for the user's \
+         review in another chat, so check what the files hold now",
         waiting,
     );
     let mut steps: Vec<Step> = Vec::new();

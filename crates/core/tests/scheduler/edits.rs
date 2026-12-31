@@ -722,7 +722,7 @@ async fn a_continue_made_before_the_record_existed_is_never_guessed_across_chats
 #[tokio::test]
 async fn a_change_waiting_in_another_chat_is_not_called_made() -> TestResult {
     let work = Work::new(json!([
-        { "seen": "the files you see now do not have them: note.txt",
+        { "seen": "check what the files hold now: note.txt",
           "reply": { "terminal_error": "told unseen" } },
         { "seen": "Files you already changed for it: note.txt",
           "reply": { "terminal_error": "told seen" } },
@@ -749,7 +749,7 @@ async fn a_change_waiting_in_another_chat_is_not_called_made() -> TestResult {
 #[tokio::test]
 async fn a_file_with_one_change_applied_and_one_waiting_is_named_both_ways() -> TestResult {
     let work = Work::new(json!([
-        { "seen": "do not have them: note.txt", "reply": { "terminal_error": "told waiting" } },
+        { "seen": "check what the files hold now: note.txt", "reply": { "terminal_error": "told waiting" } },
         { "role": "tool", "contains": "changed ", "reply": { "terminal_error": "boom" } },
         { "role": "tool", "contains": "indigo", "reply": change("note.txt", "stays", "goes") },
         { "seen": "Files you already changed for it", "reply": read("note.txt") },
