@@ -16,7 +16,7 @@ const OPAQUE: &str = "user.overlay.opaque";
 pub(crate) struct Made {
     pub path: String,
     pub content: Option<Vec<u8>>,
-    pub executable: bool,
+    pub mode: u32,
 }
 
 #[derive(Debug, Default)]
@@ -282,7 +282,7 @@ impl Collected<'_> {
         self.done.made.push(Made {
             path,
             content: Some(content),
-            executable: found.mode() & 0o111 != 0,
+            mode: found.mode() & 0o777,
         });
         Ok(())
     }
@@ -291,7 +291,7 @@ impl Collected<'_> {
         self.done.made.push(Made {
             path,
             content: None,
-            executable: false,
+            mode: 0,
         });
     }
 

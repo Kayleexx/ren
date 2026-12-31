@@ -231,6 +231,9 @@ impl Runtime {
         partial: bool,
     ) -> Result<UndoView, ErrorBody> {
         let _one = self.inner.undoing.lock().await;
+        if let Some((false, view)) = self.finished_first(run).await? {
+            return Ok(view);
+        }
         let (draft, files) = self.open_draft(run).await?;
         let id = draft.id.clone();
         let unfinished = self.inner.store.call(move |db| db.partial(&id)).await;
@@ -353,9 +356,37 @@ impl Runtime {
             .map_err(storage_error)
     }
 
+    async fn finished_first(&self, run: RunId) -> Result<Option<(bool, UndoView)>, ErrorBody> {
+        let Some((draft, _)) = self.drafted(run).await? else {
+            return Ok(None);
+        };
+        let unfinished = self.inner.store.call(|db| db.unfinished_drafts()).await;
+        let Some((draft, permit)) = unfinished
+            .map_err(storage_error)?
+            .into_iter()
+            .find(|(found, _)| found.id == draft.id)
+        else {
+            return Ok(None);
+        };
+        let undoing = draft.undoing;
+        let view = draft::carry(&self.inner.store, &self.inner.data_dir, draft, permit)
+            .await
+            .map_err(storage_error)?;
+        Ok(Some((undoing, view)))
+    }
+
     pub(super) async fn discard(&self, run: RunId) -> Result<DraftView, ErrorBody> {
         {
             let _one = self.inner.undoing.lock().await;
+            if let Some((false, view)) = self.finished_first(run).await?
+                && !view.undone.is_empty()
+            {
+                return Err(refuse(
+                    ErrorKind::InvalidInput,
+                    "these changes were already being applied and are now in your files; \
+                     undo takes them back",
+                ));
+            }
             let (draft, _) = self.open_draft(run).await?;
             self.inner
                 .store
@@ -372,6 +403,7 @@ impl Runtime {
         preview: bool,
     ) -> Result<Option<UndoView>, ErrorBody> {
         let _one = self.inner.undoing.lock().await;
+        self.finished_first(run).await?;
         let Some((draft, files)) = self.drafted(run).await? else {
             return Ok(None);
         };
@@ -397,6 +429,7 @@ impl Runtime {
                 path: file.path,
                 was: file.put,
                 put: file.was,
+                mode: file.mode,
             })
             .collect();
         let id = draft.id.clone();
@@ -414,6 +447,7 @@ impl Runtime {
                         path: asked.path,
                         was: asked.put,
                         put: asked.was,
+                        mode: asked.mode,
                     });
                 }
             }
@@ -496,6 +530,7 @@ impl Runtime {
                     path: step.path.clone(),
                     was: Some(disk),
                     put: Some(kept),
+                    mode: step.mode,
                 };
                 found.push((place, own));
             }

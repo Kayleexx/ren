@@ -82,7 +82,11 @@ pub(crate) fn merge(
     if now == before || now == mine {
         return Some(mine.map(<[u8]>::to_vec));
     }
-    diffy::merge_bytes(before?, mine?, now?).ok().map(Some)
+    let (before, mine, now) = (before?, mine?, now?);
+    if ![before, mine, now].into_iter().all(crate::draft::text) {
+        return None;
+    }
+    diffy::merge_bytes(before, mine, now).ok().map(Some)
 }
 
 pub(super) fn wrote(

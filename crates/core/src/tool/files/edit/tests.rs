@@ -241,11 +241,17 @@ fn a_change_that_slips_in_at_the_swap_is_put_back() -> Outcome {
     let place = project.sandbox.place(FILE, None)?;
     let read = place.read("a.rs")?.ok_or("missing")?;
     std::fs::write(&file, "mine\n")?;
-    let done = place.swap(Permit::for_tests(), Some(&read), Some(b"two\n"), SPARE)?;
+    let done = place.swap(
+        Permit::for_tests(),
+        Some(&read),
+        Some(b"two\n"),
+        None,
+        SPARE,
+    )?;
     assert!(matches!(done, Written::Left(_)));
     assert_eq!(std::fs::read_to_string(&file)?, "mine\n");
     assert!(matches!(
-        place.swap(Permit::for_tests(), Some(&read), None, SPARE)?,
+        place.swap(Permit::for_tests(), Some(&read), None, None, SPARE)?,
         Written::Left(_)
     ));
     assert_eq!(std::fs::read_to_string(&file)?, "mine\n");
@@ -269,9 +275,10 @@ fn a_file_a_program_has_open_for_writing_is_left_alone() -> Outcome {
         matches!(&done, Written::Left(why) if why.contains("open for writing")),
         "{done:?}"
     );
-    let gone = project
-        .sandbox
-        .transfer(Permit::for_tests(), FILE, Some(b"one\n"), None, SPARE);
+    let gone =
+        project
+            .sandbox
+            .transfer(Permit::for_tests(), FILE, Some(b"one\n"), None, None, SPARE);
     assert!(gone.is_err_and(|why| why.contains("open for writing")));
     assert_eq!(std::fs::read_to_string(&file)?, "one\n");
     assert!(!project.spare().exists());
@@ -479,7 +486,7 @@ fn a_python_cache_rewritten_by_a_command_is_not_a_change() -> Outcome {
     std::fs::write(project.at(cached), "old")?;
     let took = project
         .sandbox
-        .taken(cached, Some(b"new".to_vec()), false)?;
+        .taken(cached, Some(b"new".to_vec()), 0o644)?;
     assert!(matches!(took, super::command::Took::Ignored), "{took:?}");
     Ok(())
 }

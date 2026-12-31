@@ -19,6 +19,7 @@ impl Place {
         let file = match opened {
             Ok(file) => File::from(file),
             Err(Errno::NOENT) => return Ok(None),
+            Err(Errno::ACCESS) => return Err("the file cannot be read".to_owned()),
             Err(error) => return Err(refused(error)),
         };
         let metadata = file.metadata().map_err(|error| error.to_string())?;
@@ -105,8 +106,10 @@ impl Place {
         name: &str,
         bytes: &[u8],
         like: Option<&Found>,
+        keep: Option<u32>,
     ) -> Result<(), String> {
-        let mode = Mode::from_raw_mode(if like.is_some() { 0o600 } else { 0o666 });
+        let private = like.is_some() || keep.is_some();
+        let mode = Mode::from_raw_mode(if private { 0o600 } else { 0o666 });
         let opened = openat(
             &self.parent,
             name,
@@ -117,7 +120,13 @@ impl Place {
         let filled = file
             .write_all(bytes)
             .map_err(|error| error.to_string())
-            .and_then(|()| like.map_or(Ok(()), |like| like.dress(&file)))
+            .and_then(|()| match (like, keep) {
+                (Some(like), _) => like.dress(&file),
+                (None, Some(keep)) => {
+                    fchmod(&file, Mode::from_raw_mode(keep & 0o777)).map_err(refused)
+                }
+                (None, None) => Ok(()),
+            })
             .and_then(|()| fsync(&file).map_err(refused));
         if filled.is_err() {
             let _ = self.remove(permit, name);
@@ -130,13 +139,14 @@ impl Place {
         permit: Permit,
         was: Option<&Found>,
         becomes: Option<&[u8]>,
+        keep: Option<u32>,
         temporary: &str,
     ) -> Result<Written, String> {
         if was.is_some() && self.held(&self.name) {
             return Ok(Written::Left(OPEN.to_owned()));
         }
         if let Some(bytes) = becomes {
-            self.fill(permit, temporary, bytes, was)?;
+            self.fill(permit, temporary, bytes, was, keep)?;
         }
         #[cfg(debug_assertions)]
         crash("filled");

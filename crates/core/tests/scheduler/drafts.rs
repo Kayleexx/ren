@@ -741,3 +741,145 @@ async fn lines_are_only_taken_out_of_the_file_you_were_shown() -> TestResult {
     assert_eq!(project.text()?, newer.replace("ONE", "one"));
     Ok(())
 }
+
+fn mode(at: &std::path::Path) -> TestResult<u32> {
+    use std::os::unix::fs::PermissionsExt;
+    Ok(std::fs::metadata(at)?.permissions().mode() & 0o777)
+}
+
+fn allow(at: &std::path::Path, mode: u32) -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(at, std::fs::Permissions::from_mode(mode))?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn moving_deleting_and_undoing_keep_who_may_read_and_run_a_file() -> TestResult {
+    let script = in_turn(&[
+        step("l1", "list_files", json!({})),
+        step(
+            "m1",
+            "remove_file",
+            json!({ "path": "private.txt", "to": "kept/private.txt" }),
+        ),
+        step("d1", "remove_file", json!({ "path": "run.sh" })),
+        reply("done"),
+    ]);
+    let project = Project::new(script).await?;
+    let work = project.fixture.temp.path().join("work");
+    for (name, bits) in [("private.txt", 0o600), ("run.sh", 0o755)] {
+        std::fs::write(work.join(name), "secret\n")?;
+        allow(&work.join(name), bits)?;
+    }
+    let run = project.done().await?.run.id;
+    project.moved(apply(run)).await?;
+    assert_eq!(mode(&work.join("kept/private.txt"))?, 0o600);
+    project.moved(Request::Undo { run }).await?;
+    assert_eq!(mode(&work.join("private.txt"))?, 0o600);
+    assert_eq!(mode(&work.join("run.sh"))?, 0o755);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_script_a_command_moves_stays_runnable_and_a_mode_change_is_told() -> TestResult {
+    let line = json!({ "command": "mv run.sh tool.sh && chmod +x other.sh" });
+    let script = json!([
+        { "role": "tool", "contains": "not kept: other.sh (a change of permissions)",
+          "reply": reply("told") },
+        { "role": "tool", "reply": reply("not told") },
+        { "role": "user", "reply": step("c1", "run_command", line) }
+    ]);
+    let project = Project::new(script).await?;
+    project
+        .client
+        .permit("main", "run_command", Permission::Allow)
+        .await?;
+    let work = project.fixture.temp.path().join("work");
+    std::fs::write(work.join("run.sh"), "#!/bin/sh\n")?;
+    allow(&work.join("run.sh"), 0o755)?;
+    std::fs::write(work.join("other.sh"), "#!/bin/sh\n")?;
+    allow(&work.join("other.sh"), 0o644)?;
+    let report = project.done().await?;
+    assert_eq!(report.run.result.as_deref(), Some("told"), "{report:?}");
+    project.moved(apply(report.run.id)).await?;
+    assert_eq!(mode(&work.join("tool.sh"))?, 0o755);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_apply_cut_short_is_finished_and_never_called_discarded() -> TestResult {
+    let project = Project::new(changing("one", "ONE")).await?;
+    let run = project.done().await?.run.id;
+    let database = rusqlite::Connection::open(project.fixture.data().join("ren.db"))?;
+    database.execute_batch(
+        "CREATE TRIGGER cut BEFORE UPDATE OF step ON draft_files WHEN new.step = 'done'
+         BEGIN SELECT RAISE(ABORT, 'disk is full'); END",
+    )?;
+    assert!(project.moved(apply(run)).await.is_err());
+    let discarded = project.client.call(Request::Discard { run }).await;
+    assert!(discarded.is_err(), "{discarded:?}");
+    database.execute_batch("DROP TRIGGER cut")?;
+    let discarded = project.client.call(Request::Discard { run }).await;
+    assert!(discarded.is_err(), "{discarded:?}");
+    assert_eq!(project.text()?, APP.replace("one", "ONE"));
+    assert_eq!(project.draft(run).await?.state, DraftState::Applied);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_file_that_cannot_be_written_stops_the_apply_before_it_starts() -> TestResult {
+    let script = in_turn(&[
+        step("r1", "read_file", json!({ "path": "app.txt" })),
+        step(
+            "e1",
+            "edit_file",
+            json!({ "path": "app.txt", "old": "one", "new": "ONE" }),
+        ),
+        step("r2", "read_file", json!({ "path": "b.txt" })),
+        step(
+            "e2",
+            "edit_file",
+            json!({ "path": "b.txt", "old": "bee", "new": "BEE" }),
+        ),
+        reply("done"),
+    ]);
+    let project = Project::new(script).await?;
+    let work = project.fixture.temp.path().join("work");
+    std::fs::write(work.join("b.txt"), "bee\n")?;
+    let run = project.done().await?.run.id;
+    allow(&work.join("b.txt"), 0o444)?;
+    let held = project.moved(apply(run)).await?;
+    assert!(held.undone.is_empty(), "{held:?}");
+    assert_eq!(project.text()?, APP);
+    allow(&work.join("b.txt"), 0o644)?;
+    let applied = project.moved(apply(run)).await?;
+    assert_eq!(applied.undone, ["app.txt", "b.txt"], "{applied:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_twice_moved_file_is_never_lost_to_a_locked_folder() -> TestResult {
+    let script = in_turn(&[
+        step("l1", "list_files", json!({})),
+        step(
+            "m1",
+            "remove_file",
+            json!({ "path": "app.txt", "to": "tmp.txt" }),
+        ),
+        step(
+            "m2",
+            "remove_file",
+            json!({ "path": "tmp.txt", "to": "locked/final.txt" }),
+        ),
+        reply("done"),
+    ]);
+    let project = Project::new(script).await?;
+    let work = project.fixture.temp.path().join("work");
+    std::fs::create_dir(work.join("locked"))?;
+    let run = project.done().await?.run.id;
+    allow(&work.join("locked"), 0o555)?;
+    let held = project.moved(apply(run)).await;
+    allow(&work.join("locked"), 0o755)?;
+    assert!(work.join("app.txt").exists(), "{held:?}");
+    Ok(())
+}

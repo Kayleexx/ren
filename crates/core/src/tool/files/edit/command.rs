@@ -15,6 +15,7 @@ pub(crate) struct Taken {
     pub diff: String,
     pub added: u32,
     pub removed: u32,
+    pub mode: Option<u32>,
 }
 
 #[derive(Debug)]
@@ -67,7 +68,7 @@ impl Sandbox {
         &self,
         path: &str,
         content: Option<Vec<u8>>,
-        executable: bool,
+        made: u32,
     ) -> Result<Took, String> {
         if let Some(passed) = self.passed_over(path, false) {
             return Ok(passed);
@@ -103,7 +104,7 @@ impl Sandbox {
                 until: 0,
             };
             let mode = found.as_ref().map_or(0o644, |found| found.mode);
-            let mode = mode | if executable { 0o111 } else { 0 };
+            let mode = mode | (made & 0o111);
             self.risk(&relative, &was, &becomes, &hunk, mode)
         });
         Ok(Took::Kept(Box::new(Taken {
@@ -115,6 +116,7 @@ impl Sandbox {
             diff,
             added,
             removed,
+            mode: (made != 0).then_some(made),
         })))
     }
 }

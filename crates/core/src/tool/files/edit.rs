@@ -2,8 +2,8 @@ use super::{MAX_DEPTH, MAX_FILE_BYTES, MISSING, Sandbox, ignore, mask};
 use crate::storage::Permit;
 use rustix::{
     fs::{
-        AtFlags, CWD, Gid, Mode, OFlags, RenameFlags, ResolveFlags, fchmod, fchown, flistxattr,
-        fsync, openat, openat2,
+        Access, AtFlags, CWD, Gid, Mode, OFlags, RenameFlags, ResolveFlags, accessat, fchmod,
+        fchown, flistxattr, fsync, openat, openat2,
     },
     io::Errno,
 };
@@ -624,7 +624,7 @@ impl Sandbox {
         if let Some(found) = &found {
             found.editable()?;
         }
-        place.swap(permit, found.as_ref(), becomes.as_deref(), temporary)
+        place.swap(permit, found.as_ref(), becomes.as_deref(), None, temporary)
     }
 
     fn undo(&self, permit: Permit, change: &Change, temporary: &str) -> Result<Written, String> {
@@ -638,7 +638,7 @@ impl Sandbox {
         }
         found.editable()?;
         let becomes = change.undone(&found.bytes)?;
-        place.swap(permit, Some(&found), becomes.as_deref(), temporary)
+        place.swap(permit, Some(&found), becomes.as_deref(), None, temporary)
     }
 
     pub(crate) fn would_revert(&self, newest_first: &[&Change]) -> Result<(), String> {
@@ -675,6 +675,36 @@ impl Sandbox {
         }
     }
 
+    pub(crate) fn mode(&self, path: &str) -> Option<u32> {
+        let (relative, _) = self.target(path).ok()?;
+        let found = self.current(&relative, path).ok()??;
+        Some(found.mode & 0o777)
+    }
+
+    pub(crate) fn blocked(&self, path: &str) -> Option<String> {
+        let (relative, _) = self.target(path).ok()?;
+        if let Ok(Some(found)) = self.current(&relative, path)
+            && let Err(why) = found.editable()
+        {
+            return Some(why);
+        }
+        let mut near = relative.as_path();
+        while let Some(parent) = near.parent() {
+            near = parent;
+            match self.folder(near) {
+                Ok(folder) => {
+                    let wanted = Access::WRITE_OK | Access::EXEC_OK;
+                    return accessat(&folder, ".", wanted, AtFlags::empty())
+                        .err()
+                        .map(refused);
+                }
+                Err(Errno::NOENT) => {}
+                Err(error) => return Some(refused(error)),
+            }
+        }
+        None
+    }
+
     pub(crate) fn standing_of(
         &self,
         permit: Permit,
@@ -693,6 +723,7 @@ impl Sandbox {
         path: &str,
         was: Option<&[u8]>,
         put: Option<&[u8]>,
+        mode: Option<u32>,
         temporary: &str,
     ) -> Result<(), String> {
         let _one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
@@ -707,7 +738,7 @@ impl Sandbox {
         if let Some(found) = &found {
             found.editable()?;
         }
-        match place.swap(permit, found.as_ref(), put, temporary)? {
+        match place.swap(permit, found.as_ref(), put, mode, temporary)? {
             Written::Done => Ok(()),
             Written::Left(why) => Err(why),
         }

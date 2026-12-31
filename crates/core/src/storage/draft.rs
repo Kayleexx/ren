@@ -23,6 +23,7 @@ pub struct Drafted {
     pub put: Option<Vec<u8>>,
     pub step: Option<String>,
     pub from: Option<String>,
+    pub mode: Option<u32>,
     pub left: Vec<(String, Option<Vec<u8>>)>,
 }
 
@@ -49,6 +50,7 @@ pub struct DraftStep {
     pub path: String,
     pub was: Option<Vec<u8>>,
     pub put: Option<Vec<u8>>,
+    pub mode: Option<u32>,
 }
 
 const ROOT_SESSION: &str = "WITH RECURSIVE up (id, parent, session) AS (
@@ -111,7 +113,7 @@ impl Database {
         let mut statement = self.connection.prepare_cached(
             "SELECT path, base, content, risk, was, put, step,
                  (SELECT moved_from FROM edits e WHERE e.draft_id = f.draft_id AND e.path = f.path
-                     AND e.moved_from IS NOT NULL ORDER BY e.rowid DESC LIMIT 1)
+                     AND e.moved_from IS NOT NULL ORDER BY e.rowid DESC LIMIT 1), mode
              FROM draft_files f WHERE draft_id = ?1 ORDER BY path",
         )?;
         let mut found = statement
@@ -125,6 +127,7 @@ impl Database {
                     put: row.get(5)?,
                     step: row.get(6)?,
                     from: row.get(7)?,
+                    mode: row.get(8)?,
                     left: Vec::new(),
                 })
             })?
@@ -574,8 +577,8 @@ fn put_file(
         ],
     )?;
     tx.execute(
-        "INSERT INTO draft_files (draft_id, path, base, content, risk, digest)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+        "INSERT INTO draft_files (draft_id, path, base, content, risk, digest, mode)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
          ON CONFLICT (draft_id, path) DO UPDATE SET content = excluded.content,
              base = iif(draft_files.base IS NULL AND draft_files.content IS NULL,
                  excluded.base, draft_files.base),
@@ -586,7 +589,8 @@ fn put_file(
             file.base,
             file.content,
             file.risk,
-            file.content.as_deref().map(digest)
+            file.content.as_deref().map(digest),
+            file.mode
         ],
     )?;
     crossed(tx, draft, operation, &file.path, file.content.is_none())

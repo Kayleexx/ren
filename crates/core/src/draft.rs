@@ -86,10 +86,17 @@ pub(crate) fn plan(sandbox: &Sandbox, files: &[Drafted]) -> Plan {
                             why: format!("{OPEN}; close it and apply again"),
                         });
                     }
+                    if let Some(why) = sandbox.blocked(&file.path) {
+                        shown.conflict = Some(why);
+                    }
+                    let mode = sources(files, &file.path)
+                        .into_iter()
+                        .find_map(|path| sandbox.mode(path));
                     plan.steps.push(DraftStep {
                         path: file.path.clone(),
                         was: disk,
                         put,
+                        mode,
                     });
                 }
                 Err(why) => shown.conflict = Some(why),
@@ -98,6 +105,14 @@ pub(crate) fn plan(sandbox: &Sandbox, files: &[Drafted]) -> Plan {
         }
         plan.files.push(shown);
     }
+    let blocked: Vec<&str> = plan
+        .files
+        .iter()
+        .filter(|shown| shown.conflict.is_some())
+        .map(|shown| shown.path.as_str())
+        .collect();
+    plan.steps
+        .retain(|step| !blocked.contains(&step.path.as_str()));
     keep_moves_whole(&mut plan, files);
     let room = SHOWN_FILE.min(SHOWN_ALL / plan.files.len().max(1));
     for shown in &mut plan.files {
@@ -152,11 +167,33 @@ fn keep_moves_whole(plan: &mut Plan, files: &[Drafted]) {
     plan.steps.retain(|step| !stay.contains(step.path.as_str()));
 }
 
+fn sources<'a>(files: &'a [Drafted], path: &'a str) -> Vec<&'a str> {
+    let mut found = vec![path];
+    let mut at = path;
+    while let Some(from) = files
+        .iter()
+        .find(|file| file.path == at)
+        .and_then(|file| file.from.as_deref())
+        && !found.contains(&from)
+    {
+        found.push(from);
+        at = from;
+    }
+    found
+}
+
+pub(crate) fn text(bytes: &[u8]) -> bool {
+    !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok()
+}
+
 fn becomes(file: &Drafted, disk: Option<&[u8]>) -> Result<(Option<Vec<u8>>, bool), String> {
     if disk == file.base.as_deref() {
         return Ok((file.content.clone(), false));
     }
     match (file.base.as_deref(), disk, file.content.as_deref()) {
+        (Some(base), Some(disk), Some(content)) if ![base, disk, content].into_iter().all(text) => {
+            Err("you changed it, and it is not text, so the two cannot be joined".to_owned())
+        }
         (Some(base), Some(disk), Some(content)) => diffy::merge_bytes(base, content, disk)
             .map(|merged| (Some(merged), true))
             .map_err(|marked| {
@@ -175,8 +212,7 @@ fn becomes(file: &Drafted, disk: Option<&[u8]>) -> Result<(Option<Vec<u8>>, bool
 }
 
 pub(crate) fn only_its_own(wrote: &[u8], before: &[u8], disk: &[u8]) -> Option<Vec<u8>> {
-    let text = |bytes: &&[u8]| !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok();
-    if ![wrote, before, disk].iter().all(text) {
+    if ![wrote, before, disk].into_iter().all(text) {
         return None;
     }
     diffy::merge_bytes(wrote, before, disk)
@@ -230,9 +266,10 @@ fn spare(draft: &str, place: usize) -> String {
 
 fn step(sandbox: &Sandbox, permit: Permit, file: &Drafted, temporary: &str) -> Result<(), String> {
     let (was, put) = (file.was.as_deref(), file.put.as_deref());
+    let mode = file.mode;
     match sandbox.standing_of(permit, &file.path, was, put, temporary)? {
         Standing::After => Ok(()),
-        Standing::Before => sandbox.transfer(permit, &file.path, was, put, temporary),
+        Standing::Before => sandbox.transfer(permit, &file.path, was, put, mode, temporary),
         Standing::Changed | Standing::Unknown => {
             Err("it was changed at the same moment".to_owned())
         }
@@ -302,11 +339,17 @@ pub(crate) async fn carry(
     let undoing = draft.undoing || draft.state == DraftState::Applied;
     let files = store.call(move |db| db.draft_files(&id)).await?;
     let mut view = UndoView::default();
+    let chains = files.clone();
+    let held_with = |path: &str| -> Vec<String> {
+        sources(&chains, path)
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    };
     let mut stay: BTreeSet<String> = files
         .iter()
         .filter(|file| file.step.as_deref() == Some("left"))
-        .flat_map(|file| [Some(file.path.clone()), file.from.clone()])
-        .flatten()
+        .flat_map(|file| held_with(&file.path))
         .collect();
     let mut ordered: Vec<(usize, Drafted)> = files.into_iter().enumerate().collect();
     ordered.sort_by_key(|(_, file)| file.put.is_none());
@@ -327,7 +370,7 @@ pub(crate) async fn carry(
                         .map_err(|_| StorageError::Closed)?
                 };
                 if done.is_err() {
-                    stay.extend([Some(path.clone()), from].into_iter().flatten());
+                    stay.extend(held_with(&path));
                 }
                 let (id, moved) = (draft.id.clone(), path.clone());
                 let succeeded = done.is_ok();
@@ -369,6 +412,7 @@ mod tests {
             put: None,
             step: None,
             from: None,
+            mode: None,
         }
     }
 
@@ -394,6 +438,12 @@ mod tests {
         );
         assert!(becomes(&file, None).is_err());
         assert!(becomes(&drafted(Some(base), None), Some(theirs.as_bytes())).is_err());
+    }
+
+    #[test]
+    fn a_file_that_is_not_text_is_never_merged() {
+        let file = drafted(Some("a\0\nb\nc\nd\n"), Some("A\0\nb\nc\nd\n"));
+        assert!(becomes(&file, Some(b"a\0\nb\nc\nD\n")).is_err());
     }
 
     #[test]

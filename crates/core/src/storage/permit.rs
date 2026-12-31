@@ -76,9 +76,10 @@ impl Database {
             )?;
             for step in steps {
                 tx.execute(
-                    "UPDATE draft_files SET was = ?3, put = ?4, step = 'pending'
+                    "UPDATE draft_files SET was = ?3, put = ?4, step = 'pending',
+                         mode = coalesce(?5, mode)
                      WHERE draft_id = ?1 AND path = ?2",
-                    params![draft, step.path, step.was, step.put],
+                    params![draft, step.path, step.was, step.put, step.mode],
                 )?;
             }
             Ok(Some(Permit(())))
