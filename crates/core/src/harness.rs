@@ -161,9 +161,13 @@ impl Harness<'_> {
                 let (tools, delegates) = self.read(execution, |db, e| db.offered(e)).await?;
                 let coordinates = tools.contains(&Tool::Progress);
                 let boxes = crate::check::boxes().await;
+                let roomy = context::roomy(&execution.config);
                 tools
                     .into_iter()
                     .filter(|tool| boxes || *tool != Tool::RunCommand)
+                    .filter(|tool| {
+                        roomy || !matches!(tool, Tool::NoteDecision | Tool::RecallMemory)
+                    })
                     .map(|tool| spec(tool, &delegates, coordinates))
                     .collect()
             } else {
