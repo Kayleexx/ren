@@ -350,9 +350,13 @@ impl Database {
                      EXISTS (SELECT 1 FROM edits e JOIN t ON t.id = e.run_id
                          JOIN runs r ON r.id = t.id JOIN runs p ON p.id = r.parent_run
                          WHERE p.asked = 0 AND e.state = 'written'),
-                     (SELECT coalesce(sum(max(0, coalesce((SELECT max(m.created_at)
-                             FROM session_messages m WHERE m.run_id = r.id), r.created_at)
-                         - r.created_at)), 0) / 1000
+                     (SELECT coalesce(sum(max(
+                             coalesce((SELECT max(m.created_at)
+                                 FROM session_messages m WHERE m.run_id = r.id), r.created_at),
+                             coalesce((SELECT max(a.ended_at) FROM tasks k
+                                 JOIN attempts a ON a.task_id = k.id
+                                 WHERE k.run_id = r.id), r.created_at))
+                         - r.created_at), 0) / 1000
                          FROM runs r JOIN t ON t.id = r.id WHERE r.parent_run IS NULL)"
                 ),
                 [&run],

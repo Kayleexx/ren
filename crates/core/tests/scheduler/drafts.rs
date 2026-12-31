@@ -959,3 +959,21 @@ async fn a_twice_moved_file_is_never_lost_to_a_locked_folder() -> TestResult {
     assert!(work.join("app.txt").exists(), "{held:?}");
     Ok(())
 }
+
+#[tokio::test]
+async fn the_review_counts_the_time_after_the_last_thing_said() -> TestResult {
+    let change = json!({ "path": "app.txt", "old": "one", "new": "ONE" });
+    let cut = json!({ "response": { "content": "a very long", "finish_reason": "length",
+        "usage": { "input_tokens": 100, "output_tokens": 50 } } });
+    let script = json!([
+        { "contains": "cut off", "delay_ms": 900, "reply": cut },
+        { "role": "tool", "contains": "changed ", "delay_ms": 900, "reply": cut },
+        { "role": "tool", "reply": step("e1", "edit_file", change) },
+        { "role": "user", "reply": step("r1", "read_file", json!({ "path": "app.txt" })) }
+    ]);
+    let project = Project::new(script).await?;
+    let run = project.done().await?.run.id;
+    let cost = project.draft(run).await?.receipt.cost;
+    assert!(cost.seconds >= 2, "{cost:?}");
+    Ok(())
+}
