@@ -227,6 +227,7 @@ struct Choice {
 #[derive(Default, Deserialize)]
 struct Delta {
     content: Option<String>,
+    refusal: Option<String>,
     tool_calls: Option<Vec<CallDelta>>,
 }
 
@@ -336,7 +337,8 @@ impl Stream {
         }
         // Reasoning fields are deliberately ignored: private reasoning is never shown or stored.
         for choice in chunk.choices.into_iter().take(1) {
-            if let Some(text) = choice.delta.content.filter(|text| !text.is_empty()) {
+            let said = [choice.delta.content, choice.delta.refusal];
+            for text in said.into_iter().flatten().filter(|text| !text.is_empty()) {
                 self.text(&text, draft);
             }
             for (position, delta) in choice.delta.tool_calls.into_iter().flatten().enumerate() {
@@ -627,6 +629,21 @@ mod tests {
             gemini.line(line, &|_| {})?;
         }
         assert_eq!(gemini.finish()?.usage.output_tokens, 12);
+        Ok(())
+    }
+
+    #[test]
+    fn a_refusal_is_the_answer_not_an_empty_reply() -> Result<(), ModelError> {
+        let response = feed(&[
+            r#"data: {"choices":[{"delta":{"content":null,"refusal":"I will not "}}]}"#,
+            r#"data: {"choices":[{"delta":{"refusal":"do that."},"finish_reason":"stop"}]}"#,
+        ])?;
+        assert_eq!(response.content, "I will not do that.");
+        let whole = parse_complete(
+            br#"{"choices":[{"message":{"content":null,"refusal":"No."},"finish_reason":"stop"}]}"#,
+            false,
+        )?;
+        assert_eq!(whole.content, "No.");
         Ok(())
     }
 }

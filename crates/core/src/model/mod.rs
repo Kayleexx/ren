@@ -162,6 +162,8 @@ pub enum ModelError {
     Interrupted(String),
     #[error("{0}")]
     CutOff(String),
+    #[error("the model returned an empty response")]
+    Empty,
 }
 
 impl ModelError {

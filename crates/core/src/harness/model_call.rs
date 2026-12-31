@@ -5,6 +5,7 @@ use std::sync::{Mutex, PoisonError};
 
 const MAX_TIGHTENING: u32 = 2;
 const MAX_CUTS: u32 = 2;
+const MAX_BLANKS: u32 = 3;
 const NO_REPLY: &str = "no reply yet";
 const PATIENCE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const WAITING: &str = "waiting for the model";
@@ -188,6 +189,7 @@ impl Harness<'_> {
         let mut broken = 0;
         let mut directly = false;
         let mut cuts = 0;
+        let mut blanks = 0;
         let mut refused_since = self.gate.taken_up(execution.run);
         let mut tight = u32::from(self.local_model && self.governor.pressure() > Pressure::Normal);
         loop {
@@ -321,6 +323,10 @@ impl Harness<'_> {
                     self.waiting(execution.run, Some(&format!("{WAITING}: {reason}")));
                     self.admission.rest(pause(broken, None)).await;
                 }
+                ModelError::Empty if blanks < MAX_BLANKS => {
+                    blanks += 1;
+                    self.admission.rest(pause(blanks, None)).await;
+                }
                 ModelError::ContextOverflow(_) if tight < MAX_TIGHTENING => tight += 1,
                 ModelError::CutOff(_) if cuts < MAX_CUTS => {
                     cuts += 1;
@@ -328,7 +334,8 @@ impl Harness<'_> {
                 }
                 ModelError::Terminal(_)
                 | ModelError::ContextOverflow(_)
-                | ModelError::CutOff(_) => return failed(reason),
+                | ModelError::CutOff(_)
+                | ModelError::Empty => return failed(reason),
             }
         }
     }
@@ -360,9 +367,7 @@ fn problem(response: &ModelResponse, request: &ModelRequest) -> Option<ModelErro
         return Some(ModelError::Terminal("the answer is too large".to_owned()));
     }
     if said_nothing(response) {
-        return Some(ModelError::transient(
-            "the model returned an empty response",
-        ));
+        return Some(ModelError::Empty);
     }
     if response.tool_calls.is_empty() {
         return None;

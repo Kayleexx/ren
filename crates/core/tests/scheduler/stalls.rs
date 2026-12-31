@@ -124,6 +124,27 @@ async fn a_reply_cut_by_the_output_limit_is_asked_for_in_smaller_steps() -> Test
 }
 
 #[tokio::test]
+async fn replies_that_stay_empty_end_the_task_instead_of_being_asked_for_forever() -> TestResult {
+    let script = json!([
+        { "contains": "once", "times": 1, "reply": reply("") },
+        { "contains": "once", "reply": reply("then an answer") },
+        { "reply": reply("") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client.submit("main", "once").await?;
+    let report = client.finished(run).await?;
+    assert_eq!(report.run.result.as_deref(), Some("then an answer"));
+
+    let run = client.submit("main", "always").await?;
+    let report = client.finished(run).await?;
+    assert_eq!(report.run.status, RunState::Failed);
+    let error = report.run.error.unwrap_or_default();
+    assert!(error.contains("empty response"), "{error}");
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_coordinator_with_nothing_new_to_do_waits_for_its_helpers() -> TestResult {
     let script = json!([
         { "seen": "Report from @sora", "reply": reply("sora says cobalt") },
