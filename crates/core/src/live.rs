@@ -17,6 +17,7 @@ struct Reply {
     invocation: InvocationId,
     from: usize,
     saved: usize,
+    ended: bool,
 }
 
 #[derive(Debug)]
@@ -88,10 +89,21 @@ impl Hub {
     }
 
     pub(crate) fn start_over(&self, run: RunId) {
-        if self.with(run, |live| !live.draft.is_empty()) {
+        let half = |live: &mut Live| {
+            !live.draft.is_empty() && live.reply.as_ref().is_some_and(|reply| !reply.ended)
+        };
+        if self.with(run, half) {
             let reason = "writing that reply again".to_owned();
             self.publish(run, Update::DraftDiscarded { reason });
         }
+    }
+
+    pub(crate) fn end_reply(&self, run: RunId) {
+        self.with(run, |live| {
+            if let Some(reply) = &mut live.reply {
+                reply.ended = true;
+            }
+        });
     }
 
     pub(crate) fn begin_reply(&self, run: RunId, invocation: InvocationId) {
@@ -100,6 +112,7 @@ impl Hub {
                 invocation,
                 from: live.draft.len(),
                 saved: 0,
+                ended: false,
             });
         });
     }
@@ -188,8 +201,15 @@ mod tests {
         let hub = Hub::new(CancellationToken::new());
         let run = RunId::new(Uuid::from_u128(1));
         let text = "half an answer".to_owned();
+        hub.begin_reply(run, InvocationId::new(Uuid::from_u128(2)));
         hub.publish(run, Update::Draft { text });
         hub.start_over(run);
         assert_eq!(hub.with(run, |live| live.draft.clone()), "");
+        let text = "a whole answer".to_owned();
+        hub.begin_reply(run, InvocationId::new(Uuid::from_u128(3)));
+        hub.publish(run, Update::Draft { text });
+        hub.end_reply(run);
+        hub.start_over(run);
+        assert_eq!(hub.with(run, |live| live.draft.clone()), "a whole answer");
     }
 }

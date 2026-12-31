@@ -295,7 +295,10 @@ impl Harness<'_> {
             };
             self.admission.regain().await;
             let (error, usage) = match result {
-                Ok(response) => return Ok(Generated::Response(invocation, response)),
+                Ok(response) => {
+                    self.hub.end_reply(execution.run);
+                    return Ok(Generated::Response(invocation, response));
+                }
                 Err(rejected) => rejected,
             };
             self.hub.save(&self.store).await;
