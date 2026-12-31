@@ -167,8 +167,7 @@ impl App {
                  all learning. Your tasks and notes are sent to it again."
             )
         } else {
-            "It runs on this computer and costs nothing, but it can slow other work down."
-                .to_owned()
+            "It uses the model server on this computer and can slow other work down.".to_owned()
         };
         let (title, does, no, yes) = if learning {
             (

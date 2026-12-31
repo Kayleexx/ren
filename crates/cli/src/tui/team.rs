@@ -281,7 +281,7 @@ fn draw_agent(
             model_name(settings)
         };
         let place = if settings.is_local() {
-            "runs on this computer"
+            "server on this computer"
         } else {
             "online"
         };

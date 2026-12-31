@@ -414,6 +414,49 @@ fn the_last_setup_screen_names_the_app_that_serves_a_local_model() -> TestResult
 }
 
 #[test]
+fn a_model_at_a_local_address_is_not_promised_to_run_here_or_be_free() -> TestResult {
+    let model: ModelSettings = serde_json::from_value(serde_json::json!({
+        "provider": "openai-compatible", "name": "m", "endpoint": "http://127.0.0.1:9999/v1"
+    }))?;
+    let mut ready = App::new(Start::Work(None), "/work".into());
+    ready.onboard();
+    ready.update(Msg::Discovered(Ok(found(None))));
+    press(&mut ready, KeyCode::Enter);
+    ready.update(Msg::Probed(Ok(protocol::ModelReport {
+        settings: model.clone(),
+        findings: vec![],
+    })));
+    let shown = screen(&ready, 100, 32)?;
+    assert!(shown.contains("may pass it on"), "{shown}");
+
+    let mut app = app()?;
+    if let Some(workspace) = &mut app.workspace {
+        workspace.model = model;
+    }
+    app.show(View::Team);
+    let shown = screen(&app, 120, 40)?;
+    assert!(shown.contains("server on this computer"), "{shown}");
+    assert!(!shown.contains("runs on this computer"), "{shown}");
+
+    let ask = crate::tui::memory::Ask {
+        change: None,
+        query: String::new(),
+        open: None,
+        graph: None,
+    };
+    let view = serde_json::from_value(serde_json::json!({
+        "enabled": true, "mode": "off", "hosted": false, "daily_limit": 0, "used_today": 0,
+        "dream_suggestions": 0, "dream_tokens": 0, "dreaming": false, "review_first": false,
+        "pending": 0, "connection_proposals": 0
+    }))?;
+    app.ask_to_spend(Box::new(ask), &view);
+    let shown = screen(&app, 100, 32)?;
+    assert!(shown.contains("Tidy up memory now?"), "{shown}");
+    assert!(!shown.contains("costs nothing"), "{shown}");
+    Ok(())
+}
+
+#[test]
 fn an_unfinished_endpoint_form_goes_back_to_the_missing_field() -> TestResult {
     let mut app = app()?;
     let form = |field| crate::tui::setup::Step::Form {
