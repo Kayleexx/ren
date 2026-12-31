@@ -333,41 +333,17 @@ async fn files_a_command_leaves_are_flagged_and_caches_are_not() -> TestResult {
 }
 
 #[tokio::test]
-async fn work_that_changed_files_is_asked_about_its_choices_once_at_the_end() -> TestResult {
-    let change = json!({ "path": "app.txt", "old": "one", "new": "ONE" });
-    let asked = json!({ "choices": [{ "choice": "shouted it", "files": ["app.txt"] }] });
-    let script = json!([
-        { "role": "user", "contains": "+ONE", "reply": step("q1", "note_decision", asked) },
-        { "role": "tool", "contains": "changed ", "reply": reply("done") },
-        { "role": "tool", "contains": "one", "reply": step("e1", "edit_file", change) },
-        { "role": "user", "contains": "shout", "reply": step("r1", "read_file", json!({ "path": "app.txt" })) },
-        { "role": "user", "reply": reply("hello") }
-    ]);
-    let (fixture, client) = started(script).await?;
-    let quiet = done(&client, "say hello").await?.run.id;
-    assert_eq!(receipt_calls(&fixture, quiet)?, 1);
-    let report = done(&client, "shout the word").await?;
-    assert_eq!(report.run.result.as_deref(), Some("done"));
-    let found = receipt(&client, report.run.id).await?;
-    let texts: Vec<_> = found.items.iter().map(|item| item.text.as_str()).collect();
-    assert!(texts.contains(&"shouted it"), "{texts:?}");
-    assert_eq!(found.cost.calls, 4);
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_question_the_model_cannot_answer_does_not_fail_the_task() -> TestResult {
+async fn nothing_is_asked_of_the_model_after_it_answers() -> TestResult {
     let change = json!({ "path": "app.txt", "old": "one", "new": "ONE" });
     let script = json!([
-        { "role": "user", "contains": "+ONE", "reply": { "terminal_error": "no" } },
         { "role": "tool", "contains": "changed ", "reply": reply("done") },
         { "role": "tool", "contains": "one", "reply": step("e1", "edit_file", change) },
         { "role": "user", "reply": step("r1", "read_file", json!({ "path": "app.txt" })) }
     ]);
-    let (_fixture, client) = started(script).await?;
+    let (fixture, client) = started(script).await?;
     let report = done(&client, "shout the word").await?;
     assert_eq!(report.run.result.as_deref(), Some("done"));
-    assert!(!receipt(&client, report.run.id).await?.noted);
+    assert_eq!(receipt_calls(&fixture, report.run.id)?, 3);
     Ok(())
 }
 

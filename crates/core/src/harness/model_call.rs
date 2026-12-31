@@ -124,58 +124,6 @@ impl Harness<'_> {
         }
     }
 
-    pub(super) async fn aside(
-        &self,
-        execution: &Execution,
-        request: ModelRequest,
-        record: String,
-        blocks: Vec<crate::storage::Block>,
-    ) -> Result<Option<(InvocationId, ModelResponse)>, RunError> {
-        self.attach(execution).await?;
-        let mut since = None;
-        let Ok(Some(_pass)) = self.enter(execution, false, &mut since).await? else {
-            self.admission.regain().await;
-            return Ok(None);
-        };
-        let begun = self
-            .read(execution, move |db, e| db.begin_aside(e, &record, &blocks))
-            .await?;
-        let Some(invocation) = begun else {
-            return Ok(None);
-        };
-        let _tight = match self.local_model {
-            true => self.governor.local_inference().await,
-            false => None,
-        };
-        self.waiting(execution.run, Some("noting what was chosen"));
-        let heard = Mutex::new(Instant::now());
-        let draft = |_: &str| {
-            *heard.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
-            self.gate.open();
-        };
-        if !self.local_model {
-            self.admission.release();
-        }
-        let generating = self.provider.generate(&request, &draft);
-        let answered = self.unless_silent(execution, &heard, generating).await;
-        self.admission.regain().await;
-        self.waiting(execution.run, None);
-        let (reason, uncertain) = match answered {
-            Ok(Ok(response)) => return Ok(Some((invocation, response))),
-            Ok(Err(error)) => (
-                error.to_string(),
-                matches!(error, ModelError::Interrupted(_)),
-            ),
-            Err(error) => (error.to_string(), true),
-        };
-        let reason = self.clean(&reason);
-        self.read(execution, move |db, e| {
-            db.fail_invocation(e, invocation, None, uncertain, &reason)
-        })
-        .await?;
-        Ok(None)
-    }
-
     /// Calls the model, retrying transient failures a bounded number of times.
     pub(super) async fn generate(
         &self,

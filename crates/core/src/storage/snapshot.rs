@@ -3,17 +3,14 @@ use super::{
     attach::attached,
     budget,
     delegate::park,
-    execution::{owned, record_response},
+    execution::owned,
     freshness::{self, Boundary, Redo, Seen, Verdict},
     graph, history, objective,
     policy::enforce_in,
     recall::{held, recall},
     transcript::{folded, transcript},
 };
-use crate::{
-    context::Fold,
-    model::{ModelResponse, Role},
-};
+use crate::{context::Fold, model::Role};
 use protocol::{ErrorKind, InvocationId, RunId, state::WaitReason};
 use rusqlite::{OptionalExtension, params};
 
@@ -475,37 +472,6 @@ fn seen(snapshot: &Snapshot) -> Seen {
 }
 
 impl Database {
-    pub(crate) fn begin_aside(
-        &mut self,
-        execution: &Execution,
-        record: &str,
-        blocks: &[Block],
-    ) -> Result<Option<InvocationId>, StorageError> {
-        self.write(|tx| {
-            owned(tx, execution)?;
-            let input: usize = blocks.iter().map(|block| block.tokens).sum();
-            let reserve = input as u64 + u64::from(execution.config.model.token_limits().1);
-            let over = enforce_in(tx, execution.run)?
-                || budget::stopped(tx, execution.run)?.is_some()
-                || budget::check(tx, execution.run, reserve)?.is_some();
-            (!over)
-                .then(|| open(tx, execution, record, reserve, blocks))
-                .transpose()
-        })
-    }
-
-    pub(crate) fn end_aside(
-        &mut self,
-        execution: &Execution,
-        invocation: InvocationId,
-        response: &ModelResponse,
-    ) -> Result<(), StorageError> {
-        self.write(|tx| {
-            owned(tx, execution)?;
-            record_response(tx, invocation, response)
-        })
-    }
-
     pub fn begin_invocation<T>(
         &mut self,
         execution: &Execution,

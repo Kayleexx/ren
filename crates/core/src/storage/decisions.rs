@@ -1,5 +1,5 @@
 use super::{
-    Database, Drafted, Execution, StorageError, Tx,
+    Database, Execution, StorageError, Tx,
     edits::ABOVE,
     execution::{owned, settle_tool},
     recall,
@@ -38,12 +38,6 @@ pub(crate) struct Proof {
     pub changed: usize,
     pub project_mark: u64,
     pub unlimited: bool,
-}
-
-pub(crate) struct Closing {
-    pub request: String,
-    pub files: Vec<Drafted>,
-    pub noted: Vec<String>,
 }
 
 struct Ground {
@@ -199,38 +193,6 @@ impl Database {
             settle_tool(tx, execution, operation, call_id, fine, &said)?;
             Ok(fine)
         })
-    }
-
-    pub(crate) fn closing_question(
-        &self,
-        execution: &Execution,
-    ) -> Result<Option<Closing>, StorageError> {
-        let run = execution.run.to_string();
-        let request: Option<String> = self
-            .connection
-            .query_row(
-                "SELECT input FROM runs WHERE id = ?1 AND parent_run IS NULL",
-                [&run],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let (Some(request), Some(draft)) = (request, self.draft_of(execution.run)?) else {
-            return Ok(None);
-        };
-        let files = self.draft_files(&draft.id)?;
-        let noted = self
-            .connection
-            .prepare_cached(&format!(
-                "{TREE} SELECT d.choice FROM decisions d JOIN t ON t.id = d.run_id
-                 JOIN tool_operations o ON o.id = d.operation_id WHERE o.superseded = 0"
-            ))?
-            .query_map([&run], |row| row.get(0))?
-            .collect::<Result<_, _>>()?;
-        Ok((!files.is_empty()).then_some(Closing {
-            request,
-            files,
-            noted,
-        }))
     }
 }
 
