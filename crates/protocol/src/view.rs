@@ -207,6 +207,10 @@ pub struct DraftView {
     pub output: Option<String>,
     #[serde(default)]
     pub receipt: Box<crate::Receipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ending: Option<Ending>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -226,7 +230,8 @@ pub struct CheckView {
     pub tests_changed: Vec<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Ending {
     Passed,
     NotWorking,
@@ -238,10 +243,10 @@ pub enum Ending {
 impl Ending {
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Passed => "checked",
+            Self::Passed => "tests pass",
             Self::NotWorking => "didn't work",
             Self::NotChecked => "not checked",
-            Self::Stuck => "stuck",
+            Self::Stuck => "not finished",
             Self::NothingChanged => "no files changed",
         }
     }
@@ -280,17 +285,31 @@ impl RunView {
     pub fn verdict(&self) -> Option<String> {
         let said = self.check.as_ref().map(|check| check.said.as_str());
         Some(match self.ending()? {
-            Ending::Passed => format!("Checked: {}", said.unwrap_or_default()),
+            Ending::Passed => format!("Tests pass: {}", said.unwrap_or_default()),
             Ending::NotWorking => format!("Didn't work: {}", said.unwrap_or_default()),
-            Ending::NotChecked if self.cut => "Not checked: the answer was cut short".to_owned(),
             Ending::NotChecked if self.unshown => {
                 "Not checked: not all of what you asked was shown done".to_owned()
             }
             Ending::NotChecked => {
                 format!("Not checked: {}", said.unwrap_or("no test was run on it"))
             }
-            Ending::Stuck | Ending::NothingChanged => return None,
+            Ending::Stuck => format!("Not finished: {}", self.lacking()),
+            Ending::NothingChanged => return None,
         })
+    }
+
+    fn lacking(&self) -> String {
+        if !self.missing.is_empty() {
+            format!("missing {}", self.missing.join("; "))
+        } else if self.cut {
+            "the answer was cut short".to_owned()
+        } else if self.unmet {
+            "some parts are not done".to_owned()
+        } else {
+            self.error
+                .clone()
+                .unwrap_or_else(|| "it stopped before it was done".to_owned())
+        }
     }
 
     pub const fn ending(&self) -> Option<Ending> {
@@ -301,8 +320,8 @@ impl RunView {
         Some(match (self.status, checked) {
             (RunState::Failed, _) => Ending::Stuck,
             (RunState::Completed, Some(CheckResult::Failing)) => Ending::NotWorking,
-            (RunState::Completed, _) if self.unmet => Ending::Stuck,
-            (RunState::Completed, _) if self.unshown || self.cut => Ending::NotChecked,
+            (RunState::Completed, _) if self.unmet || self.cut => Ending::Stuck,
+            (RunState::Completed, _) if self.unshown => Ending::NotChecked,
             (RunState::Completed, Some(CheckResult::Passed)) => Ending::Passed,
             (RunState::Completed, Some(CheckResult::NotChecked)) => Ending::NotChecked,
             (RunState::Completed, None) if self.changed > 0 => Ending::NotChecked,

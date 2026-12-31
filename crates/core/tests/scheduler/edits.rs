@@ -558,6 +558,20 @@ async fn parts_the_agent_never_confirmed_are_named_and_held() -> TestResult {
     );
     assert_eq!(report.run.draft, Some(DraftState::Open));
     assert_eq!(work.text("note.txt")?, NOTE);
+    let draft = match work
+        .client
+        .call(protocol::Request::Draft { run: report.run.id })
+        .await?
+    {
+        protocol::Response::Draft(view) => serde_json::to_value(view)?,
+        other => return Err(format!("{other:?}").into()),
+    };
+    assert_eq!(draft["ending"], "stuck", "{draft}");
+    assert_eq!(
+        draft["verdict"],
+        "Not finished: missing Rename the colour to indigo.; Keep the other line as it is.",
+        "{draft}"
+    );
     Ok(())
 }
 

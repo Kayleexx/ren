@@ -597,12 +597,14 @@ impl App {
             RunState::Completed if run.ending() == Some(protocol::Ending::NotWorking) => {
                 "did not get it working:"
             }
-            RunState::Completed if run.unmet => "got stuck before all was done on",
+            RunState::Completed if run.ending() == Some(protocol::Ending::Stuck) => {
+                "did not finish"
+            }
             RunState::Completed if run.ending() == Some(protocol::Ending::NotChecked) => {
                 "has a result, not checked, for"
             }
             RunState::Completed if run.ending() == Some(protocol::Ending::Passed) => {
-                "has a checked result for"
+                "has a result, tests pass, for"
             }
             RunState::Completed => "answered",
             RunState::Cancelled => "was stopped on",

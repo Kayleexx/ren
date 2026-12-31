@@ -524,11 +524,13 @@ fn a_change_no_check_stands_behind_is_not_called_ready_or_broken() -> TestResult
             })),
             output: None,
             receipt: Default::default(),
+            ending: Some(protocol::Ending::Stuck),
+            verdict: Some("Not finished: it stopped before it was done".into()),
         }),
     ));
     let shown = screen(&app, 100, 30)?;
     assert!(
-        shown.contains("Not checked") && !shown.contains("Not working yet"),
+        shown.contains("Not finished") && !shown.contains("Not working yet"),
         "{shown}"
     );
     Ok(())
@@ -644,6 +646,8 @@ fn a_continued_task_says_why_it_waits_when_writes_skip_review() -> TestResult {
         check: None,
         output: None,
         receipt: Default::default(),
+        ending: None,
+        verdict: None,
     };
     app.review(run.id);
     app.update(Msg::Drafted(run.id, Ok(view.clone())));

@@ -7,8 +7,8 @@ use super::{
 };
 use crate::{control, output::visible};
 use protocol::{
-    AgentName, CheckResult, DraftFile, DraftState, DraftView, FileChange, LOOK_AGAIN, RunId,
-    RunView, UndoView,
+    AgentName, CheckResult, DraftFile, DraftState, DraftView, Ending, FileChange, LOOK_AGAIN,
+    RunId, RunView, UndoView,
 };
 use ratatui::{
     crossterm::event::KeyCode,
@@ -58,12 +58,6 @@ fn warned(view: &DraftView) -> bool {
     view.check
         .as_ref()
         .is_some_and(|check| check.result != CheckResult::Passed)
-}
-
-fn unchecked(view: &DraftView) -> bool {
-    view.check
-        .as_ref()
-        .is_some_and(|check| check.result == CheckResult::NotChecked)
 }
 
 fn conflicted(view: &DraftView) -> bool {
@@ -300,18 +294,16 @@ fn size(theme: &Theme, file: &DraftFile) -> String {
     }
 }
 
-fn standing(view: &DraftView) -> &'static str {
+fn standing(view: &DraftView) -> String {
     match view.state {
         DraftState::Applied => "Applied",
         DraftState::Undone => "Undone",
         DraftState::Discarded => "Discarded",
         DraftState::Open if conflicted(view) => "You changed the same lines",
         DraftState::Open if view.partial => "Stopped part way",
-        DraftState::Open if unchecked(view) => "Not checked",
-        DraftState::Open if warned(view) => "Didn't work",
-        DraftState::Open if view.check.is_none() => "Not checked",
-        DraftState::Open => "Checked",
+        DraftState::Open => return view.verdict.clone().unwrap_or_default(),
     }
+    .to_owned()
 }
 
 fn filled(text: &str, width: usize, style: Style) -> impl Iterator<Item = Line<'static>> {
@@ -337,10 +329,19 @@ fn summary(
             theme.accent,
         ));
     }
-    let ready = standing(view) == "Ready to apply";
-    let style = if ready { theme.accent } else { theme.attention };
-    lines.push(Line::styled(standing(view), style));
-    if let Some(check) = view.check.as_ref().filter(|_| warned(view)) {
+    let head = standing(view);
+    let passed = view.ending == Some(Ending::Passed);
+    let style = if passed {
+        theme.accent
+    } else {
+        theme.attention
+    };
+    lines.extend(filled(&head, width, style));
+    if let Some(check) = view
+        .check
+        .as_ref()
+        .filter(|check| warned(view) && !head.contains(&check.said))
+    {
         let said = format!("{} {}", theme.glyphs.alert, check.said);
         lines.extend(filled(&said, width, theme.attention));
     }
@@ -371,10 +372,14 @@ fn summary(
     let mut below = Vec::new();
     let proofs = &view.receipt.proofs;
     let check = match &view.check {
-        Some(check) if !warned(view) && !proofs.iter().any(|p| p.command == check.command) => {
+        Some(check)
+            if !warned(view)
+                && !head.contains(&check.said)
+                && !proofs.iter().any(|p| p.command == check.command) =>
+        {
             check.said.clone()
         }
-        None => "no test was run on it".to_owned(),
+        None if !head.contains("no test was run") => "no test was run on it".to_owned(),
         _ => String::new(),
     };
     if !check.is_empty() {

@@ -44,6 +44,8 @@ fn view() -> DraftView {
             tests_changed: Vec::new(),
         })),
         output: None,
+        ending: Some(protocol::Ending::Passed),
+        verdict: Some("Tests pass: `python3 -m unittest` passed".into()),
         receipt: Box::new(Receipt {
             items: vec![
                 item(
@@ -169,6 +171,8 @@ fn nothing_flagged_does_not_read_as_correct() -> TestResult {
     clean.receipt.noted = false;
     clean.receipt.unread = vec!["build.sh".into(), "data.c".into()];
     clean.check = None;
+    clean.ending = Some(protocol::Ending::NotChecked);
+    clean.verdict = Some("Not checked: no test was run on it".into());
     let app = reviewing(clean.clone())?;
     let shown = screen(&app, 100, 40)?;
     for wanted in [

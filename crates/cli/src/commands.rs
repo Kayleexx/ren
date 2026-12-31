@@ -684,10 +684,8 @@ pub(crate) async fn follow(
                             }
                         }
                         u8::from(
-                            run.cut
-                                || run.unmet
-                                || run.unshown
-                                || ending == Some(Ending::NotWorking),
+                            run.unshown
+                                || matches!(ending, Some(Ending::Stuck | Ending::NotWorking)),
                         )
                     }
                     RunState::Cancelled => {

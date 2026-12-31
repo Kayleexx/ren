@@ -96,11 +96,12 @@ impl Runtime {
             .call(move |db| Ok((db.inspect_run(run)?, db.helper_unfinished(run)?)))
             .await
             .map_err(storage_error)?;
-        let (mut check, mut output) = (report.run.check, report.test_output);
-        let stopped = report.run.status != RunState::Completed;
-        let unmet = (report.run.unmet || halted) && check.is_none();
+        let mut run_view = report.run;
+        let (mut check, mut output) = (run_view.check.take(), report.test_output);
+        let stopped = run_view.status != RunState::Completed;
+        let unmet = (run_view.unmet || halted) && check.is_none();
         if draft.state == DraftState::Open && (stopped || unmet) {
-            let what = if stopped || report.run.unmet {
+            let what = if stopped || run_view.unmet {
                 "the task"
             } else {
                 "a helper"
@@ -115,6 +116,10 @@ impl Runtime {
             }));
             output = None;
         }
+        if stopped {
+            run_view.status = RunState::Failed;
+        }
+        run_view.unmet |= halted;
         let merged = plan.files.iter().any(|file| file.merged);
         let mut rerun = None;
         if let Some(command) = check.as_ref().map(|check| check.command.clone())
@@ -179,11 +184,14 @@ impl Runtime {
             };
             lock(&self.inner.seen).insert(draft.id.clone(), seen);
         }
+        run_view.check.clone_from(&check);
         Ok(DraftView {
+            ending: run_view.ending(),
+            verdict: run_view.verdict(),
             state: draft.state,
             partial,
             continued,
-            task: report.run.input,
+            task: run_view.input,
             files: plan.files,
             check,
             output,

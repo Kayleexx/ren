@@ -456,7 +456,8 @@ fn an_answer_cut_short_says_so_and_how_to_go_on() -> TestResult {
     ended(&mut app, run, &[]);
     let shown = screen(&app, 100, 30)?;
     assert!(
-        shown.contains("Cut short by the budget") && shown.contains("Say continue to go on"),
+        shown.contains("Not finished: cut short by the budget")
+            && shown.contains("Say continue to go on"),
         "{shown}"
     );
     assert!(!shown.contains("No files changed"), "{shown}");
@@ -504,7 +505,10 @@ fn parts_left_out_can_be_tried_again_in_one_step() -> TestResult {
     run.missing = vec!["editing app.py".to_owned()];
     ended(&mut app, run.clone(), &[]);
     let shown = screen(&app, 100, 30)?;
-    assert!(shown.contains("not done: editing app.py"), "{shown}");
+    assert!(
+        shown.contains("Not finished: missing editing app.py"),
+        "{shown}"
+    );
     assert!(shown.contains("Try those again"), "{shown}");
     press(&mut app, KeyCode::Right);
     let effects = press(&mut app, KeyCode::Enter);

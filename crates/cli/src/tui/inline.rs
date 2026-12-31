@@ -797,14 +797,6 @@ fn refused_edit(app: &App, run: RunId, why: &str) -> bool {
     })
 }
 
-fn left_to_do(run: &protocol::RunView) -> String {
-    if run.missing.is_empty() {
-        return "some parts are not done".to_owned();
-    }
-    let parts: String = visible(&run.missing.join("; ")).chars().take(200).collect();
-    format!("not done: {parts}")
-}
-
 fn edited_tests(run: &RunView) -> String {
     let Some(paths) = run.check.as_ref().map(|check| &check.tests_changed) else {
         return String::new();
@@ -877,7 +869,7 @@ fn outcome(app: &App, theme: &Theme, run: &RunView) -> Option<(String, Style)> {
                 .as_ref()
                 .map_or(String::new(), |check| format!(". {}", visible(&check.said)));
             let said = format!(
-                "{} Cut short by the budget, so this may be partial. Say continue to go \
+                "{} Not finished: cut short by the budget. Say continue to go \
                  on{test}{changed}{undone}",
                 g.offline
             );
@@ -890,49 +882,22 @@ fn outcome(app: &App, theme: &Theme, run: &RunView) -> Option<(String, Style)> {
                 }
                 _ => String::new(),
             };
-            let said = run.check.as_ref().map(|check| visible(&check.said));
-            let test = said
-                .as_ref()
-                .map_or(String::new(), |said| format!(". {said}"));
-            let why = said
-                .clone()
-                .unwrap_or_else(|| "no test was run on it".to_owned());
             let edited = edited_tests(run);
-            match run.ending() {
-                Some(Ending::Passed) => (
-                    format!("{} Checked{took}: {why}{edited}{changed}{undone}", g.done),
-                    theme.accent,
-                ),
-                Some(Ending::NotWorking) => (
-                    format!(
-                        "{} Didn't work{took}: {why}{edited}{changed}{undone}",
-                        g.alert
-                    ),
-                    theme.attention,
-                ),
-                Some(Ending::Stuck) => (
-                    format!(
-                        "{} Stuck: {}{test}{edited}{changed}{undone}",
-                        g.alert,
-                        left_to_do(run)
-                    ),
-                    theme.attention,
-                ),
-                _ if run.unshown => (
-                    format!(
-                        "{} Not checked{took}: not all of what you asked was shown done{edited}\
-                         {changed}{undone}",
-                        g.offline
-                    ),
-                    theme.attention,
-                ),
-                Some(Ending::NotChecked) => (
-                    format!(
-                        "{} Not checked{took}: {why}{edited}{changed}{undone}",
-                        g.offline
-                    ),
-                    theme.attention,
-                ),
+            let verdict = run.verdict().map(|said| {
+                visible(&said.replacen(':', &format!("{took}:"), 1))
+                    .chars()
+                    .take(400)
+                    .collect::<String>()
+            });
+            match run.ending().zip(verdict) {
+                Some((ending, said)) if ending != Ending::NothingChanged => {
+                    let (mark, style) = match ending {
+                        Ending::Passed => (g.done, theme.accent),
+                        Ending::NotWorking | Ending::Stuck => (g.alert, theme.attention),
+                        Ending::NotChecked | Ending::NothingChanged => (g.offline, theme.attention),
+                    };
+                    (format!("{mark} {said}{edited}{changed}{undone}"), style)
+                }
                 _ if run.changed + run.undone == 0 && refused_edit(app, run.id, DENIED) => (
                     format!("{} Nothing changed: you said no", g.offline),
                     theme.attention,

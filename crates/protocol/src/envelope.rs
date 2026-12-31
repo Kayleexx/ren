@@ -3,7 +3,7 @@
 use crate::{ErrorBody, Request, RequestId, Response};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-pub const PROTOCOL_VERSION: u32 = 34;
+pub const PROTOCOL_VERSION: u32 = 35;
 /// Largest accepted frame, including the terminating newline.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
 const PART_BYTES: usize = 384 * 1024;

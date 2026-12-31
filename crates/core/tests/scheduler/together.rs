@@ -508,7 +508,7 @@ async fn an_agent_near_the_budget_is_told_to_answer_with_no_tools() -> TestResul
         Some("answered from the reserve"),
         "{report:?}"
     );
-    assert_eq!(report.run.ending(), Some(Ending::NotChecked), "{report:?}");
+    assert_eq!(report.run.ending(), Some(Ending::Stuck), "{report:?}");
 
     let next = client.submit("main", "continue").await?;
     let report = client.finished(next).await?;

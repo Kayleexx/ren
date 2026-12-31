@@ -100,11 +100,11 @@ Ren never edits files outside the project, inside `.git`, or that it recognises 
 
 ### How changes are checked
 
-Every result reads **Checked**, **Not checked** with the reason, or **Didn't work**.
+Every result reads **Tests pass**, **Not checked** with the reason, **Not finished** with what is missing, or **Didn't work** with what failed. Chat, review, lists and the command line all say the same one.
 
 You set nothing up. Ren runs your project's own tests in the locked box (from a `Makefile`, `package.json`, `Cargo.toml`, `go.mod` or Python test files). A change that can be started as a program is also started, to see that it does not crash. To use a different command, choose **test check** in `/settings`; to require more, type `lint: ruff check .` there (up to four more).
 
-**Checked** means:
+**Tests pass** means:
 
 - the tests pass with the change;
 - for a fix or feature, a new or changed test fails without it;
@@ -196,7 +196,7 @@ A new version may upgrade the database, and older versions then refuse to open i
 
 **What a result means**
 
-- **Checked** means the tests noticed the change, not that the change is right. Tests only see what they test, and code written to fake a result can fool them. Read the change.
+- **Tests pass** means the tests noticed the change, not that the change is right. Tests only see what they test, and code written to fake a result can fool them. Read the change.
 - ✓ means the agent answered, not that the answer is correct. Ren does not check facts.
 - Removed behaviour is found by reading the code (Python, JavaScript, TypeScript, Rust and Go best). Behaviour changed without removing anything is only caught by a test.
 - When failures are compared before and after, a renamed test counts as a new one.

@@ -592,7 +592,7 @@ fn a_goal_not_all_done_is_named_and_what_ran_is_said() -> TestResult {
         press(&mut app, KeyCode::Enter);
         app.update(Msg::Opened(Ok(report(goal.clone()))));
         let shown = screen(&app, 100, 30)?;
-        assert_eq!(shown.contains("stuck"), unmet, "{shown}");
+        assert_eq!(shown.contains("not finished"), unmet, "{shown}");
     }
     app.overlay = None;
     app.runs = vec![task(0, "main", RunState::Completed)?];
