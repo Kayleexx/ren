@@ -159,10 +159,25 @@ impl App {
             Some(name) if name == UNDO => self.ask_undo(run),
             Some(name) if name == REVIEW => self.review(run),
             Some(name) if name == MORE => self.open(run, false),
-            Some(name) if name == AGAIN => vec![Effect::Send(Request::Continue { run })],
+            Some(name) if name == AGAIN => self.try_missing(run),
             Some(_) => self.keep_or_redo(run),
             None => Vec::new(),
         }
+    }
+
+    fn try_missing(&mut self, run: RunId) -> Vec<Effect> {
+        let Some(known) = self.runs.iter().find(|r| r.id == run) else {
+            return Vec::new();
+        };
+        let agent = known.agent.clone();
+        let asked = match &known.missing[..] {
+            [one] => one.clone(),
+            many => {
+                let listed: Vec<String> = many.iter().map(|part| format!("- {part}")).collect();
+                listed.join("\n")
+            }
+        };
+        self.send(agent, None, &asked)
     }
 
     fn keep_or_redo(&mut self, run: RunId) -> Vec<Effect> {

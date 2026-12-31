@@ -506,7 +506,7 @@ fn parts_left_out_can_be_tried_again_in_one_step() -> TestResult {
     let mut app = app()?;
     let mut run = task(1, "main", RunState::Completed)?;
     run.unmet = true;
-    run.missing = vec!["editing app.py".to_owned()];
+    run.missing = vec!["editing app.py".to_owned(), "a test for it".to_owned()];
     ended(&mut app, run.clone(), &[]);
     let shown = screen(&app, 100, 30)?;
     assert!(
@@ -516,11 +516,13 @@ fn parts_left_out_can_be_tried_again_in_one_step() -> TestResult {
     assert!(shown.contains("Try those again"), "{shown}");
     press(&mut app, KeyCode::Right);
     let effects = press(&mut app, KeyCode::Enter);
-    let again = protocol::Request::Continue { run: run.id };
+    let asked = "- editing app.py\n- a test for it";
     assert!(
-        effects
-            .iter()
-            .any(|e| matches!(e, Effect::Send(sent) if *sent == again)),
+        effects.iter().any(|e| matches!(
+            e,
+            Effect::Submit { request: protocol::Request::Submit { text, .. }, .. }
+                if text.as_str() == asked
+        )),
         "{effects:?}"
     );
     Ok(())
