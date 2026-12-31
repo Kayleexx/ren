@@ -97,6 +97,7 @@ impl ModelProvider for ChatGptModel {
 
 #[derive(Default)]
 struct Stream {
+    refusal: String,
     content: String,
     calls: Vec<ToolCall>,
     reasoning: Vec<Value>,
@@ -129,7 +130,11 @@ impl Stream {
         })?;
         let response = &event["response"];
         match event["type"].as_str().unwrap_or_default() {
-            "response.output_text.delta" | "response.refusal.delta" => {
+            "response.refusal.delta" => {
+                self.refusal
+                    .push_str(event["delta"].as_str().unwrap_or_default());
+            }
+            "response.output_text.delta" => {
                 let text = event["delta"].as_str().unwrap_or_default();
                 self.content.push_str(text);
                 draft(text);
@@ -200,6 +205,9 @@ impl Stream {
         let finish_reason = self.end.ok_or_else(|| {
             ModelError::Interrupted("the response stream was interrupted".to_owned())
         })?;
+        if !self.refusal.is_empty() {
+            return Err(super::openai::declined(&self.refusal));
+        }
         if let Some(first) = self.calls.first_mut()
             && !self.reasoning.is_empty()
         {

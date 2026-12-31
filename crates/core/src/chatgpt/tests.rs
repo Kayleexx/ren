@@ -426,6 +426,19 @@ async fn a_plan_reply_keeps_its_tools_and_a_limit_stops_without_another_try() ->
         model.generate(&asked, &|_| {}).await,
         Err(ModelError::Interrupted(_))
     ));
+    fake.reply(
+        "/responses",
+        200,
+        events(&[
+            json!({ "type": "response.refusal.delta", "delta": "Not that." }),
+            json!({ "type": "response.completed", "response": {} }),
+        ]),
+    );
+    let declined = model.generate(&asked, &|_| {}).await;
+    assert!(
+        matches!(&declined, Err(ModelError::Terminal(said)) if said.ends_with("Not that.")),
+        "{declined:?}"
+    );
     fake.reply("/responses", 401, json!({ "error": { "message": "old" } }));
     let refused = model.generate(&asked, &|_| {}).await.err().ok_or("ok")?;
     assert!(refused.retryable());

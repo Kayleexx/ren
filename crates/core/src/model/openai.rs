@@ -227,7 +227,7 @@ struct Choice {
 #[derive(Default, Deserialize)]
 struct Delta {
     content: Option<String>,
-    refusal: Option<String>,
+    refusal: Option<Value>,
     tool_calls: Option<Vec<CallDelta>>,
 }
 
@@ -259,6 +259,7 @@ struct PartialCall {
 struct Stream {
     content: String,
     calls: BTreeMap<usize, PartialCall>,
+    refusal: String,
     finish: Option<String>,
     usage: Option<Usage>,
     model: Option<String>,
@@ -342,8 +343,10 @@ impl Stream {
         }
         // Reasoning fields are deliberately ignored: private reasoning is never shown or stored.
         for choice in chunk.choices.into_iter().take(1) {
-            let said = [choice.delta.content, choice.delta.refusal];
-            for text in said.into_iter().flatten().filter(|text| !text.is_empty()) {
+            if let Some(text) = choice.delta.refusal.as_ref().and_then(Value::as_str) {
+                self.refusal.push_str(text);
+            }
+            if let Some(text) = choice.delta.content.filter(|text| !text.is_empty()) {
                 self.text(&text, draft);
             }
             for (position, delta) in choice.delta.tool_calls.into_iter().flatten().enumerate() {
@@ -397,6 +400,9 @@ impl Stream {
             Some(_) if self.calls.is_empty() => FinishReason::Stop,
             Some(_) => FinishReason::ToolCalls,
         };
+        if !self.refusal.is_empty() {
+            return Err(declined(&self.refusal));
+        }
         let tool_calls = self
             .calls
             .into_iter()
@@ -423,6 +429,11 @@ impl Stream {
     }
 }
 
+pub(super) fn declined(said: &str) -> ModelError {
+    let said: String = said.chars().take(ERROR_CHARS).collect();
+    ModelError::Terminal(format!("the model declined this request: {said}"))
+}
+
 fn parse_complete(body: &[u8], separate_reasoning: bool) -> Result<ModelResponse, ModelError> {
     let chunk: Chunk = serde_json::from_slice(body).map_err(|_| {
         ModelError::Interrupted("the model server sent an unreadable response".to_owned())
@@ -432,6 +443,7 @@ fn parse_complete(body: &[u8], separate_reasoning: bool) -> Result<ModelResponse
         ..Stream::default()
     };
     stream.chunk(chunk, &|_| {})?;
+    stream.finish.get_or_insert_with(|| "stop".to_owned());
     stream.finish()
 }
 
@@ -647,17 +659,33 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_is_the_answer_not_an_empty_reply() -> Result<(), ModelError> {
-        let response = feed(&[
+    fn a_refusal_fails_the_task_and_says_what_the_model_said() {
+        let streamed = feed(&[
             r#"data: {"choices":[{"delta":{"content":null,"refusal":"I will not "}}]}"#,
             r#"data: {"choices":[{"delta":{"refusal":"do that."},"finish_reason":"stop"}]}"#,
-        ])?;
-        assert_eq!(response.content, "I will not do that.");
+        ]);
         let whole = parse_complete(
-            br#"{"choices":[{"message":{"content":null,"refusal":"No."},"finish_reason":"stop"}]}"#,
+            br#"{"choices":[{"message":{"content":null,"refusal":"I will not do that."},"finish_reason":"stop"}]}"#,
+            false,
+        );
+        for reply in [streamed, whole] {
+            assert!(
+                matches!(&reply, Err(ModelError::Terminal(said)) if said.ends_with("I will not do that.")),
+                "{reply:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_whole_reply_without_a_finish_reason_or_with_an_odd_refusal_is_read()
+    -> Result<(), ModelError> {
+        let empty = parse_complete(br#"{"choices":[]}"#, false)?;
+        assert_eq!(empty.content, "");
+        let odd = parse_complete(
+            br#"{"choices":[{"message":{"content":"fine","refusal":false},"finish_reason":null}]}"#,
             false,
         )?;
-        assert_eq!(whole.content, "No.");
+        assert_eq!(odd.content, "fine");
         Ok(())
     }
 }
