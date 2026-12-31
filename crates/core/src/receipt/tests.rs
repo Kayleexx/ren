@@ -852,10 +852,10 @@ fn a_comment_or_a_look_alike_name_is_not_called_a_skip() {
             "{path}: {said:?}"
         );
     }
-    let off = format!("    t.Skip()\n{was}");
-    let said = serious(&[("a_test.go", was, &off)], &[]);
-    assert!(
-        said.iter().any(|item| item.contains("can skip")),
-        "{said:?}"
-    );
+    for call in ["t.Skip()", "tt.Skip()", "rt.Skip()", "db_test.skip()"] {
+        let off = format!("    {call}\n{was}");
+        let said = serious(&[("a_test.go", was, &off)], &[]);
+        let skipped = said.iter().any(|item| item.contains("can skip"));
+        assert!(skipped, "{call}: {said:?}");
+    }
 }

@@ -109,14 +109,18 @@ fn named(line: &str, mark: &str) -> bool {
         .any(|(at, _)| !line[..at].ends_with(part))
 }
 
-fn skips(source: &str) -> usize {
+fn skips(source: &str, whole: bool) -> usize {
     source
         .lines()
         .filter(|line| {
             let tested = ["def test", "class Test"];
             let off = *line == "__test__ = False" && tested.iter().any(|one| source.contains(one));
             let line = line.trim_start();
-            off || !comment(line) && SKIPS.iter().any(|mark| named(line, mark))
+            let marked = |mark: &&str| match whole {
+                true => named(line, mark),
+                false => line.contains(mark),
+            };
+            off || !comment(line) && SKIPS.iter().any(marked)
                 || line.starts_with("xit(")
                 || line.starts_with("xdescribe(")
         })
@@ -603,7 +607,8 @@ pub(super) fn weakened(files: &[Before<'_>]) -> Vec<ReceiptItem> {
         if file.before.is_some() && file.after.is_none() && old.is_empty() && test_file(file.path) {
             items.push(serious("deleted a test file".to_owned(), file.path));
         }
-        if skips(after) > skips(before) {
+        let whole = !test_file(file.path);
+        if skips(after, whole) > skips(before, whole) {
             items.push(serious(
                 "added a line that can skip tests".to_owned(),
                 file.path,
