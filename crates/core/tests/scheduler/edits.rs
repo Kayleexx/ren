@@ -671,6 +671,55 @@ async fn continuing_again_picks_the_task_it_picked_the_first_time() -> TestResul
 }
 
 #[tokio::test]
+async fn a_request_with_its_own_words_is_not_taken_for_a_bare_continue() -> TestResult {
+    let work = Work::new(json!([
+        { "seen": "The original request: Continue where the README stops",
+          "reply": { "terminal_error": "told readme" } },
+        { "seen": "The original request: Delete", "reply": { "terminal_error": "told delete" } },
+        { "reply": { "terminal_error": "no note" } }
+    ]))
+    .await?;
+    work.done("Delete the old logs.").await?;
+    let own = work
+        .done("Continue where the README stops and write the install section.")
+        .await?;
+    assert_eq!(own.run.error.as_deref(), Some("no note"));
+    let typed = work.done("continue").await?;
+    assert_eq!(typed.run.error.as_deref(), Some("told readme"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_continue_made_before_the_record_existed_is_never_guessed_across_chats() -> TestResult {
+    let work = Work::new(json!([
+        { "seen": "The original request: Bravo", "reply": { "terminal_error": "told bravo" } },
+        { "seen": "The original request: Alpha", "reply": { "terminal_error": "told alpha" } },
+        { "seen": "not shown here", "reply": { "terminal_error": "told nothing" } },
+        { "reply": { "terminal_error": "no note" } }
+    ]))
+    .await?;
+    let (client, workspace) = (&work.client, work.client.workspace);
+    let fresh = || Request::NewSession {
+        workspace,
+        agent: AgentName::main(),
+    };
+    work.done("Alpha rename.").await?;
+    client.call(fresh()).await?;
+    work.done("Bravo delete.").await?;
+    client.call(fresh()).await?;
+    let typed = work.done("continue").await?;
+    let database = rusqlite::Connection::open(work.fixture.data().join("ren.db"))?;
+    database.execute("UPDATE runs SET resumed = NULL", [])?;
+    let pressed = Request::Continue { run: typed.run.id };
+    let pressed = match client.call(pressed).await? {
+        Response::Accepted(run) => client.finished(run).await?,
+        other => return Err(format!("{other:?}").into()),
+    };
+    assert_eq!(pressed.run.error.as_deref(), Some("told nothing"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn parts_the_agent_confirmed_leave_nothing_missing() -> TestResult {
     let both = json!({ "updates": [
         { "id": "p1", "text": "renamed", "state": "done", "evidence": ["e1"] },

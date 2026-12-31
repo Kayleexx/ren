@@ -6,25 +6,23 @@ use super::{
 };
 use crate::tool::Tool;
 use protocol::{Permission, RunId, state::RunState};
-use rusqlite::OptionalExtension;
+use rusqlite::{OptionalExtension, params};
 
 const MAX_CHAIN: usize = 8;
 const MAX_CHANGED: usize = 20;
 const STEP_TOKENS: usize = 400;
 const MAX_REQUEST_CHARS: usize = 4000;
-const COMMANDS: [&str; 6] = [
+const CHATS: u32 = 2;
+const COMMANDS: [&str; 9] = [
     "continue",
     "/continue",
     "resume",
     "keep going",
     "carry on",
     "go on",
-];
-const OPENINGS: [&str; 4] = [
-    "/continue ",
     "continue the task",
-    "continue the previous",
-    "continue where",
+    "continue the previous task",
+    "continue where you left off",
 ];
 
 #[derive(Debug)]
@@ -46,7 +44,7 @@ fn asks_to_continue(input: &str) -> bool {
     let bare = text.trim_end_matches(['.', '!']).trim_end();
     let bare = bare.strip_suffix(" please").unwrap_or(bare);
     let bare = bare.strip_prefix("please ").unwrap_or(bare);
-    COMMANDS.contains(&bare) || OPENINGS.iter().any(|opening| bare.starts_with(opening))
+    COMMANDS.contains(&bare)
 }
 
 struct Stopped {
@@ -56,7 +54,7 @@ struct Stopped {
     error: Option<String>,
 }
 
-fn before(tx: &Tx<'_>, run: &str, agent: &str) -> Result<Option<String>, StorageError> {
+fn before(tx: &Tx<'_>, run: &str, agent: &str, chats: u32) -> Result<Option<String>, StorageError> {
     let (known, current): (Option<String>, String) = tx.query_row(
         "SELECT coalesce(resumed, continues), session_id FROM runs WHERE id = ?1",
         [run],
@@ -67,10 +65,10 @@ fn before(tx: &Tx<'_>, run: &str, agent: &str) -> Result<Option<String>, Storage
     }
     let mut statement = tx.prepare_cached(
         "SELECT id FROM sessions WHERE agent_id = ?1 AND delegated = 0
-         ORDER BY id = ?2 DESC, opened DESC, rowid DESC LIMIT 2",
+         ORDER BY id = ?2 DESC, opened DESC, rowid DESC LIMIT ?3",
     )?;
     let sessions = statement
-        .query_map([agent, &current], |row| row.get(0))?
+        .query_map(params![agent, current, chats], |row| row.get(0))?
         .collect::<Result<Vec<String>, _>>()?;
     for session in sessions {
         let found = tx
@@ -92,7 +90,7 @@ fn before(tx: &Tx<'_>, run: &str, agent: &str) -> Result<Option<String>, Storage
 
 fn chain(tx: &Tx<'_>, execution: &Execution, agent: &str) -> Result<Vec<Stopped>, StorageError> {
     let mut found = Vec::new();
-    let mut next = before(tx, &execution.run.to_string(), agent)?;
+    let mut next = before(tx, &execution.run.to_string(), agent, CHATS)?;
     while let Some(id) = next.take() {
         if found.len() >= MAX_CHAIN {
             break;
@@ -127,7 +125,7 @@ fn chain(tx: &Tx<'_>, execution: &Execution, agent: &str) -> Result<Vec<Stopped>
             break;
         }
         if asks_to_continue(&input) {
-            next = before(tx, &id, agent)?;
+            next = before(tx, &id, agent, 1)?;
         }
         found.push(Stopped {
             run: stopped,
@@ -237,7 +235,7 @@ pub(super) fn unfinished(
         |row| row.get(0),
     )?;
     let run = execution.run.to_string();
-    let picked = before(tx, &run, &agent)?.unwrap_or_default();
+    let picked = before(tx, &run, &agent, CHATS)?.unwrap_or_default();
     tx.execute(
         "UPDATE runs SET resumed = ?2 WHERE id = ?1",
         [&run, &picked],
@@ -256,7 +254,7 @@ pub(super) fn unfinished(
     };
     let mut request: String = origin.input.chars().take(MAX_REQUEST_CHARS).collect();
     if asks_to_continue(&origin.input) {
-        request = format!("not shown here; the user only said \"{request}\"");
+        request = format!("not shown here. The oldest message this note reaches is \"{request}\"");
     }
     let mut header = format!(
         "The user asks you to continue your unfinished task.\n\
