@@ -3,7 +3,7 @@ use protocol::RunId;
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 use tokio::{
@@ -51,6 +51,7 @@ pub(crate) struct ServerGate {
     refusal: watch::Sender<Option<Refusal>>,
     turn: tokio::sync::Mutex<()>,
     set_aside: Mutex<HashMap<RunId, Instant>>,
+    slow: Mutex<Option<String>>,
 }
 
 type Turn<'a> = MutexGuard<'a, ()>;
@@ -59,6 +60,22 @@ type Turn<'a> = MutexGuard<'a, ()>;
 pub(crate) struct Pass<'a> {
     _slot: SemaphorePermit<'a>,
     _turn: Option<Turn<'a>>,
+}
+
+const SLOW: u64 = 8;
+const MEASURED: u64 = 100;
+
+fn pace(tokens: u64, took: std::time::Duration) -> Option<Option<String>> {
+    if tokens < MEASURED || took.is_zero() {
+        return None;
+    }
+    let rate = tokens * 1000 / u64::try_from(took.as_millis()).unwrap_or(u64::MAX).max(1);
+    Some((rate < SLOW).then(|| {
+        format!(
+            "this model writes {rate} tokens a second, so long jobs will be slow; load it fully \
+             on the GPU (LM Studio: `lms load <model> --gpu max`)"
+        )
+    }))
 }
 
 #[derive(Debug, Default)]
@@ -112,6 +129,7 @@ impl ServerGate {
             refusal: watch::Sender::new(None),
             turn: tokio::sync::Mutex::new(()),
             set_aside: Mutex::default(),
+            slow: Mutex::default(),
         }
     }
 
@@ -230,6 +248,19 @@ impl ServerGate {
         });
     }
 
+    pub(crate) fn paced(&self, tokens: u64, took: std::time::Duration) {
+        if let Some(note) = pace(tokens, took) {
+            *self.slow.lock().unwrap_or_else(PoisonError::into_inner) = note;
+        }
+    }
+
+    pub(crate) fn slow_note(&self) -> Option<String> {
+        self.slow
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     pub(crate) fn open(&self) {
         self.refusal
             .send_if_modified(|refusal| refusal.take().is_some());
@@ -256,3 +287,26 @@ pub(crate) fn pause(count: u32, retry_after: Option<Duration>) -> Duration {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod pace_tests {
+    use super::pace;
+    use std::time::Duration;
+
+    #[test]
+    fn a_slow_local_model_is_said_in_one_line_with_the_fix() {
+        let note = pace(120, Duration::from_secs(30))
+            .flatten()
+            .unwrap_or_default();
+        assert!(
+            note.starts_with("this model writes 4 tokens a second"),
+            "{note}"
+        );
+        assert!(
+            note.contains("on the GPU") && !note.contains('\n'),
+            "{note}"
+        );
+        assert_eq!(pace(900, Duration::from_secs(30)), Some(None));
+        assert_eq!(pace(10, Duration::from_secs(30)), None);
+    }
+}

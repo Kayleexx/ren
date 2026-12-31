@@ -161,7 +161,7 @@ impl Harness<'_> {
                     true => self.governor.local_inference().await,
                     false => None,
                 };
-                self.waiting(execution.run, None);
+                self.waiting(execution.run, self.gate.slow_note().as_deref());
                 let shape = Shape {
                     tight,
                     appends: self.provider.appends(),
@@ -191,9 +191,11 @@ impl Harness<'_> {
                     ask_for_less(&mut request, self.provider.appends());
                 }
                 let heard = Mutex::new(Instant::now());
+                let first = std::sync::OnceLock::new();
                 let draft = |text: &str| {
                     *heard.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
                     if !text.is_empty() {
+                        first.get_or_init(Instant::now);
                         self.gate.open();
                         let text = text.to_owned();
                         self.hub.publish(execution.run, Update::Draft { text });
@@ -211,6 +213,10 @@ impl Harness<'_> {
                         response.tool_calls.truncate(MAX_CALLS_ACCEPTED);
                         let (context, _) = execution.config.model.token_limits();
                         response.usage = plausible(response.usage, context);
+                        if let Some(first) = first.get().filter(|_| self.local_model) {
+                            self.gate
+                                .paced(response.usage.output_tokens, first.elapsed());
+                        }
                         directly |= said_nothing(&response);
                         validate(response, &request)
                     }
