@@ -47,7 +47,10 @@ pub(super) fn pattern(query: &str, fold: bool) -> Option<Regex> {
         _ => None,
     };
     let mut either = format!("{}|(?:{})", regex::escape(query), respelled(query, by_line));
-    let empty = |branch: &str| branch.trim_matches(['^', '$', ' ']).is_empty();
+    let empty = |branch: &str| {
+        let alone = RegexBuilder::new(branch).unicode(false).build();
+        alone.is_ok_and(|regex| regex.is_match(b""))
+    };
     if query.contains("\\|") && !query.split("\\|").any(empty) {
         let grep = respelled(query, |c| (c == '|').then_some("|").or_else(|| by_line(c)));
         either = format!("{either}|(?:{grep})");

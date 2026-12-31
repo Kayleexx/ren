@@ -526,6 +526,13 @@ fn a_search_reads_patterns_and_still_finds_the_plain_text() -> TestResult {
     ] {
         assert_eq!(lines(pipes)?, Vec::<String>::new(), "{pipes}");
     }
+    for (pipes, found) in [
+        ("^\\s*\\| Nothing", vec![]),
+        ("\\s*\\|\\s*", vec!["6"]),
+        (".*\\|.*", vec!["6"]),
+    ] {
+        assert_eq!(lines(pipes)?, found, "{pipes}");
+    }
     let broken = sandbox.search("x(1", ".")?;
     assert!(broken.contains("releases.txt:4:"), "{broken}");
     assert!(broken.contains("not a valid pattern"), "{broken}");
