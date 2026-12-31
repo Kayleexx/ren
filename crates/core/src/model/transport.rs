@@ -44,13 +44,14 @@ pub(super) async fn exchange(
         }
         whole.extend_from_slice(&chunk);
         if status.is_success() {
+            if opens_web_page(&whole) {
+                return Err(web_page());
+            }
             pending.extend_from_slice(&chunk);
             while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
                 let complete: Vec<u8> = pending.drain(..=end).collect();
                 if complete.starts_with(b"<") {
-                    return Err(ModelError::Interrupted(
-                        "the model server sent a web page".to_owned(),
-                    ));
+                    return Err(web_page());
                 }
                 line(&String::from_utf8_lossy(&complete))?;
             }
@@ -228,6 +229,15 @@ fn plan_refusal(lower: &str, shown: &str) -> Option<ModelError> {
     Some(ModelError::Terminal(message))
 }
 
+fn web_page() -> ModelError {
+    ModelError::Interrupted("the model server sent a web page".to_owned())
+}
+
+fn opens_web_page(bytes: &[u8]) -> bool {
+    let body = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    body.trim_ascii_start().starts_with(b"<")
+}
+
 fn said(body: &str) -> String {
     let parsed: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
     let parsed = parsed.get(0).unwrap_or(&parsed);
@@ -241,7 +251,7 @@ fn said(body: &str) -> String {
     .find_map(serde_json::Value::as_str);
     match message {
         Some(message) => message.to_owned(),
-        None if body.trim_start().starts_with('<') => "it sent a web page".to_owned(),
+        None if opens_web_page(body.as_bytes()) => "it sent a web page".to_owned(),
         None => body.to_owned(),
     }
 }
@@ -281,6 +291,45 @@ mod tests {
             .map(|error| error.to_string())
             .unwrap_or_default();
         assert!(said.contains("web page"), "{said}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_web_page_is_caught_however_it_is_laid_out() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use std::io::{Read, Write};
+        for page in [
+            "<!DOCTYPE html><html>sign in to the network</html>",
+            "  \n\t<!DOCTYPE html>\n<html>sign in to the network</html>\n",
+            "\u{feff}<!DOCTYPE html>\n<html>sign in to the network</html>\n",
+            "\u{feff}  <html>sign in to the network</html>",
+        ] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+            let url = format!("http://{}/v1", listener.local_addr()?);
+            let served = page.to_owned();
+            std::thread::spawn(move || {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let _ = stream.read(&mut [0; 4096]);
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{served}",
+                        served.len()
+                    );
+                }
+            });
+            let endpoint = Endpoint::try_from(url.clone())?;
+            let call = reqwest::Client::new().get(url);
+            let said = exchange(call, &endpoint, None, |_| Ok(()))
+                .await
+                .err()
+                .map(|error| error.to_string())
+                .unwrap_or_default();
+            assert!(said.contains("web page"), "{page:?}: {said}");
+        }
+        for page in ["\u{feff}  <html>502</html>", "\n\n  <html>502</html>"] {
+            let shown = classify(StatusCode::BAD_GATEWAY, page, None).to_string();
+            assert!(shown.ends_with("it sent a web page)"), "{page:?}: {shown}");
+        }
         Ok(())
     }
 
