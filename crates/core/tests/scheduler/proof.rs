@@ -212,3 +212,21 @@ async fn a_feature_with_no_test_of_its_own_is_not_checked() -> TestResult {
     assert_eq!(view.said, "no test was added for this change", "{report:?}");
     Ok(())
 }
+
+#[tokio::test]
+async fn the_test_is_asked_for_before_the_first_change() -> TestResult {
+    let script = json!([
+        { "role": "user", "seen": "needs a new or changed test that fails without it",
+          "reply": reply("asked at the start") },
+        { "role": "user", "reply": reply("not asked") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    client
+        .permit("main", "edit_files", Permission::Allow)
+        .await?;
+    let run = client.submit("main", "fix the total").await?;
+    let report = client.finished(run).await?;
+    assert_eq!(report.run.result.as_deref(), Some("asked at the start"));
+    Ok(())
+}
