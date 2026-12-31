@@ -295,11 +295,16 @@ fn recommend(models: &mut [LocalModel], memory: Option<u64>) {
     }
 }
 
-fn unreported(context_tokens: u32, local: bool) -> u32 {
-    if local || context_tokens != protocol::CONTEXT_TOKENS {
-        context_tokens
+fn unreported((context, output): (u32, u32), local: bool) -> (u32, u32) {
+    let context = if local || context != protocol::CONTEXT_TOKENS {
+        context
     } else {
         HOSTED_CONTEXT
+    };
+    if output == protocol::OUTPUT_TOKENS {
+        (context, output.min(context / 4).max(1))
+    } else {
+        (context, output)
     }
 }
 
@@ -499,7 +504,8 @@ pub async fn verify(
             findings.push(format!("context window used: {tokens} tokens"));
         }
         None => {
-            *context_tokens = unreported(*context_tokens, local);
+            (*context_tokens, *max_output_tokens) =
+                unreported((*context_tokens, *max_output_tokens), local);
             findings.push(format!(
                 "context window not reported; assuming {context_tokens} tokens"
             ));
@@ -541,10 +547,11 @@ mod tests {
 
     #[test]
     fn a_server_elsewhere_that_reports_no_window_is_not_held_to_a_small_local_one() {
-        assert_eq!(unreported(16_384, true), 16_384);
-        assert_eq!(unreported(16_384, false), HOSTED_CONTEXT);
-        assert_eq!(unreported(100_000, false), 100_000);
-        assert_eq!(unreported(8_000, false), 8_000);
+        assert_eq!(unreported((16_384, 4096), true), (16_384, 4096));
+        assert_eq!(unreported((16_384, 4096), false), (HOSTED_CONTEXT, 4096));
+        assert_eq!(unreported((100_000, 4096), false), (100_000, 4096));
+        assert_eq!(unreported((5_000, 4096), false), (5_000, 1_250));
+        assert_eq!(unreported((8_000, 4_000), false), (8_000, 4_000));
     }
 
     #[tokio::test]

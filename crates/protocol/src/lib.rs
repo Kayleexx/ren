@@ -46,7 +46,8 @@ pub use memory::{
     MemoryStatus, MemoryView, RevisionView, Urgency, UseView, topic,
 };
 pub use model::{
-    CONTEXT_TOKENS, Endpoint, EnvVarName, ModelName, ModelSettings, ServerKind, SignIn,
+    CONTEXT_TOKENS, Endpoint, EnvVarName, ModelName, ModelSettings, OUTPUT_TOKENS, ServerKind,
+    SignIn,
 };
 pub use objective::{
     Budget, HelperView, ModelSpend, ObjectiveAction, ObjectiveStop, ObjectiveView, Preset,

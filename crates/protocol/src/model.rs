@@ -89,8 +89,10 @@ const fn default_context_tokens() -> u32 {
     CONTEXT_TOKENS
 }
 
+pub const OUTPUT_TOKENS: u32 = 4096;
+
 const fn default_output_tokens() -> u32 {
-    4096
+    OUTPUT_TOKENS
 }
 
 impl ModelSettings {
