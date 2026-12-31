@@ -597,3 +597,15 @@ async fn the_check_may_write_your_changes_but_not_what_it_swapped_in() -> Outcom
     }
     Ok(())
 }
+
+#[test]
+fn toolchains_kept_elsewhere_are_used_for_your_own_home_only() {
+    let home = Path::new("/home/someone");
+    let set = Some(OsString::from("/data/rustup"));
+    let own = Some(OsString::from("/home/someone"));
+    let found = placed(set.clone(), own.clone(), home, ".rustup");
+    assert_eq!(found, Path::new("/data/rustup"));
+    for (set, own) in [(set, Some(OsString::from("/elsewhere"))), (None, own)] {
+        assert_eq!(placed(set, own, home, ".rustup"), home.join(".rustup"));
+    }
+}

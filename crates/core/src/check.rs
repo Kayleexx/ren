@@ -419,6 +419,13 @@ struct Boxed<'a> {
     replaced: &'a [(PathBuf, PathBuf)],
 }
 
+fn placed(set: Option<OsString>, own: Option<OsString>, home: &Path, usual: &str) -> PathBuf {
+    let ours = own.is_some_and(|own| Path::new(&own) == home);
+    set.map(PathBuf::from)
+        .filter(|path| ours && path.is_absolute())
+        .unwrap_or_else(|| home.join(usual))
+}
+
 fn sandbox(boxed: &Boxed<'_>) -> Vec<OsString> {
     let Boxed {
         project,
@@ -474,8 +481,9 @@ fn sandbox(boxed: &Boxed<'_>) -> Vec<OsString> {
     ]);
     let mut path = OsString::from("/usr/local/bin:/usr/bin");
     if let Some(home) = home {
-        let cargo = home.join(".cargo");
-        let rustup = home.join(".rustup");
+        let own = || std::env::var_os("HOME");
+        let cargo = placed(std::env::var_os("CARGO_HOME"), own(), home, ".cargo");
+        let rustup = placed(std::env::var_os("RUSTUP_HOME"), own(), home, ".rustup");
         let programs = cargo.join("bin");
         if programs.is_dir() {
             add(&[
@@ -498,7 +506,7 @@ fn sandbox(boxed: &Boxed<'_>) -> Vec<OsString> {
                 }
             }
         }
-        if rustup.is_dir() {
+        if rustup.join("toolchains").is_dir() {
             add(&["--ro-bind".as_ref(), rustup.as_os_str(), rustup.as_os_str()]);
             add(&[set, "RUSTUP_HOME".as_ref(), rustup.as_os_str()]);
         }
