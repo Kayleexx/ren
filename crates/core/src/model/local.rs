@@ -295,6 +295,14 @@ fn recommend(models: &mut [LocalModel], memory: Option<u64>) {
     }
 }
 
+fn unreported(context_tokens: u32, local: bool) -> u32 {
+    if local {
+        context_tokens
+    } else {
+        context_tokens.max(HOSTED_CONTEXT)
+    }
+}
+
 /// Checks that the configured model exists and can serve, adjusting limits to what is real.
 pub async fn verify(
     client: &Client,
@@ -490,9 +498,12 @@ pub async fn verify(
             *max_output_tokens = (*max_output_tokens).min(tokens / 4).max(1);
             findings.push(format!("context window used: {tokens} tokens"));
         }
-        None => findings.push(format!(
-            "context window not reported; assuming {context_tokens} tokens"
-        )),
+        None => {
+            *context_tokens = unreported(*context_tokens, local);
+            findings.push(format!(
+                "context window not reported; assuming {context_tokens} tokens"
+            ));
+        }
     }
     Ok(ModelReport { settings, findings })
 }
@@ -527,6 +538,13 @@ fn missing(wanted: &str, models: &[LocalModel]) -> ModelError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_server_elsewhere_that_reports_no_window_is_not_held_to_a_small_local_one() {
+        assert_eq!(unreported(16_384, true), 16_384);
+        assert_eq!(unreported(16_384, false), HOSTED_CONTEXT);
+        assert_eq!(unreported(100_000, false), 100_000);
+    }
 
     #[tokio::test]
     async fn loopback_requests_ignore_the_proxy() -> Result<(), Box<dyn std::error::Error>> {
