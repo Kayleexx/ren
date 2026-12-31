@@ -490,16 +490,46 @@ fn a_project_folder_that_is_gone_says_so() -> TestResult {
 }
 
 #[test]
-fn a_pattern_that_finds_nothing_says_patterns_are_not_read() -> TestResult {
+fn a_search_reads_patterns_and_still_finds_the_plain_text() -> TestResult {
     let temp = tempfile::tempdir()?;
     let root = temp.path().join("work");
     fs::create_dir(&root)?;
-    fs::write(root.join("a.txt"), "1.2\n1.2.0\n")?;
+    fs::write(
+        root.join("releases.txt"),
+        "1.2.0\n7.0.0+\n01.4.7\nitems[0] = x(1\n42\r\n",
+    )?;
     let sandbox = Sandbox::new(root, temp.path().join("data"));
-    for pattern in ["[^0-9.]", "^1\\.2$", "v.*"] {
-        let found = sandbox.search(pattern, ".")?;
-        assert!(found.contains("not as a pattern"), "{found}");
-    }
-    assert_eq!(sandbox.search("9.9", ".")?, "no matches");
+    let lines = |query: &str| -> Result<Vec<String>, String> {
+        let found = sandbox.search(query, ".")?;
+        Ok(found
+            .lines()
+            .filter_map(|line| line.split(':').nth(1))
+            .map(str::to_owned)
+            .collect())
+    };
+    assert_eq!(lines("[^0-9A-Za-z.-]")?, ["2", "4"]);
+    assert_eq!(lines("^0[0-9]+\\.")?, ["3"]);
+    assert_eq!(lines("^\\d+$")?, ["5"]);
+    assert_eq!(lines("items[0]")?, ["4"]);
+    let broken = sandbox.search("x(1", ".")?;
+    assert!(broken.contains("releases.txt:4:"), "{broken}");
+    assert!(broken.contains("not a valid pattern"), "{broken}");
+    assert_eq!(sandbox.search("9.9.9", ".")?, "no matches");
+    Ok(())
+}
+
+#[test]
+fn a_file_with_more_matches_than_are_shown_says_the_list_is_cut() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("work");
+    fs::create_dir(&root)?;
+    fs::write(root.join("many.txt"), "needle\n".repeat(150))?;
+    fs::write(root.join("exact.txt"), "needle\n".repeat(100))?;
+    let sandbox = Sandbox::new(root, temp.path().join("data"));
+    let cut = sandbox.search("needle", "many.txt")?;
+    assert!(cut.contains("search stopped at its limit"), "{cut}");
+    let whole = sandbox.search("needle", "exact.txt")?;
+    assert!(!whole.contains("search stopped"), "{whole}");
+    assert_eq!(whole.lines().count(), 100);
     Ok(())
 }

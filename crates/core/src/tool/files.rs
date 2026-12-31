@@ -60,6 +60,7 @@ const MOST_NAMED: usize = 5;
 const SWEPT: usize = 256 * 1024;
 const OVERLAP: usize = 16 * 1024;
 const SEARCH_TIME: Duration = Duration::from_secs(8);
+const PATTERN_BYTES: usize = 1 << 20;
 pub(crate) const MISSING: &str = "no such file or directory";
 const SECRET_SUFFIXES: [&str; 7] = [".pem", ".key", ".p12", ".pfx", ".keystore", ".jks", ".kdbx"];
 const SECRET_PREFIXES: [&str; 4] = ["id_rsa", "id_ed25519", "id_ecdsa", "credentials"];
@@ -74,6 +75,34 @@ fn skim(query: &str, fold: bool) -> Option<Regex> {
         .case_insensitive(fold)
         .build()
         .ok()
+}
+
+fn patterned(query: &str) -> bool {
+    query.contains([
+        '.', '^', '$', '*', '+', '?', '(', ')', '[', ']', '{', '}', '|', '\\',
+    ])
+}
+
+fn pattern(query: &str, fold: bool) -> Option<Regex> {
+    let either = format!("{}|(?:{query})", regex::escape(query));
+    let build = |unicode: bool| {
+        RegexBuilder::new(&either)
+            .unicode(unicode)
+            .case_insensitive(fold)
+            .multi_line(true)
+            .crlf(true)
+            .size_limit(PATTERN_BYTES)
+            .build()
+            .ok()
+    };
+    build(true).or_else(|| build(false))
+}
+
+struct Sought<'a> {
+    query: &'a str,
+    fold: bool,
+    skim: Option<Regex>,
+    pattern: Option<Regex>,
 }
 
 fn forbidden(name: &str) -> bool {
@@ -787,18 +816,21 @@ impl Sandbox {
     fn matching(
         &self,
         path: &Path,
-        query: &str,
-        fold: bool,
-        skim: Option<&Regex>,
+        sought: &Sought<'_>,
         deadline: Instant,
         mut found: impl FnMut(usize, u64, String) -> bool,
     ) -> Result<(), String> {
+        let query = sought.query;
         let mut file = self.open(path)?;
         let metadata = file.metadata().map_err(|e| e.to_string())?;
         if !metadata.is_file() {
             return Err("not a regular file".to_owned());
         }
-        if let Some(skim) = skim.filter(|_| metadata.len() <= SKIMMED_WHOLE) {
+        if let Some(skim) = sought
+            .skim
+            .as_ref()
+            .filter(|_| metadata.len() <= SKIMMED_WHOLE)
+        {
             let mut whole = Vec::with_capacity(metadata.len() as usize + 1);
             file.by_ref()
                 .take(SKIMMED_WHOLE)
@@ -816,11 +848,17 @@ impl Sandbox {
             let carry = carried.len();
             carried.extend_from_slice(piece.bytes);
             let seek = |text: &str| {
-                if fold {
+                let literal = if sought.fold {
                     text.to_lowercase().find(query)
                 } else {
                     text.find(query)
-                }
+                };
+                let line = text.trim_end_matches(['\n', '\r']);
+                let shaped = sought
+                    .pattern
+                    .as_ref()
+                    .and_then(|pattern| pattern.find(line.as_bytes()));
+                literal.into_iter().chain(shaped.map(|m| m.start())).min()
             };
             let mut shown = std::borrow::Cow::Borrowed(&carried[..]);
             if seek(&String::from_utf8_lossy(&carried)).is_some() {
@@ -864,7 +902,13 @@ impl Sandbox {
         let deadline = Instant::now() + SEARCH_TIME;
         let file = self.open(&found)?;
         let fold = !query.chars().any(char::is_uppercase);
-        let skim = skim(query, fold);
+        let shaped = pattern(query, fold).filter(|_| patterned(query));
+        let sought = Sought {
+            query,
+            fold,
+            skim: shaped.clone().or_else(|| skim(query, fold)),
+            pattern: shaped,
+        };
         let mut skipped = Skipped::default();
         let failed = Mutex::new(BTreeMap::new());
         let (files, listed) = if file.metadata().is_ok_and(|m| m.is_file()) {
@@ -874,22 +918,15 @@ impl Sandbox {
         };
         let (mut matches, scanned) = Self::scan(&files, MAX_MATCHES, deadline, |child| {
             let mut here = Vec::new();
-            let looked = self.matching(
-                child,
-                query,
-                fold,
-                skim.as_ref(),
-                deadline,
-                |number, at, line| {
-                    let place = if line.len() >= SHOWN {
-                        format!("{number} (byte {at})")
-                    } else {
-                        number.to_string()
-                    };
-                    here.push(format!("{}:{place}: {line}", child.display()));
-                    here.len() < MAX_MATCHES
-                },
-            );
+            let looked = self.matching(child, &sought, deadline, |number, at, line| {
+                let place = if line.len() >= SHOWN {
+                    format!("{number} (byte {at})")
+                } else {
+                    number.to_string()
+                };
+                here.push(format!("{}:{place}: {line}", child.display()));
+                here.len() <= MAX_MATCHES
+            });
             if let (Err(problem), Ok(mut failed)) = (looked, failed.lock()) {
                 failed.insert(child.display().to_string(), problem);
             }
@@ -909,17 +946,9 @@ impl Sandbox {
             } else {
                 "no matches".to_owned()
             });
-            let pattern = [".*", ".+", "\\", "[", "^", "|"]
-                .iter()
-                .any(|sign| query.contains(sign))
-                || query.ends_with('$');
-            if pattern {
-                matches.push(
-                    "the text was searched for exactly as written, not as a pattern, so this does \
-                     not show the pattern is absent; run a command to match a pattern"
-                        .to_owned(),
-                );
-            }
+        }
+        if sought.pattern.is_none() && patterned(query) {
+            matches.push("[not a valid pattern, so it was searched as plain text]".to_owned());
         }
         if !complete {
             matches.push("[search stopped at its limit; narrow the path]".to_owned());

@@ -176,7 +176,7 @@ impl Tool {
                 json!(["path"]),
             ),
             Self::SearchFiles => (
-                "Find lines with a literal string; a lowercase one ignores case.",
+                "Search text or regex; a bad regex is text. Lowercase ignores case.",
                 json!({ "query": { "type": "string" }, "path": path }),
                 json!(["query"]),
             ),

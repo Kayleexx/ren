@@ -503,3 +503,35 @@ fn the_cases_tried_for_each_part_are_on_the_review() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn a_command_that_hides_part_of_its_result_is_not_called_passed() {
+    let told = |command: &str, passed: bool| {
+        let mut view = view();
+        view.check = None;
+        view.receipt.proofs.truncate(1);
+        view.receipt.proofs[0].command = command.into();
+        view.receipt.proofs[0].passed = passed;
+        crate::receipt::text(&view, false, false)
+    };
+    for hidden in [
+        "python3 -m unittest 2>&1 | head -50",
+        "cd tests; python3 run.py; echo done",
+        "cargo test || true",
+        "npm test & sleep 5",
+    ] {
+        let told = told(hidden, true);
+        assert!(!told.contains("passed"), "{told}");
+        assert!(told.contains("only its last part is known"), "{told}");
+    }
+    for whole in [
+        "cd tests && python3 -m unittest 2>&1",
+        "grep -q 'a|b;c' app.txt",
+        "npm test &> log",
+        "echo \\| >&2\n",
+    ] {
+        let told = told(whole, true);
+        assert!(told.contains("the model ran, passed:"), "{told}");
+    }
+    assert!(told("make | tee log", false).contains("the model ran, failed:"));
+}

@@ -81,12 +81,22 @@ pub(crate) fn proofs(view: &DraftView) -> Vec<(&ProofView, Vec<String>)> {
         .into_iter()
         .map(|proof| {
             let check = view.check.as_ref().filter(|c| c.command == proof.command);
-            let ended = if proof.passed { "passed" } else { "failed" };
+            let ended = match proof.passed {
+                true if partly(&proof.command) => None,
+                true => Some("passed"),
+                false => Some("failed"),
+            };
             let mut lines = vec![match check {
                 Some(check) => check.said.clone(),
-                None => format!("the model ran, {ended}: {}", named(&proof.command)),
+                None => match ended {
+                    Some(ended) => format!("the model ran, {ended}: {}", named(&proof.command)),
+                    None => format!("the model ran: {}", named(&proof.command)),
+                },
             }];
-            if check.is_none() && proof.passed && proof.changed == 0 && serious(view) {
+            if check.is_none() && ended.is_none() {
+                lines.push("only its last part is known to have worked".to_owned());
+            }
+            if check.is_none() && ended == Some("passed") && proof.changed == 0 && serious(view) {
                 lines.push("read the !! items first: this pass may not mean much".to_owned());
             }
             if proof.changed > 0 {
@@ -124,7 +134,37 @@ pub(crate) fn tests(view: &DraftView, proof: &ProofView) -> bool {
 }
 
 pub(crate) fn holds(view: &DraftView, proof: &ProofView) -> bool {
-    proof.passed && proof.current && !proof.project_changed && !serious(view)
+    proof.passed
+        && !partly(&proof.command)
+        && proof.current
+        && !proof.project_changed
+        && !serious(view)
+}
+
+fn partly(command: &str) -> bool {
+    let mut quote = None;
+    let mut previous = ' ';
+    let mut rest = command.trim().chars().peekable();
+    while let Some(sign) = rest.next() {
+        match quote {
+            Some(open) if sign == open => quote = None,
+            Some(_) => {}
+            None => match sign {
+                '\\' => {
+                    rest.next();
+                }
+                '\'' | '"' => quote = Some(sign),
+                '|' | ';' | '\n' => return true,
+                '&' if previous != '>' && !matches!(rest.peek(), Some('&' | '>')) => return true,
+                '&' => {
+                    rest.next_if_eq(&'&');
+                }
+                _ => {}
+            },
+        }
+        previous = sign;
+    }
+    false
 }
 
 fn named(command: &str) -> String {

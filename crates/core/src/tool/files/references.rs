@@ -110,28 +110,26 @@ impl Sandbox {
                 query.split_whitespace().all(|word| lower.contains(word))
             })
             .collect();
-        let skim = skim(&query, true);
+        let sought = Sought {
+            query: &query,
+            fold: true,
+            skim: skim(&query, true),
+            pattern: None,
+        };
         let inside = if contents && query.chars().count() >= 3 {
             let files = self
                 .files(PathBuf::from("."), Some(&mut Skipped::default()))
                 .map_or_else(|_| Vec::new(), |(files, _)| files);
             Self::scan(&files, MAX_HITS, deadline, |child| {
                 let mut hit = Vec::new();
-                let _ = self.matching(
-                    child,
-                    &query,
-                    true,
-                    skim.as_ref(),
-                    deadline,
-                    |number, _, line| {
-                        hit.push(FileHit {
-                            path: child.display().to_string(),
-                            line: u32::try_from(number).ok(),
-                            excerpt: line.chars().take(120).collect(),
-                        });
-                        false
-                    },
-                );
+                let _ = self.matching(child, &sought, deadline, |number, _, line| {
+                    hit.push(FileHit {
+                        path: child.display().to_string(),
+                        line: u32::try_from(number).ok(),
+                        excerpt: line.chars().take(120).collect(),
+                    });
+                    false
+                });
                 hit
             })
             .0

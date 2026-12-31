@@ -8,7 +8,7 @@ use protocol::ReceiptItem;
 use regex::Regex;
 use std::collections::BTreeSet;
 
-const SKIPS: [&str; 9] = [
+const SKIPS: [&str; 17] = [
     "#[ignore",
     "@unittest.skip",
     "@pytest.mark.skip",
@@ -18,6 +18,14 @@ const SKIPS: [&str; 9] = [
     "t.Skip(",
     "it.skip(",
     "test.skip(",
+    "it.only(",
+    "test.only(",
+    "describe.only(",
+    "describe.skip(",
+    "it.todo(",
+    "t.SkipNow(",
+    "SkipTest(",
+    "#[cfg(any())]",
 ];
 const SHOWN: usize = 120;
 
@@ -149,23 +157,74 @@ fn short(statement: &str) -> String {
 }
 
 fn setup(body: &str) -> Vec<String> {
+    let imported = |line: &str| {
+        ["import ", "from ", "use ", "#include"]
+            .iter()
+            .any(|start| line.starts_with(start))
+            || line.contains("require(")
+    };
     body.lines()
         .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#') && !line.starts_with("//"))
-        .filter(|line| !asserting(line))
+        .filter(|line| !line.is_empty() && !line.starts_with("//"))
+        .filter(|line| !line.starts_with('#') || line.starts_with("#["))
+        .filter(|line| !asserting(line) && !imported(line))
         .map(str::to_owned)
         .collect()
 }
 
+fn words(line: &str) -> impl Iterator<Item = &str> {
+    line.split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|word| word.starts_with(|c: char| c.is_alphabetic() || c == '_'))
+}
+
 fn refed(path: &str, test: &str, was: &str, is: &str) -> Option<ReceiptItem> {
+    let checked: BTreeSet<String> = assertions(was)
+        .iter()
+        .flat_map(|line| words(line).map(str::to_owned).collect::<Vec<_>>())
+        .collect();
     let (was, is) = (setup(was), setup(is));
     let lost = without(was.clone(), &is);
-    let first = lost.first()?;
+    let new = without(is, &was);
+    let touches = |line: &&String| {
+        line.trim_end_matches(';') == "return" || words(line).any(|word| checked.contains(word))
+    };
+    let added = new.iter().find(touches);
+    if lost.is_empty() && added.is_none() {
+        return None;
+    }
     let mut item = serious(format!("changed what {test} is run with"), path);
-    item.details.push(format!("was: {}", short(first)));
-    if let Some(new) = without(is, &was).first() {
+    if let Some(first) = lost.first() {
+        item.details.push(format!("was: {}", short(first)));
+    }
+    if let Some(new) = added.or_else(|| new.first()) {
         item.details.push(format!("now: {}", short(new)));
     }
+    Some(item)
+}
+
+fn defining(line: &str) -> bool {
+    let line = bare(line);
+    line.starts_with('@')
+        || line.starts_with("#[")
+        || [
+            "def ",
+            "fn ",
+            "func ",
+            "class ",
+            "it(",
+            "test(",
+            "describe(",
+            "mod ",
+        ]
+        .iter()
+        .any(|start| line.starts_with(start))
+}
+
+fn altered(path: &str, was: &str, is: &str) -> Option<ReceiptItem> {
+    let lost = without(setup(was), &setup(is));
+    let first = lost.iter().find(|line| !defining(line))?;
+    let mut item = serious("changed what the old tests are run with".to_owned(), path);
+    item.details.push(format!("was: {}", short(first)));
     Some(item)
 }
 
@@ -235,6 +294,14 @@ pub(super) fn weakened(files: &[Before<'_>]) -> Vec<ReceiptItem> {
         {
             let said = format!("fewer checks in a test ({was} before, {is} now)");
             items.push(serious(said, file.path));
+        }
+        if changed.is_empty()
+            && lost.is_empty()
+            && test_file(file.path)
+            && file.before.is_some()
+            && file.after.is_some()
+        {
+            items.extend(altered(file.path, before, after));
         }
         items.extend(changed);
         gone.extend(lost.into_iter().map(|test| (file.path, test)));

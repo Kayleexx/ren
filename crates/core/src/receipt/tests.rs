@@ -403,3 +403,32 @@ fn a_test_given_other_input_so_it_passes_is_serious() {
     let spaced = before.replace("    let", "  let");
     assert_eq!(serious(&[("tests/a.rs", before, &spaced)], &[]), NONE);
 }
+
+#[test]
+fn old_tests_given_other_inputs_fewer_cases_or_left_early_are_serious() {
+    let table = "from a import f\n\nCASES = [\n    (\"1.2\", False),\n    (\"1.2.0\", True),\n]\n\ndef test_cases():\n    for text, ok in CASES:\n        assert f(text) == ok\n";
+    let fewer = table.replace("    (\"1.2\", False),\n", "");
+    assert_eq!(
+        serious(&[("tests/test_a.py", table, &fewer)], &[]),
+        ["changed what the old tests are run with"]
+    );
+    let one = "def test_one():\n    items = load()\n    assert first(items) == 1\n";
+    let sorted = one.replace("    assert", "    items.sort()\n    assert");
+    assert_eq!(
+        serious(&[("tests/test_a.py", one, &sorted)], &[]),
+        ["changed what test_one is run with"]
+    );
+    let left = one.replace("    assert", "    return\n    assert");
+    assert_eq!(
+        serious(&[("tests/test_a.py", one, &left)], &[]),
+        ["changed what test_one is run with"]
+    );
+    let alone = "it('adds', () => {\n  expect(1).toBe(1);\n});\nit('subtracts', () => {\n  expect(0).toBe(0);\n});\n";
+    let only = alone.replacen("it('adds'", "it.only('adds'", 1);
+    assert!(serious(&[("a.test.js", alone, &only)], &[]).contains(&"skips a test".to_owned()));
+    let grown = format!(
+        "{}\ndef test_two():\n    assert second() == 2\n",
+        table.replace("from a import f", "from a import f, second")
+    );
+    assert_eq!(serious(&[("tests/test_a.py", table, &grown)], &[]), NONE);
+}
