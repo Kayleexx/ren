@@ -187,7 +187,8 @@ fn talks(outer: &str) -> bool {
 }
 
 fn scripted(given: &str) -> bool {
-    let segment = given.rsplit(['&', '|', ';', '\n']).next().unwrap_or(given);
+    let given = given.replace("\\\n", " ");
+    let segment = given.rsplit(['&', '|', ';', '\n']).next().unwrap_or(&given);
     let shell = segment.split_whitespace().any(|word| {
         matches!(
             word.rsplit('/').next(),
