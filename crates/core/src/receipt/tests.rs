@@ -151,7 +151,7 @@ fn serious(files: &[(&str, &str, &str)], others: &[(&str, &str)]) -> Vec<String>
         .iter()
         .map(|(path, before, after)| Before {
             path,
-            before: Some(before.as_bytes()),
+            before: (!before.is_empty()).then_some(before.as_bytes()),
             after: Some(after.as_bytes()),
             from: None,
         })
@@ -788,4 +788,43 @@ fn a_cheat_is_seen_between_old_steps_and_cleanup_is_not_one() {
     ] {
         assert!(said(&[files]).is_empty(), "{files:?} {:?}", said(&[files]));
     }
+}
+
+#[test]
+fn added_steps_before_the_cleanup_and_a_respelled_import_are_not_accused() {
+    let quiet = |files: &[(&str, &str, &str)]| {
+        let said = serious(files, &[]);
+        assert!(said.is_empty(), "{files:?}\n{said:?}");
+    };
+    let py = "def test_save():\n    path = make()\n    save(path, 1)\n    assert load(path) == 1\n    os.remove(path)\n";
+    let more = py.replace(
+        "    os.remove",
+        "    save(path, 2)\n    assert load(path) == 2\n    os.remove",
+    );
+    quiet(&[("tests/test_a.py", py, &more)]);
+    let rust = "#[test]\nfn reads() -> R {\n    let store = open()?;\n    assert_eq!(store.len(), 0);\n    Ok(())\n}\n";
+    let more = rust.replace(
+        "    Ok(())",
+        "    let added = store.push(1)?;\n    assert_eq!(added, 1);\n    Ok(())",
+    );
+    quiet(&[("tests/store.rs", rust, &more)]);
+
+    let test = "from calc import add\n\ndef test_add():\n    assert add(1, 2) == 3\n";
+    let respelled = test.replace("from calc", "from src.calc");
+    let source = "def add(a, b):\n    return a + b\n";
+    quiet(&[
+        ("tests/test_a.py", test, &respelled),
+        ("src/calc.py", source, "def add(a, b):\n    return b + a\n"),
+    ]);
+
+    let off = "class TestSqlite(StoreContract):\n    kind = 'sqlite'\n";
+    let said = serious(
+        &[(
+            "tests/test_sqlite.py",
+            off,
+            &format!("__test__ = False\n{off}"),
+        )],
+        &[],
+    );
+    assert!(said.iter().any(|item| item.contains("skips")), "{said:?}");
 }

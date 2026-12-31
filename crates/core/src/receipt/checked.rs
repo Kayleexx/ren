@@ -103,7 +103,8 @@ fn skips(source: &str) -> usize {
     source
         .lines()
         .filter(|line| {
-            let off = *line == "__test__ = False" && source.contains("def test");
+            let tested = ["def test", "class Test"];
+            let off = *line == "__test__ = False" && tested.iter().any(|one| source.contains(one));
             let line = line.trim_start();
             off || SKIPS.iter().any(|mark| line.contains(mark))
                 || line.starts_with("xit(")
@@ -343,7 +344,12 @@ fn stood_in(files: &[Before<'_>], name: &str, from: &str, now: &str) -> bool {
     let moved = at(from)
         .iter()
         .any(|after| !defined(after).any(|line| words(&line).any(|word| word == name)));
-    !moved && at(now).iter().any(|after| defined(after).next().is_some())
+    !moved
+        && files.iter().any(|file| {
+            resolves(now, file.path)
+                && (file.before.is_none() || !resolves(from, file.path))
+                && defined(text(file.after)).next().is_some()
+        })
 }
 
 fn unsuffixed(from: &str) -> &str {
@@ -434,20 +440,27 @@ fn wrapped<'a>(was: &str, is: &'a str) -> Option<&'a str> {
     })
 }
 
-fn reached(was: &str, is: &str) -> Vec<String> {
-    let mut steps = statements(is);
-    let mut end = 0;
+fn checking(line: &str) -> bool {
+    let signs = ["t.Error", "t.Fatal", "t.Fail"];
+    asserting(line) || signs.iter().any(|sign| line.contains(sign))
+}
+
+fn reached(was: &str, is: &str) -> (Vec<String>, usize, usize) {
+    let steps = statements(is);
+    let (mut last, mut checked) = (0, 0);
     for old in statements(was) {
         if words(&old).next().is_some()
-            && let Some(at) = steps[end..].iter().position(|step| *step == old)
+            && let Some(at) = steps[last..].iter().position(|step| *step == old)
         {
-            end += at + 1;
+            last += at + 1;
+            if checking(&old) {
+                checked = last;
+            }
         }
     }
-    if end > 0 {
-        steps.truncate(end);
-    }
-    steps
+    let or_all = |end| if end == 0 { steps.len() } else { end };
+    let (checked, last) = (or_all(checked), or_all(last));
+    (steps, checked, last)
 }
 
 fn refed(path: &str, test: &str, was: &str, is: &str) -> Option<ReceiptItem> {
@@ -460,13 +473,15 @@ fn refed(path: &str, test: &str, was: &str, is: &str) -> Option<ReceiptItem> {
         .filter(|word| word != "self")
         .collect();
     let wrapped = wrapped(was, is);
-    let reached = reached(was, is);
+    let (steps, checked_to, run_to) = reached(was, is);
     let (was, is) = (setup(was), setup(is));
     let lost = without(was.clone(), &is);
     let new = without(is, &was);
     let touches = |line: &&String| {
-        reached.contains(line)
-            && (leaves(line) || !guards(line) && words(line).any(|word| checked.contains(word)))
+        leaves(line) && steps[..run_to].contains(line)
+            || !guards(line)
+                && steps[..checked_to].contains(line)
+                && words(line).any(|word| checked.contains(word))
     };
     let added = new.iter().find(touches).map(String::as_str).or(wrapped);
     if lost.is_empty() && added.is_none() {
