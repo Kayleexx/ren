@@ -649,3 +649,17 @@ fn moving_the_cargo_cache_keeps_the_programs_you_had() -> Outcome {
     assert_eq!(programs(&same, home.path()), vec![usual]);
     Ok(())
 }
+
+#[test]
+fn a_toolchain_folder_that_resolves_to_your_home_is_ignored() -> Outcome {
+    let home = tempfile::tempdir()?;
+    let real = home.path().canonicalize()?;
+    fs::create_dir(real.join(".cargo"))?;
+    std::os::unix::fs::symlink(&real, real.join("alias"))?;
+    let own = Some(real.clone().into_os_string());
+    for set in [real.join(".cargo/.."), real.join("alias")] {
+        let found = placed(Some(set.clone().into()), own.clone(), &real, ".cargo");
+        assert_eq!(found, real.join(".cargo"), "{set:?}");
+    }
+    Ok(())
+}

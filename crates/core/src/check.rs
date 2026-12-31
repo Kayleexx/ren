@@ -422,7 +422,8 @@ struct Boxed<'a> {
 fn placed(set: Option<OsString>, own: Option<OsString>, home: &Path, usual: &str) -> PathBuf {
     let ours = own.is_some_and(|own| Path::new(&own) == home);
     set.map(PathBuf::from)
-        .filter(|path| ours && path.is_absolute() && !home.starts_with(path))
+        .filter(|path| ours && path.is_absolute())
+        .filter(|path| !home.starts_with(path.canonicalize().as_ref().unwrap_or(path)))
         .unwrap_or_else(|| home.join(usual))
 }
 
