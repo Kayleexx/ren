@@ -5,6 +5,7 @@ use std::sync::{Mutex, PoisonError};
 
 const MAX_TIGHTENING: u32 = 2;
 const MAX_CUTS: u32 = 2;
+const MOST_OUTPUT: u32 = 16_000;
 const MAX_BLANKS: u32 = 3;
 const NO_REPLY: &str = "no reply yet";
 const PATIENCE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
@@ -189,6 +190,7 @@ impl Harness<'_> {
         let mut broken = 0;
         let mut directly = false;
         let mut cuts = 0;
+        let mut roomy = true;
         let mut blanks = 0;
         let mut refused_since = self.gate.taken_up(execution.run);
         let mut tight = u32::from(self.local_model && self.governor.pressure() > Pressure::Normal);
@@ -216,8 +218,10 @@ impl Harness<'_> {
                     false => None,
                 };
                 self.waiting(execution.run, self.gate.slow_note().as_deref());
+                let reply = (cuts > 0 && roomy).then(|| roomier(&execution.config.model, cuts));
                 let shape = Shape {
                     tight,
+                    reply,
                     appends: self.provider.appends(),
                 };
                 let limit = context::history_bytes(&execution.config);
@@ -331,6 +335,7 @@ impl Harness<'_> {
                     self.admission.rest(pause(blanks, None)).await;
                 }
                 ModelError::ContextOverflow(_) if tight < MAX_TIGHTENING => tight += 1,
+                ModelError::Terminal(_) if cuts > 0 && roomy => roomy = false,
                 ModelError::CutOff(_) if cuts < MAX_CUTS => {
                     cuts += 1;
                     directly = true;
@@ -391,13 +396,17 @@ fn plausible(usage: Usage, context: u32) -> Usage {
     usage
 }
 
+fn roomier(model: &ModelSettings, cuts: u32) -> u32 {
+    let (window, reply) = model.token_limits();
+    (reply << cuts).min(MOST_OUTPUT).min(window / 2).max(reply)
+}
+
 fn ask_for_less(request: &mut ModelRequest, appends: bool) {
-    let limit = request.max_output_tokens;
-    let text = format!(
-        "Your last reply was cut off at {limit} tokens, so none of it was used. Do less in this \
-         reply: a few tool calls or a shorter answer, without repeating yourself. You can go on \
-         in the next one."
-    );
+    let text =
+        "Your last reply was cut off at the reply limit, so none of it was used. Do less in \
+                this reply: a few tool calls or a shorter answer, without repeating yourself. You \
+                can go on in the next one."
+            .to_owned();
     match request.messages.last_mut() {
         Some(last) if last.role == Role::User || !appends => {
             last.content.push_str("\n\n");

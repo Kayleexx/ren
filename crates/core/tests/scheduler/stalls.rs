@@ -680,8 +680,30 @@ async fn a_reply_that_stays_cut_off_gives_no_advice_that_may_not_work() -> TestR
     let report = client.until(run, stopped).await?;
     let said = report.run.error.unwrap_or_default();
     assert!(
-        said.ends_with("(4096 tokens); ask for smaller steps"),
+        said.ends_with("(8192 tokens); ask for smaller steps"),
         "{said}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_server_that_refuses_the_bigger_reply_limit_gets_the_old_one_again() -> TestResult {
+    let cut = json!({ "response": { "content": "a very long", "finish_reason": "length",
+        "usage": { "input_tokens": 100, "output_tokens": 50 } } });
+    let script = json!([
+        { "times": 1, "reply": cut },
+        { "times": 1, "reply": { "terminal_error": "max_tokens is too large" } },
+        { "reply": reply("short answer") }
+    ]);
+    let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+    let client = fixture.start().await?;
+    let run = client.start("main", "explain", Some(budget())).await?;
+    let report = client.until(run, stopped).await?;
+    assert_eq!(
+        report.run.result.as_deref(),
+        Some("short answer"),
+        "{:?}",
+        report.run.error
     );
     Ok(())
 }

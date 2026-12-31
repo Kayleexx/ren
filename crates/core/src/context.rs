@@ -333,6 +333,7 @@ pub(crate) struct ContextRecord {
 pub(crate) struct Shape {
     pub tight: u32,
     pub appends: bool,
+    pub reply: Option<u32>,
 }
 
 /// Bytes of history worth loading: the token estimate inverted.
@@ -381,7 +382,8 @@ pub(crate) fn build(
     tools: Vec<ToolSpec>,
     shape: Shape,
 ) -> Result<Built, String> {
-    let (context_tokens, max_output_tokens) = config.model.token_limits();
+    let (context_tokens, configured) = config.model.token_limits();
+    let max_output_tokens = shape.reply.unwrap_or(configured);
     let budget = context_tokens.saturating_sub(max_output_tokens) as usize;
     let base = instructions(config, &tools);
     let system = Message::new(Role::System, format!("{base}{}", rules(&snapshot.recall)));

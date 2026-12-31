@@ -19,6 +19,7 @@ fn entry(run: u128, text: &str) -> Entry {
 }
 
 const ROOMY: Shape = Shape {
+    reply: None,
     tight: 0,
     appends: true,
 };

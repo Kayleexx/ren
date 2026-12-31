@@ -499,6 +499,7 @@ fn a_decision_arriving_mid_batch_is_sent_after_every_result_in_call_order() -> O
     let mut sent = Vec::new();
     db.begin_invocation(&execution, usize::MAX, |snapshot| {
         let shape = crate::context::Shape {
+            reply: None,
             tight: 0,
             appends: true,
         };
