@@ -1,5 +1,5 @@
 use super::*;
-use protocol::{DraftState, UndoView};
+use protocol::{DraftState, SessionChange, UndoView};
 use std::os::unix::fs::PermissionsExt;
 
 const NOTE: &str = "heliotrope\nstays\n";
@@ -609,6 +609,64 @@ async fn continuing_in_any_order_keeps_the_first_request() -> TestResult {
     assert_eq!(pressed.run.error.as_deref(), Some("told the request"));
     let again = work.done("continue").await?;
     assert_eq!(again.run.error.as_deref(), Some("told the request"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn continuing_again_picks_the_task_it_picked_the_first_time() -> TestResult {
+    let work = Work::new(json!([
+        { "seen": "The original request: Bravo", "reply": { "terminal_error": "told bravo" } },
+        { "seen": "The original request: Alpha", "reply": { "terminal_error": "told alpha" } },
+        { "reply": { "terminal_error": "not told" } }
+    ]))
+    .await?;
+    let (client, workspace) = (&work.client, work.client.workspace);
+    let agent = AgentName::main();
+    let fresh = || Request::NewSession {
+        workspace,
+        agent: agent.clone(),
+    };
+    work.done("Alpha rename.").await?;
+    client.call(fresh()).await?;
+    let bravo = work.done("Bravo delete.").await?;
+    client.call(fresh()).await?;
+    let typed = work.done("continue").await?;
+    assert_eq!(typed.run.error.as_deref(), Some("told bravo"));
+    let listed = Request::Sessions {
+        workspace,
+        query: None,
+        archived: false,
+    };
+    let Response::Sessions(sessions) = client.call(listed).await? else {
+        return Err("no session list".into());
+    };
+    let session = sessions
+        .iter()
+        .find(|session| session.title.starts_with("Alpha"))
+        .ok_or("no first chat")?
+        .id;
+    let change = SessionChange::Open;
+    client
+        .call(Request::ChangeSession {
+            workspace,
+            session,
+            change,
+        })
+        .await?;
+    let pressed = || Request::Continue { run: typed.run.id };
+    let pressed_again = match client.call(pressed()).await? {
+        Response::Accepted(run) => client.finished(run).await?,
+        other => return Err(format!("{other:?}").into()),
+    };
+    assert_eq!(pressed_again.run.error.as_deref(), Some("told bravo"));
+    client
+        .call(Request::DeleteTask { run: bravo.run.id })
+        .await?;
+    let left = match client.call(pressed()).await? {
+        Response::Accepted(run) => client.finished(run).await?,
+        other => return Err(format!("{other:?}").into()),
+    };
+    assert_eq!(left.run.error.as_deref(), Some("not told"));
     Ok(())
 }
 

@@ -57,13 +57,13 @@ struct Stopped {
 }
 
 fn before(tx: &Tx<'_>, run: &str, agent: &str) -> Result<Option<String>, StorageError> {
-    let (continues, current): (Option<String>, String) = tx.query_row(
-        "SELECT continues, session_id FROM runs WHERE id = ?1",
+    let (known, current): (Option<String>, String) = tx.query_row(
+        "SELECT coalesce(resumed, continues), session_id FROM runs WHERE id = ?1",
         [run],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    if continues.is_some() {
-        return Ok(continues);
+    if known.is_some() {
+        return Ok(known);
     }
     let mut statement = tx.prepare_cached(
         "SELECT id FROM sessions WHERE agent_id = ?1 AND delegated = 0
@@ -97,27 +97,26 @@ fn chain(tx: &Tx<'_>, execution: &Execution, agent: &str) -> Result<Vec<Stopped>
         if found.len() >= MAX_CHAIN {
             break;
         }
-        let (input, status, error, withheld, missing): (
-            String,
-            String,
-            Option<String>,
-            bool,
-            Option<String>,
-        ) = tx.query_row(
-            "SELECT input, status, error, withheld,
-                 (SELECT missing FROM objectives WHERE run_id = runs.id)
-             FROM runs WHERE id = ?1",
-            [&id],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                ))
-            },
-        )?;
+        let row = tx
+            .query_row(
+                "SELECT input, status, error, withheld,
+                     (SELECT missing FROM objectives WHERE run_id = runs.id)
+                 FROM runs WHERE id = ?1",
+                [&id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, bool>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((input, status, error, withheld, missing)) = row else {
+            break;
+        };
         let state = RunState::parse(&status).ok_or(StorageError::Value(status))?;
         let stopped: RunId = parse_id(id.clone())?;
         let short = missing.filter(|parts| state == RunState::Completed && !parts.is_empty());
@@ -237,6 +236,12 @@ pub(super) fn unfinished(
         [execution.session.to_string()],
         |row| row.get(0),
     )?;
+    let run = execution.run.to_string();
+    let picked = before(tx, &run, &agent)?.unwrap_or_default();
+    tx.execute(
+        "UPDATE runs SET resumed = ?2 WHERE id = ?1",
+        [&run, &picked],
+    )?;
     let chain = chain(tx, execution, &agent)?;
     let (Some(latest), Some(origin)) = (chain.first(), chain.last()) else {
         return Ok(None);
@@ -249,7 +254,10 @@ pub(super) fn unfinished(
         (Some(error), false) => error,
         (None, false) => "it failed",
     };
-    let request: String = origin.input.chars().take(MAX_REQUEST_CHARS).collect();
+    let mut request: String = origin.input.chars().take(MAX_REQUEST_CHARS).collect();
+    if asks_to_continue(&origin.input) {
+        request = format!("not shown here; the user only said \"{request}\"");
+    }
     let mut header = format!(
         "The user asks you to continue your unfinished task.\n\
          The original request: {request}\n\
