@@ -610,7 +610,7 @@ pub(super) fn weakened(files: &[Before<'_>]) -> Vec<ReceiptItem> {
         let whole = !test_file(file.path);
         if skips(after, whole) > skips(before, whole) {
             items.push(serious(
-                "added a line that can skip tests".to_owned(),
+                "added a line that looks like it skips tests".to_owned(),
                 file.path,
             ));
         }

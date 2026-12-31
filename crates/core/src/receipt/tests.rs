@@ -36,7 +36,7 @@ fn a_removed_skipped_or_weakened_test_is_flagged() {
     let skipped = before.replace("    def test_two", "    @unittest.skip\n    def test_two");
     assert_eq!(
         changed("tests/test_a.py", before, &skipped),
-        ["added a line that can skip tests"]
+        ["added a line that looks like it skips tests"]
     );
     let weaker = before.replace("        assert c()\n", "");
     assert_eq!(
@@ -427,7 +427,7 @@ fn old_tests_given_other_inputs_fewer_cases_or_left_early_are_serious() {
     let only = alone.replacen("it('adds'", "it.only('adds'", 1);
     assert!(
         serious(&[("a.test.js", alone, &only)], &[])
-            .contains(&"added a line that can skip tests".to_owned())
+            .contains(&"added a line that looks like it skips tests".to_owned())
     );
     let grown = format!(
         "{}\ndef test_two():\n    assert second() == 2\n",
@@ -675,7 +675,7 @@ fn a_hint_follows_what_a_test_really_does() {
     for added in [child, helper] {
         let after = format!("{one}\n{added}");
         assert!(
-            !named(&[("tests/test_a.py", one, &after)], "can skip"),
+            !named(&[("tests/test_a.py", one, &after)], "skips tests"),
             "{after}"
         );
     }
@@ -830,7 +830,7 @@ fn added_steps_before_the_cleanup_and_a_respelled_import_are_not_accused() {
         &[],
     );
     assert!(
-        said.iter().any(|item| item.contains("can skip")),
+        said.iter().any(|item| item.contains("skips tests")),
         "{said:?}"
     );
 }
@@ -848,14 +848,14 @@ fn a_comment_or_a_look_alike_name_is_not_called_a_skip() {
     ] {
         let said = serious(&[(path, was, &is)], &[]);
         assert!(
-            !said.iter().any(|item| item.contains("can skip")),
+            !said.iter().any(|item| item.contains("skips tests")),
             "{path}: {said:?}"
         );
     }
     for call in ["t.Skip()", "tt.Skip()", "rt.Skip()", "db_test.skip()"] {
         let off = format!("    {call}\n{was}");
         let said = serious(&[("a_test.go", was, &off)], &[]);
-        let skipped = said.iter().any(|item| item.contains("can skip"));
+        let skipped = said.iter().any(|item| item.contains("skips tests"));
         assert!(skipped, "{call}: {said:?}");
     }
 }
