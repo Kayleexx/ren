@@ -486,7 +486,7 @@ fn a_python_cache_rewritten_by_a_command_is_not_a_change() -> Outcome {
     std::fs::write(project.at(cached), "old")?;
     let took = project
         .sandbox
-        .taken(cached, Some(b"new".to_vec()), 0o644)?;
+        .taken(cached, Some(b"new".to_vec()), false)?;
     assert!(matches!(took, super::command::Took::Ignored), "{took:?}");
     Ok(())
 }

@@ -9,6 +9,8 @@ use protocol::{
 };
 use sha2::{Digest, Sha256};
 
+const STILL_WORKING: &str = "this agent is still working; try again when it finishes";
+
 #[derive(Debug)]
 pub(crate) struct Seen {
     steps: Vec<u8>,
@@ -61,10 +63,7 @@ impl Runtime {
         let id = draft.id.clone();
         let busy = self.inner.store.call(move |db| db.draft_busy(&id)).await;
         if busy.map_err(storage_error)? {
-            return Err(refuse(
-                ErrorKind::InvalidInput,
-                "this agent is still working; try again when it finishes",
-            ));
+            return Err(refuse(ErrorKind::InvalidInput, STILL_WORKING));
         }
         Ok((draft, files))
     }
@@ -284,6 +283,13 @@ impl Runtime {
                 left: conflicts,
             });
         }
+        if plan.blocked && plan.steps.is_empty() {
+            return Ok(UndoView {
+                mixed: Vec::new(),
+                undone: Vec::new(),
+                left: conflicts,
+            });
+        }
         if !conflicts.is_empty() && plan.steps.is_empty() {
             let id = draft.id.clone();
             let dropped = self.inner.store.call(move |db| db.discard_draft(&id)).await;
@@ -369,6 +375,11 @@ impl Runtime {
             return Ok(None);
         };
         let undoing = draft.undoing;
+        let id = draft.id.clone();
+        let busy = self.inner.store.call(move |db| db.draft_busy(&id)).await;
+        if busy.map_err(storage_error)? {
+            return Err(refuse(ErrorKind::InvalidInput, STILL_WORKING));
+        }
         let view = draft::carry(&self.inner.store, &self.inner.data_dir, draft, permit)
             .await
             .map_err(storage_error)?;
@@ -403,10 +414,23 @@ impl Runtime {
         preview: bool,
     ) -> Result<Option<UndoView>, ErrorBody> {
         let _one = self.inner.undoing.lock().await;
-        self.finished_first(run).await?;
+        if !preview && let Some((true, view)) = self.finished_first(run).await? {
+            return Ok(Some(view));
+        }
         let Some((draft, files)) = self.drafted(run).await? else {
             return Ok(None);
         };
+        if preview && draft.undoing {
+            let cut = files
+                .into_iter()
+                .filter(|file| file.step.is_some())
+                .map(|file| file.path);
+            return Ok(Some(UndoView {
+                mixed: Vec::new(),
+                undone: cut.collect(),
+                left: Vec::new(),
+            }));
+        }
         match draft.state {
             DraftState::Applied => {}
             DraftState::Open => {

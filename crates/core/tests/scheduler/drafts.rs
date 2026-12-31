@@ -781,13 +781,14 @@ async fn moving_deleting_and_undoing_keep_who_may_read_and_run_a_file() -> TestR
 }
 
 #[tokio::test]
-async fn a_script_a_command_moves_stays_runnable_and_a_mode_change_is_told() -> TestResult {
-    let line = json!({ "command": "mv run.sh tool.sh && chmod +x other.sh" });
+async fn a_command_cannot_set_permissions_and_is_told_so() -> TestResult {
+    let line = "mv run.sh tool.sh && chmod +x other.sh && chmod 600 shared.txt";
+    let told = "other.sh (a change of permissions), shared.txt (a change of permissions), \
+                tool.sh (its run permission)";
     let script = json!([
-        { "role": "tool", "contains": "not kept: other.sh (a change of permissions)",
-          "reply": reply("told") },
+        { "role": "tool", "contains": told, "reply": reply("told") },
         { "role": "tool", "reply": reply("not told") },
-        { "role": "user", "reply": step("c1", "run_command", line) }
+        { "role": "user", "reply": step("c1", "run_command", json!({ "command": line })) }
     ]);
     let project = Project::new(script).await?;
     project
@@ -795,14 +796,82 @@ async fn a_script_a_command_moves_stays_runnable_and_a_mode_change_is_told() -> 
         .permit("main", "run_command", Permission::Allow)
         .await?;
     let work = project.fixture.temp.path().join("work");
-    std::fs::write(work.join("run.sh"), "#!/bin/sh\n")?;
-    allow(&work.join("run.sh"), 0o755)?;
-    std::fs::write(work.join("other.sh"), "#!/bin/sh\n")?;
-    allow(&work.join("other.sh"), 0o644)?;
+    for (name, bits) in [
+        ("run.sh", 0o755),
+        ("other.sh", 0o644),
+        ("shared.txt", 0o644),
+    ] {
+        std::fs::write(work.join(name), "#!/bin/sh\n")?;
+        allow(&work.join(name), bits)?;
+    }
     let report = project.done().await?;
     assert_eq!(report.run.result.as_deref(), Some("told"), "{report:?}");
     project.moved(apply(report.run.id)).await?;
-    assert_eq!(mode(&work.join("tool.sh"))?, 0o755);
+    assert_eq!(mode(&work.join("tool.sh"))? & 0o111, 0);
+    project.moved(Request::Undo { run: report.run.id }).await?;
+    assert_eq!(mode(&work.join("run.sh"))?, 0o755);
+    Ok(())
+}
+
+async fn cut_short(project: &Project) -> TestResult<rusqlite::Connection> {
+    let database = rusqlite::Connection::open(project.fixture.data().join("ren.db"))?;
+    database.execute_batch(
+        "CREATE TRIGGER cut BEFORE UPDATE OF step ON draft_files WHEN new.step = 'done'
+         BEGIN SELECT RAISE(ABORT, 'disk is full'); END",
+    )?;
+    Ok(database)
+}
+
+#[tokio::test]
+async fn an_apply_still_under_way_is_not_run_a_second_time() -> TestResult {
+    let project = Project::new(changing("one", "ONE")).await?;
+    let run = project.done().await?.run.id;
+    let database = cut_short(&project).await?;
+    assert!(project.moved(apply(run)).await.is_err());
+    database.execute_batch("DROP TRIGGER cut; UPDATE runs SET status = 'waiting'")?;
+    for request in [apply(run), Request::Discard { run }, Request::Undo { run }] {
+        let refused = project.client.call(request).await;
+        let said = format!("{refused:?}");
+        assert!(said.contains("still working"), "{said}");
+    }
+    database.execute_batch("UPDATE runs SET status = 'completed'")?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_undo_cut_short_is_finished_by_undoing_not_by_looking() -> TestResult {
+    let (project, run) = applied().await?;
+    let database = cut_short(&project).await?;
+    assert!(project.moved(Request::Undo { run }).await.is_err());
+    database.execute_batch("DROP TRIGGER cut")?;
+    let looked = project.moved(Request::UndoPreview { run }).await?;
+    assert_eq!(looked.undone, ["app.txt"], "{looked:?}");
+    assert_eq!(project.draft(run).await?.state, DraftState::Applied);
+    let undone = project.moved(Request::Undo { run }).await?;
+    assert_eq!(undone.undone, ["app.txt"], "{undone:?}");
+    assert_eq!(project.text()?, APP);
+    assert_eq!(project.draft(run).await?.state, DraftState::Undone);
+    Ok(())
+}
+
+#[tokio::test]
+async fn keeping_yours_never_throws_away_what_only_cannot_be_written_yet() -> TestResult {
+    let project = Project::new(changing("one", "ONE")).await?;
+    let run = project.done().await?.run.id;
+    let file = project.fixture.temp.path().join("work/app.txt");
+    allow(&file, 0o444)?;
+    let keep = Request::Apply {
+        run,
+        keep_mine: true,
+        partial: false,
+    };
+    let held = project.moved(keep).await?;
+    assert_eq!(held.left.len(), 1, "{held:?}");
+    assert_eq!(project.draft(run).await?.state, DraftState::Open);
+    allow(&file, 0o644)?;
+    project.draft(run).await?;
+    project.moved(apply(run)).await?;
+    assert_eq!(project.text()?, APP.replace("one", "ONE"));
     Ok(())
 }
 

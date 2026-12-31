@@ -199,16 +199,20 @@ fn reported(
             apart = false;
             joined.push(made.path.clone());
         }
-        let mode_changed = made.content.is_some()
-            && sandbox
-                .mode(&made.path)
-                .is_some_and(|mode| (mode ^ made.mode) & 0o111 != 0);
-        match sandbox.taken(&made.path, made.content, made.mode) {
+        let lost = match sandbox.mode(&made.path) {
+            _ if made.content.is_none() => None,
+            Some(mode) => (mode != made.mode).then_some("a change of permissions"),
+            None => (made.mode & 0o111 != 0).then_some("its run permission"),
+        };
+        let taken = sandbox.taken(&made.path, made.content, made.mode & 0o111 != 0);
+        if let Some(lost) = lost
+            && matches!(taken, Ok(Took::Kept(_) | Took::Same))
+        {
+            left.push(format!("{} ({lost})", made.path));
+        }
+        match taken {
             Ok(Took::Kept(file)) if apart => taking.clashed.push(*file),
             Ok(Took::Kept(file)) => taking.files.push(*file),
-            Ok(Took::Same) if mode_changed => {
-                left.push(format!("{} (a change of permissions)", made.path));
-            }
             Ok(Took::Same | Took::Ignored) => {}
             Ok(Took::Built(folder)) if !left.contains(&folder) => left.push(folder),
             Ok(Took::Built(_)) => {}

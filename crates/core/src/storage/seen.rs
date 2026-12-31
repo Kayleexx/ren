@@ -83,7 +83,7 @@ pub(crate) fn merge(
         return Some(mine.map(<[u8]>::to_vec));
     }
     let (before, mine, now) = (before?, mine?, now?);
-    if ![before, mine, now].into_iter().all(crate::draft::text) {
+    if [before, mine, now].into_iter().any(crate::draft::binary) {
         return None;
     }
     diffy::merge_bytes(before, mine, now).ok().map(Some)

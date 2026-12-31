@@ -577,8 +577,8 @@ fn put_file(
         ],
     )?;
     tx.execute(
-        "INSERT INTO draft_files (draft_id, path, base, content, risk, digest, mode)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+        "INSERT INTO draft_files (draft_id, path, base, content, risk, digest)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT (draft_id, path) DO UPDATE SET content = excluded.content,
              base = iif(draft_files.base IS NULL AND draft_files.content IS NULL,
                  excluded.base, draft_files.base),
@@ -589,8 +589,7 @@ fn put_file(
             file.base,
             file.content,
             file.risk,
-            file.content.as_deref().map(digest),
-            file.mode
+            file.content.as_deref().map(digest)
         ],
     )?;
     crossed(tx, draft, operation, &file.path, file.content.is_none())

@@ -676,9 +676,8 @@ impl Sandbox {
     }
 
     pub(crate) fn mode(&self, path: &str) -> Option<u32> {
-        let (relative, _) = self.target(path).ok()?;
-        let found = self.current(&relative, path).ok()??;
-        Some(found.mode & 0o777)
+        let place = self.place(path, None).ok()?;
+        Some(place.read(&place.name).ok()??.mode & 0o777)
     }
 
     pub(crate) fn blocked(&self, path: &str) -> Option<String> {

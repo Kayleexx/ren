@@ -15,6 +15,7 @@ pub(crate) struct Plan {
     pub files: Vec<DraftFile>,
     pub steps: Vec<DraftStep>,
     pub busy: Vec<LeftView>,
+    pub blocked: bool,
 }
 
 impl Plan {
@@ -36,6 +37,7 @@ pub(crate) fn plan(sandbox: &Sandbox, files: &[Drafted]) -> Plan {
         files: Vec::new(),
         steps: Vec::new(),
         busy: Vec::new(),
+        blocked: false,
     };
     for file in files {
         if file.base == file.content && file.left.is_empty() {
@@ -88,6 +90,7 @@ pub(crate) fn plan(sandbox: &Sandbox, files: &[Drafted]) -> Plan {
                     }
                     if let Some(why) = sandbox.blocked(&file.path) {
                         shown.conflict = Some(why);
+                        plan.blocked = true;
                     }
                     let mode = sources(files, &file.path)
                         .into_iter()
@@ -182,8 +185,8 @@ fn sources<'a>(files: &'a [Drafted], path: &'a str) -> Vec<&'a str> {
     found
 }
 
-pub(crate) fn text(bytes: &[u8]) -> bool {
-    !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok()
+pub(crate) fn binary(bytes: &[u8]) -> bool {
+    bytes.contains(&0)
 }
 
 fn becomes(file: &Drafted, disk: Option<&[u8]>) -> Result<(Option<Vec<u8>>, bool), String> {
@@ -191,7 +194,9 @@ fn becomes(file: &Drafted, disk: Option<&[u8]>) -> Result<(Option<Vec<u8>>, bool
         return Ok((file.content.clone(), false));
     }
     match (file.base.as_deref(), disk, file.content.as_deref()) {
-        (Some(base), Some(disk), Some(content)) if ![base, disk, content].into_iter().all(text) => {
+        (Some(base), Some(disk), Some(content))
+            if [base, disk, content].into_iter().any(binary) =>
+        {
             Err("you changed it, and it is not text, so the two cannot be joined".to_owned())
         }
         (Some(base), Some(disk), Some(content)) => diffy::merge_bytes(base, content, disk)
@@ -212,6 +217,7 @@ fn becomes(file: &Drafted, disk: Option<&[u8]>) -> Result<(Option<Vec<u8>>, bool
 }
 
 pub(crate) fn only_its_own(wrote: &[u8], before: &[u8], disk: &[u8]) -> Option<Vec<u8>> {
+    let text = |bytes: &[u8]| !binary(bytes) && std::str::from_utf8(bytes).is_ok();
     if ![wrote, before, disk].into_iter().all(text) {
         return None;
     }
@@ -444,6 +450,15 @@ mod tests {
     fn a_file_that_is_not_text_is_never_merged() {
         let file = drafted(Some("a\0\nb\nc\nd\n"), Some("A\0\nb\nc\nd\n"));
         assert!(becomes(&file, Some(b"a\0\nb\nc\nD\n")).is_err());
+    }
+
+    #[test]
+    fn text_in_an_older_encoding_is_still_merged() {
+        let file = drafted(Some("a\nb\nc\nd\n"), Some("A\nb\nc\nd\n"));
+        let theirs = b"a\nb\nc\ncaf\xe9\n";
+        let (put, merged) = becomes(&file, Some(theirs)).unwrap_or_default();
+        assert!(merged);
+        assert_eq!(put.as_deref(), Some(&b"A\nb\nc\ncaf\xe9\n"[..]));
     }
 
     #[test]
