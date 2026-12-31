@@ -101,7 +101,9 @@ pub(crate) enum Command {
         #[command(subcommand)]
         action: objective::GoalCommand,
     },
-    #[command(about = "Carry on: watch an unfinished task, or continue a failed or stopped one")]
+    #[command(
+        about = "Carry on: watch an unfinished task, or continue one that stopped or left parts undone"
+    )]
     Continue {
         #[arg(help = "Task id from `ren work`; without one, the latest unfinished task")]
         run: Option<String>,

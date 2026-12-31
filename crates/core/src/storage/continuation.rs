@@ -70,7 +70,8 @@ fn before(tx: &Tx<'_>, run: &str, agent: &str, chats: u32) -> Result<Option<Stri
                 "SELECT r.id FROM runs r JOIN sessions s ON s.id = r.session_id
                  WHERE s.agent_id = ?1 AND r.rowid < (SELECT rowid FROM runs WHERE id = ?2)
                      AND (r.parent_run IS NULL AND s.archived = 0 OR EXISTS
-                         (SELECT 1 FROM runs p WHERE p.id = r.parent_run AND p.asked = 1))
+                         (SELECT 1 FROM runs p JOIN sessions a ON a.id = p.session_id
+                          WHERE p.id = r.parent_run AND p.asked = 1 AND a.archived = 0))
                  ORDER BY r.rowid DESC LIMIT 1",
                 [agent, run],
                 |row| row.get(0),
@@ -310,7 +311,6 @@ pub(super) fn unfinished(
             }
         }
     }
-    waiting.retain(|path| !changed.contains(path));
     name(&mut header, "Files you already changed for it", changed);
     name(
         &mut header,

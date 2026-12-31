@@ -747,6 +747,38 @@ async fn a_change_waiting_in_another_chat_is_not_called_made() -> TestResult {
 }
 
 #[tokio::test]
+async fn a_file_with_one_change_applied_and_one_waiting_is_named_both_ways() -> TestResult {
+    let work = Work::new(json!([
+        { "seen": "do not have them: note.txt", "reply": { "terminal_error": "told waiting" } },
+        { "role": "tool", "contains": "changed ", "reply": { "terminal_error": "boom" } },
+        { "role": "tool", "contains": "indigo", "reply": change("note.txt", "stays", "goes") },
+        { "seen": "Files you already changed for it", "reply": read("note.txt") },
+        { "role": "tool", "contains": "heliotrope",
+          "reply": change("note.txt", "heliotrope", "indigo") },
+        { "role": "user", "reply": read("note.txt") }
+    ]))
+    .await?;
+    let first = work.done("Rename the colour to indigo.").await?;
+    let apply = Request::Apply {
+        run: first.run.id,
+        keep_mine: false,
+        partial: true,
+    };
+    work.client.call(apply).await?;
+    assert_eq!(work.text("note.txt")?, "indigo\nstays\n");
+    let second = work.done("continue").await?;
+    assert_eq!(second.run.error.as_deref(), Some("boom"));
+    let workspace = work.client.workspace;
+    let agent = AgentName::main();
+    work.client
+        .call(Request::NewSession { workspace, agent })
+        .await?;
+    let third = work.done("continue").await?;
+    assert_eq!(third.run.error.as_deref(), Some("told waiting"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn an_archived_chat_is_not_continued_and_a_cut_request_says_so() -> TestResult {
     let work = Work::new(json!([
         { "seen": "characters left out]",
@@ -838,7 +870,43 @@ async fn asking_a_helper_to_continue_means_its_latest_task() -> TestResult {
     let again = client.finished(again).await?;
     let told = format!("{:?} {:?}", again.run.result, again.run.error);
     assert!(told.contains("told zebra"), "{told}");
+    let workspace = client.workspace;
+    let session = zebra_chat(client).await?;
+    let agent = AgentName::main();
+    client
+        .call(Request::NewSession { workspace, agent })
+        .await?;
+    let change = SessionChange::Archive { archived: true };
+    client
+        .call(Request::ChangeSession {
+            workspace,
+            session,
+            change,
+        })
+        .await?;
+    let Response::Accepted(after) = client.call(ask("continue")?).await? else {
+        return Err("not accepted".into());
+    };
+    let after = client.finished(after).await?;
+    let told = format!("{:?} {:?}", after.run.result, after.run.error);
+    assert!(!told.contains("told zebra"), "{told}");
     Ok(())
+}
+
+async fn zebra_chat(client: &Client) -> TestResult<protocol::SessionId> {
+    let listed = Request::Sessions {
+        workspace: client.workspace,
+        query: None,
+        archived: false,
+    };
+    let Response::Sessions(sessions) = client.call(listed).await? else {
+        return Err("no session list".into());
+    };
+    Ok(sessions
+        .iter()
+        .find(|session| session.agent == AgentName::main())
+        .ok_or("no chat")?
+        .id)
 }
 
 #[tokio::test]
