@@ -135,6 +135,15 @@ impl DataDir {
     pub fn lock(self) -> Result<DataDirLock, PathError> {
         self.ensure()?;
 
+        let anchor = File::open(&self.0).map_err(io_error(&self.0))?;
+        match anchor.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => {
+                return Err(PathError::AlreadyRunning { path: self.0 });
+            }
+            Err(TryLockError::Error(error)) => return Err(io_error(&self.0)(error)),
+        }
+
         let path = self.0.join("rend.lock");
         let mut file = OpenOptions::new()
             .write(true)
@@ -156,6 +165,7 @@ impl DataDir {
         Ok(DataDirLock {
             directory: self,
             file,
+            _anchor: anchor,
         })
     }
 }
@@ -165,6 +175,7 @@ impl DataDir {
 pub struct DataDirLock {
     directory: DataDir,
     file: File,
+    _anchor: File,
 }
 
 impl Drop for DataDirLock {
@@ -213,6 +224,21 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let directory = DataDir(temp.path().join("data"));
         let first = directory.clone().lock()?;
+        assert!(matches!(
+            directory.clone().lock(),
+            Err(PathError::AlreadyRunning { .. })
+        ));
+        drop(first);
+        directory.lock()?;
+        Ok(())
+    }
+
+    #[test]
+    fn deleting_lock_file_by_hand_does_not_admit_second_owner() -> TestResult {
+        let temp = tempfile::tempdir()?;
+        let directory = DataDir(temp.path().join("data"));
+        let first = directory.clone().lock()?;
+        fs::remove_file(directory.0.join("rend.lock"))?;
         assert!(matches!(
             directory.clone().lock(),
             Err(PathError::AlreadyRunning { .. })
