@@ -402,3 +402,39 @@ async fn tests_before_the_first_change_run_on_your_files_not_on_waiting_changes(
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_check_that_counts_for_nothing_still_ran_on_the_changes_shown() -> TestResult {
+    let command = "cmp app.txt tests/expected.txt";
+    let script = json!([
+        { "role": "tool", "contains": "changed ", "reply": reply("the tests pass now") },
+        { "role": "tool", "contains": "exit status",
+          "reply": change("e1", "tests/expected.txt", "good", "bad") },
+        { "role": "tool", "contains": "good",
+          "reply": step("c1", "run_command", json!({ "command": command })) },
+        { "role": "user", "reply": read("tests/expected.txt") }
+    ]);
+    let project = Project::new("bad\n", Some(command), script).await?;
+    project
+        .client
+        .permit("main", "run_command", Permission::Allow)
+        .await?;
+    let report = project.done().await?;
+    let Some(view) = checked(&report)? else {
+        return Ok(());
+    };
+    assert_eq!(view.result, CheckResult::NotChecked, "{view:?}");
+    let run = report.run.id;
+    let Response::Draft(shown) = project.client.call(Request::Draft { run }).await? else {
+        return Err("no draft".into());
+    };
+    let proofs: Vec<_> = shown
+        .receipt
+        .proofs
+        .iter()
+        .filter(|proof| proof.command == command)
+        .map(|proof| (proof.current, proof.passed))
+        .collect();
+    assert_eq!(proofs, [(true, true)], "{:?}", shown.receipt.proofs);
+    Ok(())
+}

@@ -125,12 +125,16 @@ impl Runtime {
             .collect();
         let ran = reviewed.rerun.or(recorded.check.as_ref());
         if let Some((view, ran)) = reviewed.check.zip(ran)
-            && view.result != CheckResult::NotChecked
+            && ran.unrun.is_none()
         {
             proofs.retain(|proof| proof.command != view.command);
             proofs.push(ProofView {
                 command: view.command.clone(),
-                passed: view.result == CheckResult::Passed,
+                passed: match view.result {
+                    CheckResult::Passed => true,
+                    CheckResult::Failing => false,
+                    CheckResult::NotChecked => ran.passed(),
+                },
                 current: ran.draft.as_deref() == Some(reviewed.hash),
                 changed: 0,
                 project_changed: ran.mark.is_some_and(|mark| moved(&format!("{mark:016x}"))),

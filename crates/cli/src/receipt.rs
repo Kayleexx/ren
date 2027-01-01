@@ -134,7 +134,11 @@ pub(crate) fn tests(view: &DraftView, proof: &ProofView) -> bool {
 }
 
 pub(crate) fn holds(view: &DraftView, proof: &ProofView) -> bool {
-    proof.passed
+    let uncounted = view.check.as_ref().is_some_and(|check| {
+        check.command == proof.command && check.result == CheckResult::NotChecked
+    });
+    !uncounted
+        && proof.passed
         && !partly(&proof.command)
         && proof.current
         && !proof.project_changed
@@ -311,7 +315,7 @@ fn duration(seconds: u64) -> String {
     match seconds {
         0..=89 => format!("{seconds} s"),
         90..=5399 => format!("{} min", (seconds + 30) / 60),
-        _ => format!("{} h", (seconds + 1800) / 3600),
+        _ => format!("{} h {} min", seconds / 3600, seconds % 3600 / 60),
     }
 }
 
@@ -383,12 +387,10 @@ pub(crate) fn text(view: &DraftView, quotes: bool, markdown: bool) -> String {
     }
     text.push_str(&heading("Tests and commands", markdown));
     let proofs = proofs(view);
-    let unproved = view.check.as_ref().filter(|check| {
-        check.result == CheckResult::NotChecked
-            && !proofs
-                .iter()
-                .any(|(proof, _)| proof.command == check.command)
-    });
+    let unproved = view
+        .check
+        .as_ref()
+        .filter(|check| check.result == CheckResult::NotChecked);
     if let Some(check) = unproved {
         let flag = if markdown { "**!**" } else { "!" };
         text.push_str(&format!("- {flag} {}\n", check.said));
@@ -401,8 +403,10 @@ pub(crate) fn text(view: &DraftView, quotes: bool, markdown: bool) -> String {
     } else if proofs.is_empty() {
         text.push_str("- nothing: no command or check ran\n");
     }
-    for (_, lines) in proofs {
-        text.push_str(&format!("- {}\n", lines.join("; ")));
+    for (proof, lines) in proofs {
+        if unproved.is_none_or(|check| check.command != proof.command) {
+            text.push_str(&format!("- {}\n", lines.join("; ")));
+        }
     }
     if let Some(older) = older(view) {
         text.push_str(&format!("- {older}\n"));
@@ -446,6 +450,13 @@ fn line(item: &ReceiptItem, quotes: bool, markdown: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_task_is_not_rounded_to_whole_hours() {
+        assert_eq!(duration(5_399), "90 min");
+        assert_eq!(duration(5_410), "1 h 30 min");
+        assert_eq!(duration(9_000), "2 h 30 min");
+    }
 
     #[test]
     fn reported_and_estimated_tokens_read_as_two_parts_of_one_sum() {
