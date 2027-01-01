@@ -490,3 +490,25 @@ async fn a_task_that_stops_after_its_tests_ran_does_not_say_they_never_ran() -> 
     assert!(!said.contains("has not tested it"), "{said}");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_project_that_had_no_tests_is_never_said_to_fail_its_old_ones() -> TestResult {
+    let command = "[ -f test_app.py ] && echo 'Ran 1 test in 0.1s' \
+        || { echo 'Ran 0 tests in 0.1s'; exit 5; }";
+    let script = json!([
+        { "role": "tool", "contains": "changed test_app.py", "reply": reply("done") },
+        { "role": "tool", "contains": "created ", "reply": change("e2", "test_app.py", "x", "y") },
+        { "role": "tool", "contains": "changed ",
+          "reply": step("c1", "create_file", json!({ "path": "test_app.py", "content": "x\n" })) },
+        { "role": "tool", "contains": "good", "reply": change("e1", "app.txt", "good", "better") },
+        { "role": "user", "reply": read("app.txt") }
+    ]);
+    let project = Project::new("good\n", Some(command), script).await?;
+    let report = project.done().await?;
+    let Some(view) = checked(&report)? else {
+        return Ok(());
+    };
+    assert_eq!(view.result, CheckResult::Passed, "{view:?}");
+    assert!(!view.said.contains("old tests"), "{view:?}");
+    Ok(())
+}

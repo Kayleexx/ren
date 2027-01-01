@@ -108,9 +108,15 @@ fn sorted(mut names: Vec<String>) -> Vec<String> {
 
 pub(crate) fn classify(edits: &[Edited], command: &str) -> Changed {
     let mut found = Changed::default();
+    let mut born = std::collections::BTreeMap::new();
+    for edit in edits {
+        born.entry(&edit.path).or_insert(edit.created);
+    }
     for edit in edits {
         let path = edit.path.clone();
-        if configures(command, edit) || (test_file(&edit.path) && !edit.created) {
+        if configures(command, edit)
+            || (test_file(&edit.path) && born.get(&edit.path) != Some(&true))
+        {
             found.restore.push(path);
         } else if inline(edit) {
             found.inline.push(path);
