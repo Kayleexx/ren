@@ -616,6 +616,9 @@ impl App {
             RunState::Completed if run.ending() == Some(protocol::Ending::Passed) => {
                 "has a result, tests pass, for"
             }
+            RunState::Completed if run.ending() == Some(protocol::Ending::Done) => {
+                "has a result, old tests still fail, for"
+            }
             RunState::Completed => "answered",
             RunState::Cancelled => "was stopped on",
             _ => "could not finish",

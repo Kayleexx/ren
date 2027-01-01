@@ -229,6 +229,7 @@ pub(crate) fn flaky(command: &str) -> CheckView {
         tests_changed: Vec::new(),
         untested: Vec::new(),
         cases: Vec::new(),
+        old_only: false,
     }
 }
 
@@ -327,6 +328,11 @@ pub(crate) fn verdict(
             .map_or(String::new(), |ran| format!(" ({})", tests(ran)));
         (CheckResult::Passed, format!("{named} passed{count}"))
     };
+    let old_only = result == CheckResult::Failing
+        && after.code.is_some()
+        && !after.failed.is_empty()
+        && before.is_some_and(|before| before.code == after.code)
+        && old_only(before, after);
     CheckView {
         command: command.to_owned(),
         result,
@@ -334,7 +340,20 @@ pub(crate) fn verdict(
         tests_changed,
         untested: Vec::new(),
         cases: Vec::new(),
+        old_only,
     }
+}
+
+pub(crate) fn asked_about(request: &str, failed: &[String]) -> bool {
+    let request = request.to_lowercase();
+    ["failing", "fails"]
+        .iter()
+        .any(|word| request.contains(word))
+        || failed.iter().any(|name| {
+            let name = name.rsplit("::").next().unwrap_or(name);
+            let name = name.split_whitespace().next().unwrap_or(name);
+            request.contains(&name.to_lowercase())
+        })
 }
 
 fn failure(named: &str, before: Option<&Ran>, after: &Ran) -> String {
@@ -350,8 +369,13 @@ fn failure(named: &str, before: Option<&Ran>, after: &Ran) -> String {
                 );
             }
             let new = broken(before, after);
-            if new.is_empty() {
+            if new.is_empty() && after.failed.is_empty() {
                 format!("{named} still fails, as it did before this task")
+            } else if new.is_empty() {
+                format!(
+                    "{named} still fails, as it did before this task: {}",
+                    listed(&after.failed)
+                )
             } else {
                 let new: Vec<String> = new.into_iter().cloned().collect();
                 format!(

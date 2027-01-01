@@ -119,6 +119,7 @@ impl Runtime {
                 tests_changed: Vec::new(),
                 untested: Vec::new(),
                 cases: Vec::new(),
+                old_only: false,
             }));
             output = None;
         }
@@ -160,6 +161,7 @@ impl Runtime {
                     tests_changed: Vec::new(),
                     untested: Vec::new(),
                     cases: Vec::new(),
+                    old_only: false,
                 },
                 |earlier| *earlier,
             );
@@ -334,6 +336,7 @@ impl Runtime {
                         tests_changed: Vec::new(),
                         untested: Vec::new(),
                         cases: Vec::new(),
+                        old_only: false,
                     };
                     (view, check::Ran::default())
                 });

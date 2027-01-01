@@ -897,7 +897,7 @@ fn outcome(app: &App, theme: &Theme, run: &RunView) -> Option<(String, Style)> {
                         {
                             (g.done, theme.accent)
                         }
-                        Ending::Passed => (g.done, theme.attention),
+                        Ending::Passed | Ending::Done => (g.done, theme.attention),
                         Ending::NotWorking | Ending::Stuck => (g.alert, theme.attention),
                         Ending::NotChecked | Ending::NothingChanged => (g.offline, theme.attention),
                     };

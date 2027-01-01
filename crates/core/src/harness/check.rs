@@ -245,6 +245,7 @@ impl Harness<'_> {
                     tests_changed: Vec::new(),
                     untested: Vec::new(),
                     cases: Vec::new(),
+                    old_only: false,
                 };
                 (Ran::unrun("no tests"), view, Vec::new())
             }
@@ -264,6 +265,7 @@ impl Harness<'_> {
             let Some(result) = result else {
                 continue;
             };
+            view.old_only = false;
             if view.result != CheckResult::Failing {
                 view.result = result;
             }
@@ -307,6 +309,7 @@ impl Harness<'_> {
                     CheckResult::NotChecked
                 };
                 view.said = finding.said();
+                view.old_only = false;
             }
             None => {}
         }
@@ -335,6 +338,7 @@ impl Harness<'_> {
                 view.said = format!("these cases fail: {named}");
             }
         }
+        view.old_only &= !check::asked_about(&due.goal, &ran.failed);
         let written = due.written;
         let failing = !ran.passed() && due.command.is_some();
         let sent = failing && due.tries < check::retries(before, &view, &ran);

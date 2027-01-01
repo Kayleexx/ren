@@ -387,6 +387,7 @@ fn a_tick_only_ever_means_answered_or_passed() -> Result<(), &'static str> {
                         tests_changed: Vec::new(),
                         untested: Vec::new(),
                         cases: Vec::new(),
+                        old_only: false,
                     })
                 });
                 let good = status == RunState::Completed
@@ -443,6 +444,7 @@ fn a_tab_or_task_is_not_ticked_when_unchecked_or_out_of_date() -> TestResult {
         tests_changed: Vec::new(),
         untested: Vec::new(),
         cases: Vec::new(),
+        old_only: false,
     }));
     let agent = app.agents[0].clone();
     let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);

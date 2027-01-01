@@ -438,3 +438,28 @@ async fn a_check_that_counts_for_nothing_still_ran_on_the_changes_shown() -> Tes
     assert_eq!(proofs, [(true, true)], "{:?}", shown.receipt.proofs);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_task_that_leaves_only_an_old_test_failing_is_done_and_names_it() -> TestResult {
+    for (request, done) in [("add a note", true), ("fix app_is_good", false)] {
+        let script = json!([
+            { "role": "user", "contains": "Ren ran the user's test command",
+              "reply": reply("added; that test still fails") },
+            { "role": "tool", "contains": "changed ", "reply": reply("added") },
+            { "role": "tool", "contains": "bad",
+              "reply": change("e1", "app.txt", "bad", "bad note") },
+            { "role": "user", "reply": read("app.txt") }
+        ]);
+        let project = Project::new("bad\n", Some(APPROVED), script).await?;
+        let run = project.client.submit("main", request).await?;
+        let report = project.client.finished(run).await?;
+        if checked(&report)?.is_none() {
+            return Ok(());
+        }
+        let said = report.run.verdict().ok_or("no verdict")?;
+        assert!(said.contains("app_is_good"), "{said}");
+        let head = if done { "Done: " } else { "Didn't work: " };
+        assert!(said.starts_with(head), "{request}: {said}");
+    }
+    Ok(())
+}

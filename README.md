@@ -100,7 +100,7 @@ Ren never edits files outside the project, inside `.git`, or that it recognises 
 
 ### How changes are checked
 
-Every result reads **Tests pass**, **Not checked** with the reason, **Not finished** with what is missing, or **Didn't work** with what failed. Chat, review, lists and the command line all say the same one.
+Every result reads **Tests pass**, **Done**, **Not checked** with the reason, **Not finished** with what is missing, or **Didn't work** with what failed. **Done** means the only tests still failing are ones that failed before the task, and it names them; if your request names one of them or speaks of a failing test, it reads **Didn't work** instead. Chat, review, lists and the command line all say the same one.
 
 You set nothing up. Ren runs your project's own tests in the locked box (from a `Makefile`, `package.json`, `Cargo.toml`, `go.mod` or Python test files). A change that can be started as a program is also started, to see that it does not crash. To use a different command, choose **test check** in `/settings`; to require more, type `lint: ruff check .` there (up to four more).
 
@@ -218,7 +218,6 @@ A new version may upgrade the database, and older versions then refuse to open i
 - A program already running as you can talk to `rend` directly.
 - A rule is an instruction the model can ignore. Use permissions for what must not happen.
 - A website you said yes to receives whatever the agent puts in its addresses for the rest of that task.
-- Claude Code and Codex run their own tools, which Ren does not gate.
 - Whatever an agent reads goes to your model provider.
 
 **Agents and commands**

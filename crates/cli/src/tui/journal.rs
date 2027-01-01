@@ -154,7 +154,7 @@ pub(super) fn entries(app: &App) -> Vec<Entry> {
                 match run.ending() {
                     _ if super::tasks::undone(run) => Mark::Unsure,
                     Some(Ending::NotWorking | Ending::Stuck) => Mark::Short,
-                    Some(Ending::NotChecked) => Mark::Unsure,
+                    Some(Ending::NotChecked | Ending::Done) => Mark::Unsure,
                     _ => Mark::Done,
                 },
                 if super::tasks::undone(run) {
@@ -162,6 +162,9 @@ pub(super) fn entries(app: &App) -> Vec<Entry> {
                 } else {
                     match run.ending() {
                         Some(Ending::Passed) => format!("tests pass, {task}{parent}"),
+                        Some(Ending::Done) => {
+                            format!("done, old tests still fail: {task}{parent}")
+                        }
                         Some(Ending::NotWorking) => {
                             format!("didn't work: {task}{parent}")
                         }

@@ -641,6 +641,7 @@ fn a_task_page_keeps_the_warnings_the_chat_shows() -> TestResult {
         tests_changed: Vec::new(),
         untested: Vec::new(),
         cases: Vec::new(),
+        old_only: false,
     }));
     let mut failed = run.clone();
     failed.status = RunState::Failed;

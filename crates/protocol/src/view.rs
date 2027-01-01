@@ -232,12 +232,15 @@ pub struct CheckView {
     pub untested: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cases: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub old_only: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Ending {
     Passed,
+    Done,
     NotWorking,
     NotChecked,
     Stuck,
@@ -248,6 +251,7 @@ impl Ending {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Passed => "tests pass",
+            Self::Done => "done",
             Self::NotWorking => "didn't work",
             Self::NotChecked => "not checked",
             Self::Stuck => "not finished",
@@ -306,6 +310,7 @@ impl RunView {
                 ),
                 _ => format!("Tests pass: {}", said.unwrap_or_default()),
             },
+            Ending::Done => format!("Done: {}", said.unwrap_or_default()),
             Ending::NotWorking => format!("Didn't work: {}", said.unwrap_or_default()),
             Ending::NotChecked if self.unshown => {
                 "Not checked: not all of what you asked was shown done".to_owned()
@@ -333,15 +338,16 @@ impl RunView {
     }
 
     pub const fn ending(&self) -> Option<Ending> {
-        let checked = match &self.check {
-            Some(check) => Some(check.result),
-            None => None,
+        let (checked, old_only) = match &self.check {
+            Some(check) => (Some(check.result), check.old_only),
+            None => (None, false),
         };
         Some(match (self.status, checked) {
             (RunState::Failed, _) => Ending::Stuck,
-            (RunState::Completed, Some(CheckResult::Failing)) => Ending::NotWorking,
+            (RunState::Completed, Some(CheckResult::Failing)) if !old_only => Ending::NotWorking,
             (RunState::Completed, _) if self.unmet || self.cut => Ending::Stuck,
             (RunState::Completed, _) if self.unshown => Ending::NotChecked,
+            (RunState::Completed, Some(CheckResult::Failing)) => Ending::Done,
             (RunState::Completed, Some(CheckResult::Passed)) => Ending::Passed,
             (RunState::Completed, Some(CheckResult::NotChecked)) => Ending::NotChecked,
             (RunState::Completed, None) if self.changed > 0 => Ending::NotChecked,
