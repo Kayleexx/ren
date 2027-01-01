@@ -24,7 +24,7 @@ CHECKING = ["crates/core/src/check.rs", "crates/core/src/check", "crates/core/sr
             "crates/core/src/receipt"]
 DRAFTS = ["crates/core/src/agent/drafts.rs", "crates/core/src/tool"]
 UNREACHABLE = ("busy or rate limited", "cannot connect", "no reply from the model", "budget",
-               "model server")
+               "model server", "not allowed to use this model")
 
 TEST = "import unittest\n\nimport {module}\n\n\nclass T(unittest.TestCase):\n{cases}"
 
