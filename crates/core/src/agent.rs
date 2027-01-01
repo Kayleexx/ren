@@ -57,6 +57,7 @@ pub enum StartError {
 }
 
 const SILENCE: Duration = Duration::from_secs(2 * 60);
+const PATIENCE: Duration = Duration::from_secs(60 * 60);
 const STUCK_AFTER: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Clone, Debug)]
@@ -80,6 +81,7 @@ pub(crate) struct Inner {
     pub(crate) web: Arc<crate::web::Web>,
     pub(crate) silence: AtomicU64,
     pub(crate) stuck_after: AtomicU64,
+    pub(crate) patience: AtomicU64,
     pub(crate) plan: Arc<ChatGpt>,
     pub(crate) bypass: Arc<Bypass>,
     pub(crate) undoing: tokio::sync::Mutex<()>,
@@ -111,6 +113,11 @@ impl Runtime {
     pub fn stuck_work_restarts_after(&self, stuck: Duration) {
         let stuck = stuck.as_millis() as u64;
         self.inner.stuck_after.store(stuck, Ordering::Relaxed);
+    }
+
+    pub fn gives_up_on_busy_models_after(&self, patience: Duration) {
+        let patience = u64::try_from(patience.as_millis()).unwrap_or(u64::MAX);
+        self.inner.patience.store(patience, Ordering::Relaxed);
     }
 
     pub fn fail_silent_models_after(&self, silence: Duration) {
@@ -155,6 +162,7 @@ impl Runtime {
                 web: Arc::default(),
                 silence: AtomicU64::new(SILENCE.as_millis() as u64),
                 stuck_after: AtomicU64::new(STUCK_AFTER.as_millis() as u64),
+                patience: AtomicU64::new(PATIENCE.as_millis() as u64),
                 bypass: Arc::default(),
                 undoing: tokio::sync::Mutex::default(),
                 seen: Mutex::default(),

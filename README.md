@@ -64,7 +64,7 @@ Letters you type are always text. Shortcuts use `alt`, and the bottom of each sc
 Just type what you want. A question gets an answer; anything bigger is a job, and every job follows the same rules:
 
 - It is saved as it goes. Close the window or restart, and it carries on.
-- A busy or unreachable model never ends it. It says **waiting for the model** and resumes by itself. `ctrl+c` still stops it.
+- A busy or unreachable model is waited for: Ren says **waiting for the model**, shows how long it has waited and resumes by itself. `ctrl+c` stops it. After an hour without an answer the task stops with its work kept; `wait_for_busy_minutes` in `config.toml` changes that.
 - It ends in one review. If it runs out of time or budget, or gets stuck, it says why, keeps the work for you to review, and **continue** picks it up.
 
 Ask for more than one thing and Ren lists each part in your own words, then says which were not done. When a step keeps failing, Ren starts it again with a clean slate, then has the agent try another way, then sets it aside and finishes the rest. It stops after a few tries and offers **Try those again**. The task page lists each one, who is helping and how much is used. Each item says how far it can be trusted: **Checked** (you pressed `t`, "my test checks this part", and every test command passed), **Has a source** (Ren found what the agent cited) or **Model says so**. The agent can add items but cannot drop or reword one; you can. A job with parts left waits for your review.
@@ -230,7 +230,7 @@ A new version may upgrade the database, and older versions then refuse to open i
 **Other**
 
 - Linux only.
-- A model server that is busy, failing or cutting replies off is tried again, with longer waits, until you stop the task or it reaches a limit. Each try may cost tokens.
+- A model server that is busy, failing or cutting replies off is tried again, with longer waits, until you stop the task, it reaches a limit or the wait limit passes. Each try may cost tokens.
 - If Ren stops in the middle of an undo, it does not say so. The files not yet undone stay changed; undo again.
 - Saved data was once found damaged during heavy testing, and the cause is not known. If Ren meets damage it says so and offers the last saved copy if there is one, keeping the damaged file.
 - Ren stores everything through one thread, so with many busy agents each write waits its turn.

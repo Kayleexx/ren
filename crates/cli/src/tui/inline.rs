@@ -55,7 +55,6 @@ pub(super) const EXPOSED: &str = "This chat, or a note it uses, has seen web pag
                        your yes before anything is sent.";
 
 pub(super) const BUSY: &str = "busy or rate limited";
-const PATIENCE: u8 = 3;
 
 impl App {
     pub(super) fn pending_here(&self) -> Option<&ApprovalView> {
@@ -78,16 +77,9 @@ impl App {
             }
             return Some((Asked::Approval(approval.operation), answers(approval)));
         }
-        if let Some((run, failed)) = self.busy_here() {
-            let names: &[&str] = if failed {
-                &["Try again", "Switch model"]
-            } else {
-                &["Keep trying", "Switch model", "Stop"]
-            };
-            let mut names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
-            if failed {
-                names.extend(self.after_names(run));
-            }
+        if let Some(run) = self.busy_here() {
+            let mut names = vec!["Try again".to_owned(), "Switch model".to_owned()];
+            names.extend(self.after_names(run));
             return Some((Asked::Busy(run), names));
         }
         let Some((run, report)) = self.latest_report() else {
@@ -201,53 +193,42 @@ impl App {
         self.redo(view.agent.clone(), goal)
     }
 
-    fn busy_here(&self) -> Option<(RunId, bool)> {
+    fn busy_here(&self) -> Option<RunId> {
         let last = self.conversation.last()?.run;
         let run = self.runs.iter().find(|run| run.id == last)?;
-        match run.status {
-            RunState::Failed => {
-                let busy = run.error.as_ref().is_some_and(|e| e.contains(BUSY));
-                busy.then_some((last, true))
-            }
-            RunState::Running | RunState::Waiting => {
-                let waited = self.live.get(&last).is_some_and(|l| l.busy >= PATIENCE);
-                waited.then_some((last, false))
-            }
-            RunState::Queued | RunState::Completed | RunState::Cancelled => None,
-        }
+        let busy = run.error.as_ref().is_some_and(|e| e.contains(BUSY));
+        (run.status == RunState::Failed && busy).then_some(last)
+    }
+
+    fn retrying(&self) -> bool {
+        let Some(last) = self.conversation.last().map(|m| m.run) else {
+            return false;
+        };
+        let active = self.runs.iter().any(|run| {
+            run.id == last && matches!(run.status, RunState::Running | RunState::Waiting)
+        });
+        active && self.live.get(&last).is_some_and(|live| live.busy > 0)
     }
 
     fn after_busy(&mut self, run: RunId, at: usize) -> Vec<Effect> {
-        let Some((_, failed)) = self.busy_here() else {
+        if self.busy_here().is_none() {
             return Vec::new();
-        };
+        }
         let said = self
             .conversation
             .iter()
             .find(|m| m.run == run && m.role == Role::User)
             .map(|m| m.content.clone())
             .unwrap_or_default();
-        let stop = Effect::Send(Request::Cancel { run });
-        match (failed, at) {
-            (true, 0) => self.send(self.selected.clone(), None, &said),
-            (true, more @ 2..) => self.after_task(run, more - 2),
-            (false, 0) => {
-                if let Some(live) = self.live.get_mut(&run) {
-                    live.busy = 0;
-                }
-                Vec::new()
-            }
-            (_, 1) => {
+        match at {
+            0 => self.send(self.selected.clone(), None, &said),
+            1 => {
                 self.composer.set(said);
                 self.typed();
                 self.onboard();
-                let mut effects = vec![Effect::Discover { refresh: false }];
-                if !failed {
-                    effects.push(stop);
-                }
-                effects
+                vec![Effect::Discover { refresh: false }]
             }
-            _ => vec![stop],
+            more => self.after_task(run, more - 2),
         }
     }
 
@@ -679,17 +660,20 @@ pub(super) fn busy_actions(
     theme: &Theme,
     width: usize,
 ) -> (Vec<Line<'static>>, Vec<Hit>) {
+    let inner = width.saturating_sub(2).max(1);
+    if app.retrying() {
+        let said = "Model busy, ren keeps trying · ctrl+c stops · /model switches";
+        let lines = wrap(said, inner)
+            .into_iter()
+            .map(|line| Line::styled(line, theme.muted))
+            .collect();
+        return (barred(theme, theme.attention, lines), Vec::new());
+    }
     let Some((asked @ Asked::Busy(run), names)) = app.offer() else {
         return (Vec::new(), Vec::new());
     };
-    let failed = app.busy_here().is_some_and(|(_, failed)| failed);
-    let inner = width.saturating_sub(2).max(1);
     let chosen = app.focused(asked);
-    let said = if failed {
-        "The model is busy. Your message is saved."
-    } else {
-        "The model is busy. Your task is saved."
-    };
+    let said = "The model is busy. Your message is saved.";
     let mut lines: Vec<Line<'static>> = wrap(said, inner)
         .into_iter()
         .map(|line| Line::styled(line, theme.attention))
@@ -701,13 +685,11 @@ pub(super) fn busy_actions(
         .into_iter()
         .map(|(line, x, width, click)| (first + line, x + 4, width, click))
         .collect();
-    let about = match (failed, chosen) {
-        (true, Some(0)) => "Try again: sends the same message once more.",
-        (false, Some(0)) => "Keep trying: ren waits and carries on where it left off.",
-        (_, Some(1)) => "Switch model: puts your message back to send with another model.",
-        (false, Some(_)) => "Stop: ends this task.",
-        (true, Some(_)) => "",
-        (_, None) => "left/right, then enter.",
+    let about = match chosen {
+        Some(0) => "Try again: sends the same message once more.",
+        Some(1) => "Switch model: puts your message back to send with another model.",
+        Some(_) => "",
+        None => "left/right, then enter.",
     };
     lines.extend(
         wrap(about, inner)
@@ -758,7 +740,7 @@ pub(super) fn kept_rows(
         return (lines, Vec::new());
     }
     let names = app.after_names(run);
-    if names.is_empty() || app.busy_here() == Some((run, true)) {
+    if names.is_empty() || app.busy_here() == Some(run) {
         return (lines, Vec::new());
     }
     let asked = Asked::Keep(run);

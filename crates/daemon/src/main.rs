@@ -132,7 +132,8 @@ fn init_logging(args: &Args) -> Result<(), DaemonError> {
 fn run(args: Args) -> Result<(), DaemonError> {
     let env = |name: &str| env::var_os(name);
     // Validated before taking ownership so a bad config changes nothing on disk.
-    Config::load(&paths::config_path(args.config, env)?)?;
+    let config = Config::load(&paths::config_path(args.config, env)?)?;
+    let patience = config.and_then(|config| config.wait_for_busy());
 
     let lock = DataDir::resolve(args.data_dir, env)?.lock()?;
     let (database, migration) = Database::open(&lock)?;
@@ -176,6 +177,9 @@ fn run(args: Args) -> Result<(), DaemonError> {
                 source,
             })?;
         let runtime = Runtime::start_sampled(store.clone(), data_dir, probe()).await?;
+        if let Some(patience) = patience {
+            runtime.gives_up_on_busy_models_after(patience);
+        }
         server::serve(
             &socket,
             lock.directory().path().join("rend.lock"),

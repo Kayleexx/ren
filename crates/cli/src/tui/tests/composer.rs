@@ -447,7 +447,7 @@ fn slash_now_alone_moves_the_waiting_message_ahead() -> TestResult {
 }
 
 #[test]
-fn a_busy_model_offers_to_wait_switch_or_stop() -> TestResult {
+fn a_busy_model_asks_nothing_while_ren_keeps_trying() -> TestResult {
     let id = RunId::new(Uuid::from_u128(1));
     let why = "the model server is busy or rate limited (HTTP 429)";
     let mut app = app()?;
@@ -474,18 +474,15 @@ fn a_busy_model_offers_to_wait_switch_or_stop() -> TestResult {
     run.waiting = Some("the model server is busy; trying again shortly".to_owned());
     app.runs = vec![run];
     app.conversation[0].run_status = RunState::Running;
-    app.live.entry(id).or_default().busy = 2;
-    assert!(!screen(&app, 110, 30)?.contains("Keep trying"));
-    app.live.entry(id).or_default().busy = 3;
-    assert!(screen(&app, 110, 30)?.contains("Keep trying"));
-    for _ in 0..3 {
-        press(&mut app, KeyCode::Right);
+    assert!(!screen(&app, 110, 30)?.contains("ren keeps trying"));
+    app.live.entry(id).or_default().busy = 1;
+    let shown = screen(&app, 110, 30)?;
+    for expected in ["ren keeps trying", "ctrl+c stops", "/model switches"] {
+        assert!(shown.contains(expected), "{expected}\n{shown}");
     }
-    let effects = press(&mut app, KeyCode::Enter);
-    assert!(
-        matches!(effects.as_slice(), [Effect::Send(Request::Cancel { run })] if *run == id),
-        "{effects:?}"
-    );
+    for gone in ["Keep trying", "Switch model"] {
+        assert!(!shown.contains(gone), "{gone}\n{shown}");
+    }
 
     Ok(())
 }

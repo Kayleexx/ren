@@ -104,6 +104,7 @@ pub(crate) struct Harness<'a> {
     pub local_model: bool,
     pub silence: Duration,
     pub stuck_after: Duration,
+    pub patience: Duration,
     pub woken: &'a Notify,
     pub web: Arc<Web>,
     pub bypass: Arc<Bypass>,

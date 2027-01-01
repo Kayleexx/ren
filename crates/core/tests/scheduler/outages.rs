@@ -309,6 +309,8 @@ async fn a_restart_before_the_server_allows_it_waits_without_asking_again() -> T
     let script = json!([{ "reply": busy(80_000) }]);
     let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
     let mut client = fixture.start().await?;
+    let day = Duration::from_secs(24 * 60 * 60);
+    client.runtime.gives_up_on_busy_models_after(day);
     let run = client.submit("main", "work").await?;
     client.until(run, |r| r.run.waiting.is_some()).await?;
     for restart in [false, true] {
@@ -316,6 +318,7 @@ async fn a_restart_before_the_server_allows_it_waits_without_asking_again() -> T
             client.runtime.shutdown().await;
             drop(client);
             client = fixture.start().await?;
+            client.runtime.gives_up_on_busy_models_after(day);
         }
         let report = client.until(run, |r| r.run.waiting.is_some()).await?;
         let waiting = report.run.waiting.unwrap_or_default();
@@ -536,4 +539,28 @@ async fn a_server_that_cannot_be_reached_is_not_called_busy() -> TestResult {
         }
     }
     Err("never said it was waiting for the model".into())
+}
+
+#[tokio::test]
+async fn a_server_that_stays_away_ends_the_task_after_the_wait_limit() -> TestResult {
+    for (reply, said) in [
+        (busy(0), "at capacity"),
+        (
+            json!({ "interrupted": "the stream broke off" }),
+            "broke off",
+        ),
+    ] {
+        let script = json!([{ "reply": reply }]);
+        let fixture = Fixture::new(Machine::with(4, 8 * GIB), script)?;
+        let client = fixture.start().await?;
+        client
+            .runtime
+            .gives_up_on_busy_models_after(Duration::from_millis(300));
+        let run = client.start("main", "work", None).await?;
+        let report = client.finished(run).await?;
+        assert_eq!(report.run.status, RunState::Failed, "{report:?}");
+        assert!(report.run.error.is_some_and(|error| error.contains(said)));
+        client.runtime.shutdown().await;
+    }
+    Ok(())
 }

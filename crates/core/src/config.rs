@@ -11,6 +11,7 @@ const SECRET_KEYS: [&str; 5] = ["api_key", "apikey", "token", "secret", "passwor
 #[serde(deny_unknown_fields)]
 pub struct Config {
     model: Option<toml::Value>,
+    wait_for_busy_minutes: Option<u64>,
 }
 
 /// Reads the credential named by `variable` from `env`.
@@ -53,6 +54,11 @@ pub struct ConfigPath {
 }
 
 impl Config {
+    pub fn wait_for_busy(&self) -> Option<std::time::Duration> {
+        let minutes = self.wait_for_busy_minutes?;
+        Some(std::time::Duration::from_secs(minutes.saturating_mul(60)))
+    }
+
     /// Returns `None` when the default config file does not exist.
     pub fn load(location: &ConfigPath) -> Result<Option<Self>, ConfigError> {
         let path = &location.path;

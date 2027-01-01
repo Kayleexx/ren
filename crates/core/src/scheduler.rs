@@ -531,6 +531,7 @@ impl Inner {
             local_model: connected.local,
             silence: Duration::from_millis(self.silence.load(Ordering::Relaxed)),
             stuck_after: Duration::from_millis(self.stuck_after.load(Ordering::Relaxed)),
+            patience: Duration::from_millis(self.patience.load(Ordering::Relaxed)),
             admission,
             woken,
             web: Arc::clone(&self.web),

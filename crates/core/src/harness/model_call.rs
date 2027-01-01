@@ -8,7 +8,6 @@ const MAX_CUTS: u32 = 2;
 const MOST_OUTPUT: u32 = 16_000;
 const MAX_BLANKS: u32 = 3;
 const NO_REPLY: &str = "no reply yet";
-const PATIENCE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const WAITING: &str = "waiting for the model";
 const MAX_PAUSES: u32 = 6;
 
@@ -59,11 +58,19 @@ impl Harness<'_> {
     ) -> Result<Pass<'_>, String> {
         loop {
             let text = match self.gate.refusal() {
-                Some(reason) => format!("{WAITING}: {reason}"),
+                Some(reason) => {
+                    let waited = since.map_or(0, |since| since.elapsed().as_secs() / 60);
+                    let limit = self.patience.as_secs() / 60;
+                    let next = self.gate.next_try().map_or(0, |left| left.as_secs() + 1);
+                    format!(
+                        "{WAITING}: {reason} (waited {waited} of {limit} min, next try within \
+                         {next} s)"
+                    )
+                }
                 None => format!("{WAITING} to be free"),
             };
             self.waiting(execution.run, Some(&text));
-            let turn = self.gate.ready(PATIENCE, since).await?;
+            let turn = self.gate.ready(self.patience, since).await?;
             if let Some(pass) = self.gate.pass(turn, background).await? {
                 return Ok(pass);
             }
@@ -313,7 +320,10 @@ impl Harness<'_> {
                 db.fail_invocation(e, invocation, usage, uncertain, &why)
             })
             .await?;
-            if !matches!(error, ModelError::Transient { .. }) {
+            if !matches!(
+                error,
+                ModelError::Transient { .. } | ModelError::Interrupted(_)
+            ) {
                 refused_since = None;
             }
             self.hub.publish(
@@ -324,7 +334,9 @@ impl Harness<'_> {
             );
             match error {
                 ModelError::Transient { .. } => clock.restart(),
-                ModelError::Interrupted(_) => {
+                ModelError::Interrupted(_)
+                    if refused_since.get_or_insert_with(Instant::now).elapsed() < self.patience =>
+                {
                     clock.restart();
                     broken = (broken + 1).min(MAX_PAUSES);
                     self.waiting(execution.run, Some(&format!("{WAITING}: {reason}")));
@@ -340,7 +352,8 @@ impl Harness<'_> {
                     cuts += 1;
                     directly = true;
                 }
-                ModelError::Terminal(_)
+                ModelError::Interrupted(_)
+                | ModelError::Terminal(_)
                 | ModelError::ContextOverflow(_)
                 | ModelError::CutOff(_)
                 | ModelError::Empty => return failed(reason),

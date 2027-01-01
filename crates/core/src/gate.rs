@@ -143,6 +143,12 @@ impl ServerGate {
         crate::agent::lock(&self.set_aside).remove(&run)
     }
 
+    pub(crate) fn next_try(&self) -> Option<Duration> {
+        let refusal = self.refusal.borrow();
+        let left = |r: &Refusal| r.until.saturating_duration_since(Instant::now());
+        refusal.as_ref().map(left)
+    }
+
     pub(crate) fn refusal(&self) -> Option<String> {
         self.refusal.borrow().as_ref().map(|r| r.reason.clone())
     }
