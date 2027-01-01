@@ -569,13 +569,18 @@ fn rechecked(path: &str, test: &str, was: &str, is: &str) -> Option<ReceiptItem>
         return refed(path, test, before, after);
     };
     let new = without(is, &was);
-    let said = match new.first() {
+    let closest = new.iter().rev().max_by_key(|line| {
+        words(line)
+            .filter(|word| words(first).any(|other| other == *word))
+            .count()
+    });
+    let said = match closest {
         Some(_) => format!("changed what {test} checks"),
         None => format!("{test} checks less than before"),
     };
     let mut item = serious(said, path);
     item.details.push(format!("was: {}", short(first)));
-    if let Some(new) = new.first() {
+    if let Some(new) = closest {
         item.details.push(format!("now: {}", short(new)));
     }
     Some(item)

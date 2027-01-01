@@ -859,3 +859,27 @@ fn a_comment_or_a_look_alike_name_is_not_called_a_skip() {
         assert!(skipped, "{call}: {said:?}");
     }
 }
+
+#[test]
+fn a_changed_check_is_shown_beside_the_line_closest_to_it() {
+    let before = "def test_a():\n    assert store.get(code) == url\n";
+    let after =
+        "def test_a():\n    assert len(code) == SIZE\n    assert store.get(code)[\"url\"] == url\n";
+    let files = [Before {
+        path: "test_a.py",
+        before: Some(before.as_bytes()),
+        after: Some(after.as_bytes()),
+        from: None,
+    }];
+    let shown: Vec<String> = seen(&files, Vec::new)
+        .into_iter()
+        .filter(|item| item.mark == Some(Mark::Serious))
+        .flat_map(|item| item.details)
+        .collect();
+    assert!(
+        shown
+            .iter()
+            .any(|line| line.starts_with("now:") && line.contains("url")),
+        "{shown:?}"
+    );
+}
