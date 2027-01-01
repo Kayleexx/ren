@@ -128,7 +128,7 @@ pub(crate) enum OldTests {
 
 pub(crate) fn old_tests(path: &str, old: &str, new: &str) -> OldTests {
     let had = tests(path, old);
-    if had.is_empty() {
+    if had.is_empty() || old == new {
         return OldTests::Kept;
     }
     if path.ends_with(".rs") {
@@ -139,19 +139,19 @@ pub(crate) fn old_tests(path: &str, old: &str, new: &str) -> OldTests {
                 let rest = match module(new) {
                     Module::Unclear => return OldTests::Unrestorable,
                     Module::Absent => new,
-                    Module::At(now) if new[now..] == old[was..] => return OldTests::Kept,
                     Module::At(now) => &new[..now],
                 };
+                if rest.trim_end().ends_with(']') {
+                    return OldTests::Unrestorable;
+                }
+                if new[rest.len()..] == old[was..] {
+                    return OldTests::Kept;
+                }
                 return OldTests::Restored(format!("{rest}{}", &old[was..]));
             }
         }
     }
-    let skipped = |source: &str| source.matches("#[ignore").count();
-    let has = tests(path, new);
-    match had.iter().all(|test| has.contains(test)) && skipped(new) <= skipped(old) {
-        true => OldTests::Kept,
-        false => OldTests::Unrestorable,
-    }
+    OldTests::Unrestorable
 }
 
 enum Module {

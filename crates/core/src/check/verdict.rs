@@ -84,7 +84,7 @@ pub(crate) fn test_file(path: &str) -> bool {
         || ["_test.", ".test.", ".spec.", "_spec."]
             .iter()
             .any(|part| name.contains(part))
-        || name == "tests.rs"
+        || matches!(name, "tests.rs" | "tests.py")
 }
 
 fn inline(edit: &Edited) -> bool {

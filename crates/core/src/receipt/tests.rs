@@ -369,9 +369,20 @@ fn old_tests_inside_a_source_file_are_put_back_only_when_that_is_clear() {
         old_tests("src/a.rs", top, &ignored),
         OldTests::Unrestorable
     ));
+    let gated = format!("{new_code}#[cfg(any())]\n{}", module("a();"));
+    assert_eq!(put_back(&gated), "unrestorable");
     let inside = "def test_a():\n    assert a()\n";
-    assert!(matches!(
-        old_tests("a.py", inside, "def test_a():\n    pass\n"),
-        OldTests::Unrestorable
-    ));
+    let skipped = format!("@unittest.skip(\"x\")\n{inside}");
+    for new in [
+        "def test_a():\n    pass\n",
+        skipped.as_str(),
+        "def a():\n    return 0\n\n\ndef test_a():\n    assert a()\n",
+    ] {
+        assert!(
+            matches!(old_tests("a.py", inside, new), OldTests::Unrestorable),
+            "{new}"
+        );
+    }
+    assert!(matches!(old_tests("a.py", inside, inside), OldTests::Kept));
+    assert!(crate::check::test_file("app/tests.py"));
 }
