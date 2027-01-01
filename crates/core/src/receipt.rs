@@ -5,6 +5,7 @@ use crate::{
     storage::Drafted,
     tool::{Sandbox, digest},
 };
+pub(crate) use checked::{OldTests, old_tests};
 use protocol::{Basis, Mark, ReceiptItem};
 use sha2::{Digest, Sha256};
 use std::{
@@ -303,7 +304,7 @@ pub(crate) fn seen<'a>(
         })
         .collect();
     let files = files.as_slice();
-    items.extend(checked::weakened(files));
+    items.extend(checked::retested(files));
     items.extend(checked::replaced(files));
     items.extend(checked::mocked(files, &others));
     items.extend(code::removed(files, &others));

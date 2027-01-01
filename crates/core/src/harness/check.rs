@@ -1,8 +1,8 @@
 use super::{Harness, RunError, proof};
 use crate::{
-    check::{self, Extra, Limits, Old, Place, Ran},
+    check::{self, Changed, Extra, Limits, Old, Place, Ran},
     model::ModelResponse,
-    receipt,
+    receipt::{self, OldTests},
     storage::{Due, Execution},
     tool,
 };
@@ -93,6 +93,62 @@ impl Harness<'_> {
         unloaded
     }
 
+    fn old_files(&self, due: &Due, changed: &Changed) -> (Option<tool::Overrides>, Vec<String>) {
+        let held = |path: &str| due.base.iter().find(|(held, _)| held == path);
+        let mut old: Option<tool::Overrides> = changed
+            .restore
+            .iter()
+            .map(|path| held(path).cloned())
+            .collect();
+        let mut paths: Vec<&String> = due.edits.iter().map(|edit| &edit.path).collect();
+        paths.sort_unstable();
+        paths.dedup();
+        let mut stuck = Vec::new();
+        for path in paths {
+            if changed.restore.contains(path) {
+                continue;
+            }
+            let was = held(path).and_then(|(_, content)| content.as_deref());
+            let now = self.sandbox.current_bytes(path);
+            let was = String::from_utf8_lossy(was.unwrap_or_default());
+            let now = String::from_utf8_lossy(now.as_deref().unwrap_or_default());
+            match receipt::old_tests(path, &was, &now) {
+                OldTests::Kept => {}
+                OldTests::Restored(source) => {
+                    if let Some(old) = &mut old {
+                        old.push((path.clone(), Some(source.into_bytes())));
+                    }
+                }
+                OldTests::Unrestorable => stuck.push(path.clone()),
+            }
+        }
+        (old, stuck)
+    }
+
+    async fn old_run(
+        &self,
+        execution: &Execution,
+        command: &str,
+        old: Option<tool::Overrides>,
+        time: Duration,
+    ) -> Old {
+        let Some(old) = old else { return Old::Unknown };
+        if old.is_empty() {
+            return Old::NotNeeded;
+        }
+        let why = "running your old tests on the new code";
+        let ran = self.run_check(execution, command, why, &old, time).await;
+        if ran.unrun.is_some() || ran.disturbed {
+            Old::Unknown
+        } else if !ran.passed() {
+            Old::Failed(ran.failed)
+        } else if ran.tests == Some(0) {
+            Old::NotNeeded
+        } else {
+            Old::Passed
+        }
+    }
+
     async fn judge(
         &self,
         execution: &Execution,
@@ -120,36 +176,23 @@ impl Harness<'_> {
                 return (again, flaky, Vec::new());
             }
         }
+        let (old, stuck) = self.old_files(due, &changed);
         if !ran.passed() || ran.disturbed {
-            let unrestored = changed.all.clone();
-            let view = view(unrestored);
+            let mut view = view(changed.all.clone());
+            if view.old_only {
+                let old = match stuck.is_empty() {
+                    true => self.old_run(execution, command, old, time).await,
+                    false => Old::Unknown,
+                };
+                check::held(&mut view, &old, &ran.failed);
+            }
             return (ran, view, Vec::new());
         }
-        let mut extra = Extra::default();
+        let mut extra = Extra {
+            old: self.old_run(execution, command, old, time).await,
+            ..Extra::default()
+        };
         let root = execution.config.root.clone();
-        if !changed.restore.is_empty() {
-            let old: Option<tool::Overrides> = changed
-                .restore
-                .iter()
-                .map(|path| due.base.iter().find(|(held, _)| held == path).cloned())
-                .collect();
-            extra.old = match old {
-                Some(old) => {
-                    let why = "running your old tests on the new code";
-                    let old = self.run_check(execution, command, why, &old, time).await;
-                    if old.unrun.is_some() || old.disturbed {
-                        Old::Unknown
-                    } else if !old.passed() {
-                        Old::Failed(old.failed)
-                    } else if old.tests == Some(0) {
-                        Old::NotNeeded
-                    } else {
-                        Old::Passed
-                    }
-                }
-                None => Old::Unknown,
-            };
-        }
         if let Some(framework) = check::framework(command) {
             let drafted = self.sandbox.layer().all();
             let walked =
@@ -172,7 +215,7 @@ impl Harness<'_> {
         if !changed.sources.iter().any(code) {
             extra.unprobed.clone_from(&changed.sources);
         }
-        let mut unrestored = changed.inline.clone();
+        let mut unrestored = stuck;
         if extra.caught.is_none() {
             unrestored.extend(changed.hooked.iter().cloned());
         }

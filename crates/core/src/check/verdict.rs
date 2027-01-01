@@ -146,6 +146,27 @@ pub(crate) struct Extra {
     pub unprobed: Vec<String>,
 }
 
+pub(crate) fn held(view: &mut CheckView, old: &Old, still: &[String]) {
+    if !view.old_only {
+        return;
+    }
+    let named = format!("`{}`", view.command);
+    view.said = match old {
+        Old::NotNeeded | Old::Passed => return,
+        Old::Failed(names)
+            if !names.is_empty() && names.iter().all(|name| still.contains(name)) =>
+        {
+            return;
+        }
+        Old::Failed(names) => format!(
+            "{named} fails with your old tests and settings: {}",
+            listed(names)
+        ),
+        Old::Unknown => format!("{named} fails, and your old tests could not be run"),
+    };
+    view.old_only = false;
+}
+
 pub(crate) fn hardened(mut view: CheckView, extra: &Extra) -> CheckView {
     if view.result != CheckResult::Passed {
         return view;
@@ -489,6 +510,26 @@ mod tests {
         let view = verdict("python3 -m unittest", before, after, changed);
         let tries = retries(before, &view, after);
         (view.result, view.said, tries)
+    }
+
+    #[test]
+    fn only_old_failures_stay_done_only_when_the_old_tests_agree() {
+        let named = |name: &str| Old::Failed(vec![name.to_owned()]);
+        for (old, kept) in [
+            (Old::NotNeeded, true),
+            (Old::Passed, true),
+            (named("a"), true),
+            (named("b"), false),
+            (Old::Failed(Vec::new()), false),
+            (Old::Unknown, false),
+        ] {
+            let mut view = CheckView {
+                old_only: true,
+                ..plain("t", CheckResult::Failing, String::new())
+            };
+            held(&mut view, &old, &["a".to_owned()]);
+            assert_eq!(view.old_only, kept, "{old:?}");
+        }
     }
 
     #[test]
