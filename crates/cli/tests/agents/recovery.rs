@@ -107,6 +107,7 @@ fn simultaneous_writers_and_a_killed_daemon_lose_no_acknowledged_note() -> TestR
 
     let db = rusqlite::Connection::open(ren.data().join("ren.db"))?;
     let count = |sql: &str| db.query_row(sql, [], |row| row.get::<_, i64>(0));
+    sound(&ren, "after repeated kills")?;
     for text in &kept {
         let sql = format!("SELECT count(*) FROM memory_revisions WHERE content = '{text}'");
         assert_eq!(count(&sql)?, 1, "{text}");
@@ -422,11 +423,50 @@ fn an_apply_cut_off_by_a_crash_finishes_every_file() -> TestResult {
         assert_eq!(now, "two\nstays\n", "{moment}");
         let made = fs::read_to_string(ren.work().join("other.txt"))?;
         assert_eq!(made, "new\n", "{moment}");
-        let spare = fs::read_dir(ren.work())?
-            .filter_map(Result::ok)
-            .any(|entry| entry.file_name().to_string_lossy().starts_with(".ren-"));
-        assert!(!spare, "{moment}: a spare file was left behind");
+        let spare = || -> std::io::Result<bool> {
+            let mut names = fs::read_dir(ren.work())?.filter_map(Result::ok);
+            Ok(names.any(|entry| entry.file_name().to_string_lossy().starts_with(".ren-")))
+        };
+        assert!(!spare()?, "{moment}: a spare file was left behind");
+        sound(&ren, moment)?;
+
+        ren.ok(&["shutdown"])?;
+        let started = ren
+            .command(&["memory"])
+            .env("REN_CRASH_EDIT", moment)
+            .output()?;
+        assert!(started.status.success(), "{moment}");
+        assert!(undo(&ren, &run)?.is_empty(), "{moment}: undo never crashed");
+        ren.kill_daemon()?;
+        ren.ok(&["memory"])?;
+        assert!(!undo(&ren, &run)?.is_empty(), "{moment}: no second undo");
+        let now = fs::read_to_string(ren.work().join("note.txt"))?;
+        assert_eq!(now, "one\nstays\n", "{moment}");
+        assert!(!ren.work().join("other.txt").exists(), "{moment}");
+        assert!(!spare()?, "{moment}: undo left a spare file behind");
+        sound(&ren, moment)?;
     }
+    Ok(())
+}
+
+fn undo(ren: &Ren, run: &str) -> TestResult<Vec<u8>> {
+    use protocol::{PROTOCOL_VERSION, Request, RequestEnvelope, encode};
+    let mut stream = std::os::unix::net::UnixStream::connect(ren.data().join("rend.sock"))?;
+    stream.write_all(&encode(&RequestEnvelope {
+        version: PROTOCOL_VERSION,
+        request_id: "00000000-0000-0000-0000-000000000007".parse()?,
+        request: Request::Undo { run: run.parse()? },
+    })?)?;
+    stream.set_read_timeout(Some(DEADLINE))?;
+    let mut frame = Vec::new();
+    BufReader::new(stream).read_until(b'\n', &mut frame)?;
+    Ok(frame)
+}
+
+fn sound(ren: &Ren, moment: &str) -> TestResult {
+    let db = rusqlite::Connection::open(ren.data().join("ren.db"))?;
+    let found: String = db.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+    assert_eq!(found, "ok", "{moment}");
     Ok(())
 }
 
