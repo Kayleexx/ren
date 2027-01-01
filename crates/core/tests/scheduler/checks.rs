@@ -463,3 +463,30 @@ async fn a_task_that_leaves_only_an_old_test_failing_is_done_and_names_it() -> T
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn a_task_that_stops_after_its_tests_ran_does_not_say_they_never_ran() -> TestResult {
+    let script = json!([
+        { "role": "user", "contains": "Ren ran the user's test command",
+          "reply": { "terminal_error": "the server went away" } },
+        { "role": "tool", "contains": "changed ", "reply": reply("done") },
+        { "role": "tool", "contains": "good", "reply": change("e1", "app.txt", "good", "bad") },
+        { "role": "user", "reply": read("app.txt") }
+    ]);
+    let project = Project::new("good\n", Some(APPROVED), script).await?;
+    let report = project.done().await?;
+    if checked(&report)?.is_none() {
+        return Ok(());
+    }
+    let run = report.run.id;
+    let Response::Draft(shown) = project.client.call(Request::Draft { run }).await? else {
+        return Err("no draft".into());
+    };
+    let said = shown.check.ok_or("no check")?.said;
+    assert!(
+        said.contains("did not finish") && said.contains("app_is_good"),
+        "{said}"
+    );
+    assert!(!said.contains("has not tested it"), "{said}");
+    Ok(())
+}

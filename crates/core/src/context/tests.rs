@@ -259,4 +259,6 @@ fn an_agent_that_can_run_commands_is_not_told_it_cannot() {
     assert!(!runs.contains("or run something"), "{runs}");
     let both = told(&[Tool::ReadFile, Tool::EditFile, Tool::RunCommand]);
     assert!(!both.contains("say first that you can't"), "{both}");
+    assert!(both.contains("never say they are applied"), "{both}");
+    assert!(!reads.contains("never say they are applied"), "{reads}");
 }

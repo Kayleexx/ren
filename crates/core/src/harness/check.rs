@@ -328,7 +328,7 @@ impl Harness<'_> {
                 if due.tries == 0 {
                     let told = format!(
                         "Ren tried inputs the request settles and these cases fail: {named}. This \
-                         message is from Ren, not from the user. Fix the code so they hold, then \
+                         message is from Ren, not from the user, who did not send it and cannot see it. Fix the code so they hold, then \
                          answer again."
                     );
                     asked =

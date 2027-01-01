@@ -137,7 +137,7 @@ fn note(reason: &str, stuck: &Stuck, tries: u32, kept: &str) -> String {
         failed => format!("What failed:\n{}\n", failed.join("\n")),
     };
     format!(
-        "This message is from Ren, not from the user. You got stuck ({reason}).\n{failed}The \
+        "This message is from Ren, not from the user, who did not send it and cannot see it. You got stuck ({reason}).\n{failed}The \
          conversation so far is cleared so you get a fresh start. {kept}\n{next}"
     )
 }

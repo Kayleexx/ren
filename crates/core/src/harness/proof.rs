@@ -84,7 +84,7 @@ impl Finding {
         };
         Some(format!(
             "Ren checked your change before showing it: {}. This message is from Ren, not from \
-             the user. {next} Then answer again.",
+             the user, who did not send it and cannot see it. {next} Then answer again.",
             self.said()
         ))
     }

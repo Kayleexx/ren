@@ -110,17 +110,15 @@ impl Runtime {
             } else {
                 "a helper"
             };
-            check = Some(Box::new(CheckView {
-                command: String::new(),
-                result: CheckResult::NotChecked,
-                said: format!(
-                    "{what} did not finish and Ren has not tested it, so look before you apply"
-                ),
-                tests_changed: Vec::new(),
-                untested: Vec::new(),
-                cases: Vec::new(),
-                old_only: false,
-            }));
+            let ran = self
+                .inner
+                .store
+                .call(move |db| Ok(db.receipt(run)?.check))
+                .await
+                .map_err(storage_error)?;
+            let command = check.as_ref().map(|check| check.command.as_str());
+            let view = check::unfinished(what, command, ran.as_ref(), &reviewed);
+            check = Some(Box::new(view));
             output = None;
         }
         if stopped {
@@ -153,18 +151,8 @@ impl Runtime {
             let earlier = check
                 .take()
                 .filter(|earlier| earlier.result != CheckResult::Passed && ran.passed());
-            let view = earlier.map_or_else(
-                || CheckView {
-                    command,
-                    result,
-                    said,
-                    tests_changed: Vec::new(),
-                    untested: Vec::new(),
-                    cases: Vec::new(),
-                    old_only: false,
-                },
-                |earlier| *earlier,
-            );
+            let view =
+                earlier.map_or_else(|| check::plain(&command, result, said), |earlier| *earlier);
             output = Some(crate::tool::hidden(&ran.output));
             rerun = Some((view.clone(), ran));
             check = Some(Box::new(view));
@@ -329,15 +317,8 @@ impl Runtime {
                     return Ok(());
                 };
                 let (view, ran) = rerun.unwrap_or_else(|| {
-                    let view = CheckView {
-                        command: old.command.clone(),
-                        result: CheckResult::NotChecked,
-                        said: "you changed a file after the test ran".to_owned(),
-                        tests_changed: Vec::new(),
-                        untested: Vec::new(),
-                        cases: Vec::new(),
-                        old_only: false,
-                    };
+                    let said = "you changed a file after the test ran".to_owned();
+                    let view = check::plain(&old.command, CheckResult::NotChecked, said);
                     (view, check::Ran::default())
                 });
                 db.record_applied(run, &view, &ran)

@@ -221,6 +221,41 @@ pub(crate) fn doubted(mut view: CheckView, serious: &[String]) -> CheckView {
     view
 }
 
+pub(crate) fn plain(command: &str, result: CheckResult, said: String) -> CheckView {
+    CheckView {
+        command: command.to_owned(),
+        result,
+        said,
+        tests_changed: Vec::new(),
+        untested: Vec::new(),
+        cases: Vec::new(),
+        old_only: false,
+    }
+}
+
+pub(crate) fn unfinished(
+    what: &str,
+    command: Option<&str>,
+    ran: Option<&Ran>,
+    shown: &str,
+) -> CheckView {
+    let tested = ran.filter(|ran| ran.unrun.is_none() && ran.draft.as_deref() == Some(shown));
+    let said = match command.zip(tested) {
+        Some((command, ran)) if ran.passed() && !ran.disturbed => format!(
+            "{what} did not finish; `{command}` passed on these changes, but they may not be \
+             all you asked for, so look before you apply"
+        ),
+        Some((command, _)) => format!(
+            "{what} did not finish and `{command}` did not pass on these changes, so look \
+             before you apply"
+        ),
+        None => {
+            format!("{what} did not finish and Ren has not tested it, so look before you apply")
+        }
+    };
+    plain("", CheckResult::NotChecked, said)
+}
+
 pub(crate) fn flaky(command: &str) -> CheckView {
     CheckView {
         command: command.to_owned(),
@@ -399,7 +434,7 @@ pub(crate) fn retries(before: Option<&Ran>, view: &CheckView, after: &Ran) -> u3
 pub(crate) fn feedback(before: Option<&Ran>, view: &CheckView, after: &Ran) -> String {
     let mut text = format!(
         "Ren ran the user's test command on the files as they are after your changes. {}.\n\
-         This message is from Ren, not from the user. Never undo or weaken what the user asked \
+         This message is from Ren, not from the user, who did not send it and cannot see it. Never undo or weaken what the user asked \
          for to make a test pass: if a test still expects the old behaviour, keep your change, \
          leave the test alone and say which test expects it.\n",
         view.said
@@ -454,6 +489,38 @@ mod tests {
         let view = verdict("python3 -m unittest", before, after, changed);
         let tries = retries(before, &view, after);
         (view.result, view.said, tries)
+    }
+
+    #[test]
+    fn a_stopped_task_says_only_what_ran_on_the_changes_shown() {
+        let on = |code: i32, draft: &str| Ran {
+            draft: Some(draft.to_owned()),
+            ..ran(code, 3, &[])
+        };
+        let unrun = Ran {
+            draft: Some("shown".to_owned()),
+            ..Ran::unrun("no sandbox")
+        };
+        let cases = [
+            (None, "has not tested it"),
+            (Some(on(0, "other")), "has not tested it"),
+            (Some(unrun), "has not tested it"),
+            (Some(on(0, "shown")), "`t` passed on these changes"),
+            (Some(on(1, "shown")), "`t` did not pass on these changes"),
+        ];
+        for (ran, expected) in cases {
+            let view = unfinished("the task", Some("t"), ran.as_ref(), "shown");
+            assert_eq!(view.result, CheckResult::NotChecked);
+            assert!(view.said.contains(expected), "{}", view.said);
+        }
+    }
+
+    #[test]
+    fn the_model_is_told_the_user_neither_sent_nor_sees_the_check_message() {
+        let after = ran(1, 3, &["a"]);
+        let view = verdict("python3 -m unittest", None, &after, Vec::new());
+        let told = feedback(None, &view, &after);
+        assert!(told.contains("did not send it and cannot see it"), "{told}");
     }
 
     #[test]
