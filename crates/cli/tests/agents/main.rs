@@ -28,6 +28,7 @@ mod memory;
 mod performance;
 mod real_model;
 mod recovery;
+mod replay;
 mod work;
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
