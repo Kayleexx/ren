@@ -60,6 +60,12 @@ impl Context {
                     "Done. The damaged file is kept as {}",
                     restored.damaged.display()
                 );
+                for old in &restored.removed {
+                    println!(
+                        "Only the 3 newest damaged files are kept, so {} was removed.",
+                        old.display()
+                    );
+                }
                 if restored.stopped > 0 {
                     println!(
                         "{} unfinished task(s) from then are stopped; open one in /activity to continue it.",

@@ -1,6 +1,6 @@
 use super::{
-    BUSY_TIMEOUT, COPIES, Database, Inspection, StorageError, copies, create_private, file_error,
-    is_terminal, migrate, parse_id, settle_name,
+    BUSY_TIMEOUT, COPIES, Database, Inspection, StorageError, SystemClock, SystemIds, copies,
+    create_private, file_error, is_terminal, migrate, parse_id, settle_name,
 };
 use crate::paths::DataDirLock;
 use protocol::RunId;
@@ -17,6 +17,8 @@ pub(super) const BACKUPS: &str = "backup-";
 const DAMAGED: &str = "damaged-";
 const UNFINISHED: &str = "unfinished-backup.db";
 const RESTORING: &str = "restoring.db";
+const RESTORED: &str = "restored-";
+const KEPT_DAMAGED: usize = 3;
 const SPARE: u64 = 1 << 30;
 const HOURLY: usize = 3;
 const DAILY: usize = 3;
@@ -49,6 +51,7 @@ pub struct Missing {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Restored {
     pub damaged: PathBuf,
+    pub removed: Vec<PathBuf>,
     pub stopped: usize,
 }
 
@@ -171,42 +174,80 @@ fn missing(damaged: &Path, copy: &Path) -> Result<Missing, StorageError> {
 
 pub fn restore(lock: &DataDirLock, wanted: &Damage) -> Result<Option<Restored>, StorageError> {
     let path = lock.directory().database_path();
+    finish(&path)?;
     if damage(&path).as_ref() != Some(wanted) {
         return Ok(None);
     }
-    let earlier = named(&path, DAMAGED);
-    let now = seconds(SystemTime::now()).max(earlier.first().map_or(0, |last| last.taken + 1));
-    let damaged = path.with_file_name(format!("{DAMAGED}{now}.db"));
     let restoring = path.with_file_name(RESTORING);
-    remove(&restoring)?;
+    clean(&restoring)?;
+    create_private(&restoring)?;
     if let Some(copy) = &wanted.copy {
-        create_private(&restoring)?;
-        fs::copy(&copy.path, &restoring).map_err(file_error(&copy.path))?;
-        fs::File::open(&restoring)
-            .and_then(|file| file.sync_all())
-            .map_err(file_error(&restoring))?;
-    }
-    remove(&beside(&path, "-shm"))?;
-    let log = beside(&path, "-wal");
-    if log.exists() {
-        settle_name(&log, &beside(&damaged, "-wal"))?;
-    }
-    if wanted.copy.is_none() {
-        settle_name(&path, &damaged)?;
-    } else {
-        if fs::hard_link(&path, &damaged).is_err() {
-            settle_name(&path, &damaged)?;
+        if crate::resource::disk_available(&path).is_some_and(|free| free < size(&copy.path)) {
+            return Err(StorageError::Full);
         }
-        settle_name(&restoring, &path)?;
+        fs::copy(&copy.path, &restoring).map_err(file_error(&restoring))?;
+    } else {
+        migrate::apply(&mut Connection::open(&restoring)?, migrate::MIGRATIONS)?;
     }
-    for old in earlier {
-        clean(&old.path)?;
+    #[cfg(debug_assertions)]
+    super::crash::point(true, false, "restore copied");
+    let (mut replacement, _) =
+        Database::open_file(&restoring, Box::new(SystemIds), Box::new(SystemClock))?;
+    let stopped = replacement.stop_unfinished()?;
+    replacement
+        .connection
+        .pragma_update(None, "journal_mode", "DELETE")?;
+    replacement.connection.close().map_err(|(_, error)| error)?;
+    fs::File::open(&restoring)
+        .and_then(|file| file.sync_all())
+        .map_err(file_error(&restoring))?;
+    let last = named(&path, DAMAGED).first().map_or(0, |last| last.taken);
+    let now = seconds(SystemTime::now()).max(last + 1);
+    #[cfg(debug_assertions)]
+    super::crash::point(true, false, "restore checked");
+    settle_name(
+        &restoring,
+        &path.with_file_name(format!("{RESTORED}{now}.db")),
+    )?;
+    finish(&path)?;
+    drop(Database::open(lock)?);
+    let removed: Vec<PathBuf> = named(&path, DAMAGED)
+        .into_iter()
+        .skip(KEPT_DAMAGED)
+        .map(|old| old.path)
+        .collect();
+    for old in &removed {
+        clean(old)?;
     }
-    let (mut database, _) = Database::open(lock)?;
     Ok(Some(Restored {
-        damaged,
-        stopped: database.stop_unfinished()?,
+        damaged: path.with_file_name(format!("{DAMAGED}{now}.db")),
+        removed,
+        stopped,
     }))
+}
+
+pub(super) fn finish(path: &Path) -> Result<(), StorageError> {
+    let Some(ready) = named(path, RESTORED).into_iter().next() else {
+        return Ok(());
+    };
+    let damaged = path.with_file_name(format!("{DAMAGED}{}.db", ready.taken));
+    for ending in ["-wal", "-journal", ""] {
+        #[cfg(debug_assertions)]
+        super::crash::point(true, false, "restore ready");
+        let (from, to) = (beside(path, ending), beside(&damaged, ending));
+        if !from.try_exists().map_err(file_error(&from))? {
+            continue;
+        }
+        if to.try_exists().map_err(file_error(&to))? {
+            remove(&from)?;
+        } else {
+            settle_name(&from, &to)?;
+        }
+    }
+    remove(&beside(path, "-shm"))?;
+    #[cfg(debug_assertions)]
+    super::crash::point(true, false, "restore moved");
+    settle_name(&ready.path, path)
 }
 
 pub fn wait(path: &Path) -> Duration {

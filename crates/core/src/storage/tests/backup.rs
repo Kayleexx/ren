@@ -1,9 +1,13 @@
 use super::*;
 use crate::storage::backup::{self, Damage};
+use rusqlite::config::DbConfig;
 use std::{
     fs,
     io::Write as _,
-    os::unix::{fs::FileExt, process::ExitStatusExt as _},
+    os::unix::{
+        fs::{FileExt, MetadataExt as _},
+        process::ExitStatusExt as _,
+    },
     process::Command,
     time::Instant,
 };
@@ -487,5 +491,182 @@ fn damage_met_while_running_says_what_to_do() -> TestResult {
     }
     let other = StorageError::from(rusqlite::Error::QueryReturnedNoRows).to_string();
     assert_eq!(other, "database error: Query returned no rows");
+    Ok(())
+}
+
+fn damaged_in_the_write_log(path: &Path, lock: &DataDirLock) -> TestResult {
+    let (mut database, _) = Database::open(lock)?;
+    database
+        .connection
+        .execute_batch("CREATE TABLE zz (body); INSERT INTO zz VALUES (zeroblob(400000));")?;
+    note(&mut database, "saved")?;
+    let model = ModelSettings::Mock {
+        script: "/s".into(),
+    };
+    let workspace = database.setup(Path::new("/w"), &model, true)?.id;
+    let main = AgentName::try_from("main".to_owned())?;
+    let task = TaskText::try_from("tidy up".to_owned())?;
+    database.submit(workspace, &main, &task, RequestId::new(Uuid::from_u128(9)))?;
+    backed_up(path)?;
+    note(&mut database, "newer")?;
+    database
+        .connection
+        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+    database
+        .connection
+        .set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+    database.connection.execute_batch(
+        "PRAGMA writable_schema = ON;
+         UPDATE sqlite_schema SET rootpage = 1 WHERE name = 'zz';",
+    )?;
+    Ok(())
+}
+
+#[test]
+fn a_crash_at_any_step_of_a_restore_ends_restored_or_still_damaged() -> TestResult {
+    let program = std::env::current_exe()?;
+    for step in 1..100 {
+        let (temp, lock) = data()?;
+        let path = lock.directory().database_path();
+        damaged_in_the_write_log(&path, &lock)?;
+        found(&path)?;
+        drop(lock);
+        let child = Command::new(&program)
+            .args([
+                "--exact",
+                "--ignored",
+                "storage::tests::backup::crashing_in_a_restore",
+            ])
+            .env("REN_CRASH_AT", format!("{step}:before"))
+            .env("REN_CRASH_IN", path.parent().ok_or("no folder")?)
+            .current_dir(temp.path())
+            .output()?;
+        let crashed = child.status.signal() == Some(6);
+        assert!(crashed || child.status.success(), "{child:?}");
+        let lock =
+            DataDir::resolve(Some(path.parent().ok_or("no folder")?.into()), |_| None)?.lock()?;
+        let database = match Database::open(&lock) {
+            Ok((database, _)) => database,
+            Err(error) => {
+                assert!(error.is_damage(), "{step}: {error}");
+                backup::restore(&lock, &found(&path)?)?.ok_or("nothing restored")?;
+                Database::open(&lock)?.0
+            }
+        };
+        assert!(holds(&database, "saved")?, "{step}");
+        assert!(
+            !holds(&database, "newer")?,
+            "{step}: old data was opened silently"
+        );
+        assert!(
+            database.agents_with_work()?.is_empty(),
+            "{step}: a stopped task would start again"
+        );
+        let kept = names(&path, "damaged-")?;
+        let live = fs::metadata(&path)?.ino();
+        assert!(kept.iter().any(|name| name.ends_with(".db")), "{step}");
+        for name in kept {
+            assert_ne!(
+                fs::metadata(path.with_file_name(name))?.ino(),
+                live,
+                "{step}"
+            );
+        }
+        drop(temp);
+        if !crashed {
+            assert!(step > 4, "only {step} steps");
+            return Ok(());
+        }
+    }
+    Err("it never finished".into())
+}
+
+#[test]
+#[ignore = "run by the crash test, which stops it part way"]
+fn crashing_in_a_restore() -> TestResult {
+    let Some(folder) = std::env::var_os("REN_CRASH_IN") else {
+        return Ok(());
+    };
+    let lock = DataDir::resolve(Some(folder.into()), |_| None)?.lock()?;
+    let path = lock.directory().database_path();
+    backup::restore(&lock, &found(&path)?)?.ok_or("nothing restored")?;
+    Ok(())
+}
+
+#[test]
+fn damaged_copies_do_not_block_a_fresh_start() -> TestResult {
+    let (_temp, lock) = data()?;
+    let path = lock.directory().database_path();
+    drop(Database::open(&lock)?);
+    backed_up(&path)?;
+    for name in names(&path, "backup-")? {
+        ruin(&path.with_file_name(name))?;
+    }
+    ruin(&path)?;
+    let damage = found(&path)?;
+    assert_eq!(damage.copy, None);
+    backup::restore(&lock, &damage)?.ok_or("nothing done")?;
+    Database::open(&lock)?;
+    Ok(())
+}
+
+#[test]
+fn only_the_oldest_damaged_files_are_ever_removed() -> TestResult {
+    let (_temp, lock) = data()?;
+    let path = lock.directory().database_path();
+    drop(Database::open(&lock)?);
+    backed_up(&path)?;
+    let mut kept = Vec::new();
+    for round in 1..=5 {
+        ruin(&path)?;
+        let restored = backup::restore(&lock, &found(&path)?)?.ok_or("nothing done")?;
+        kept.push(restored.damaged);
+        let left: Vec<bool> = kept.iter().map(|file| file.exists()).collect();
+        let expected: Vec<bool> = (1..=round).map(|at| at + 3 > round).collect();
+        assert_eq!(left, expected, "round {round}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_restore_that_cannot_write_changes_nothing() -> TestResult {
+    let (_temp, lock) = data()?;
+    let path = lock.directory().database_path();
+    drop(Database::open(&lock)?);
+    backed_up(&path)?;
+    ruin(&path)?;
+    let (damage, bytes) = (found(&path)?, fs::read(&path)?);
+    let blocked = path.with_file_name("restoring.db");
+    fs::create_dir_all(blocked.join("in-the-way"))?;
+    assert!(backup::restore(&lock, &damage).is_err());
+    assert_eq!(fs::read(&path)?, bytes);
+    assert!(names(&path, "damaged-")?.is_empty() && names(&path, "restored-")?.is_empty());
+    fs::remove_dir_all(blocked)?;
+    backup::restore(&lock, &damage)?.ok_or("nothing restored")?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs TMPDIR on a filesystem of a few megabytes"]
+fn a_restore_on_a_full_disk_changes_nothing() -> TestResult {
+    let (temp, lock) = data()?;
+    let path = lock.directory().database_path();
+    let (database, _) = Database::open(&lock)?;
+    let copy = path.with_file_name("backup-1.db");
+    database
+        .connection
+        .execute("VACUUM INTO ?1", [copy.to_str().ok_or("not text")?])?;
+    drop(database);
+    ruin(&path)?;
+    let (damage, bytes) = (found(&path)?, fs::read(&path)?);
+    let filler = temp.path().join("filler");
+    let mut file = fs::File::create(&filler)?;
+    while file.write_all(&[1; 4096]).is_ok() {}
+    assert!(backup::restore(&lock, &damage).is_err());
+    assert_eq!(fs::read(&path)?, bytes);
+    assert!(names(&path, "damaged-")?.is_empty() && names(&path, "restored-")?.is_empty());
+    drop(file);
+    fs::remove_file(filler)?;
+    backup::restore(&lock, &damage)?.ok_or("nothing restored")?;
     Ok(())
 }

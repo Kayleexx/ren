@@ -249,14 +249,24 @@ impl Database {
         clock: Box<dyn Clock>,
     ) -> Result<(Self, Migration), StorageError> {
         let path = lock.directory().database_path();
-        create_private(&path)?;
-        let mut connection = Connection::open(&path)?;
+        backup::finish(&path)?;
+        let opened = Self::open_file(&path, ids, clock)?;
+        backup::clear(&path)?;
+        Ok(opened)
+    }
+
+    fn open_file(
+        path: &Path,
+        ids: Box<dyn IdSource>,
+        clock: Box<dyn Clock>,
+    ) -> Result<(Self, Migration), StorageError> {
+        create_private(path)?;
+        let mut connection = Connection::open(path)?;
         connection.busy_timeout(BUSY_TIMEOUT)?;
         // Classify before any pragma that would modify a file belonging to something else.
-        let version = backup::sound(&path, &connection)?;
-        backup::clear(&path)?;
+        let version = backup::sound(path, &connection)?;
         if version > 0 && version < SCHEMA_VERSION {
-            keep_copy(&connection, &path, version)?;
+            keep_copy(&connection, path, version)?;
         }
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "synchronous", "FULL")?;
