@@ -130,6 +130,7 @@ impl Harness<'_> {
         execution: &Execution,
         command: &str,
         old: Option<tool::Overrides>,
+        counted: bool,
         time: Duration,
     ) -> Old {
         let Some(old) = old else { return Old::Unknown };
@@ -140,6 +141,8 @@ impl Harness<'_> {
         let ran = self.run_check(execution, command, why, &old, time).await;
         if ran.unrun.is_some() || ran.disturbed {
             Old::Unknown
+        } else if !ran.passed() && counted && ran.tests.is_none() && ran.failed.is_empty() {
+            Old::Unbuilt
         } else if !ran.passed() {
             Old::Failed(ran.failed)
         } else if ran.tests == Some(0) {
@@ -181,7 +184,10 @@ impl Harness<'_> {
             let mut view = view(changed.all.clone());
             if view.old_only {
                 let old = match stuck.is_empty() {
-                    true => self.old_run(execution, command, old, time).await,
+                    true => {
+                        self.old_run(execution, command, old, ran.tests.is_some(), time)
+                            .await
+                    }
                     false => Old::Unknown,
                 };
                 check::held(&mut view, &old, &ran.failed);
@@ -189,7 +195,9 @@ impl Harness<'_> {
             return (ran, view, Vec::new());
         }
         let mut extra = Extra {
-            old: self.old_run(execution, command, old, time).await,
+            old: self
+                .old_run(execution, command, old, ran.tests.is_some(), time)
+                .await,
             ..Extra::default()
         };
         let root = execution.config.root.clone();

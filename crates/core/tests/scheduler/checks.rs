@@ -188,6 +188,30 @@ async fn changing_the_test_to_make_it_pass_is_not_a_pass() -> TestResult {
 }
 
 #[tokio::test]
+async fn old_tests_that_stop_before_any_test_ran_are_not_called_failing() -> TestResult {
+    let script = json!([
+        { "role": "tool", "contains": "changed ", "reply": reply("the tests pass now") },
+        { "role": "tool", "contains": "good",
+          "reply": change("e1", "tests/expected.txt", "good", "bad") },
+        { "role": "user", "reply": read("tests/expected.txt") }
+    ]);
+    let command = "cmp app.txt tests/expected.txt && \
+                   echo 'test result: ok. 1 passed; 0 failed; 0 ignored'";
+    let project = Project::new("bad\n", Some(command), script).await?;
+    let report = project.done().await?;
+    let Some(view) = checked(&report)? else {
+        return Ok(());
+    };
+    assert_eq!(view.result, CheckResult::NotChecked, "{view:?}");
+    assert!(
+        view.said
+            .contains("your old tests no longer start with the new code"),
+        "{view:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_command_that_cannot_run_is_not_checked_and_none_runs_until_one_is_approved() -> TestResult
 {
     let script = json!([

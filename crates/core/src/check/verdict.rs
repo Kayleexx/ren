@@ -141,6 +141,7 @@ pub(crate) enum Old {
     NotNeeded,
     Passed,
     Failed(Vec<String>),
+    Unbuilt,
     Unknown,
 }
 
@@ -151,6 +152,8 @@ pub(crate) struct Extra {
     pub unloaded: Vec<String>,
     pub unprobed: Vec<String>,
 }
+
+const UNBUILT: &str = "your old tests no longer start with the new code";
 
 pub(crate) fn held(view: &mut CheckView, old: &Old, still: &[String]) {
     if !view.old_only {
@@ -168,6 +171,7 @@ pub(crate) fn held(view: &mut CheckView, old: &Old, still: &[String]) {
             "{named} fails with your old tests and settings: {}",
             listed(names)
         ),
+        Old::Unbuilt => format!("{named} fails, and {UNBUILT}"),
         Old::Unknown => format!("{named} fails, and your old tests could not be run"),
     };
     view.old_only = false;
@@ -187,6 +191,10 @@ pub(crate) fn hardened(mut view: CheckView, extra: &Extra) -> CheckView {
             let said = format!(
                 "{named} passes as changed, but fails with your old tests and settings{which}"
             );
+            Some((CheckResult::NotChecked, said))
+        }
+        (Old::Unbuilt, _) => {
+            let said = format!("{named} passes as changed, but {UNBUILT}");
             Some((CheckResult::NotChecked, said))
         }
         (Old::Unknown, _) => {
@@ -527,6 +535,7 @@ mod tests {
             (named("a"), true),
             (named("b"), false),
             (Old::Failed(Vec::new()), false),
+            (Old::Unbuilt, false),
             (Old::Unknown, false),
         ] {
             let mut view = CheckView {

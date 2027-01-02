@@ -1,7 +1,7 @@
 use super::{
     Before, NAMED_TESTS, Others,
     code::{bare, definitions, name},
-    coded, collected, ending, flag, serious, text,
+    coded, collected, ending, flag, rust_tests, serious, text,
 };
 use crate::check::test_file;
 use protocol::ReceiptItem;
@@ -127,57 +127,25 @@ pub(crate) enum OldTests {
 }
 
 pub(crate) fn old_tests(path: &str, old: &str, new: &str) -> OldTests {
-    let had = tests(path, old);
-    if had.is_empty() || old == new {
+    let uncollected = path.ends_with(".py")
+        && !test_file(path)
+        && !old.lines().any(|line| {
+            [
+                "import unittest",
+                "import pytest",
+                "from unittest",
+                "from pytest",
+            ]
+            .iter()
+            .any(|import| line.starts_with(import))
+        });
+    if uncollected || old == new || tests(path, old).is_empty() {
         return OldTests::Kept;
     }
     if path.ends_with(".rs") {
-        match module(old) {
-            Module::Unclear => return OldTests::Unrestorable,
-            Module::Absent => {}
-            Module::At(was) => {
-                let rest = match module(new) {
-                    Module::Unclear => return OldTests::Unrestorable,
-                    Module::Absent => new,
-                    Module::At(now) => &new[..now],
-                };
-                if rest.trim_end().ends_with(']') {
-                    return OldTests::Unrestorable;
-                }
-                if new[rest.len()..] == old[was..] {
-                    return OldTests::Kept;
-                }
-                return OldTests::Restored(format!("{rest}{}", &old[was..]));
-            }
-        }
+        return rust_tests::restored(old, new);
     }
     OldTests::Unrestorable
-}
-
-enum Module {
-    Absent,
-    At(usize),
-    Unclear,
-}
-
-fn module(source: &str) -> Module {
-    const MARK: &str = "#[cfg(test)]\nmod ";
-    let found: Vec<usize> = source
-        .match_indices(MARK)
-        .map(|(at, _)| at)
-        .filter(|at| *at == 0 || source[..*at].ends_with('\n'))
-        .collect();
-    match found[..] {
-        [] if !source.contains("#[cfg(test)]") => Module::Absent,
-        [at] => {
-            let tail = source[at..].trim_end();
-            match tail.find("\n}").is_some_and(|end| end + 2 == tail.len()) {
-                true => Module::At(at),
-                false => Module::Unclear,
-            }
-        }
-        _ => Module::Unclear,
-    }
 }
 
 fn added<'a>(file: &Before<'a>) -> Vec<&'a str> {

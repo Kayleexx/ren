@@ -1,5 +1,6 @@
 mod checked;
 pub(crate) mod code;
+mod rust_tests;
 
 use crate::{
     storage::Drafted,

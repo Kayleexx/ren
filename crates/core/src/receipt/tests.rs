@@ -359,19 +359,53 @@ fn old_tests_inside_a_source_file_are_put_back_only_when_that_is_clear() {
     let restored = format!("{new_code}{}", module("a();"));
     assert_eq!(put_back(&format!("{new_code}{}", module("();"))), restored);
     assert_eq!(put_back(new_code), restored);
-    assert_eq!(
-        put_back(&format!("{}\nfn late() {{}}\n", module("();"))),
-        "unrestorable"
-    );
+    let late = put_back(&format!("{}\nfn late() {{}}\n", module("();")));
+    assert_eq!(late, format!("\n\nfn late() {{}}\n\n{}", module("a();")));
     let top = "#[test]\nfn t() {\n    a();\n}\n";
     let ignored = format!("#[ignore]\n{top}");
     assert!(matches!(
         old_tests("src/a.rs", top, &ignored),
+        OldTests::Restored(source) if source == format!("\n\n{top}")
+    ));
+    let helper = |body: &str| format!("fn h() {{{body}}}\n\n{top}");
+    assert!(matches!(
+        old_tests("src/a.rs", &helper("a()"), &helper("")),
         OldTests::Unrestorable
     ));
+    let offered = |body: &str| format!("pub {}", helper(body));
+    assert!(matches!(
+        old_tests("src/a.rs", &offered("a()"), &offered("")),
+        OldTests::Kept
+    ));
     let gated = format!("{new_code}#[cfg(any())]\n{}", module("a();"));
-    assert_eq!(put_back(&gated), "unrestorable");
-    let inside = "def test_a():\n    assert a()\n";
+    assert_eq!(put_back(&gated), restored);
+    for unsure in [
+        "mod inner {\n    #[test]\n    fn hidden() {}\n}\n",
+        "#[cfg(not(test))]\nfn b() {}\n",
+        "#[cfg_attr(test, allow(dead_code))]\nfn b() {}\n",
+        "macro_rules! assert {\n    ($($t:tt)*) => {};\n}\n",
+        "use crate::quiet as assert_eq;\n",
+        "fn b() -> bool {\n    cfg!(test)\n}\n",
+        "include!(\"more.rs\");\n",
+        "#[path = \"other.rs\"]\nmod other;\n",
+        "#[macro_use]\nmod quiet;\n",
+        "proptest! {\n    fn p(x in 0..1) {}\n}\n",
+        "#[rstest]\nfn r() {}\n",
+        "fn broken( {\n",
+    ] {
+        let new = format!("{new_code}{unsure}\n{}", module("();"));
+        assert_eq!(put_back(&new), "unrestorable", "{unsure}");
+    }
+    let off = format!("#![cfg(any())]\n{new_code}{}", module("a();"));
+    assert_eq!(put_back(&off), "unrestorable");
+    let linted = format!("#![allow(dead_code)]\n{new_code}{}", module("();"));
+    assert_eq!(
+        put_back(&linted),
+        format!("#![allow(dead_code)]\n{restored}")
+    );
+    let plain = "def test_a():\n    assert a()\n";
+    assert!(matches!(old_tests("a.py", plain, ""), OldTests::Kept));
+    let inside = "import unittest\n\ndef test_a():\n    assert a()\n";
     let skipped = format!("@unittest.skip(\"x\")\n{inside}");
     for new in [
         "def test_a():\n    pass\n",
