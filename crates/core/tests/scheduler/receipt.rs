@@ -257,7 +257,7 @@ async fn the_review_says_what_was_chosen_seen_proved_and_spent() -> TestResult {
             project_changed: false,
         }]
     );
-    assert_eq!(found.cost.calls, 5);
+    assert_eq!(found.cost.calls, 4);
     assert_eq!(found.cost.price, Some(0), "{:?}", found.cost);
     Connection::open(fixture.data().join("ren.db"))?
         .execute("UPDATE proofs SET unlimited = 1", [])?;

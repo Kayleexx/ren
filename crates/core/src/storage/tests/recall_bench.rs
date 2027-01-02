@@ -243,13 +243,14 @@ async fn batches(store: Store, run: Execution) -> Result<[Samples; 2], StorageEr
 #[tokio::test]
 #[ignore = "release benchmark for tool commits queueing behind recall and projection"]
 async fn tool_commits_under_mixed_load() -> TestResult {
-    let temp = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target"))?;
-    let lock = DataDir::resolve(Some(temp.path().join("data")), |_| None)?.lock()?;
+    let temp = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target"))?.keep();
+    println!("the database stays in {} if this fails", temp.display());
+    let lock = DataDir::resolve(Some(temp.join("data")), |_| None)?.lock()?;
     let (mut db, _) = Database::open(&lock)?;
     let model = ModelSettings::Mock {
         script: "/s".into(),
     };
-    let workspace = db.setup(temp.path(), &model, false)?.id;
+    let workspace = db.setup(&temp, &model, false)?.id;
     for n in 0..NOTES {
         let text = format!("note {n} zzall about project {}", n % 97);
         db.remember(workspace, &draft(&text), request(n as u128 + 1))?;
@@ -359,6 +360,17 @@ async fn tool_commits_under_mixed_load() -> TestResult {
                     .try_for_each(|run| db.cancel(run.run).map(drop))
             })
             .await?;
+        store
+            .call(|db| {
+                let found: String =
+                    db.connection
+                        .query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+                match found.as_str() {
+                    "ok" => Ok(()),
+                    _ => Err(StorageError::Corrupt(found)),
+                }
+            })
+            .await?;
         println!(
             "{label}: 640 results in {elapsed:?}, {} background passes",
             background.await??
@@ -371,5 +383,6 @@ async fn tool_commits_under_mixed_load() -> TestResult {
             );
         }
     }
+    std::fs::remove_dir_all(temp)?;
     Ok(())
 }
