@@ -69,6 +69,7 @@ pub(super) fn draw(app: &App, setup: &Setup, theme: &Theme, frame: &mut Frame<'_
     let room = usize::from(main.height);
     let mut lines = Vec::new();
     if parts.is_none()
+        && app.workspace.is_none()
         && matches!(setup.step, Step::Place { .. })
         && room >= 20
         && let Some(pose) = pose

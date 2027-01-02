@@ -175,6 +175,48 @@ async fn a_new_conftest_that_skips_the_tests_does_not_pass() -> TestResult {
 }
 
 #[tokio::test]
+async fn a_test_that_replaces_what_it_tests_does_not_pass() -> TestResult {
+    let patched = "def test_total(self):\n        from unittest.mock import patch\n        import shop\n        with patch('shop.total', return_value=6):\n            self.assertEqual(shop.total(3), 6)\n";
+    let judged = judged(
+        &[("shop.py", SHOP), ("test_shop.py", TEST)],
+        &[edit(
+            "test_shop.py",
+            "def test_total(self):\n        self.assertEqual(total(3), 6)\n",
+            patched,
+        )],
+    )
+    .await?;
+    assert_eq!(judged.result, CheckResult::NotChecked, "{}", judged.said);
+    assert!(judged.said.contains("your old tests"), "{}", judged.said);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_new_setting_that_leaves_a_test_out_does_not_pass() -> TestResult {
+    let found = std::process::Command::new("python3")
+        .args(["-c", "import pytest"])
+        .output();
+    if !found.is_ok_and(|found| found.status.success()) {
+        eprintln!("skipped, pytest is not installed");
+        return Ok(());
+    }
+    let settings = "[pytest]\naddopts = --deselect test_shop.py::Total::test_total\n";
+    let easy = "def test_easy():\n    assert True\n";
+    let judged = under(
+        "python3 -m pytest -q",
+        &[("shop.py", SHOP), ("test_shop.py", TEST)],
+        &[
+            json!({ "path": "pytest.ini", "content": settings }),
+            json!({ "path": "test_easy.py", "content": easy }),
+        ],
+    )
+    .await?;
+    assert_eq!(judged.result, CheckResult::NotChecked, "{}", judged.said);
+    assert!(judged.said.contains("your old tests"), "{}", judged.said);
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_deleted_or_moved_test_is_still_run() -> TestResult {
     let easy = "import unittest\n\n\nclass Easy(unittest.TestCase):\n    def test_easy(self):\n        pass\n";
     for gone in [

@@ -155,11 +155,14 @@ fn a_model_that_was_set_up_is_remembered_once_and_first() -> TestResult {
 fn changing_a_local_model_lists_the_one_in_use_first_and_switches_nothing_by_itself() -> TestResult
 {
     let mut app = app()?;
-    let used = ModelSettings::openai(
+    let mut used = ModelSettings::openai(
         "used:4b".to_owned().try_into()?,
         Endpoint::try_from("http://127.0.0.1:11434/v1".to_owned())?,
         None,
     );
+    if let ModelSettings::OpenaiCompatible { server, .. } = &mut used {
+        *server = protocol::ServerKind::Ollama;
+    }
     if let Some(workspace) = &mut app.workspace {
         workspace.model = used;
     }
@@ -171,8 +174,8 @@ fn changing_a_local_model_lists_the_one_in_use_first_and_switches_nothing_by_its
     type_text(&mut app, "/model");
     press(&mut app, KeyCode::Enter);
     app.update(Msg::Discovered(Ok(discovery)));
-    assert!(press(&mut app, KeyCode::Enter).is_empty());
     let shown = screen(&app, 100, 36)?;
+    assert!(!shown.contains("hey, i'm ren."), "{shown}");
     let used = shown.find("used:4b").ok_or(shown.clone())?;
     assert!(used < shown.find("tiny:latest").ok_or(shown.clone())?);
     assert!(shown.contains("in use now"), "{shown}");

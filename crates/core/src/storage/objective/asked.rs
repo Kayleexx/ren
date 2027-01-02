@@ -51,6 +51,8 @@ fn parts(request: &str) -> Vec<String> {
             None => parts.push(tail),
         }
     }
+    let mut seen = std::collections::BTreeSet::new();
+    parts.retain(|part| seen.insert(needle(part)));
     if parts.len() > MAX_PARTS {
         let rest = parts.split_off(MAX_PARTS - 1).join(" ");
         parts.push(rest);
@@ -169,6 +171,12 @@ mod tests {
             parts("why does it fail?\n```\nError. At line 3. Bad.\n```"),
             ["why does it fail?"]
         );
-        assert_eq!(parts(&"do it. ".repeat(40)).len(), 20);
+        assert_eq!(parts(&"do it. ".repeat(40)), ["do it."]);
+        assert_eq!(
+            parts("Fix the sum. Add a flag.\nFix the sum. Add a flag."),
+            ["Fix the sum.", "Add a flag."]
+        );
+        let many: String = (0..40).map(|n| format!("do step {n}. ")).collect();
+        assert_eq!(parts(&many).len(), 20);
     }
 }

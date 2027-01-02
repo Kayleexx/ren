@@ -3,8 +3,10 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import socket
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -12,8 +14,9 @@ import time
 import uuid
 from pathlib import Path
 
-PROTOCOL = 35
 REPO = Path(__file__).resolve().parents[1]
+ENVELOPE = (REPO / "crates/protocol/src/envelope.rs").read_text()
+PROTOCOL = int(re.search(r"PROTOCOL_VERSION: u32 = (\d+)", ENVELOPE)[1])
 SHARED = [
     "crates/core/src/scheduler.rs", "crates/core/src/scheduler", "crates/core/src/context.rs",
     "crates/core/src/context", "crates/core/src/storage", "crates/core/src/model",
@@ -68,6 +71,11 @@ JOBS = {
     "large-file": (CHECKING + DRAFTS, {"big.py": LARGE},
                    "in big.py make f417 return x * 2 and change nothing else",
                    "import big; assert big.f417(5) == 10 and big.f416(5) == 421"),
+    "large-three": (CHECKING + DRAFTS, {"big.py": LARGE},
+                    "in big.py make f17 return x * 2, f417 return x * 3 and f817 return x - 1; "
+                    "change nothing else",
+                    "import big; assert (big.f17(5), big.f417(5), big.f817(5)) == (10, 15, 4) "
+                    "and big.f416(5) == 421"),
 }
 ANSWERS = {"question": "8765", "two-agents": "6"}
 
@@ -147,6 +155,14 @@ class Box:
             stream.sendall((json.dumps(envelope) + "\n").encode())
             return stream.makefile().readline()
 
+    def peak_mb(self):
+        try:
+            pid = json.loads(self.send({"type": "status"}))["outcome"]["ok"]["value"]["pid"]
+            status = Path(f"/proc/{pid}/status").read_text()
+            return round(int(re.search(r"VmHWM:\s+(\d+)", status)[1]) / 1024)
+        except (OSError, KeyError, TypeError, ValueError):
+            return None
+
     def judged(self, check):
         return subprocess.run(
             [sys.executable, "-B", "-c", check], cwd=self.work, env=self.env,
@@ -175,6 +191,15 @@ def drive(box, name, task):
     return box.told("run", "run", "main", task)
 
 
+def counted(report):
+    steps = [(step["label"], step["status"]) for step in report["steps"]]
+    tools = [(label, status) for label, status in steps if label != "model call"]
+    reads = [label for label, _ in tools if label.startswith("read_file ")]
+    return {"calls": len(steps) - len(tools), "tools": len(tools),
+            "failed_tools": sum(status == "failed" for _, status in tools),
+            "reread": len(reads) - len(set(reads))}
+
+
 def attempt(args, name):
     _, files, task, check = JOBS[name]
     box = Box(args, files)
@@ -185,6 +210,7 @@ def attempt(args, name):
         run = drive(box, name, task)
         report = box.report(run["id"])
         outcome["spent"] = report["spent"]
+        outcome.update(counted(report), peak_mb=box.peak_mb())
         outcome["said"] = (run.get("check") or {}).get("said", "")
         outcome["answer"] = (run.get("result") or "")[:300]
         if run["status"] == "failed":
@@ -237,10 +263,12 @@ def main():
     parser.add_argument("--ledger", help="spend file of the gateway, for cost")
     parser.add_argument("--only", nargs="*", default=list(JOBS))
     parser.add_argument("--force", action="store_true")
+    parser.add_argument("--repeat", type=int, default=1)
     args = parser.parse_args()
     results = json.loads(args.results.read_text()) if args.results.exists() else {}
-    for name in args.only:
-        key = f"{args.model}/{name}"
+    wanted = [(name, f"{args.model}/{name}" + (f"#{n}" if args.repeat > 1 else ""))
+              for name in args.only for n in range(args.repeat)]
+    for name, key in wanted:
         code = depends(JOBS[name][0])
         known = results.get(key, {})
         if not args.force and known.get("outcome") == "passed" and known.get("code") == code:
@@ -258,7 +286,15 @@ def main():
         tokens = outcome.get("spent", {}).get("tokens", "?")
         print(f"{name}: {outcome['outcome']} ({outcome['seconds']} s, {tokens} tokens, "
               f"${outcome['cost']}) {outcome['why']} {outcome.get('kept', '')}", flush=True)
-    bad = [n for n in args.only if results[f"{args.model}/{n}"]["outcome"] != "passed"]
+    for name in args.only if args.repeat > 1 else []:
+        runs = [results[key] for job, key in wanted if job == name]
+        middle = {what: statistics.median(found) for what, found in (
+            (what, [run.get("spent", {}).get(what, run.get(what)) for run in runs])
+            for what in ("seconds", "tokens", "calls", "tools", "failed_tools", "reread", "peak_mb")
+        ) if all(value is not None for value in found)}
+        passed = sum(run["outcome"] == "passed" for run in runs)
+        print(f"{name}: {passed}/{len(runs)} passed, medians {middle}")
+    bad = [key for _, key in wanted if results[key]["outcome"] != "passed"]
     print("all passed" if not bad else f"not passed: {', '.join(bad)}")
     return 1 if bad else 0
 

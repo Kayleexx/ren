@@ -238,7 +238,17 @@ impl Setup {
     }
 
     pub(super) fn ask_current(&mut self) -> Option<Effect> {
-        let provider = super::picker::provider_of(self.current.as_ref()?)?;
+        let current = self.current.as_ref()?;
+        if let ModelSettings::OpenaiCompatible {
+            server: ServerKind::Ollama | ServerKind::LmStudio,
+            ..
+        } = current
+        {
+            self.earlier = vec![Step::Place { index: 0 }];
+            self.step = Step::Models { index: 0 };
+            return None;
+        }
+        let provider = super::picker::provider_of(current)?;
         self.earlier = vec![
             Step::Place { index: 1 },
             Step::Providers {
