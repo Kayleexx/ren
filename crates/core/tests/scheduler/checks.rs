@@ -86,7 +86,13 @@ async fn a_failing_change_is_sent_back_and_passes_after_the_fix() -> TestResult 
     assert_eq!(report.run.result.as_deref(), Some("fixed now"), "{view:?}");
     assert_eq!(view.result, CheckResult::Passed, "{view:?}");
     assert_eq!(report.run.ending(), Some(Ending::Passed));
-    assert_eq!(report.run.ran, [format!("{APPROVED} (3 times)")]);
+    assert_eq!(
+        report.run.ran,
+        [
+            format!("{APPROVED} (before the change)"),
+            format!("{APPROVED} (2 times)")
+        ]
+    );
     assert_eq!(report.diffs.len(), 2);
     assert!(
         report.diffs.iter().all(|d| d.diff.contains("wrong")),

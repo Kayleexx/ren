@@ -281,6 +281,7 @@ pub(super) fn told(label: &str, how: Told) -> String {
     };
     match how {
         Told::Done => format!("{past} {rest}"),
+        Told::Failed if verb == "run" => format!("did not succeed: {rest}"),
         Told::Failed => format!("could not {now} {rest}"),
         Told::Open => said,
     }

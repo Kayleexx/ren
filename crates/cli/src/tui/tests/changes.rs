@@ -481,7 +481,7 @@ fn a_command_step_says_what_ran() {
     use super::super::tasks::{Told, told};
     let call = r#"run_command {"command":"cargo test"}"#;
     assert_eq!(told(call, Told::Done), "ran cargo test");
-    assert_eq!(told(call, Told::Failed), "could not finish cargo test");
+    assert_eq!(told(call, Told::Failed), "did not succeed: cargo test");
 }
 
 #[test]

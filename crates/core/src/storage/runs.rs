@@ -64,7 +64,8 @@ pub(super) const SELECT_RUN: &str =
         (SELECT view_json FROM task_checks c WHERE c.run_id = r.id AND c.view_json IS NOT NULL
             ORDER BY c.place DESC LIMIT 1),
         (SELECT json_group_array(what) FROM (
-            SELECT command AS what FROM task_checks WHERE run_id = r.id
+            SELECT command || iif(place = 0, ' (before the change)', '') AS what
+                FROM task_checks WHERE run_id = r.id
                 AND json_extract(ran_json, '$.unrun') IS NULL
             UNION ALL
             SELECT substr(json_extract(o.arguments_json, '$.command'), 1, 400)
