@@ -95,6 +95,7 @@ const INSTRUCTIONS: [&str; 5] = [
 ];
 
 mod command;
+mod nearest;
 mod place;
 mod remove;
 use place::Place;
@@ -402,9 +403,17 @@ impl Sandbox {
         if old == new {
             return Err("`old` and `new` are the same".to_owned());
         }
-        let at = was
-            .find(&old)
-            .ok_or("`old` is not in the file; copy it exactly, without line numbers")?;
+        let Some(at) = was.find(&old) else {
+            let mut bytes = was.into_bytes();
+            mask::mask(&mut bytes, self.known());
+            let missing = "`old` is not in the file; copy it exactly, without line numbers";
+            return Err(
+                match nearest::nearest(&String::from_utf8_lossy(&bytes), &old) {
+                    Some(near) => format!("{missing}. The nearest text starts at {near}"),
+                    None => missing.to_owned(),
+                },
+            );
+        };
         let next = at + was[at..].chars().next().map_or(1, char::len_utf8);
         if !old.is_empty() && was[next..].contains(&old) {
             return Err("`old` is in the file more than once; include more lines".to_owned());
