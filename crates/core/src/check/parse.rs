@@ -125,4 +125,24 @@ mod tests {
         assert_eq!(read("Tests:       1 failed, 3 passed, 4 total").0, Some(4));
         assert_eq!(read("all good\n3 files passed lint").0, None);
     }
+
+    #[test]
+    fn lines_that_only_look_like_results_are_not_counted() {
+        for line in [
+            "FAILED to build the project",
+            "12 MB total",
+            "Tests: 3 pending",
+        ] {
+            assert_eq!(read(line), (None, Vec::new()), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_failed_name_is_kept_once_and_the_list_is_bounded() {
+        assert_eq!(read("--- FAIL: TestA\n--- FAIL: TestA").1, ["TestA"]);
+        let many: String = (0..=super::MAX_NAMES)
+            .map(|n| format!("--- FAIL: Test{n}\n"))
+            .collect();
+        assert_eq!(read(&many).1.len(), super::MAX_NAMES);
+    }
 }

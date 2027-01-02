@@ -188,3 +188,92 @@ pub(crate) fn breaking(path: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{CANARIES, Framework, breaking, canaries, caught};
+    use crate::check::Ran;
+
+    #[test]
+    fn only_files_the_runner_would_load_as_tests_take_a_canary() {
+        use Framework::{Cargo, Go, Jest, Python};
+        for (framework, path, taken) in [
+            (Python, "test_shop.py", true),
+            (Python, "a/shop_test.py", true),
+            (Python, "shop.py", false),
+            (Python, "test_shop.txt", false),
+            (Jest, "a.test.js", true),
+            (Jest, "a.spec.ts", true),
+            (Jest, "a.test.md", false),
+            (Jest, "app.js", false),
+            (Go, "shop_test.go", true),
+            (Go, "shop.go", false),
+            (Cargo, "tests/a.rs", true),
+            (Cargo, "src/lib.rs", true),
+            (Cargo, "src/main.rs", true),
+            (Cargo, "src/shop.rs", false),
+            (Cargo, "other/lib.rs", false),
+            (Cargo, "tests/a.py", false),
+        ] {
+            assert_eq!(framework.takes(path), taken, "{path}");
+        }
+    }
+
+    #[test]
+    fn canaries_go_in_every_test_file_once_and_stop_at_the_limit() -> std::io::Result<()> {
+        let project = tempfile::tempdir()?;
+        let root = project.path();
+        for folder in [".hidden", "node_modules", "more"] {
+            std::fs::create_dir(root.join(folder))?;
+            std::fs::write(root.join(folder).join("test_a.py"), "a\n")?;
+        }
+        std::fs::write(root.join("test_old.py"), "old\n")?;
+        let drafted = [
+            ("test_old.py".to_owned(), Some(b"new\n".to_vec())),
+            ("test_gone.py".to_owned(), None),
+        ];
+        let found = canaries(root, &drafted, Framework::Python);
+        let mut paths: Vec<&str> = found.iter().map(|(path, _)| path.as_str()).collect();
+        paths.sort_unstable();
+        assert_eq!(paths, ["more/test_a.py", "test_old.py"]);
+        assert!(
+            found
+                .iter()
+                .all(|(_, text)| { String::from_utf8_lossy(text).contains("ren-canary") })
+        );
+        assert!(found.iter().any(|(_, text)| text.starts_with(b"new\n")));
+        for n in 0..CANARIES + 5 {
+            std::fs::write(root.join(format!("test_{n}.py")), "x\n")?;
+        }
+        assert_eq!(canaries(root, &drafted, Framework::Python).len(), CANARIES);
+        Ok(())
+    }
+
+    #[test]
+    fn a_canary_counts_only_when_the_run_really_failed_on_it() {
+        let ran = |code, output: &str| Ran {
+            code,
+            output: output.to_owned(),
+            ..Ran::default()
+        };
+        assert_eq!(caught(&ran(Some(1), "ren-canary")), Some(true));
+        assert_eq!(caught(&ran(Some(1), "ren_canary")), Some(true));
+        assert_eq!(caught(&ran(Some(1), "SyntaxError")), None);
+        assert_eq!(caught(&ran(Some(0), "ren-canary")), Some(false));
+        assert_eq!(caught(&ran(None, "ren-canary")), None);
+        assert_eq!(caught(&Ran::unrun("no")), None);
+        let disturbed = Ran {
+            disturbed: true,
+            ..ran(Some(1), "ren-canary")
+        };
+        assert_eq!(caught(&disturbed), None);
+    }
+
+    #[test]
+    fn every_language_ren_can_probe_has_a_line_that_breaks_it() {
+        for path in ["a.py", "a.js", "a.ts", "a.mjs", "a.cjs", "a.rs", "a.go"] {
+            assert!(breaking(path).is_some(), "{path}");
+        }
+        assert_eq!(breaking("a.md"), None);
+    }
+}
