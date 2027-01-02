@@ -138,18 +138,10 @@ impl Harness<'_> {
             return Old::NotNeeded;
         }
         let why = "running your old tests on the new code";
-        let ran = self.run_check(execution, command, why, &old, time).await;
-        if ran.unrun.is_some() || ran.disturbed {
-            Old::Unknown
-        } else if !ran.passed() && counted && ran.tests.is_none() && ran.failed.is_empty() {
-            Old::Unbuilt
-        } else if !ran.passed() {
-            Old::Failed(ran.failed)
-        } else if ran.tests == Some(0) {
-            Old::NotNeeded
-        } else {
-            Old::Passed
-        }
+        Old::of(
+            self.run_check(execution, command, why, &old, time).await,
+            counted,
+        )
     }
 
     async fn judge(

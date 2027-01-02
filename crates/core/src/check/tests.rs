@@ -663,3 +663,67 @@ fn a_toolchain_folder_that_resolves_to_your_home_is_ignored() -> Outcome {
     }
     Ok(())
 }
+
+#[test]
+fn a_check_that_writes_over_what_it_is_checking_is_noticed() -> Outcome {
+    let written = tempfile::tempdir()?;
+    let at = |name: &str| written.path().join(name);
+    fs::write(at("app.py"), "new")?;
+    fs::write(at("notes.md"), "new")?;
+    fs::create_dir(at("folder.py"))?;
+    let seen = |path: &str, content: Option<&str>, pinned: &[String]| {
+        let overrides = [(
+            path.to_owned(),
+            content.map(|text| text.as_bytes().to_vec()),
+        )];
+        rewritten(written.path(), &overrides, pinned)
+    };
+    assert!(seen("app.py", Some("old"), &[]));
+    assert!(seen("app.py", None, &[]));
+    assert!(seen("folder.py", Some("old"), &[]));
+    assert!(!seen("app.py", Some("new"), &[]));
+    assert!(!seen("app.py", Some("old"), &["app.py".to_owned()]));
+    assert!(!seen("notes.md", Some("old"), &[]));
+    assert!(!seen("absent.py", Some("old"), &[]));
+    assert!(!seen("folder.py", None, &[]));
+    Ok(())
+}
+
+#[test]
+fn removing_a_file_the_copy_never_had_is_not_a_failure() -> Outcome {
+    let copy = tempfile::tempdir()?;
+    rewrite(copy.path(), &[("gone.py".to_owned(), None)])?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_copy_that_did_not_finish_is_not_checked() -> Outcome {
+    let into = tempfile::tempdir()?;
+    let missing = into.path().join("no such project");
+    let copied = duplicate(&missing, &into.path().join("copy"), Duration::from_secs(5)).await;
+    assert!(copied.is_err());
+    Ok(())
+}
+
+#[test]
+fn a_project_holding_rens_own_folder_is_never_run() -> Outcome {
+    let project = tempfile::tempdir()?;
+    let data = project.path().join("data");
+    fs::create_dir(&data)?;
+    let outside = tempfile::tempdir()?;
+    let refused = |project: &Path, data_dir: &Path| {
+        let place = Place {
+            project,
+            data_dir,
+            home: None,
+            overrides: &[],
+            pinned: &[],
+        };
+        opened(&place, 0).err()
+    };
+    let said = Some("Ren's own folder is inside the project".to_owned());
+    assert_eq!(refused(project.path(), &data), said);
+    assert_eq!(refused(&data, project.path()), said);
+    assert_eq!(refused(project.path(), outside.path()), None);
+    Ok(())
+}

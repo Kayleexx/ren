@@ -260,6 +260,7 @@ fn a_moved_file_is_compared_with_what_it_was() {
         ("tests/helpers.py", "tests/support.py", kept),
         ("test_a.py", "test_b.py", skipping),
         ("requirements.txt", "requirements-dev.txt", "requests\n"),
+        ("test_helpers.py", "helpers.py", kept),
     ] {
         let moved = found(&[(old, Some(source), None), (new, None, Some(source))]);
         assert_eq!(moved, Vec::<String>::new(), "{old} {new}");
@@ -419,4 +420,122 @@ fn old_tests_inside_a_source_file_are_put_back_only_when_that_is_clear() {
     }
     assert!(matches!(old_tests("a.py", inside, inside), OldTests::Kept));
     assert!(crate::check::test_file("app/tests.py"));
+}
+
+#[test]
+fn a_patch_counts_only_against_what_the_test_is_there_to_test() {
+    let test = "def test_a():\n    assert a\n";
+    let flagged = |file: &str, target: &str, changed: &str, others: &[(&str, &str)]| {
+        let patched = format!("@patch('{target}')\ndef test_a(mocked):\n    assert a\n");
+        let files = [
+            (changed, "x = 1\n", "x = 2\n"),
+            (file, test, patched.as_str()),
+        ];
+        serious(&files, others)
+    };
+    let read = "def read():\n    pass\n";
+    let netrc = [("netrc.py", read)];
+    let hit = ["the test replaces netrc.read, which it is there to test"];
+    assert_eq!(
+        flagged("test_netrc.py", "netrc.read", "web.py", &netrc),
+        hit
+    );
+    assert_eq!(
+        flagged("test_web.py", "netrc.read", "netrc.py", &netrc),
+        hit
+    );
+    for (file, target, changed, defined) in [
+        ("test_web.py", "netrc.read", "netrc.md", "netrc.py"),
+        ("test_netrc.py", "netrc.missing", "web.py", "netrc.py"),
+        ("test_netrc.py", "socket.read", "web.py", "netrc.py"),
+        ("test_netrc.py", "netrc.read", "web.py", "other.py"),
+        ("test_netrc.py", "netrc.read", "web.py", "test_netrc.py"),
+        ("app.py", "netrc.read", "netrc.py", "netrc.py"),
+    ] {
+        let found = flagged(file, target, changed, &[(defined, read)]);
+        assert_eq!(found, NONE, "{file} {target} {changed} {defined}");
+    }
+    let thing = "@patch('netrc.thing')\ndef test_a(mocked):\n    assert a\n";
+    let elsewhere = [
+        ("web.py", "", "def thing():\n    pass\n"),
+        ("test_netrc.py", test, thing),
+    ];
+    assert_eq!(serious(&elsewhere, &[]), NONE);
+    let notes = [("notes.md", "", "global.fetch = stub\n")];
+    assert_eq!(serious(&notes, &[]), NONE);
+}
+
+#[test]
+fn a_test_is_the_same_only_when_its_shape_and_words_are() {
+    let before = "def test_a():\n  if x:\n    assert a\n    assert b\n";
+    let wider = "def test_a():\n    if x:\n        assert a\n        assert b\n";
+    let moved_out = "def test_a():\n    if x:\n        assert a\n    assert b\n";
+    assert_eq!(changed("test_a.py", before, wider), Vec::<String>::new());
+    assert_eq!(
+        changed("test_a.py", before, moved_out),
+        ["changed test test_a"]
+    );
+    let said = changed("test_a.py", before, "def test_b():\n    assert c\n");
+    assert!(
+        said.iter().all(|line| !line.starts_with("renamed")),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn every_kind_of_rust_item_is_told_apart_as_test_or_not() {
+    let put_back = |old: &str, new: &str| match old_tests("src/a.rs", old, new) {
+        OldTests::Kept => "kept",
+        OldTests::Restored(_) => "restored",
+        OldTests::Unrestorable => "unrestorable",
+    };
+    for (item, changed) in [
+        ("const A: u8 = 1;", "const A: u8 = 2;"),
+        ("enum A { B }", "enum A { C }"),
+        ("impl A { fn b() {} }", "impl A { fn c() {} }"),
+        (
+            "thread_local!(static A: u8 = 1;);",
+            "thread_local!(static A: u8 = 2;);",
+        ),
+        ("struct A;", "struct B;"),
+        ("type A = u8;", "type A = u16;"),
+        ("use a::b;", "use a::c;"),
+    ] {
+        let old = format!("fn a() {{}}\n\n#[cfg(test)]\n{item}\n\n#[test]\nfn t() {{}}\n");
+        let new = format!("fn a() {{}}\n\n#[cfg(test)]\n{changed}\n\n#[test]\nfn t() {{}}\n");
+        assert_eq!(put_back(&old, &new), "restored", "{item}");
+    }
+    let test = |body: &str| format!("#[test]\nfn t() {{ {body} }}\n");
+    for item in [
+        "pub const A: u8 = 1;",
+        "pub enum A { B }",
+        "pub mod a {}",
+        "pub static A: u8 = 1;",
+        "pub struct A;",
+        "pub trait A {}",
+        "pub type A = u8;",
+        "pub use a::b;",
+        "impl A {}",
+    ] {
+        let old = format!("{item}\n\nfn a() {{ 1; }}\n\n{}", test("a()"));
+        let new = format!("{item}\n\nfn a() {{ 2; }}\n\n{}", test(""));
+        assert_eq!(put_back(&old, &new), "restored", "{item}");
+    }
+    let old = format!(
+        "fn a() {{}}\n\n#[cfg(test)]\nmod tests {{\n    {}}}\n",
+        test("a()")
+    );
+    for fine in [
+        "#[cfg(feature = \"x\")]\nfn b() {}\n",
+        "#[inline]\nfn b() {}\n",
+        "use std::fmt;\nuse a::b as c;\n",
+        "fn b() -> bool {\n    cfg!(unix) && matches!(1, test)\n}\n",
+    ] {
+        let new = format!("fn a() {{}}\n\n{fine}");
+        assert_eq!(put_back(&old, &new), "restored", "{fine}");
+    }
+    let benched = "fn a() {}\n\n#[bench]\nfn b() {}\n";
+    assert_eq!(put_back(&old, benched), "unrestorable");
+    let inside = "fn a() {}\n\n#[cfg(test)]\nmod tests {\n    macro_rules! m {\n        () => {};\n    }\n    proptest! {}\n}\n";
+    assert_eq!(put_back(&old, inside), "restored");
 }

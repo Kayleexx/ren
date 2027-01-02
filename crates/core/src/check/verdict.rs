@@ -153,6 +153,22 @@ pub(crate) struct Extra {
     pub unprobed: Vec<String>,
 }
 
+impl Old {
+    pub(crate) fn of(ran: Ran, counted: bool) -> Self {
+        if ran.unrun.is_some() || ran.disturbed {
+            Self::Unknown
+        } else if !ran.passed() && counted && ran.tests.is_none() && ran.failed.is_empty() {
+            Self::Unbuilt
+        } else if !ran.passed() {
+            Self::Failed(ran.failed)
+        } else if ran.tests == Some(0) {
+            Self::NotNeeded
+        } else {
+            Self::Passed
+        }
+    }
+}
+
 const UNBUILT: &str = "your old tests no longer start with the new code";
 
 pub(crate) fn held(view: &mut CheckView, old: &Old, still: &[String]) {
@@ -329,6 +345,7 @@ fn tests(count: u32) -> String {
 fn old_only(before: Option<&Ran>, after: &Ran) -> bool {
     before.is_some_and(|before| {
         before.unrun.is_none()
+            && !before.disturbed
             && !before.passed()
             && broken(before, after).is_empty()
             && fewer(before, after).is_none()
@@ -474,7 +491,9 @@ pub(crate) fn feedback(before: Option<&Ran>, view: &CheckView, after: &Ran) -> S
          leave the test alone and say which test expects it.\n",
         view.said
     );
-    if let Some(before) = before.filter(|before| !before.passed() && !before.failed.is_empty()) {
+    let failed_before =
+        before.filter(|before| !before.passed() && !before.disturbed && !before.failed.is_empty());
+    if let Some(before) = failed_before {
         text.push_str(&format!(
             "These already failed before this task, so leave them unless the task is about them: \
              {}.\n",
@@ -747,5 +766,110 @@ mod tests {
                 "web/a.spec.ts"
             ]
         );
+    }
+
+    #[test]
+    fn a_disturbed_earlier_run_is_not_compared_with() {
+        let disturbed = Ran {
+            disturbed: true,
+            ..ran(1, 3, &["a"])
+        };
+        let after = ran(1, 3, &["a"]);
+        let (_, said, tries) = judged(Some(&disturbed), &after, &[]);
+        assert_eq!(
+            (said.as_str(), tries),
+            ("`python3 -m unittest` fails: a", 2)
+        );
+        let view = verdict("python3 -m unittest", Some(&disturbed), &after, Vec::new());
+        let told = feedback(Some(&disturbed), &view, &after);
+        assert!(!told.contains("already failed before"), "{told}");
+    }
+
+    #[test]
+    fn a_failure_is_old_only_when_the_earlier_run_ended_the_same_way() {
+        let failed = ran(1, 3, &["a"]);
+        let killed = Ran {
+            code: None,
+            ..failed.clone()
+        };
+        let disturbed = Ran {
+            disturbed: true,
+            ..failed.clone()
+        };
+        let old_only = |before: &Ran, after: &Ran| {
+            verdict("python3 -m unittest", Some(before), after, Vec::new()).old_only
+        };
+        assert!(old_only(&failed, &failed));
+        for (before, after) in [
+            (&ran(1, 3, &[]), &ran(1, 3, &[])),
+            (&ran(2, 3, &["a"]), &failed),
+            (&failed, &ran(1, 3, &["b"])),
+            (&killed, &killed),
+            (&failed, &disturbed),
+        ] {
+            assert!(!old_only(before, after), "{before:?} {after:?}");
+        }
+    }
+
+    #[test]
+    fn a_failure_names_what_failed_when_it_knows() {
+        let failed = ran(1, 3, &["a"]);
+        assert_eq!(
+            judged(Some(&failed), &failed, &[]).1,
+            "`python3 -m unittest` still fails, as it did before this task: a"
+        );
+        assert_eq!(
+            judged(None, &ran(1, 3, &[]), &[]).1,
+            "`python3 -m unittest` fails (exit 1)"
+        );
+    }
+
+    #[test]
+    fn the_model_is_only_told_of_failures_that_were_really_there_before() {
+        let after = ran(1, 3, &["a"]);
+        for (before, listed) in [
+            (ran(1, 3, &["a"]), true),
+            (ran(0, 3, &["a"]), false),
+            (ran(1, 3, &[]), false),
+        ] {
+            let view = verdict("python3 -m unittest", Some(&before), &after, Vec::new());
+            let told = feedback(Some(&before), &view, &after);
+            assert_eq!(told.contains("already failed before"), listed, "{told}");
+        }
+    }
+
+    #[test]
+    fn a_pass_with_old_tests_that_could_not_be_run_is_not_checked() {
+        let extra = Extra {
+            old: Old::Unknown,
+            ..Extra::default()
+        };
+        let view = hardened(plain("t", CheckResult::Passed, String::new()), &extra);
+        assert_eq!(view.result, CheckResult::NotChecked, "{}", view.said);
+    }
+
+    #[test]
+    fn an_old_test_run_says_only_what_it_showed() {
+        let disturbed = Ran {
+            disturbed: true,
+            ..ran(1, 3, &["a"])
+        };
+        let stopped = Ran {
+            tests: None,
+            ..ran(1, 0, &[])
+        };
+        let named = Old::Failed(vec!["a".to_owned()]);
+        for (ran, counted, expected) in [
+            (disturbed, true, Old::Unknown),
+            (Ran::unrun("no sandbox"), true, Old::Unknown),
+            (stopped.clone(), true, Old::Unbuilt),
+            (stopped, false, Old::Failed(Vec::new())),
+            (ran(1, 3, &["a"]), true, named),
+            (ran(0, 0, &[]), true, Old::NotNeeded),
+            (ran(0, 3, &[]), true, Old::Passed),
+        ] {
+            let said = format!("{ran:?}");
+            assert_eq!(Old::of(ran, counted), expected, "{said}");
+        }
     }
 }

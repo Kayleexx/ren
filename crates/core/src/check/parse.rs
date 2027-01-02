@@ -132,6 +132,7 @@ mod tests {
             "FAILED to build the project",
             "12 MB total",
             "Tests: 3 pending",
+            "2 warnings",
         ] {
             assert_eq!(read(line), (None, Vec::new()), "{line}");
         }
