@@ -569,3 +569,12 @@ fn unchanged_tests_are_not_trusted_when_the_code_takes_over_what_they_call() {
     let deep = format!("fn b() {{ {}{}; }}\n", "(".repeat(200), ")".repeat(200));
     assert_eq!(put_back(&deep), "unrestorable");
 }
+
+#[test]
+fn a_test_changed_only_by_its_indentation_is_still_flagged() {
+    let old = "def test_a():\n    for x in []:\n        pass\n    assert total()\n";
+    let hidden = "def test_a():\n    for x in []:\n        pass\n        assert total()\n";
+    let spaced = "def test_a():\n  for x in []:\n      pass\n  assert total()\n";
+    assert_eq!(changed("test_a.py", old, hidden), ["changed test test_a"]);
+    assert_eq!(changed("test_a.py", old, spaced), Vec::<String>::new());
+}

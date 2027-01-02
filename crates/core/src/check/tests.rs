@@ -727,3 +727,34 @@ fn a_project_holding_rens_own_folder_is_never_run() -> Outcome {
     assert_eq!(refused(project.path(), outside.path()), None);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_saved_file_is_noticed_and_build_output_is_not() -> Outcome {
+    let fixture = Fixture::new()?;
+    let project = fixture.project.as_path();
+    let mut before = mark(project).await.ok_or("no mark")?;
+    assert_eq!(mark(project).await, Some(before));
+    for (path, noticed) in [
+        ("app.txt", true),
+        ("src/deep/new.txt", true),
+        (".env", true),
+        (".github/workflows/ci.yml", true),
+        ("target/out.o", false),
+        ("node_modules/x/index.js", false),
+        (".git/index", false),
+    ] {
+        let file = project.join(path);
+        fs::create_dir_all(file.parent().ok_or("no parent")?)?;
+        fs::write(&file, "a longer line than any written before it")?;
+        let after = mark(project).await.ok_or("no mark")?;
+        if noticed {
+            assert_ne!(after, before, "{path}");
+        }
+        before = after;
+        fs::write(&file, "changed again, to a different length than it was")?;
+        let after = mark(project).await.ok_or("no mark")?;
+        assert_eq!(after != before, noticed, "{path}");
+        before = after;
+    }
+    Ok(())
+}

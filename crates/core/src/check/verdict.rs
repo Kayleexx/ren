@@ -872,4 +872,15 @@ mod tests {
             assert_eq!(Old::of(ran, counted), expected, "{said}");
         }
     }
+
+    #[test]
+    fn a_long_list_says_how_many_more_there_are() {
+        let names: Vec<String> = (1..=7).map(|n| format!("t{n}")).collect();
+        assert_eq!(listed(&names[..5]), "t1, t2, t3, t4, t5");
+        assert_eq!(listed(&names), "t1, t2, t3, t4, t5 and 2 more");
+        let mut view = flaky("cargo test");
+        view.result = CheckResult::Passed;
+        let said = doubted(view, &names[..3]).said;
+        assert!(said.contains("but t1 and 2 more, so"), "{said}");
+    }
 }

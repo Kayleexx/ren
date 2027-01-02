@@ -542,3 +542,36 @@ async fn a_project_that_had_no_tests_is_never_said_to_fail_its_old_ones() -> Tes
     assert!(!view.said.contains("old tests"), "{view:?}");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_named_test_that_fails_stops_a_pass_and_one_that_passes_is_said() -> TestResult {
+    for (lint, result, said) in [
+        ("lint: true", CheckResult::Passed, "`lint` passed"),
+        ("lint: exit 1", CheckResult::Failing, "`lint` failed"),
+    ] {
+        let script = json!([
+            { "role": "user", "contains": "Ren ran the user's test command", "reply": reply("done") },
+            { "role": "tool", "contains": "changed ", "reply": reply("done") },
+            { "role": "tool", "contains": "bad", "reply": change("e1", "app.txt", "bad", "good") },
+            { "role": "user", "reply": read("app.txt") }
+        ]);
+        let project = Project::new("bad\n", Some(APPROVED), script).await?;
+        project
+            .client
+            .call(Request::SetTestCommand {
+                workspace: project.client.workspace,
+                command: Some(lint.to_owned()),
+            })
+            .await?;
+        let report = project.done().await?;
+        let Some(view) = checked(&report)? else {
+            return Ok(());
+        };
+        assert_eq!(view.result, result, "{view:?}");
+        assert!(view.said.contains(said), "{view:?}");
+        let turns = report.steps.iter().filter(|s| s.label == "model call");
+        let sent_back = usize::from(result == CheckResult::Failing);
+        assert_eq!(turns.count(), 3 + sent_back, "{view:?}");
+    }
+    Ok(())
+}
