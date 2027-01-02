@@ -7,6 +7,8 @@ use syn::{
     visit::{self, Visit},
 };
 
+const DEEPEST: u32 = 128;
+
 struct Split {
     rest: String,
     tests: Vec<String>,
@@ -24,11 +26,13 @@ pub(super) fn restored(old: &str, new: &str) -> OldTests {
     if was.only_tests && was.rest.trim() != now.rest.trim() {
         return OldTests::Unrestorable;
     }
-    if was.tests == now.tests {
-        return OldTests::Kept;
-    }
-    if !now.overrides.is_subset(&was.overrides) {
+    let kept = was.tests == now.tests;
+    let mut added = now.overrides.difference(&was.overrides);
+    if added.any(|what| !kept || weakens(what)) {
         return OldTests::Unrestorable;
+    }
+    if kept {
+        return OldTests::Kept;
     }
     let rebuilt = format!("{}\n\n{}\n", now.rest.trim_end(), was.tests.join("\n\n"));
     let parses = syn::parse_file(&rebuilt).is_ok();
@@ -39,8 +43,32 @@ pub(super) fn restored(old: &str, new: &str) -> OldTests {
     }
 }
 
+fn weakens(what: &str) -> bool {
+    [
+        "use ",
+        "cfg!",
+        "macro assert",
+        "macro debug_assert",
+        "macro panic",
+    ]
+    .iter()
+    .any(|start| what.starts_with(start))
+}
+
+fn nested(source: &str) -> bool {
+    let mut depth = 0_u32;
+    source.bytes().any(|byte| {
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        depth > DEEPEST
+    })
+}
+
 fn split(source: &str) -> Option<Split> {
-    if source.starts_with('\u{feff}') {
+    if source.starts_with('\u{feff}') || nested(source) {
         return None;
     }
     let file = syn::parse_file(source).ok()?;

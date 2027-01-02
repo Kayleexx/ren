@@ -30,6 +30,9 @@ pub(crate) async fn exported(
     quotes: bool,
 ) -> Result<(), ClientError> {
     let view = reviewed(context, run_id(&run)?).await?;
+    if let Some(told) = &view.interrupted {
+        eprintln!("{}", output::clean(told));
+    }
     let mut text = receipt::text(&view, quotes, true);
     let root = context.workspace().await?.root;
     let home = std::env::var("HOME").unwrap_or_default();

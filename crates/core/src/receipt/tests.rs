@@ -539,3 +539,33 @@ fn every_kind_of_rust_item_is_told_apart_as_test_or_not() {
     let inside = "fn a() {}\n\n#[cfg(test)]\nmod tests {\n    macro_rules! m {\n        () => {};\n    }\n    proptest! {}\n}\n";
     assert_eq!(put_back(&old, inside), "restored");
 }
+
+#[test]
+fn unchanged_tests_are_not_trusted_when_the_code_takes_over_what_they_call() {
+    let tests =
+        "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        assert!(true);\n    }\n}\n";
+    let put_back = |added: &str| {
+        let old = format!("fn a() {{}}\n\n{tests}");
+        match old_tests(
+            "src/a.rs",
+            &old,
+            &format!("fn a() {{}}\n\n{added}\n{tests}"),
+        ) {
+            OldTests::Kept => "kept",
+            OldTests::Restored(_) => "restored",
+            OldTests::Unrestorable => "unrestorable",
+        }
+    };
+    for taken in [
+        "macro_rules! assert {\n    ($($t:tt)*) => {};\n}\n",
+        "macro_rules! assert_eq {\n    ($($t:tt)*) => {};\n}\n",
+        "macro_rules! panic {\n    ($($t:tt)*) => {};\n}\n",
+        "use crate::quiet as assert_eq;\n",
+        "fn b() -> bool {\n    cfg!(test)\n}\n",
+    ] {
+        assert_eq!(put_back(taken), "unrestorable", "{taken}");
+    }
+    assert_eq!(put_back("macro_rules! other {\n    () => {};\n}\n"), "kept");
+    let deep = format!("fn b() {{ {}{}; }}\n", "(".repeat(200), ")".repeat(200));
+    assert_eq!(put_back(&deep), "unrestorable");
+}

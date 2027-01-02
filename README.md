@@ -192,7 +192,7 @@ ren shutdown                                  # stop the background program
 
 Everything is in `~/.local/share/ren`; `--data-dir` or `REN_DATA_DIR` moves it.
 
-Ren saves a backup once an hour when something changed, keeps a few, and offers the newest good one if its data is damaged. Backups are on the same drive, so keep your own copy elsewhere. Deleting a task (`alt+x`) or forgetting a note also replaces Ren's backups with one without it.
+Ren saves a backup once an hour when something changed, keeps a few, and offers the newest good one if its data is damaged. The three newest damaged files are kept beside it. If Ren is stopped while restoring, it finishes at the next start. Backups are on the same drive, so keep your own copy elsewhere. Deleting a task (`alt+x`) or forgetting a note also replaces Ren's backups with one without it.
 
 A new version may upgrade the database, and older versions then refuse to open it. A copy named `before-schema-<new>-was-<old>.db` is saved first. To go back, copy it to `ren.db` in a new private folder and start the old version with `--data-dir`.
 
@@ -207,7 +207,7 @@ A new version may upgrade the database, and older versions then refuse to open i
 - A test that fails only now and then can make a pass or a failure mean nothing.
 - When Ren checks a server that does not say how big its context is, it assumes 16,000 tokens for one on this computer and 32,000 for one elsewhere. With too little, a model re-reads the same files. Set the real size with `ren settings --model NAME --endpoint URL --context-tokens N`, adding `--api-key-env VAR` if the server needs a key.
 - A model server at an address on this computer counts as local: Ren sends it your work, and may redo or learn with it, without asking about cost. If that server passes requests to an online service, Ren cannot tell.
-- Ren lists the tests a task changed, renamed or removed; it does not judge them from their text. It runs your old tests on the new code instead, which does not prove the change is right. Old tests inside a source file can be put back only when they form one Rust test module at its end; otherwise the result is **Not checked**. A task that edited an existing test file is never called Checked.
+- Ren lists the tests a task changed, renamed or removed; it does not judge them from their text. It runs your old tests on the new code instead, which does not prove the change is right. Old tests inside a source file can be put back only for Rust, and only when reading the file shows that doing so cannot change what they mean; otherwise the result is **Not checked**. If the old tests no longer even start with the new code, the result says that. A task that edited an existing test file is never called Checked.
 
 **What can slip through**
 
