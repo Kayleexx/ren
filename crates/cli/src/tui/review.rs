@@ -93,6 +93,7 @@ impl App {
         self.runs
             .iter()
             .chain(self.attention.reviews())
+            .chain(self.attention.interrupted())
             .find(|known| known.id == run)
     }
 
@@ -338,6 +339,9 @@ fn summary(
         theme.attention
     };
     lines.extend(filled(&head, width, style));
+    if let Some(told) = &view.interrupted {
+        lines.extend(filled(told, width, theme.attention));
+    }
     if let Some(check) = view
         .check
         .as_ref()

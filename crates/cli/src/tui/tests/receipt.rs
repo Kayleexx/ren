@@ -49,6 +49,7 @@ fn view() -> DraftView {
         output: None,
         ending: Some(protocol::Ending::Passed),
         verdict: Some("Tests pass: `python3 -m unittest` passed".into()),
+        interrupted: None,
         receipt: Box::new(Receipt {
             items: vec![
                 item(
@@ -391,6 +392,7 @@ fn a_waiting_review_is_not_announced_on_itself_and_home_offers_the_changes() -> 
     answered(&mut app, &["raised it"]);
     app.attention.apply(Some(protocol::ActivityView {
         reviews: vec![run.clone()],
+        interrupted: Vec::new(),
         broken: Vec::new(),
         cursor: protocol::EventCursor(1),
         approvals: Vec::new(),

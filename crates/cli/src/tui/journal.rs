@@ -104,6 +104,20 @@ pub(super) fn entries(app: &App) -> Vec<Entry> {
             click: Click::Run(held.run),
         });
     }
+    for run in app.attention.interrupted() {
+        told.insert(run.id);
+        if app.attention.postponed(Needed::Review(run.id)) {
+            continue;
+        }
+        found.push(Entry {
+            mark: Mark::Needs,
+            age: None,
+            who: format!("@{}", run.agent),
+            what: format!("stopped half way through a change: {}", quoted(&run.input)),
+            link: "see",
+            click: Click::Review(run.id),
+        });
+    }
     for run in app.attention.reviews() {
         told.insert(run.id);
         if app.attention.postponed(Needed::Review(run.id)) {

@@ -169,6 +169,9 @@ pub(crate) async fn inspect(context: &Context, run: String) -> Result<(), Client
             output::clean(receipt::text(view, true, false).trim_end())
         );
     }
+    if let Some(told) = view.as_ref().and_then(|view| view.interrupted.as_deref()) {
+        println!("{}", output::visible(told));
+    }
     if let Some(view) = view.filter(|_| report.run.draft == Some(protocol::DraftState::Open)) {
         for file in view.files {
             println!("changed {}:", output::visible(&file.path));

@@ -528,7 +528,7 @@ impl Runtime {
                     .await
                     .map_err(storage_error)?,
             )),
-            Request::Draft { run } => Response::Draft(Box::new(self.draft_view(run).await?)),
+            Request::Draft { run } => Response::Draft(Box::new(self.reviewed(run).await?)),
             Request::Apply {
                 run,
                 keep_mine,

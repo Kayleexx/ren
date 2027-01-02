@@ -211,6 +211,8 @@ pub struct DraftView {
     pub ending: Option<Ending>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verdict: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interrupted: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -623,6 +625,8 @@ pub struct ActivityView {
     pub proposals: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reviews: Vec<RunView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interrupted: Vec<RunView>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

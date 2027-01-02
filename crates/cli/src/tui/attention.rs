@@ -133,8 +133,9 @@ impl Attention {
             .iter()
             .map(|held| (held.agent.clone(), Needed::Broke(held.run)));
         let reviews = self
-            .reviews()
+            .interrupted()
             .iter()
+            .chain(self.reviews())
             .map(|run| (run.agent.clone(), Needed::Review(run.id)));
         approvals
             .chain(stopped)
@@ -155,6 +156,10 @@ impl Attention {
 
     pub(super) fn reviews(&self) -> &[protocol::RunView] {
         self.activity.as_ref().map_or(&[], |a| &a.reviews)
+    }
+
+    pub(super) fn interrupted(&self) -> &[protocol::RunView] {
+        self.activity.as_ref().map_or(&[], |a| &a.interrupted)
     }
 
     pub(super) fn approval(&self, operation: OperationId) -> Option<&ApprovalView> {
@@ -407,6 +412,11 @@ fn listed(app: &App) -> Vec<(String, Needed)> {
         let label = format!("@{} no longer true: {}", held.agent, held.input);
         (label, Needed::Broke(held.run))
     });
+    let interrupted = app.attention.interrupted().iter().map(|run| {
+        let task = run.input.lines().next().unwrap_or_default();
+        let label = format!("@{} stopped half way through a change: {task}", run.agent);
+        (label, Needed::Review(run.id))
+    });
     let reviews = app.attention.reviews().iter().map(|run| {
         let task = run.input.lines().next().unwrap_or_default();
         let label = format!("@{} changes to review: {task}", run.agent);
@@ -415,6 +425,7 @@ fn listed(app: &App) -> Vec<(String, Needed)> {
     approvals
         .chain(stopped)
         .chain(broken)
+        .chain(interrupted)
         .chain(reviews)
         .collect()
 }

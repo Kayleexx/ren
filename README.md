@@ -231,7 +231,7 @@ A new version may upgrade the database, and older versions then refuse to open i
 
 - Linux only.
 - A model server that is busy, failing or cutting replies off is tried again, with longer waits, until you stop the task, it reaches a limit or the wait limit passes. Each try may cost tokens.
-- If Ren stops in the middle of an undo, it does not say so. The files not yet undone stay changed; undo again.
+- If Ren stops while applying or undoing, it finishes when it starts again and tells you what it left alone. The same files can be applied or undone again from the task.
 - Saved data was once found damaged during heavy testing, and the cause is not known. If Ren meets damage it says so and offers the last saved copy if there is one, keeping the damaged file.
 - Ren stores everything through one thread, so with many busy agents each write waits its turn.
 - Pages that need a browser or a login cannot be read.

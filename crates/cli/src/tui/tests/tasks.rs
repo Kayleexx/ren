@@ -745,6 +745,7 @@ fn a_task_page_beside_the_list_still_opens_what_needs_you() -> TestResult {
     let done = task(1, "main", RunState::Completed)?;
     app.attention.apply(Some(protocol::ActivityView {
         reviews: vec![done.clone()],
+        interrupted: Vec::new(),
         broken: Vec::new(),
         stopped: Vec::new(),
         proposals: 0,

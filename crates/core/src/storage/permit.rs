@@ -64,7 +64,7 @@ impl Database {
         };
         self.write(|tx| {
             let moved = tx.execute(
-                "UPDATE drafts SET state = ?3 WHERE id = ?1 AND state = ?2",
+                "UPDATE drafts SET state = ?3, interrupted = NULL WHERE id = ?1 AND state = ?2",
                 params![draft, from, to],
             )?;
             if moved != 1 {

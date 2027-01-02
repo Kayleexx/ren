@@ -326,7 +326,7 @@ pub(crate) async fn settle(
             let (id, steps) = (draft.id.clone(), planned.steps);
             let why = Why::Automatic { run, bypass };
             if let Some(permit) = store.call(move |db| db.journal(&id, &steps, why)).await? {
-                carry(store, data_dir, draft, permit).await?;
+                carry(store, data_dir, draft, permit, false).await?;
                 return Ok(());
             }
         }
@@ -340,6 +340,7 @@ pub(crate) async fn carry(
     data_dir: &Path,
     draft: Draft,
     permit: Permit,
+    recovering: bool,
 ) -> Result<UndoView, StorageError> {
     let id = draft.id.clone();
     let undoing = draft.undoing || draft.state == DraftState::Applied;
@@ -362,6 +363,10 @@ pub(crate) async fn carry(
     for (place, file) in ordered {
         match file.step.as_deref() {
             Some("done") => view.undone.push(file.path),
+            Some("left") => view.left.push(LeftView {
+                path: file.path,
+                why: UNWRITTEN.to_owned(),
+            }),
             Some("pending") => {
                 let sandbox = Sandbox::new(draft.root.clone(), data_dir.to_owned());
                 let temporary = spare(&draft.id, place);
@@ -398,8 +403,39 @@ pub(crate) async fn carry(
     view.undone.sort();
     view.left.sort_by(|a, b| a.path.cmp(&b.path));
     let id = draft.id;
-    store.call(move |db| db.finish_journal(&id)).await?;
+    let told = recovering.then(|| interrupted(undoing, &view));
+    store
+        .call(move |db| db.finish_journal(&id, told.as_deref()))
+        .await?;
     Ok(view)
+}
+
+const UNWRITTEN: &str = "it could not be written";
+const NAMED: usize = 3;
+
+fn interrupted(undoing: bool, view: &UndoView) -> String {
+    let (doing, done) = if undoing {
+        ("undoing", "back as before")
+    } else {
+        ("applying", "written")
+    };
+    let mut told = format!(
+        "Ren stopped while {doing} and finished when it started again. Files {done}: {}.",
+        view.undone.len()
+    );
+    if !view.left.is_empty() {
+        let mut named: Vec<String> = view
+            .left
+            .iter()
+            .take(NAMED)
+            .map(|left| format!("{} ({})", left.path, left.why))
+            .collect();
+        if view.left.len() > NAMED {
+            named.push(format!("{} more", view.left.len() - NAMED));
+        }
+        told.push_str(&format!(" Left as they are: {}.", named.join(", ")));
+    }
+    told
 }
 
 #[cfg(test)]

@@ -1,4 +1,5 @@
 use super::*;
+use std::os::unix::fs::PermissionsExt as _;
 
 #[test]
 fn a_killed_daemon_resumes_without_repeating_recorded_steps() -> TestResult {
@@ -439,7 +440,11 @@ fn an_apply_cut_off_by_a_crash_finishes_every_file() -> TestResult {
         assert!(undo(&ren, &run)?.is_empty(), "{moment}: undo never crashed");
         ren.kill_daemon()?;
         ren.ok(&["memory"])?;
-        assert!(!undo(&ren, &run)?.is_empty(), "{moment}: no second undo");
+        let reply = String::from_utf8_lossy(&undo(&ren, &run)?).into_owned();
+        assert!(
+            reply.contains("has no file changes to undo"),
+            "{moment}: {reply}"
+        );
         let now = fs::read_to_string(ren.work().join("note.txt"))?;
         assert_eq!(now, "one\nstays\n", "{moment}");
         assert!(!ren.work().join("other.txt").exists(), "{moment}");
@@ -447,6 +452,88 @@ fn an_apply_cut_off_by_a_crash_finishes_every_file() -> TestResult {
         sound(&ren, moment)?;
     }
     Ok(())
+}
+
+fn changed() -> TestResult<(Ren, String)> {
+    let step = |id: &str, name: &str, arguments: Value| {
+        json!({ "response": { "finish_reason": "tool_calls",
+            "tool_calls": [{ "id": id, "name": name, "arguments": arguments }] } })
+    };
+    let ren = Ren::new()?;
+    let script = ren.temp.path().join("script.json");
+    let edit = json!({ "path": "note.txt", "old": "one", "new": "two" });
+    let make = json!({ "path": "other.txt", "content": "new\n" });
+    fs::write(
+        &script,
+        json!([
+            { "role": "tool", "contains": "created other.txt", "reply":
+                { "response": { "content": "done", "finish_reason": "stop" } } },
+            { "role": "tool", "contains": "changed note.txt", "reply": step("e2", "create_file", make) },
+            { "role": "tool", "contains": "one", "reply": step("e1", "edit_file", edit) },
+            { "role": "user", "reply": step("r1", "read_file", json!({ "path": "note.txt" })) }
+        ])
+        .to_string(),
+    )?;
+    fs::write(ren.work().join("note.txt"), "one\n")?;
+    let script = script.to_str().ok_or("path")?.to_owned();
+    ren.ok(&["settings", "--script", &script, "--no-verify"])?;
+    let finished = ren.json(&["--json", "run", "main", "change it"])?;
+    let run = finished["run"]["id"].as_str().ok_or("no task")?.to_owned();
+    Ok((ren, run))
+}
+
+#[test]
+fn an_undo_cut_off_by_a_crash_says_what_it_left_and_why() -> TestResult {
+    let (ren, run) = changed()?;
+    ren.ok(&["apply", &run])?;
+    ren.ok(&["shutdown"])?;
+    assert!(
+        ren.command(&["memory"])
+            .env("REN_CRASH_EDIT", "filled")
+            .output()?
+            .status
+            .success()
+    );
+    assert!(undo(&ren, &run)?.is_empty(), "undo never crashed");
+    ren.kill_daemon()?;
+    fs::write(ren.work().join("note.txt"), "mine\n")?;
+    let again = ren
+        .command(&["memory"])
+        .env("REN_CRASH_EDIT", "swapped")
+        .output()?;
+    assert!(!again.status.success(), "the recovery never crashed");
+    ren.kill_daemon()?;
+
+    let told = String::from_utf8(ren.command(&["inspect", &run]).output()?.stdout)?;
+    assert!(told.contains("Ren stopped while undoing"), "{told}");
+    assert!(told.contains("note.txt"), "{told}");
+    assert_eq!(fs::read_to_string(ren.work().join("note.txt"))?, "mine\n");
+    assert!(!ren.work().join("other.txt").exists());
+    let later = String::from_utf8(ren.command(&["inspect", &run]).output()?.stdout)?;
+    assert!(!later.contains("Ren stopped while"), "told twice: {later}");
+    sound(&ren, "cut undo")
+}
+
+#[test]
+fn an_apply_that_cannot_be_finished_after_a_crash_says_so() -> TestResult {
+    let (ren, run) = changed()?;
+    ren.ok(&["shutdown"])?;
+    let cut = ren
+        .command(&["apply", &run])
+        .env("REN_CRASH_EDIT", "filled")
+        .output()?;
+    assert!(!cut.status.success(), "it never crashed");
+    ren.kill_daemon()?;
+    let before = fs::metadata(ren.work())?.permissions();
+    fs::set_permissions(ren.work(), fs::Permissions::from_mode(0o500))?;
+    let told = ren.command(&["inspect", &run]).output();
+    fs::set_permissions(ren.work(), before)?;
+    let told = String::from_utf8(told?.stdout)?;
+    assert!(told.contains("Ren stopped while applying"), "{told}");
+    assert!(told.contains("Left as they are: note.txt"), "{told}");
+    assert_eq!(fs::read_to_string(ren.work().join("note.txt"))?, "one\n");
+    assert!(!ren.work().join("other.txt").exists());
+    sound(&ren, "cut apply")
 }
 
 fn undo(ren: &Ren, run: &str) -> TestResult<Vec<u8>> {

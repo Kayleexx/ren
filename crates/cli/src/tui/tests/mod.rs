@@ -375,6 +375,7 @@ fn file_found(app: &mut App, query: &str, path: &str) {
 fn asked(app: &mut App) -> TestResult {
     app.attention.apply(Some(protocol::ActivityView {
         reviews: Vec::new(),
+        interrupted: Vec::new(),
         broken: Vec::new(),
         stopped: Vec::new(),
         proposals: 0,

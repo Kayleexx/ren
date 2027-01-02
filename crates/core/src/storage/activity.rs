@@ -61,12 +61,17 @@ impl Database {
             [workspace.to_string()],
             |row| row.get(0),
         )?;
+        let mut interrupted = Vec::new();
+        for run in self.interrupted(workspace)? {
+            interrupted.push(self.listed(run)?);
+        }
         let mut reviews = Vec::new();
         for run in self.reviews(workspace)? {
             reviews.push(self.run(run)?);
         }
         Ok(ActivityView {
             reviews,
+            interrupted,
             cursor,
             approvals,
             stopped: self.stopped(workspace)?,

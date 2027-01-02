@@ -74,6 +74,7 @@ fn questions_news_and_delegated_work_come_from_records_and_need_a_deliberate_ans
         }]),
         activity: Some(protocol::ActivityView {
             reviews: Vec::new(),
+            interrupted: Vec::new(),
             broken: Vec::new(),
             stopped: Vec::new(),
             proposals: 0,
@@ -253,6 +254,7 @@ fn enter_alone_never_answers_a_permission_question() -> TestResult {
     app.conversation = vec![said(run, None)];
     app.attention.apply(Some(protocol::ActivityView {
         reviews: Vec::new(),
+        interrupted: Vec::new(),
         broken: Vec::new(),
         stopped: Vec::new(),
         proposals: 0,
@@ -328,6 +330,7 @@ fn an_answer_only_ever_applies_to_the_request_on_screen() -> TestResult {
     control(&mut app, 'a');
     let replaced = protocol::ActivityView {
         reviews: Vec::new(),
+        interrupted: Vec::new(),
         broken: Vec::new(),
         stopped: Vec::new(),
         proposals: 0,
@@ -401,6 +404,7 @@ fn quiet_hides_finished_work_but_never_what_needs_the_user() -> TestResult {
     };
     let view = |stopped| protocol::ActivityView {
         reviews: Vec::new(),
+        interrupted: Vec::new(),
         broken: Vec::new(),
         cursor: protocol::EventCursor(1),
         approvals: Vec::new(),
@@ -489,6 +493,7 @@ fn something_put_off_stays_listed_survives_a_restart_and_is_never_answered() -> 
     };
     let view = |approvals| protocol::ActivityView {
         reviews: Vec::new(),
+        interrupted: Vec::new(),
         broken: Vec::new(),
         cursor: protocol::EventCursor(1),
         approvals,
@@ -568,6 +573,7 @@ fn a_goal_stopped_for_you_is_not_cancelled_by_clearing_a_draft_or_shown_as_worki
     app.conversation = vec![said(run, None)];
     app.attention.apply(Some(protocol::ActivityView {
         reviews: Vec::new(),
+        interrupted: Vec::new(),
         broken: Vec::new(),
         proposals: 0,
         cursor: protocol::EventCursor::START,
@@ -643,6 +649,7 @@ fn a_file_outside_the_project_is_never_called_inside_it() -> TestResult {
     let mut app = app()?;
     app.attention.apply(Some(protocol::ActivityView {
         reviews: Vec::new(),
+        interrupted: Vec::new(),
         broken: Vec::new(),
         stopped: Vec::new(),
         proposals: 0,

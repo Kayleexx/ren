@@ -69,6 +69,18 @@ impl Runtime {
         Ok((draft, files))
     }
 
+    pub(super) async fn reviewed(&self, run: RunId) -> Result<DraftView, ErrorBody> {
+        let mut view = self.draft_view(run).await?;
+        if let Some((draft, _)) = self.drafted(run).await? {
+            let told = self
+                .inner
+                .store
+                .call(move |db| db.take_interrupted(&draft.id));
+            view.interrupted = told.await.map_err(storage_error)?;
+        }
+        Ok(view)
+    }
+
     pub(super) async fn draft_view(&self, run: RunId) -> Result<DraftView, ErrorBody> {
         let (draft, files) = self
             .drafted(run)
@@ -194,6 +206,7 @@ impl Runtime {
             check,
             output,
             receipt: Box::new(receipt),
+            interrupted: None,
         })
     }
 
@@ -343,7 +356,7 @@ impl Runtime {
             let Some(permit) = started else {
                 return Ok(UndoView::default());
             };
-            draft::carry(&inner.store, &inner.data_dir, draft, permit).await
+            draft::carry(&inner.store, &inner.data_dir, draft, permit, false).await
         });
         carrying
             .await
@@ -369,9 +382,15 @@ impl Runtime {
         if busy.map_err(storage_error)? {
             return Err(refuse(ErrorKind::InvalidInput, STILL_WORKING));
         }
-        let view = draft::carry(&self.inner.store, &self.inner.data_dir, draft, permit)
-            .await
-            .map_err(storage_error)?;
+        let view = draft::carry(
+            &self.inner.store,
+            &self.inner.data_dir,
+            draft,
+            permit,
+            false,
+        )
+        .await
+        .map_err(storage_error)?;
         Ok(Some((undoing, view)))
     }
 
@@ -573,7 +592,7 @@ impl Runtime {
     pub(super) async fn reconcile_drafts(&self) -> Result<(), StorageError> {
         let unfinished = self.inner.store.call(|db| db.unfinished_drafts()).await?;
         for (draft, permit) in unfinished {
-            draft::carry(&self.inner.store, &self.inner.data_dir, draft, permit).await?;
+            draft::carry(&self.inner.store, &self.inner.data_dir, draft, permit, true).await?;
         }
         Ok(())
     }

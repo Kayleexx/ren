@@ -371,7 +371,7 @@ impl Database {
         })
     }
 
-    pub fn finish_journal(&mut self, draft: &str) -> Result<(), StorageError> {
+    pub fn finish_journal(&mut self, draft: &str, told: Option<&str>) -> Result<(), StorageError> {
         self.write(|tx| {
             let undoing: bool = tx.query_row(
                 "SELECT state = 'undoing' FROM drafts WHERE id = ?1",
@@ -430,8 +430,8 @@ impl Database {
                 )?;
             }
             tx.execute(
-                "UPDATE drafts SET state = ?2 WHERE id = ?1",
-                params![draft, to],
+                "UPDATE drafts SET state = ?2, interrupted = ?3 WHERE id = ?1",
+                params![draft, to, told],
             )?;
             drafted(tx, draft)
         })
@@ -470,14 +470,47 @@ impl Database {
     }
 
     pub(super) fn reviews(&self, workspace: WorkspaceId) -> Result<Vec<RunId>, StorageError> {
-        let mut statement = self.connection.prepare_cached(
+        self.drafted_runs(
+            workspace,
+            "d.state = 'open' AND NOT EXISTS (SELECT 1 FROM runs b
+                 WHERE b.session_id = d.session_id
+                     AND b.status IN ('queued', 'running', 'waiting'))",
+        )
+    }
+
+    pub(super) fn interrupted(&self, workspace: WorkspaceId) -> Result<Vec<RunId>, StorageError> {
+        self.drafted_runs(workspace, "d.interrupted IS NOT NULL")
+    }
+
+    pub fn take_interrupted(&mut self, draft: &str) -> Result<Option<String>, StorageError> {
+        let told: Option<String> = self.connection.query_row(
+            "SELECT interrupted FROM drafts WHERE id = ?1",
+            [draft],
+            |row| row.get(0),
+        )?;
+        if told.is_some() {
+            self.write(|tx| {
+                tx.execute(
+                    "UPDATE drafts SET interrupted = NULL WHERE id = ?1",
+                    [draft],
+                )?;
+                drafted(tx, draft)
+            })?;
+        }
+        Ok(told)
+    }
+
+    fn drafted_runs(
+        &self,
+        workspace: WorkspaceId,
+        wanted: &str,
+    ) -> Result<Vec<RunId>, StorageError> {
+        let mut statement = self.connection.prepare_cached(&format!(
             "SELECT (SELECT r.run_id FROM draft_runs r WHERE r.draft_id = d.id
                      ORDER BY r.rowid DESC LIMIT 1)
              FROM drafts d JOIN sessions s ON s.id = d.session_id JOIN agents a ON a.id = s.agent_id
-             WHERE d.state = 'open' AND a.workspace_id = ?1
-                 AND NOT EXISTS (SELECT 1 FROM runs b WHERE b.session_id = d.session_id
-                     AND b.status IN ('queued', 'running', 'waiting'))",
-        )?;
+             WHERE a.workspace_id = ?1 AND {wanted}",
+        ))?;
         let rows = statement
             .query_map([workspace.to_string()], |row| {
                 row.get::<_, Option<String>>(0)
