@@ -220,8 +220,13 @@ impl Attention {
             [(agent, Needed::Broke(_))] => {
                 Some(format!("@{agent}'s answer is no longer true {sep} ctrl+a"))
             }
-            [(agent, Needed::Review(_))] => {
-                Some(format!("@{agent} has changes to review {sep} ctrl+a"))
+            [(agent, Needed::Review(run))] => {
+                let half = self.interrupted().iter().any(|held| held.id == *run);
+                let what = match half {
+                    true => "stopped half way through a change",
+                    false => "has changes to review",
+                };
+                Some(format!("@{agent} {what} {sep} ctrl+a"))
             }
             several => Some(format!("{} things need you {sep} /activity", several.len())),
         }

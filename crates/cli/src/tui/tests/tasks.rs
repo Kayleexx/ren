@@ -767,3 +767,29 @@ fn a_task_page_beside_the_list_still_opens_what_needs_you() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn a_change_ren_was_stopped_half_way_through_is_on_home() -> TestResult {
+    let mut app = app()?;
+    let left = task(1, "main", RunState::Completed)?;
+    app.runs = vec![left.clone()];
+    app.attention.apply(Some(protocol::ActivityView {
+        reviews: Vec::new(),
+        interrupted: vec![left],
+        broken: Vec::new(),
+        stopped: Vec::new(),
+        proposals: 0,
+        cursor: protocol::EventCursor(5),
+        approvals: Vec::new(),
+        items: Vec::new(),
+    }));
+    app.show(View::Work);
+    let shown = screen(&app, 110, 30)?;
+    let banner = "@main stopped half way through a change - ctrl+a";
+    assert!(shown.contains(banner), "{shown}");
+    app.home = true;
+    let shown = screen(&app, 110, 40)?;
+    let listed = "stopped half way through a change:";
+    assert!(shown.contains(listed), "{shown}");
+    Ok(())
+}
