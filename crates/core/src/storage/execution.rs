@@ -330,6 +330,7 @@ impl Database {
     }
 
     /// Returns the existing record of this call, or persists its intent.
+    #[cfg(test)]
     pub fn begin_tool(
         &mut self,
         execution: &Execution,

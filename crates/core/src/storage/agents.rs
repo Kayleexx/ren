@@ -57,6 +57,7 @@ impl Database {
     }
 
     /// Creates an agent. Repeating the same request returns the agent it already created.
+    #[cfg(test)]
     pub fn create_agent(
         &mut self,
         workspace: WorkspaceId,

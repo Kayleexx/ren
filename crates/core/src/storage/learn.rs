@@ -725,6 +725,7 @@ impl Database {
     }
 
     /// Validates the proposals and writes them with the job's progress, all or nothing.
+    #[cfg(test)]
     pub fn publish_learned(
         &mut self,
         job: &LearnJob,
